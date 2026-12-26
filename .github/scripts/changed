@@ -23,6 +23,7 @@ while IFS= read -r file; do
     # The app's tests read the Settings pages, and its package embeds them.
     crates/thalvi-app/ui/*) units+=(app desktop-ui) ;;
     crates/thalvi-app/src/*) units+=(app) ;;
+    speech/*.sh) units+=(speech issues) ;;
     speech/*) units+=(speech) ;;
     .github/scripts/issue-refs* | .github/scripts/issue-hold* | .github/scripts/mutants-local* | .github/scripts/mutants-isolated) units+=(issues) ;;
     # `formal` always runs in CI and selects skills from the diff; local `gates changed` runs it via the formal unit.

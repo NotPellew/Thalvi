@@ -5,9 +5,9 @@ wrappers off so a cache cannot replay one version's object for the other, and it
 import importlib.util
 import json
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 E2E = Path(__file__).resolve().parent

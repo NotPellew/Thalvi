@@ -2,8 +2,7 @@
 
 use std::fmt;
 
-use tauri::{AppHandle, Runtime};
-use tauri_plugin_autostart::ManagerExt;
+use tauri::{AppHandle, Builder, Runtime};
 
 use crate::build::BuildKind;
 use crate::switch::{SwitchState, Unavailable};
@@ -27,6 +26,11 @@ pub const APP_NAME: &str = "Thalvi";
 /// The argument the login entry passes, so that starting at login stays in the tray.
 pub const LOGIN_ARG: &str = "--login";
 
+/// Registers what the startup entry needs from the app.
+pub fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
+    os::register(builder)
+}
+
 /// The current user's startup entry.
 pub trait Registration {
     /// # Errors
@@ -38,6 +42,11 @@ pub trait Registration {
     /// # Errors
     /// Why the entry could not be removed.
     fn disable(&self) -> Result<(), String>;
+    /// Removes the entry for every user of this computer that an earlier version wrote, when this
+    /// process has the right to. Only Windows ever had one.
+    fn remove_machine_entry(&self);
+    /// Whether such an entry is still there and would start Thalvi.
+    fn starts_for_every_user(&self) -> bool;
     /// Whether the user turned Thalvi off in the system's own startup list, which an entry written
     /// by [`Registration::enable`] would silently override.
     fn turned_off_by_user(&self) -> bool;
@@ -45,24 +54,26 @@ pub trait Registration {
     fn unavailable(&self) -> Option<Unavailable>;
 }
 
-/// The plugin's entry in the user's XDG autostart folder or Windows `Run` key.
+/// The entry in the user's XDG autostart folder or Windows `Run` key.
 impl<R: Runtime> Registration for AppHandle<R> {
     fn is_enabled(&self) -> Result<bool, String> {
-        self.autolaunch()
-            .is_enabled()
-            .map_err(|error| error.to_string())
+        os::is_enabled(self)
     }
 
     fn enable(&self) -> Result<(), String> {
-        self.autolaunch()
-            .enable()
-            .map_err(|error| error.to_string())
+        os::enable(self)
     }
 
     fn disable(&self) -> Result<(), String> {
-        self.autolaunch()
-            .disable()
-            .map_err(|error| error.to_string())
+        os::disable(self)
+    }
+
+    fn remove_machine_entry(&self) {
+        os::remove_machine_entry();
+    }
+
+    fn starts_for_every_user(&self) -> bool {
+        os::starts_for_every_user()
     }
 
     fn turned_off_by_user(&self) -> bool {
@@ -88,6 +99,9 @@ pub enum StartupError {
     },
     /// The user turned Thalvi off in the system's startup list, so Thalvi left the entry alone.
     TurnedOff,
+    /// The user's own entry is off, but one for every user of this computer remains, which only an
+    /// administrator can remove.
+    EveryUser,
     /// Nothing in this session would run an entry, so none was written.
     Unavailable(String),
     /// The OS took the change but still reports the old state, for example because the user
@@ -117,6 +131,10 @@ impl fmt::Display for StartupError {
             Self::TurnedOff => write!(
                 f,
                 "Thalvi is turned off in the system's list of startup apps. Turn it on there, or switch it off and on here."
+            ),
+            Self::EveryUser => write!(
+                f,
+                "An earlier version set Thalvi to start for every user of this computer, so an administrator has to turn that off. Quit Thalvi, then run it as administrator once."
             ),
             Self::Unavailable(reason) => f.write_str(reason),
             Self::NotKept { on: true } => write!(
@@ -165,14 +183,16 @@ pub fn switch(
 }
 
 /// Adds or removes the startup entry, checks that the OS holds it as asked, then has `remember`
-/// save the choice as Thalvi's login preference. A change the OS did not take is not remembered.
-/// A test build refuses the change.
+/// save the choice as Thalvi's login preference. A change the OS did not take is not remembered,
+/// except switching off while an entry for every user remains: no later start may add the user's
+/// entry again. A test build refuses the change.
 ///
 /// # Errors
 /// [`StartupError::Unavailable`] when the session would never run the entry,
 /// [`StartupError::Change`] when the OS refuses, [`StartupError::NotKept`] when it does not keep the
 /// change; the entry is then as the OS reports it, which [`state`] tells. [`StartupError::Remember`]
-/// when the entry changed but `remember` failed.
+/// when the entry changed but `remember` failed. [`StartupError::EveryUser`] when switching off left
+/// an entry for every user.
 pub fn set(
     registration: &impl Registration,
     on: bool,
@@ -191,6 +211,10 @@ pub fn set(
         registration.disable()
     }
     .map_err(|reason| StartupError::Change { on, reason })?;
+    if !on && registration.starts_for_every_user() {
+        remember().map_err(|reason| StartupError::Remember { reason })?;
+        return Err(StartupError::EveryUser);
+    }
     if state(registration)? != on {
         return Err(StartupError::NotKept { on });
     }
@@ -198,9 +222,10 @@ pub fn set(
 }
 
 /// Re-adds the startup entry on start when the user's preference is on: a Windows upgrade removes
-/// it, and an `AppImage` that moved needs its path refreshed. Does nothing when the preference is
-/// off, when the session would never run the entry, or for a test build, which never rewrites the
-/// entry; the switch then says why.
+/// it, and an `AppImage` that moved needs its path refreshed. First removes a machine-wide entry,
+/// whatever the preference. Adds nothing when the preference is off or when the session would never
+/// run the entry, and does nothing for a test build, which never rewrites the entry; the switch then
+/// says why.
 ///
 /// # Errors
 /// [`StartupError::TurnedOff`] when the user turned Thalvi off in the system's startup list,
@@ -210,7 +235,11 @@ pub fn restore(
     preferred: bool,
     build: BuildKind,
 ) -> Result<(), StartupError> {
-    if build.test().is_some() || !preferred || registration.unavailable().is_some() {
+    if build.test().is_some() {
+        return Ok(());
+    }
+    registration.remove_machine_entry();
+    if !preferred || registration.unavailable().is_some() {
         return Ok(());
     }
     if registration.turned_off_by_user() {
@@ -225,23 +254,30 @@ mod tests {
 
     use super::*;
 
+    #[derive(Clone, Copy, PartialEq)]
+    enum Fault {
+        /// Reports the entry as off however it is set.
+        IgnoresChanges,
+        Unreadable,
+    }
+
     /// An OS whose startup entry the test controls.
     #[derive(Default)]
     struct Fake {
         entry: Cell<bool>,
         refuse: Option<&'static str>,
-        /// Reports the entry as off however it is set.
-        ignores_changes: bool,
-        unreadable: bool,
+        fault: Option<Fault>,
         turned_off_in_system: bool,
+        every_user: bool,
         unavailable: Option<Unavailable>,
         enables: Cell<u32>,
         disables: Cell<u32>,
+        machine_removals: Cell<u32>,
     }
 
     impl Registration for Fake {
         fn is_enabled(&self) -> Result<bool, String> {
-            if self.unreadable {
+            if self.fault == Some(Fault::Unreadable) {
                 return Err("the registry is locked".to_owned());
             }
             Ok(self.entry.get())
@@ -252,7 +288,7 @@ mod tests {
             if let Some(reason) = self.refuse {
                 return Err(reason.to_owned());
             }
-            self.entry.set(!self.ignores_changes);
+            self.entry.set(self.fault != Some(Fault::IgnoresChanges));
             Ok(())
         }
 
@@ -261,8 +297,16 @@ mod tests {
             if let Some(reason) = self.refuse {
                 return Err(reason.to_owned());
             }
-            self.entry.set(self.ignores_changes);
+            self.entry.set(self.fault == Some(Fault::IgnoresChanges));
             Ok(())
+        }
+
+        fn remove_machine_entry(&self) {
+            self.machine_removals.set(self.machine_removals.get() + 1);
+        }
+
+        fn starts_for_every_user(&self) -> bool {
+            self.every_user
         }
 
         fn turned_off_by_user(&self) -> bool {
@@ -326,7 +370,7 @@ mod tests {
             (
                 "not kept",
                 Fake {
-                    ignores_changes: true,
+                    fault: Some(Fault::IgnoresChanges),
                     ..Fake::default()
                 },
                 vec![
@@ -347,7 +391,7 @@ mod tests {
             (
                 "unreadable",
                 Fake {
-                    unreadable: true,
+                    fault: Some(Fault::Unreadable),
                     ..Fake::default()
                 },
                 vec![(
@@ -404,11 +448,11 @@ mod tests {
                 ..Fake::default()
             },
             Fake {
-                ignores_changes: true,
+                fault: Some(Fault::IgnoresChanges),
                 ..Fake::default()
             },
             Fake {
-                unreadable: true,
+                fault: Some(Fault::Unreadable),
                 ..Fake::default()
             },
         ] {
@@ -418,6 +462,20 @@ mod tests {
             remembered.get(),
             1,
             "a change the OS did not take is not remembered"
+        );
+
+        let every_user = Fake {
+            every_user: true,
+            ..Fake::default()
+        };
+        assert_eq!(
+            set(&every_user, false, BuildKind::Release, remember),
+            Err(StartupError::EveryUser)
+        );
+        assert_eq!(
+            remembered.get(),
+            2,
+            "off is remembered, so that no start adds the user's entry again"
         );
 
         let error = set(&Fake::default(), true, BuildKind::Release, || {
@@ -457,6 +515,11 @@ mod tests {
                 ),
                 (entry, 0, 0)
             );
+            assert_eq!(
+                untouched.machine_removals.get(),
+                1,
+                "a machine-wide entry goes whatever the preference"
+            );
         }
     }
 
@@ -474,7 +537,7 @@ mod tests {
         );
 
         let ignored = Fake {
-            ignores_changes: true,
+            fault: Some(Fault::IgnoresChanges),
             ..Fake::default()
         };
         assert_eq!(
@@ -548,9 +611,10 @@ mod tests {
         moved.entry.set(true);
         assert_eq!(restore(&moved, true, test), Ok(()));
         assert_eq!(moved.enables.get(), 0, "no rewrite on start either");
+        assert_eq!(moved.machine_removals.get(), 0);
 
         let unreadable = Fake {
-            unreadable: true,
+            fault: Some(Fault::Unreadable),
             ..Fake::default()
         };
         assert_eq!(

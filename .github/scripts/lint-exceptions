@@ -463,10 +463,10 @@ def scan_tree(root: Path) -> tuple[dict[str, list[tuple[str, int]]], list[str]]:
         expectations, missing_platform = expect_lints(path.read_text(encoding="utf-8"))
         for lint, line, _ in expectations:
             sites.setdefault(lint, []).append((relative, line))
-        for line in sorted(set(missing_platform)):
-            scope_errors.append(
-                f'{relative}:{line}: module-wide #[expect] needs a reason starting with "platform:"'
-            )
+        scope_errors.extend(
+            f'{relative}:{line}: module-wide #[expect] needs a reason starting with "platform:"'
+            for line in sorted(set(missing_platform))
+        )
     return sites, scope_errors
 
 

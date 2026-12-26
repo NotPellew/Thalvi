@@ -10,10 +10,10 @@ git init -q
 git config user.email test@example.com
 git config user.name test
 mkdir -p .github/scripts decisions
-cp "$scripts"/{changed,gates,agent-docs,agent-docs.test.py,settings-pages,settings-pages.test.py,test-hygiene,test-hygiene.test.py,lint-exceptions} .github/scripts/
+cp "$scripts"/{changed,gates,agent-docs,agent-docs.test.py,settings-pages,settings-pages.test.py,test-hygiene,test-hygiene.test.py,lint-exceptions,before-push,before-push.test.py,ci-checks.txt,quick-checks} .github/scripts/
 mkdir -p crates/thalvi-app/ui/src
 printf 'const PAGES = [\n    ["app", "App updates", "", []],\n  ];\n' > crates/thalvi-app/ui/src/settings-pages.ts
-touch decisions/repository.md
+echo '# Repository' > decisions/repository.md
 cat > AGENTS.md <<'EOF'
 <!-- agent-docs-routing-table -->
 | Area | Code | Decisions |
@@ -69,7 +69,8 @@ git branch -q main
 check 'desktop app' crates/thalvi-desktop/src/config.rs
 check app crates/thalvi-app/src/update.rs
 check 'app desktop-ui' crates/thalvi-app/ui/src/main.ts
-check speech speech/asr/app.py speech/nemotron-asr.sh
+check speech speech/asr/app.py
+check 'speech issues' speech/nemotron-asr.sh
 check issues .github/scripts/issue-refs.test.sh
 check issues .github/scripts/issue-hold.test.py
 check issues .github/scripts/mutants-local.test.sh
@@ -153,6 +154,7 @@ plan "PLAN gates docs PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $deskto
 plan "PLAN gates docs PLAN TESTS='-p thalvi-app' gates $desktop_gate" crates/thalvi-app/src/update.rs
 plan "PLAN gates docs PLAN TESTS='-p thalvi-app' gates $desktop_gate PLAN gates desktop-ui" crates/thalvi-app/ui/src/main.ts
 plan 'PLAN gates docs PLAN gates speech' speech/asr/app.py
+plan 'PLAN gates docs PLAN gates speech PLAN gates issue-sync' speech/nemotron-asr.sh
 plan 'PLAN gates docs PLAN gates issue-sync' .github/scripts/issue-refs.test.sh
 plan 'PLAN gates docs PLAN gates issue-sync' .github/scripts/issue-hold
 plan 'PLAN gates docs PLAN gates issue-sync' .github/scripts/mutants-local

@@ -29,6 +29,7 @@ mod_module_files = "deny"
 redundant_clone = "warn"
 
 [workspace.dependencies]
+auto-launch = "0.6"
 getrandom = "0.4.3"
 # Thalvi's status reaches Linux screen readers as one AT-SPI live region.
 accesskit = "0.25"
