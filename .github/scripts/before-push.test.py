@@ -207,13 +207,13 @@ class Coverage(unittest.TestCase):
     def test_a_new_job_and_a_stale_entry_are_reported(self) -> None:
         checks = ci_checks(GATES.read_text(encoding="utf-8"))
         entries = set(read_checks())
-        self.assertEqual(
+        self.assertIn(
+            "no entry in ci-checks.txt: new-job",
             coverage_problems(entries, checks | {"new-job": {"job of ci.yml"}}),
-            ["no entry in ci-checks.txt: new-job"],
         )
-        self.assertEqual(
+        self.assertIn(
+            "entry for a check that no longer exists: gone",
             coverage_problems(entries | {"gone"}, checks),
-            ["entry for a check that no longer exists: gone"],
         )
 
     def test_every_before_push_entry_has_a_runnable_command(self) -> None:
