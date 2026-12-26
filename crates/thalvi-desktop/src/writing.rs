@@ -9,7 +9,9 @@ use crate::secondary::base_url;
 use crate::spoken;
 use crate::style::Style;
 
-pub use crate::writing_reply::{Piece, Reply, WritingError};
+mod reply;
+
+pub use reply::{Piece, Reply, WritingError};
 
 /// How long writing may take in all before nothing is pasted.
 pub const LIMIT: Duration = Duration::from_secs(15);

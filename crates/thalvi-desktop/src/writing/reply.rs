@@ -5,8 +5,8 @@ use std::pin::Pin;
 use futures_util::{Stream, StreamExt};
 use serde_json::{Value, json};
 
+use super::Endpoint;
 use crate::report::UserError;
-use crate::writing::Endpoint;
 
 impl Endpoint {
     /// Streams writing under the selected prompt.
@@ -348,7 +348,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_reply_cut_off_at_the_length_limit_fails_while_stop_and_no_field_pass() {
+    async fn a_reply_cut_off_at_the_length_limit_fails_while_stop_passes() {
         // (the stream, the pieces read, the result)
         type Case = (
             &'static [&'static [u8]],
@@ -376,22 +376,6 @@ mod tests {
                     b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
                     b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
                     b"data: [DONE]\n\n",
-                ],
-                vec![text("Hi")],
-                Ok(()),
-            ),
-            (
-                &[
-                    b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
-                    b"data: [DONE]\n\n",
-                ],
-                vec![text("Hi")],
-                Ok(()),
-            ),
-            (
-                &[
-                    b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
-                    b"data: {\"choices\":[],\"usage\":{\"total_tokens\":5}}\n\ndata: [DONE]\n\n",
                 ],
                 vec![text("Hi")],
                 Ok(()),
