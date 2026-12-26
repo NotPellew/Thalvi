@@ -1,11 +1,12 @@
 //! A live terminal view of the running app, drawn from the replies `state` and `metrics-summary` already give.
 
 use std::io::{self, Write};
+use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use thalvi_desktop::host::{Desktop, HostError};
+use thalvi_desktop::host::{Desktop, HostError, refusal};
 
 use crate::agent::Request;
 
@@ -416,10 +417,15 @@ trait Clock {
 }
 
 /// Sleeps between polls. Ctrl+C ends the process, which is how the command stops.
-struct Sleeper;
+struct Sleeper {
+    terminal: bool,
+}
 
 impl Clock for Sleeper {
     fn wait(&mut self, duration: Duration) {
+        if self.terminal {
+            Desktop::keep_terminal();
+        }
         thread::sleep(duration);
     }
 
@@ -438,42 +444,47 @@ fn follow_with<O: Out>(
     out: &mut O,
     clock: &mut impl Clock,
 ) -> io::Result<()> {
-    let restore = watch.style == Style::Terminal;
-    // Hide the cursor while a terminal is redrawn, and put it back however this ends.
-    if restore {
-        out.write("\x1b[?25l\x1b[H")?;
-    }
-    let result = (|| {
-        loop {
-            if clock.stopped() {
-                return Ok(());
-            }
-            let metrics = watch.since_metrics >= METRICS_EVERY;
-            let poll = source.poll(metrics);
-            let absent = matches!(poll, Poll::Absent);
-            watch.step(poll, out)?;
-            if !absent {
-                watch.since_metrics = watch.since_metrics.saturating_add(STATE_EVERY);
-            }
-            clock.wait(STATE_EVERY);
+    loop {
+        if clock.stopped() {
+            return Ok(());
         }
-    })();
-    if restore {
-        let _ = out.write("\x1b[?25h");
+        let metrics = watch.since_metrics >= METRICS_EVERY;
+        let poll = source.poll(metrics);
+        let absent = matches!(poll, Poll::Absent);
+        watch.step(poll, out)?;
+        if !absent {
+            watch.since_metrics = watch.since_metrics.saturating_add(STATE_EVERY);
+        }
+        clock.wait(STATE_EVERY);
     }
-    result
 }
 
-/// Standard output, as a terminal when it is one. Ctrl+C ends the process.
-///
-/// # Errors
-/// When the view can no longer be written.
-pub fn run(json: bool) -> io::Result<()> {
+/// Shows the view until Ctrl+C ends the process, or fails when nothing can show it.
+#[must_use]
+pub fn run(json: bool) -> ExitCode {
+    if !Desktop::attach_terminal() {
+        return ExitCode::FAILURE;
+    }
     let mut out = Stdout {
         terminal: io::IsTerminal::is_terminal(&io::stdout()),
     };
+    if out.is_terminal() {
+        Desktop::keep_terminal();
+    }
     let mut watch = Watch::new(out.is_terminal(), json);
-    follow_with(&mut watch, &mut Socket, &mut out, &mut Sleeper)
+    let mut clock = Sleeper {
+        terminal: out.is_terminal(),
+    };
+    match follow_with(&mut watch, &mut Socket, &mut out, &mut clock) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            println!(
+                "{}",
+                refusal(&format!("The view could not be shown: {error}."))
+            );
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(test)]

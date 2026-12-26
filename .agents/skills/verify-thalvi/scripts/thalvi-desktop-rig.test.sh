@@ -390,6 +390,7 @@ test_down_unstopped() {
   bash -c 'trap "" TERM; exec -a "$0" sleep 60' "$run/rt" &
   holder=$!
   echo "$holder" > "$run/compositor.pid"
+  # shellcheck disable=SC2016 # $0 and $1 expand in the inner bash, not here
   timeout 2s bash -c 'until grep -qF "$0" "/proc/$1/cmdline"; do sleep 0.05; done' "$run/rt" "$holder"
   "$rig" down "$run" > /dev/null 2>&1 || rc=$?
   if [ "$rc" != 0 ] && [ "$(cat "$run/compositor.pid")" = "$holder" ]; then
