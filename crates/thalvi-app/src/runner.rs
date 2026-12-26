@@ -72,6 +72,10 @@ pub enum Control {
     HoldKeyFailed(String),
     /// The desktop can report the hold keys again.
     HoldKeyWorks,
+    /// The desktop refused to report the Control key; the notice says so in plain words.
+    CommandKeyFailed(String),
+    /// The desktop can report the Control key again.
+    CommandKeyWorks,
     /// The status overlay failed, or recovered (`None`). Shown while nothing else has failed.
     Overlay(Option<Failure>),
     /// Stops for an update, but only if nothing is going on.
@@ -319,6 +323,17 @@ impl EngineLink {
             let _ = control.send(match notice {
                 HoldReport::Problem(notice) => Control::HoldKeyFailed(notice),
                 HoldReport::Working => Control::HoldKeyWorks,
+            });
+        }
+    }
+
+    /// Tells the user about a Control key problem found after the key was set up.
+    pub fn command_problems(&self) -> impl Fn(HoldReport) + Send + Sync + 'static {
+        let control = self.control.clone();
+        move |notice| {
+            let _ = control.send(match notice {
+                HoldReport::Problem(notice) => Control::CommandKeyFailed(notice),
+                HoldReport::Working => Control::CommandKeyWorks,
             });
         }
     }

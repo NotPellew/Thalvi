@@ -110,6 +110,86 @@ async fn working_hold_keys_clear_the_shown_or_pending_failure_without_ending_a_c
     );
 }
 
+#[tokio::test]
+async fn control_key_and_hold_key_problems_clear_only_their_own() {
+    let config = DesktopConfig::from_json_str("{}").unwrap();
+    let (_link, ends, _) = EngineLink::wire(&config, false);
+    let publisher = ends.publisher;
+    publisher.mode(Mode::Idle);
+    let mut runner = Runner::new(
+        config,
+        Arc::new(Delivery::new(TestHost::default())),
+        ends.control,
+        Arc::clone(&publisher),
+        ends.level,
+        ends.audio,
+        Shared {
+            rig: NoticeRig,
+            key: ends.key,
+            quitting: ends.quitting,
+            history: Arc::new(History::at("unused-history")),
+            drafts: Arc::new(Drafts::default()),
+            feeding: ends.feeding,
+            paused: false,
+            last_writing_window: ends.last_writing_window,
+            learning: ends.learning,
+            watch_enabled: ends.watch_enabled,
+            learn_fields: ends.learn_fields,
+            paste_keys: ends.paste_keys,
+        },
+    );
+
+    // The Control key is refused; the hold keys recover. The Control key's notice stays.
+    Box::pin(runner.handle(Control::CommandKeyFailed("F11 is taken.".to_owned()))).await;
+    Box::pin(runner.handle(Control::HoldKeyWorks)).await;
+    assert_eq!(
+        runner.command_problem.as_deref(),
+        Some("F11 is taken."),
+        "hold keys recovering does not clear the Control key's notice"
+    );
+    assert!(runner.hold_problem.is_none());
+
+    // The Control key recovers; its notice goes.
+    Box::pin(runner.handle(Control::CommandKeyWorks)).await;
+    assert!(runner.command_problem.is_none());
+
+    // The reverse: a hold key problem is not cleared by the Control key recovering.
+    Box::pin(runner.handle(Control::HoldKeyFailed("F9 is taken.".to_owned()))).await;
+    Box::pin(runner.handle(Control::CommandKeyWorks)).await;
+    assert_eq!(
+        runner.hold_problem.as_deref(),
+        Some("F9 is taken."),
+        "Control key recovering does not clear the hold keys' notice"
+    );
+    assert!(runner.command_problem.is_none());
+
+    // Each shown failure is cleared only by its own recovery.
+    runner.show_hold_problem();
+    assert!(
+        matches!(&publisher.view().mode, Mode::Failed(f) if f.headline == "Hold key unavailable")
+    );
+    Box::pin(runner.handle(Control::CommandKeyWorks)).await;
+    assert!(
+        matches!(&publisher.view().mode, Mode::Failed(f) if f.headline == "Hold key unavailable"),
+        "Control key recovery leaves the hold key failure shown"
+    );
+    Box::pin(runner.handle(Control::HoldKeyWorks)).await;
+    assert_eq!(publisher.view().mode, Mode::Idle);
+
+    runner.command_problem = Some("F11 is taken.".to_owned());
+    runner.show_hold_problem();
+    assert!(
+        matches!(&publisher.view().mode, Mode::Failed(f) if f.headline == "Control key unavailable")
+    );
+    Box::pin(runner.handle(Control::HoldKeyWorks)).await;
+    assert!(
+        matches!(&publisher.view().mode, Mode::Failed(f) if f.headline == "Control key unavailable"),
+        "hold key recovery leaves the Control key failure shown"
+    );
+    Box::pin(runner.handle(Control::CommandKeyWorks)).await;
+    assert_eq!(publisher.view().mode, Mode::Idle);
+}
+
 #[test]
 fn a_refused_hold_key_is_kept_through_a_capture_and_told_in_plain_words() {
     let (sender, mut control) = mpsc::unbounded_channel();

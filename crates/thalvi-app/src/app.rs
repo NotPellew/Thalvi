@@ -22,8 +22,6 @@ use thalvi_desktop::feed::{Clip, FeedEnd};
 use thalvi_desktop::history;
 use thalvi_desktop::hold::Action;
 use thalvi_desktop::host::{Desktop, HoldWatch, Host, RequestServer, refusal};
-#[cfg(test)]
-use thalvi_desktop::host::{HoldSource, HostError};
 use thalvi_desktop::learn::Learning;
 use thalvi_desktop::metrics::{Event, Recorder};
 use thalvi_desktop::models::{CatalogHead, ModelStore, SpeechDownloads};
@@ -36,8 +34,6 @@ use crate::build::{self, BuildKind};
 use crate::client;
 use crate::commands;
 use crate::exit;
-#[cfg(test)]
-use crate::key_watch::{Held, command_registration, held};
 use crate::key_watch::{save_keys, watch_command, watch_hold_keys};
 use crate::launch::{Launch, relaunch_shows_settings};
 use crate::menu_entry::{self, MenuEntry};
@@ -404,7 +400,7 @@ impl AppState {
         }
         let mut command_held = watch_command(&config, &link, false);
         if let Some(notice) = command_held.refusal.take() {
-            link.send(Control::HoldKeyFailed(notice));
+            link.send(Control::CommandKeyFailed(notice));
         }
         link.command.enable(config.desktop_control);
         let command_watch = command_held.watch;
@@ -499,12 +495,7 @@ impl AppState {
         let command_changed = current.desktop_control != config.desktop_control
             || current.control_key != config.control_key;
         let command = if command_changed {
-            let keeping = self
-                .command_watch
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_some();
-            let held = watch_command(config, &self.link, keeping);
+            let held = watch_command(config, &self.link, true);
             if let Some(refusal) = held.refusal {
                 return Err(refusal);
             }
@@ -1825,198 +1816,6 @@ mod tests {
         assert_eq!(error, "F7 is already bound in Hyprland.");
         assert!(!written, "nothing is written");
         assert_eq!(saves.config(), start, "the running config is unchanged");
-    }
-
-    #[test]
-    fn only_a_refused_hold_key_is_told_as_a_refusal() {
-        const RESTART: &str = "Hook refused. Dictating by holding a key does not work until Thalvi is restarted or another key is set; the wake word still works.";
-        // (what the desktop said, whether keys are in use, refusal told, watching, why unavailable)
-        type Case = (
-            Result<HoldSource, HostError>,
-            bool,
-            Option<&'static str>,
-            bool,
-            Option<&'static str>,
-        );
-        let refused = || Err(HostError::Unsupported("Hook refused.".to_owned()));
-        assert_eq!(
-            command_registration(Err(HostError::Unsupported("Alt+C is taken.".into())), false)
-                .refusal
-                .as_deref(),
-            Some("Desktop control is unavailable. Alt+C is taken.")
-        );
-        let cases: Vec<Case> = vec![
-            (
-                Ok(HoldSource::Watching(HoldWatch::new(()))),
-                false,
-                None,
-                true,
-                None,
-            ),
-            (
-                Ok(HoldSource::Unavailable("No release events.")),
-                false,
-                None,
-                false,
-                Some("No release events."),
-            ),
-            (refused(), false, Some(RESTART), false, None),
-            (
-                refused(),
-                true,
-                Some("Hook refused. The keys that were set before still work."),
-                false,
-                None,
-            ),
-        ];
-        for (source, keeping, told, watching, unavailable) in cases {
-            let held = held(source, keeping);
-            assert_eq!(held.refusal.as_deref(), told);
-            assert_eq!(held.watch.is_some(), watching);
-            assert_eq!(held.unavailable, unavailable);
-        }
-    }
-
-    /// A watch that logs its name when it is dropped.
-    struct Named(Arc<Mutex<Vec<&'static str>>>, &'static str);
-
-    impl Drop for Named {
-        fn drop(&mut self) {
-            self.0.lock().unwrap().push(self.1);
-        }
-    }
-
-    #[test]
-    fn a_refused_hold_start_keeps_its_watch_but_a_refused_key_change_drops_it() {
-        for keeping in [false, true] {
-            let dropped = Arc::new(Mutex::new(Vec::new()));
-            let held = held(
-                Ok(HoldSource::Refused {
-                    reason: HostError::Unsupported("Hyprland refused F9.".to_owned()),
-                    watch: HoldWatch::new(Named(Arc::clone(&dropped), "waiting")),
-                }),
-                keeping,
-            );
-            assert_eq!(
-                held.watch.is_some(),
-                !keeping,
-                "start must keep its waiting watch"
-            );
-            assert_eq!(
-                held.refusal.as_deref(),
-                Some(if keeping {
-                    "Hyprland refused F9. The keys that were set before still work."
-                } else {
-                    "Hyprland refused F9. The hold keys work once that is fixed and the desktop reloads its config; the wake word still works meanwhile."
-                })
-            );
-            assert_eq!(dropped.lock().unwrap().len(), usize::from(keeping));
-            drop(held);
-            assert_eq!(*dropped.lock().unwrap(), ["waiting"]);
-        }
-    }
-
-    #[test]
-    fn a_refused_control_key_start_keeps_its_watch_but_a_refused_key_change_drops_it() {
-        for keeping in [false, true] {
-            let dropped = Arc::new(Mutex::new(Vec::new()));
-            let held = command_registration(
-                Ok(HoldSource::Refused {
-                    reason: HostError::Unsupported("Hyprland refused F11.".to_owned()),
-                    watch: HoldWatch::new(Named(Arc::clone(&dropped), "waiting")),
-                }),
-                keeping,
-            );
-            assert_eq!(
-                held.watch.is_some(),
-                !keeping,
-                "start must keep its waiting watch"
-            );
-            assert_eq!(
-                held.refusal.as_deref(),
-                Some(if keeping {
-                    "Desktop control is unavailable. Hyprland refused F11."
-                } else {
-                    "Desktop control is unavailable. Hyprland refused F11. The Control key works once that is fixed and the desktop reloads its config."
-                })
-            );
-            assert_eq!(dropped.lock().unwrap().len(), usize::from(keeping));
-            drop(held);
-            assert_eq!(*dropped.lock().unwrap(), ["waiting"]);
-        }
-    }
-
-    #[test]
-    fn a_refused_key_change_is_not_saved_and_an_accepted_one_is_saved_with_its_watch() {
-        // (keys changed, refusal, write fails, result, writes, watches started, dropped in the end)
-        type Case = (
-            bool,
-            Option<&'static str>,
-            bool,
-            Result<(), &'static str>,
-            usize,
-            usize,
-            &'static [&'static str],
-        );
-        let cases: [Case; 4] = [
-            (
-                true,
-                Some("Hyprland refused F7."),
-                false,
-                Err("Hyprland refused F7."),
-                0,
-                1,
-                &["old"],
-            ),
-            (true, None, false, Ok(()), 1, 1, &["old", "new"]),
-            (false, None, false, Ok(()), 1, 0, &["old"]),
-            (
-                true,
-                None,
-                true,
-                Err("The settings could not be saved."),
-                1,
-                1,
-                &["new", "old"],
-            ),
-        ];
-        for (changed, refusal, write_fails, expected, writes, starts, dropped) in cases {
-            let log = Arc::new(Mutex::new(Vec::new()));
-            let mut watch = Some(HoldWatch::new(Named(Arc::clone(&log), "old")));
-            let (mut started, mut written) = (0, 0);
-
-            let result = save_keys(
-                &mut watch,
-                changed,
-                |keeping| {
-                    assert!(keeping, "the old watch is in place when the new starts");
-                    assert!(log.lock().unwrap().is_empty(), "the old go only after");
-                    started += 1;
-                    Held {
-                        watch: refusal
-                            .is_none()
-                            .then(|| HoldWatch::new(Named(Arc::clone(&log), "new"))),
-                        refusal: refusal.map(str::to_owned),
-                        ..Held::default()
-                    }
-                },
-                || {
-                    written += 1;
-                    if write_fails {
-                        Err("The settings could not be saved.".to_owned())
-                    } else {
-                        Ok(())
-                    }
-                },
-            );
-
-            let case = format!("{changed} {refusal:?} {write_fails}");
-            assert_eq!(result, expected.map_err(str::to_owned), "{case}");
-            assert_eq!((written, started), (writes, starts), "{case}");
-            assert!(watch.is_some(), "{case}");
-            drop(watch);
-            assert_eq!(*log.lock().unwrap(), dropped, "{case}");
-        }
     }
 
     #[tokio::test]

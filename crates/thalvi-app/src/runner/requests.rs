@@ -23,6 +23,8 @@ pub(super) struct Requests {
     pub(super) pending: Option<DesktopConfig>,
     /// A refused hold key, to show once the capture is over.
     pub(super) hold_problem: Option<String>,
+    /// A refused Control key, to show once the capture is over.
+    pub(super) command_problem: Option<String>,
     /// A model whose download finished, to load once the capture is over.
     pub(super) reload: Option<ListedSpeech>,
 }
@@ -65,6 +67,14 @@ impl Requests {
             }
             Some(Control::HoldKeyWorks) => {
                 self.hold_problem = None;
+                false
+            }
+            Some(Control::CommandKeyFailed(notice)) => {
+                self.command_problem = Some(notice);
+                false
+            }
+            Some(Control::CommandKeyWorks) => {
+                self.command_problem = None;
                 false
             }
             Some(Control::Command(_)) => {

@@ -330,6 +330,11 @@ struct Shared<R> {
     binds: Arc<[Bind]>,
     state: Mutex<State>,
     tell: Box<dyn Fn(HoldReport) + Send + Sync>,
+    /// What the binds report, for messages: "the hold keys" or "the Control key".
+    what: &'static str,
+    /// The subject and verb for "does not work" messages: "The hold keys do not work" or
+    /// "The Control key does not work".
+    what_not_working: &'static str,
 }
 
 impl<R: CommandRunner> Shared<R> {
@@ -405,7 +410,8 @@ impl<R: CommandRunner> Shared<R> {
             )));
         }
         Err(HostError::NothingTyped(format!(
-            "Hyprland would not bind the hold keys: {}.",
+            "Hyprland would not bind {}: {}.",
+            self.what,
             refusal.trim_end_matches('.')
         )))
     }
@@ -510,7 +516,8 @@ impl<R: CommandRunner> Shared<R> {
                 (self.tell)(HoldReport::Working);
             }
             Err(error) => (self.tell)(HoldReport::Problem(format!(
-                "{error} The hold keys do not work until that is fixed and Hyprland reloads its config again."
+                "{error} {} until that is fixed and Hyprland reloads its config again.",
+                self.what_not_working
             ))),
         }
     }
@@ -627,6 +634,8 @@ pub(super) fn bind<R: CommandRunner + 'static>(
         wanted(exe, keys)?.into(),
         events,
         tell,
+        "the hold keys",
+        "The hold keys do not work",
     ))
 }
 
@@ -651,7 +660,15 @@ pub(super) fn bind_control<R: CommandRunner + 'static>(
         release: false,
         command: format!("{} control-toggle", quoted(exe)?),
     };
-    Ok(watch(run, installed, vec![bind].into(), events, tell))
+    Ok(watch(
+        run,
+        installed,
+        vec![bind].into(),
+        events,
+        tell,
+        "the Control key",
+        "The Control key does not work",
+    ))
 }
 
 /// Keeps `binds` in Hyprland and puts them back after a config reload announced on `events`;
@@ -663,6 +680,8 @@ fn watch<R: CommandRunner + 'static>(
     binds: Arc<[Bind]>,
     events: io::Result<Events>,
     tell: impl Fn(HoldReport) + Send + Sync + 'static,
+    what: &'static str,
+    what_not_working: &'static str,
 ) -> HoldSource {
     let shared = Arc::new(Shared {
         run,
@@ -670,6 +689,8 @@ fn watch<R: CommandRunner + 'static>(
         binds,
         state: Mutex::new(State::Waiting),
         tell: Box::new(tell),
+        what,
+        what_not_working,
     });
     let refusal = match shared.install() {
         Ok(()) => {

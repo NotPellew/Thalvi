@@ -78,6 +78,8 @@ pub(super) struct Runner<S: Rig> {
     pub(super) pending: Option<DesktopConfig>,
     /// A refused hold key not yet shown.
     pub(super) hold_problem: Option<String>,
+    /// A refused Control key not yet shown.
+    pub(super) command_problem: Option<String>,
     /// The app and title of the last window a capture was bound to. Settings offers it when it
     /// cannot read the window that was focused before it opened. The title never leaves this.
     pub(super) last_writing_window: Arc<Mutex<Option<WindowApp>>>,
@@ -132,6 +134,7 @@ impl<S: Rig> Runner<S> {
             microphone_problem: None,
             pending: None,
             hold_problem: None,
+            command_problem: None,
             last_writing_window: shared.last_writing_window,
             control,
             publisher,
@@ -413,6 +416,13 @@ impl<S: Rig> Runner<S> {
                     self.publisher.mode(self.resting_mode());
                 }
             }
+            Control::CommandKeyFailed(notice) => self.command_problem = Some(notice),
+            Control::CommandKeyWorks => {
+                self.command_problem = None;
+                if self.publisher.command_failed() {
+                    self.publisher.mode(self.resting_mode());
+                }
+            }
             Control::Overlay(failure) => self.overlay(failure),
             Control::ReloadSpeechModel(model) => self.reload_speech_model(model),
             Control::DismissError => self.publisher.dismiss_offer(),
@@ -486,6 +496,8 @@ impl<S: Rig> Runner<S> {
         }
         if let Some(notice) = self.hold_problem.take() {
             self.fail(hold_failure(notice));
+        } else if let Some(notice) = self.command_problem.take() {
+            self.fail(command_failure(notice));
         }
     }
 
@@ -552,6 +564,16 @@ pub(super) fn hold_failure(notice: String) -> Failure {
         causes: vec![notice.clone()],
         notice,
         headline: "Hold key unavailable".to_owned(),
+    }
+}
+
+/// The failure that tells the user the Control key is not working.
+pub(super) fn command_failure(notice: String) -> Failure {
+    Failure {
+        kind: FailureKind::Other,
+        causes: vec![notice.clone()],
+        notice,
+        headline: "Control key unavailable".to_owned(),
     }
 }
 

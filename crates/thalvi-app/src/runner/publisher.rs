@@ -204,6 +204,18 @@ impl Publisher {
         )
     }
 
+    pub(super) fn command_failed(&self) -> bool {
+        matches!(
+            &self
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .view
+                .mode,
+            Mode::Failed(failure) if failure.headline == "Control key unavailable"
+        )
+    }
+
     pub(super) fn mode(&self, mode: Mode) {
         self.update(|view| {
             view.mode = mode;

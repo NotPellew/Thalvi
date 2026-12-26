@@ -132,12 +132,14 @@ impl<S: Rig> Runner<S> {
         let mut requests = Requests {
             listening_off: self.paused,
             hold_problem: self.hold_problem.take(),
+            command_problem: self.command_problem.take(),
             ..Requests::default()
         };
         requests.read_queued(&mut self.control);
         self.paused = requests.listening_off;
         self.stopping |= requests.quit;
         self.hold_problem = requests.hold_problem;
+        self.command_problem = requests.command_problem;
         if let Some(model) = requests.reload {
             self.reload_speech_model(model);
         }

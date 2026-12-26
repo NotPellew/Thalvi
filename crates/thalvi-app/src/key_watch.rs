@@ -51,13 +51,13 @@ pub(crate) fn watch_command(config: &DesktopConfig, link: &EngineLink, keeping: 
             move || {
                 let _ = command.press();
             },
-            link.hold_problems(),
+            link.command_problems(),
         ),
         keeping,
     )
 }
 
-pub(crate) fn command_registration(source: Result<HoldSource, HostError>, keeping: bool) -> Held {
+fn command_registration(source: Result<HoldSource, HostError>, keeping: bool) -> Held {
     match source {
         Ok(HoldSource::Watching(watch)) => Held {
             watch: Some(watch),
@@ -71,8 +71,7 @@ pub(crate) fn command_registration(source: Result<HoldSource, HostError>, keepin
             )),
             ..Held::default()
         },
-        Ok(HoldSource::Refused { reason, .. }) => command_registration(Err(reason), keeping),
-        Err(reason) => Held {
+        Ok(HoldSource::Refused { reason, .. }) | Err(reason) => Held {
             refusal: Some(format!("Desktop control is unavailable. {reason}")),
             ..Held::default()
         },
@@ -100,7 +99,7 @@ pub(crate) fn watch_hold_keys(config: &DesktopConfig, link: &EngineLink, keeping
     )
 }
 
-pub(crate) fn held(source: Result<HoldSource, HostError>, keeping: bool) -> Held {
+fn held(source: Result<HoldSource, HostError>, keeping: bool) -> Held {
     match source {
         Ok(HoldSource::Watching(watch)) => Held {
             watch: Some(watch),
@@ -131,5 +130,195 @@ pub(crate) fn held(source: Result<HoldSource, HostError>, keeping: bool) -> Held
             }),
             ..Held::default()
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use thalvi_desktop::host::{HoldSource, HoldWatch, HostError};
+
+    use super::*;
+
+    /// A watch that logs its name when it is dropped.
+    struct Named(Arc<Mutex<Vec<&'static str>>>, &'static str);
+
+    impl Drop for Named {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().push(self.1);
+        }
+    }
+
+    #[test]
+    fn only_a_refused_hold_key_is_told_as_a_refusal() {
+        const RESTART: &str = "Hook refused. Dictating by holding a key does not work until Thalvi is restarted or another key is set; the wake word still works.";
+        // (what the desktop said, whether keys are in use, refusal told, watching, why unavailable)
+        type Case = (
+            Result<HoldSource, HostError>,
+            bool,
+            Option<&'static str>,
+            bool,
+            Option<&'static str>,
+        );
+        let refused = || Err(HostError::Unsupported("Hook refused.".to_owned()));
+        assert_eq!(
+            command_registration(Err(HostError::Unsupported("Alt+C is taken.".into())), false)
+                .refusal
+                .as_deref(),
+            Some("Desktop control is unavailable. Alt+C is taken.")
+        );
+        let cases: Vec<Case> = vec![
+            (
+                Ok(HoldSource::Watching(HoldWatch::new(()))),
+                false,
+                None,
+                true,
+                None,
+            ),
+            (
+                Ok(HoldSource::Unavailable("No release events.")),
+                false,
+                None,
+                false,
+                Some("No release events."),
+            ),
+            (refused(), false, Some(RESTART), false, None),
+            (
+                refused(),
+                true,
+                Some("Hook refused. The keys that were set before still work."),
+                false,
+                None,
+            ),
+        ];
+        for (source, keeping, told, watching, unavailable) in cases {
+            let held = held(source, keeping);
+            assert_eq!(held.refusal.as_deref(), told);
+            assert_eq!(held.watch.is_some(), watching);
+            assert_eq!(held.unavailable, unavailable);
+        }
+    }
+
+    #[test]
+    fn a_refused_start_keeps_its_watch_but_a_refused_key_change_drops_it() {
+        // (register, reason, refusal at start, refusal when keeping)
+        type Case = (
+            fn(Result<HoldSource, HostError>, bool) -> Held,
+            &'static str,
+            &'static str,
+            &'static str,
+        );
+        let cases: [Case; 2] = [
+            (
+                held,
+                "Hyprland refused F9.",
+                "Hyprland refused F9. The hold keys work once that is fixed and the desktop reloads its config; the wake word still works meanwhile.",
+                "Hyprland refused F9. The keys that were set before still work.",
+            ),
+            (
+                command_registration,
+                "Hyprland refused F11.",
+                "Desktop control is unavailable. Hyprland refused F11. The Control key works once that is fixed and the desktop reloads its config.",
+                "Desktop control is unavailable. Hyprland refused F11.",
+            ),
+        ];
+        for (register, reason, at_start, when_keeping) in cases {
+            for keeping in [false, true] {
+                let dropped = Arc::new(Mutex::new(Vec::new()));
+                let held = register(
+                    Ok(HoldSource::Refused {
+                        reason: HostError::Unsupported(reason.to_owned()),
+                        watch: HoldWatch::new(Named(Arc::clone(&dropped), "waiting")),
+                    }),
+                    keeping,
+                );
+                assert_eq!(
+                    held.watch.is_some(),
+                    !keeping,
+                    "start must keep its waiting watch"
+                );
+                assert_eq!(
+                    held.refusal.as_deref(),
+                    Some(if keeping { when_keeping } else { at_start })
+                );
+                assert_eq!(dropped.lock().unwrap().len(), usize::from(keeping));
+                drop(held);
+                assert_eq!(*dropped.lock().unwrap(), ["waiting"]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_key_change_is_not_saved_and_an_accepted_one_is_saved_with_its_watch() {
+        // (keys changed, refusal, write fails, result, writes, watches started, dropped in the end)
+        type Case = (
+            bool,
+            Option<&'static str>,
+            bool,
+            Result<(), &'static str>,
+            usize,
+            usize,
+            &'static [&'static str],
+        );
+        let cases: [Case; 4] = [
+            (
+                true,
+                Some("Hyprland refused F7."),
+                false,
+                Err("Hyprland refused F7."),
+                0,
+                1,
+                &["old"],
+            ),
+            (true, None, false, Ok(()), 1, 1, &["old", "new"]),
+            (false, None, false, Ok(()), 1, 0, &["old"]),
+            (
+                true,
+                None,
+                true,
+                Err("The settings could not be saved."),
+                1,
+                1,
+                &["new", "old"],
+            ),
+        ];
+        for (changed, refusal, write_fails, expected, writes, starts, dropped) in cases {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let mut watch = Some(HoldWatch::new(Named(Arc::clone(&log), "old")));
+            let (mut started, mut written) = (0, 0);
+
+            let result = save_keys(
+                &mut watch,
+                changed,
+                |keeping| {
+                    assert!(keeping, "the old watch is in place when the new starts");
+                    assert!(log.lock().unwrap().is_empty(), "the old go only after");
+                    started += 1;
+                    Held {
+                        watch: refusal
+                            .is_none()
+                            .then(|| HoldWatch::new(Named(Arc::clone(&log), "new"))),
+                        refusal: refusal.map(str::to_owned),
+                        ..Held::default()
+                    }
+                },
+                || {
+                    written += 1;
+                    if write_fails {
+                        Err("The settings could not be saved.".to_owned())
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+
+            let case = format!("{changed} {refusal:?} {write_fails}");
+            assert_eq!(result, expected.map_err(str::to_owned), "{case}");
+            assert_eq!((written, started), (writes, starts), "{case}");
+            assert!(watch.is_some(), "{case}");
+            drop(watch);
+            assert_eq!(*log.lock().unwrap(), dropped, "{case}");
+        }
     }
 }
