@@ -701,18 +701,16 @@ function replacementsTable({ settings, apply, appStylesUnavailable }: PageContex
   const app = el("select", { "aria-label": "App for this replacement" });
   // The apps table can change the configured apps after this page was built; refill the choice
   // from the current settings each time the select is opened, keeping the current choice.
-  app.addEventListener("focus", () => {
+  const fillApps = (): void => {
     const current = app.value;
     app.replaceChildren(
       el("option", { value: "" }, "Everywhere"),
       ...Object.keys(settings.apps).map((name) => el("option", { value: name }, name)),
     );
-    if (current === "" || current in settings.apps) app.value = current;
-  });
-  app.replaceChildren(
-    el("option", { value: "" }, "Everywhere"),
-    ...Object.keys(settings.apps).map((name) => el("option", { value: name }, name)),
-  );
+    if (current in settings.apps) app.value = current;
+  };
+  app.addEventListener("focus", fillApps);
+  fillApps();
   if (appStylesUnavailable !== null) app.disabled = true;
   const add = el("button", { type: "submit" }, "Add");
   const form = el("form", { class: "trow add replacement" }, heard, el("span", { "aria-hidden": "true" }, "→"), written, app, add);

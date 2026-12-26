@@ -116,7 +116,14 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 .trow.add:has(> :nth-child(3)) > input { flex: 1 1 9em; }
 .trow.replacement { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; }
 .trow.replacement input { min-width: 0; max-width: none; }
+/* The app sits under the phrases when narrow and before the button when there is room for one line. */
+.trow.replacement > button { grid-area: 1 / 4; }
 .trow.replacement select, .trow.replacement .supporting { grid-column: 1 / -1; min-width: 0; max-width: 100%; }
+@media (min-width: 700px) {
+  .trow.replacement { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) minmax(0, 8em) auto; }
+  .trow.replacement > button { grid-area: auto; }
+  .trow.replacement select, .trow.replacement .supporting { grid-column: auto; overflow-wrap: anywhere; }
+}
 .trow.replacement .phrase { white-space: pre-wrap; overflow-wrap: anywhere; }
 .trow.check input { flex: 1; }
 .card { border: var(--hairline) solid var(--card-edge); border-radius: var(--radius-card); padding: var(--card-pad-y) var(--card-pad-x); margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--card-gap-y) var(--card-gap-x); background: var(--card-bg); box-shadow: var(--card-shadow); }

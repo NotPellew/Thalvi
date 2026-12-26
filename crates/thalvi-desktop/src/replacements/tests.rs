@@ -397,7 +397,75 @@ fn final_text_replaces_whole_words_once_and_formats_only_unprotected_numbers() {
     );
 }
 
-/// The full-name cases: a name said in full, or partly, is written once.
+/// (said, expected): a name said in full, or partly, is written once.
+const FULL_NAME_CASES: &[(&str, &str)] = &[
+    ("use neon", "use Gemini 4 Neon in Antigravity"),
+    (
+        "use Gemini 4 Neon in Antigravity",
+        "use Gemini 4 Neon in Antigravity",
+    ),
+    ("use Gemini for Neon", "use Gemini 4 Neon in Antigravity"),
+    ("Gemini 4 Neon", "Gemini 4 Neon in Antigravity"),
+    ("Neon in Antigravity", "Gemini 4 Neon in Antigravity"),
+    ("Gemini four neon", "Gemini 4 Neon in Antigravity"),
+    ("Gemini vier Neon", "Gemini 4 Neon in Antigravity"),
+    ("GPT six point one Terra", "GPT-6.1 Terra in Codex"),
+    ("ask for Neon", "ask for Gemini 4 Neon in Antigravity"),
+    (
+        "Neon in the evening",
+        "Gemini 4 Neon in Antigravity in the evening",
+    ),
+    // Punctuation between the name's words and the match stops the expansion.
+    (
+        "We tried Neon. In Antigravity it works",
+        "We tried Gemini 4 Neon in Antigravity. In Antigravity it works",
+    ),
+    (
+        "open Visual Studio. Code is next",
+        "open Visual Studio. Visual Studio Code is next",
+    ),
+    // A decimal said in the wrong order does not match; number formatting still applies.
+    ("GPT one point six Terra", "GPT 1.6 GPT-6.1 Terra in Codex"),
+    // A German teen matching the written number is consumed.
+    ("Gemini dreizehn Xbox", "Gemini 13 Xbox"),
+    ("österreich post", "Österreich Post"),
+    // Punctuation that belongs to the name is part of it.
+    ("ask Dr. Müller.", "ask Dr. Müller."),
+    ("open C++ Builder", "open C++ Builder"),
+    ("open (Yahoo! Mail)", "open (Yahoo! Mail)"),
+    // Compound numbers, and decimals said digit by digit.
+    ("use Gemini twenty one Argon", "use Gemini 21 Argon"),
+    ("use Gemini twenty-one Argon", "use Gemini 21 Argon"),
+    ("nimm Gemini einundzwanzig Argon", "nimm Gemini 21 Argon"),
+    (
+        "use Gemini two point one five Krypton",
+        "use Gemini 2.15 Krypton",
+    ),
+    (
+        "nimm Gemini zwei Punkt eins fünf Krypton",
+        "nimm Gemini 2.15 Krypton",
+    ),
+    (
+        "use Gemini to point one five Krypton",
+        "use Gemini 2.15 Krypton",
+    ),
+    ("use Radon one hundred and go", "use Radon 100 and go"),
+    ("hear 21 pilots", "hear Twenty One Pilots"),
+    // A longer number is another number.
+    (
+        "Gemini twenty four Neon",
+        "Gemini 24 Gemini 4 Neon in Antigravity",
+    ),
+    // A name said in full takes in another entry's match; said in part, both apply.
+    ("ask Lab in Workshop", "ask Lab in Workshop"),
+    ("ask Lab or Workshop", "ask Lab in Workshop or Old Workshop"),
+    // Two names never share a word: the longer heard phrase takes it.
+    (
+        "ask Lab in Workshop Team",
+        "ask Lab in Workshop in Workshop Team",
+    ),
+];
+
 #[test]
 fn a_name_said_in_full_is_written_once() {
     let rules: Replacements = serde_json::from_value(json!([
@@ -405,42 +473,22 @@ fn a_name_said_in_full_is_written_once() {
         {"heard": "Terra", "written": "GPT-6.1 Terra in Codex"},
         {"heard": "code", "written": "Visual Studio Code"},
         {"heard": "Xbox", "written": "Gemini 13 Xbox"},
+        {"heard": "post", "written": "Österreich Post"},
+        {"heard": "Müller", "written": "Dr. Müller"},
+        {"heard": "Builder", "written": "C++ Builder"},
+        {"heard": "Mail", "written": "Yahoo! Mail"},
+        {"heard": "Argon", "written": "Gemini 21 Argon"},
+        {"heard": "Krypton", "written": "Gemini 2.15 Krypton"},
+        {"heard": "Radon", "written": "Radon 100"},
+        {"heard": "Pilots", "written": "Twenty One Pilots"},
+        {"heard": "Lab", "written": "Lab in Workshop"},
+        {"heard": "Workshop", "written": "Old Workshop"},
+        {"heard": "Team", "written": "Workshop Team"},
     ]))
     .unwrap();
     let apps = no_apps();
-    let cases = [
-        ("use neon", "use Gemini 4 Neon in Antigravity"),
-        (
-            "use Gemini 4 Neon in Antigravity",
-            "use Gemini 4 Neon in Antigravity",
-        ),
-        ("use Gemini for Neon", "use Gemini 4 Neon in Antigravity"),
-        ("Gemini 4 Neon", "Gemini 4 Neon in Antigravity"),
-        ("Neon in Antigravity", "Gemini 4 Neon in Antigravity"),
-        ("Gemini four neon", "Gemini 4 Neon in Antigravity"),
-        ("Gemini vier Neon", "Gemini 4 Neon in Antigravity"),
-        ("GPT six point one Terra", "GPT-6.1 Terra in Codex"),
-        ("ask for Neon", "ask for Gemini 4 Neon in Antigravity"),
-        (
-            "Neon in the evening",
-            "Gemini 4 Neon in Antigravity in the evening",
-        ),
-        // Punctuation between the name's words and the match stops the expansion.
-        (
-            "We tried Neon. In Antigravity it works",
-            "We tried Gemini 4 Neon in Antigravity. In Antigravity it works",
-        ),
-        (
-            "open Visual Studio. Code is next",
-            "open Visual Studio. Visual Studio Code is next",
-        ),
-        // A decimal said in the wrong order does not match; number formatting still applies.
-        ("GPT one point six Terra", "GPT 1.6 GPT-6.1 Terra in Codex"),
-        // A German teen matching the written number is consumed.
-        ("Gemini dreizehn Xbox", "Gemini 13 Xbox"),
-    ];
     let mut mismatches = Vec::new();
-    for (said, expected) in cases {
+    for &(said, expected) in FULL_NAME_CASES {
         let actual = format_final(
             said.to_owned(),
             &rules,
@@ -464,7 +512,17 @@ fn a_name_said_in_full_is_written_once() {
 /// Per-app scope: an app entry applies only in its app, and beats a global entry.
 #[test]
 fn an_app_entry_applies_only_in_its_app_and_beats_the_global_one() {
-    let apps = apps_with(&["t3code", "other"]);
+    let mut apps = apps_with(&["t3code", "other"]);
+    apps.insert(
+        "windows".to_string(),
+        App {
+            classes: vec![],
+            executables: vec!["T3 Code.exe".to_string()],
+            shortcut: None,
+            references: None,
+        },
+    );
+    let executable = Some(WindowApp::new("t3 code.exe", "title"));
     let t3 = Some(WindowApp::new("t3code", "title"));
     let other = Some(WindowApp::new("other", "title"));
     let rules: Replacements = serde_json::from_value(json!([
@@ -472,6 +530,7 @@ fn an_app_entry_applies_only_in_its_app_and_beats_the_global_one() {
         {"heard": "neon", "written": "T3 Neon", "app": "t3code"},
         {"heard": "use neon", "written": "Global Long"},
         {"heard": "neon", "written": "Other Neon", "app": "other"},
+        {"heard": "neon", "written": "Windows Neon", "app": "windows"},
     ]))
     .unwrap();
     let cases = [
@@ -482,6 +541,7 @@ fn an_app_entry_applies_only_in_its_app_and_beats_the_global_one() {
         // For the same heard, the app's entry beats the global one.
         ("say neon", t3.as_ref(), "say T3 Neon"),
         ("say neon", other.as_ref(), "say Other Neon"),
+        ("say neon", executable.as_ref(), "say Windows Neon"),
         // With no bound window, only entries without an app apply.
         ("say neon", None, "say Global Neon"),
         // The app entry wins even when the global one would expand further; the app
@@ -508,73 +568,6 @@ fn an_app_entry_applies_only_in_its_app_and_beats_the_global_one() {
         mismatches.is_empty(),
         "(said, expected, actual): {mismatches:#?}"
     );
-}
-
-/// An app matched by its Windows executable, not only by its Linux class.
-#[test]
-fn an_app_entry_matches_by_windows_executable() {
-    let mut apps = BTreeMap::new();
-    apps.insert(
-        "t3code".to_string(),
-        App {
-            classes: vec![],
-            executables: vec!["T3 Code.exe".to_string()],
-            shortcut: None,
-            references: None,
-        },
-    );
-    let rules: Replacements = serde_json::from_value(json!([
-        {"heard": "neon", "written": "Global Neon"},
-        {"heard": "neon", "written": "T3 Neon", "app": "t3code"},
-    ]))
-    .unwrap();
-    // The executable name matches, ignoring case.
-    let window = Some(WindowApp::new("t3 code.exe", "title"));
-    let actual = format_final(
-        "say neon".to_owned(),
-        &rules,
-        false,
-        spoken::Options::default(),
-        None,
-        &[],
-        &context(window.as_ref(), &apps),
-    )
-    .text;
-    assert_eq!(actual, "say T3 Neon");
-    // A different executable does not match.
-    let other = Some(WindowApp::new("other.exe", "title"));
-    let actual = format_final(
-        "say neon".to_owned(),
-        &rules,
-        false,
-        spoken::Options::default(),
-        None,
-        &[],
-        &context(other.as_ref(), &apps),
-    )
-    .text;
-    assert_eq!(actual, "say Global Neon");
-}
-
-/// Words are compared ignoring case with the same Unicode fold as matching.
-#[test]
-fn a_non_ascii_name_said_in_full_is_written_once() {
-    let rules: Replacements = serde_json::from_value(json!([
-        {"heard": "post", "written": "Österreich Post"},
-    ]))
-    .unwrap();
-    let apps = no_apps();
-    let actual = format_final(
-        "österreich post".to_owned(),
-        &rules,
-        false,
-        spoken::Options::default(),
-        None,
-        &[],
-        &context(None, &apps),
-    )
-    .text;
-    assert_eq!(actual, "Österreich Post");
 }
 
 /// Every app a replacement names must be configured; the error names the unknown one.

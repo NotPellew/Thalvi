@@ -32,6 +32,7 @@ fn english_cases() -> Vec<(&'static str, &'static str)> {
         ("twenty twenty", "2020"),
         ("twenty six", "26"),
         ("a hundred and five", "105"),
+        ("a hundred and go", "100 and go"),
         ("one hundred", "100"),
         ("one thousand two hundred", "1200"),
         ("twelve thousand five hundred", "12,500"),
