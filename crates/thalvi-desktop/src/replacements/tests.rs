@@ -433,6 +433,12 @@ const FULL_NAME_CASES: &[(&str, &str)] = &[
     ("ask Dr. Müller.", "ask Dr. Müller."),
     ("open C++ Builder", "open C++ Builder"),
     ("open (Yahoo! Mail)", "open (Yahoo! Mail)"),
+    // A mark of the name may be missing in the dictation, a symbol may not.
+    ("open yahoo mail", "open Yahoo! Mail"),
+    ("ask Dr Müller", "ask Dr. Müller"),
+    ("open mcdonalds app", "open McDonald's App"),
+    ("start node js server", "start Node.js Server"),
+    ("open C Builder", "open C C++ Builder"),
     // Compound numbers, and decimals said digit by digit.
     ("use Gemini twenty one Argon", "use Gemini 21 Argon"),
     ("use Gemini twenty-one Argon", "use Gemini 21 Argon"),
@@ -479,6 +485,16 @@ const FULL_NAME_CASES: &[(&str, &str)] = &[
     ("open Microsoft 365 Groups", "open Microsoft 365 Groups"),
     ("call flight nine oh five Delta", "call flight 905 Delta"),
     ("play Anno eighteen hundred", "play Anno 1800"),
+    (
+        "open unity studio two thousand and twenty two today",
+        "open Unity Studio 2022 today",
+    ),
+    ("start turbo two thousand and go", "start Turbo 2000 and go"),
+    // A thousands separator is not part of the number.
+    ("play warhammer forty thousand", "play Warhammer 40,000"),
+    ("play warhammer 40000", "play Warhammer 40,000"),
+    ("play warhammer 40,000", "play Warhammer 40,000"),
+    ("spiel Hammer vierzigtausend", "spiel Hammer 40.000"),
     ("spiel Anno achtzehnhundert", "spiel Anno 1800"),
     // Two numbers in a name stay two numbers.
     ("use Kit eleven three six five", "use Kit 11 365"),
@@ -523,6 +539,11 @@ fn a_name_said_in_full_is_written_once() {
         {"heard": "Delta", "written": "flight 905 Delta"},
         {"heard": "Anno", "written": "Anno 1800"},
         {"heard": "Kit", "written": "Kit 11 365"},
+        {"heard": "Turbo", "written": "Turbo 2000"},
+        {"heard": "Warhammer", "written": "Warhammer 40,000"},
+        {"heard": "Hammer", "written": "Hammer 40.000"},
+        {"heard": "App", "written": "McDonald's App"},
+        {"heard": "Server", "written": "Node.js Server"},
         {"heard": "Lab", "written": "Lab in Workshop"},
         {"heard": "Workshop", "written": "Old Workshop"},
         {"heard": "Team", "written": "Workshop Team"},

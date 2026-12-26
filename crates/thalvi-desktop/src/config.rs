@@ -971,6 +971,15 @@ impl<'de> Deserialize<'de> for Duplicates {
     }
 }
 
+fn build_settings(
+    settings: &serde_json::Map<String, serde_json::Value>,
+    defaults: &KeyDefaults,
+) -> Result<DesktopConfig, String> {
+    let raw = serde_json::from_value(serde_json::Value::Object(settings.clone()))
+        .map_err(|error| error.to_string())?;
+    build(raw, defaults)
+}
+
 /// Reads `json` as the config at `path`, with the desktop's `defaults` and key `check`.
 fn load_with(
     path: &Path,
@@ -1003,12 +1012,7 @@ fn load_with(
         let apps_unread = top.contains_key("apps") && !kept.contains_key("apps");
         let mut candidate = kept.clone();
         candidate.insert((*key).to_owned(), top[*key].clone());
-        let validated = serde_json::from_value::<RawDesktopConfig>(serde_json::Value::Object(
-            candidate.clone(),
-        ))
-        .map_err(|error| error.to_string())
-        .and_then(|raw| build(raw, defaults))
-        .and_then(|config| {
+        let validated = build_settings(&candidate, defaults).and_then(|config| {
             if apps_unread {
                 return Ok(());
             }
@@ -1028,11 +1032,7 @@ fn load_with(
     ignored.sort_by_key(|(position, _)| *position);
 
     let built = |kept: &serde_json::Map<String, serde_json::Value>| {
-        serde_json::from_value::<RawDesktopConfig>(serde_json::Value::Object(kept.clone()))
-            .map_err(invalid)
-            .and_then(|raw| {
-                build(raw, defaults).map_err(|message| invalid(serde::de::Error::custom(message)))
-            })
+        build_settings(kept, defaults).map_err(|message| invalid(serde::de::Error::custom(message)))
     };
     let mut config = built(&kept)?;
     if let Err(source) = check(&config.keys) {

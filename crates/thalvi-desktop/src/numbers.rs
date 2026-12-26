@@ -731,12 +731,15 @@ fn english_replacement(words: &[&str], form: Form) -> Option<(usize, String)> {
 }
 
 /// The number at the start of `words` in digits, said in English or German or already written, and
-/// how many words it used. "point" and "Punkt" are a decimal point, and "oh five" is 05.
+/// how many words it used. "point" and "Punkt" are a decimal point, "oh five" is 05, and
+/// thousands separators are left out.
 pub(crate) fn spoken_number(words: &[&str]) -> Option<(String, usize)> {
     let whole = |words: &[&str]| {
         let first = *words.first()?;
         if first.starts_with(|character: char| character.is_ascii_digit())
-            && first.split('.').all(|part| part.parse::<u64>().is_ok())
+            && first
+                .split(['.', ','])
+                .all(|part| part.parse::<u64>().is_ok())
         {
             return Some((first.to_owned(), 1));
         }
@@ -745,7 +748,17 @@ pub(crate) fn spoken_number(words: &[&str]) -> Option<(String, usize)> {
         }
         english_hundreds(words)
             .map(|(used, digits)| (digits, used))
-            .or_else(|| english_prefix(words).map(|(value, used)| (value.to_string(), used)))
+            .or_else(|| {
+                let (value, used) = english_prefix(words)?;
+                // "two thousand and three" is one number here; prose keeps it as two.
+                if english_scale(words[used - 1]).is_some()
+                    && let Some((&"and", rest)) = words[used..].split_first()
+                    && let Some((small, more)) = english_under_100(rest)
+                {
+                    return Some(((value + small).to_string(), used + 1 + more));
+                }
+                Some((value.to_string(), used))
+            })
             .or_else(|| Some((german_version_part(first)?, 1)))
             .or_else(|| Some((german_hundreds(first)?.to_string(), 1)))
     };
@@ -760,7 +773,7 @@ pub(crate) fn spoken_number(words: &[&str]) -> Option<(String, usize)> {
         number.push_str(&fraction);
         used += 1 + digits;
     }
-    Some((number, used))
+    Some((ungrouped(&number), used))
 }
 
 /// A number said in hundreds from ten up: "twelve hundred and five" is 1205.

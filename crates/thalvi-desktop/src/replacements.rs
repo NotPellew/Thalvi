@@ -13,6 +13,8 @@ use crate::{numbers, secondary::Language, spoken};
 
 const MAX_REPLACEMENTS: usize = 100;
 const MAX_REPLACEMENT_CHARS: usize = 60;
+/// The marks of a written name that may be missing in the dictation. Symbols such as "+" may not.
+const SENTENCE_MARKS: [char; 8] = ['.', '!', '?', ',', ':', ';', '\'', '’'];
 
 /// Validated whole-word corrections to final dictation text.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -326,14 +328,26 @@ fn said_beside(written: &str, said: &str, at_end: bool) -> Option<(usize, usize)
             name.reverse();
             said.reverse();
         }
-        let mut said = said.into_iter();
+        let mut said = said.into_iter().peekable();
         let mut edge = None;
         for (written, _) in &name {
+            // Nobody says the "!" of "Yahoo! Mail" or the "'" of "McDonald's".
+            let is_number = written.starts_with(|character: char| character.is_ascii_digit());
+            let unmarked = if is_number {
+                written.clone()
+            } else {
+                written.replace(SENTENCE_MARKS, "")
+            };
+            if unmarked.is_empty() && said.peek().is_none_or(|(word, _)| word != written) {
+                continue;
+            }
             let (mut word, mut span) = said.next()?;
             // A year or a code is said as several numbers: "twenty twenty two", "three six five".
-            while word != *written {
-                if word.len() >= written.len() || !written.bytes().all(|byte| byte.is_ascii_digit())
-                {
+            // A name with a mark inside may be heard as several words: "node js".
+            let joins =
+                written.bytes().all(|byte| byte.is_ascii_digit()) || unmarked.len() < written.len();
+            while word != *written && word != unmarked {
+                if word.len() >= written.len() || !joins {
                     return None;
                 }
                 let next;
