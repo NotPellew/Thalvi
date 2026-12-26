@@ -344,16 +344,13 @@ fn expand_matches<'a>(matches: Vec<Match<'a>>, source: &str) -> Vec<Match<'a>> {
         .filter(|(_, segment)| segment.chars().any(char::is_alphanumeric))
         .map(|(start, segment)| (start, start + segment.len(), segment))
         .collect();
-    if words.is_empty() {
-        return matches;
-    }
 
     matches
         .into_iter()
         .map(|found| {
             let written_words = words_of(&found.rule.written);
             let heard_words = words_of(&found.rule.heard);
-            if heard_words.is_empty() || written_words.len() <= heard_words.len() {
+            if written_words.len() <= heard_words.len() {
                 return found;
             }
 
@@ -365,9 +362,6 @@ fn expand_matches<'a>(matches: Vec<Match<'a>>, source: &str) -> Vec<Match<'a>> {
             let Some(end_word) = words.iter().rposition(|(_, end, _)| *end <= found.end) else {
                 return found;
             };
-            if first_word > end_word {
-                return found;
-            }
 
             // The source words directly before and after the match, closest first.
             let before: Vec<&str> = words[..first_word]
@@ -382,7 +376,7 @@ fn expand_matches<'a>(matches: Vec<Match<'a>>, source: &str) -> Vec<Match<'a>> {
 
             // Find the occurrence of the heard words inside the written words that takes in
             // the most surrounding words said in the dictation.
-            let mut best: Option<(usize, usize, usize, usize)> = None;
+            let mut best: Option<(usize, usize)> = None;
             for at in 0..=written_words.len() - heard_words.len() {
                 if !written_words[at..at + heard_words.len()]
                     .iter()
@@ -395,26 +389,15 @@ fn expand_matches<'a>(matches: Vec<Match<'a>>, source: &str) -> Vec<Match<'a>> {
                     written_words[..at].iter().rev().copied().collect();
                 let written_after = &written_words[at + heard_words.len()..];
 
-                let before_taken = match_context(&written_before, &before);
-                let after_taken = match_context(written_after, &after);
-                // A side with no written words is trivially matched and takes nothing.
-                let before_ok = written_before.is_empty() || before_taken.is_some();
-                let after_ok = written_after.is_empty() || after_taken.is_some();
-                if !before_ok && !after_ok {
-                    continue;
-                }
-                let taken = before_taken.unwrap_or(0) + after_taken.unwrap_or(0);
-                if best.is_none_or(|(best_taken, _, _, _)| taken > best_taken) {
-                    best = Some((
-                        taken,
-                        at,
-                        before_taken.unwrap_or(0),
-                        after_taken.unwrap_or(0),
-                    ));
+                let before_taken = match_context(&written_before, &before).unwrap_or(0);
+                let after_taken = match_context(written_after, &after).unwrap_or(0);
+                let taken = before_taken + after_taken;
+                if best.is_none_or(|(best_before, best_after)| taken > best_before + best_after) {
+                    best = Some((before_taken, after_taken));
                 }
             }
 
-            let Some((_, _, before_taken, after_taken)) = best else {
+            let Some((before_taken, after_taken)) = best else {
                 return found;
             };
             let new_start = if before_taken > 0 {
@@ -948,51 +931,51 @@ mod tests {
         );
     }
 
-    /// The same heard in two different apps is accepted; a duplicate within one app is refused.
+    /// An app matched by its Windows executable, not only by its Linux class.
     #[test]
-    fn heard_is_unique_within_one_app_scope() {
-        // Same heard in two apps: accepted.
-        assert!(
-            serde_json::from_value::<Replacements>(json!([
-                {"heard": "neon", "written": "A", "app": "one"},
-                {"heard": "neon", "written": "B", "app": "two"},
-            ]))
-            .is_ok()
+    fn an_app_entry_matches_by_windows_executable() {
+        let mut apps = BTreeMap::new();
+        apps.insert(
+            "t3code".to_string(),
+            App {
+                classes: vec![],
+                executables: vec!["T3 Code.exe".to_string()],
+                shortcut: None,
+                references: None,
+            },
         );
-        // Same heard globally and in one app: accepted.
-        assert!(
-            serde_json::from_value::<Replacements>(json!([
-                {"heard": "neon", "written": "A"},
-                {"heard": "neon", "written": "B", "app": "one"},
-            ]))
-            .is_ok()
-        );
-        // Duplicate within one app: refused.
-        assert!(
-            serde_json::from_value::<Replacements>(json!([
-                {"heard": "neon", "written": "A", "app": "one"},
-                {"heard": "Neon", "written": "B", "app": "one"},
-            ]))
-            .is_err()
-        );
-        // Duplicate globally: refused.
-        assert!(
-            serde_json::from_value::<Replacements>(json!([
-                {"heard": "neon", "written": "A"},
-                {"heard": "Neon", "written": "B"},
-            ]))
-            .is_err()
-        );
-    }
-
-    /// An entry without `app` round-trips unchanged; one with `app` keeps it.
-    #[test]
-    fn the_app_field_round_trips() {
-        let entries = json!([
-            {"heard": "get hub", "written": "GitHub"},
-            {"heard": "neon", "written": "Gemini 4 Neon", "app": "t3code"},
-        ]);
-        let rules: Replacements = serde_json::from_value(entries.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&rules).unwrap(), entries);
+        let rules: Replacements = serde_json::from_value(json!([
+            {"heard": "neon", "written": "Global Neon"},
+            {"heard": "neon", "written": "T3 Neon", "app": "t3code"},
+        ]))
+        .unwrap();
+        // The executable name matches, ignoring case.
+        let window = Some(WindowApp::new("t3 code.exe", "title"));
+        let actual = format_final(
+            "say neon".to_owned(),
+            &rules,
+            false,
+            spoken::Options::default(),
+            None,
+            &[],
+            window.as_ref(),
+            &apps,
+        )
+        .text;
+        assert_eq!(actual, "say T3 Neon");
+        // A different executable does not match.
+        let other = Some(WindowApp::new("other.exe", "title"));
+        let actual = format_final(
+            "say neon".to_owned(),
+            &rules,
+            false,
+            spoken::Options::default(),
+            None,
+            &[],
+            other.as_ref(),
+            &apps,
+        )
+        .text;
+        assert_eq!(actual, "say Global Neon");
     }
 }

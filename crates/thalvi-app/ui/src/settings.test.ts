@@ -1375,6 +1375,28 @@ describe("recognition replacements", () => {
       stt: { replacements: [{ heard: "neon", written: "B", app: "two" }] },
     });
   });
+
+  it("shows the unavailable reason, disables the app choice and still lists saved app entries", async () => {
+    const reason = "GNOME doesn't say which app you're in, so app styles don't apply here.";
+    const stub = stubBackend({
+      ...SETTINGS,
+      apps: { t3code: { classes: ["t3code"], executables: [], input_keys: [] } },
+      stt: { ...stt([device()]), replacements: [
+        { heard: "neon", written: "Gemini 4 Neon", app: "t3code" },
+        { heard: "get hub", written: "GitHub" },
+      ] },
+    });
+    stub.backend.getAppStylesUnavailable.mockResolvedValue(reason);
+    mountSettings(root, stub.backend);
+    await settle();
+    goTo("recognition");
+    const row = rowOf("Replacements");
+    expect(row.textContent).toContain(reason);
+    expect(row.textContent).toContain("t3code");
+    expect(row.textContent).toContain("Everywhere");
+    const appSelect = row.querySelector<HTMLSelectElement>('select[aria-label="App for this replacement"]');
+    expect(appSelect?.disabled).toBe(true);
+  });
 });
 
 describe("the word list", () => {
@@ -1745,7 +1767,7 @@ describe("the Recognition page", () => {
     expect(choices().getAttribute("role")).toBe("radiogroup");
     expect(document.getElementById(choices().getAttribute("aria-labelledby") ?? "")?.textContent).toBe("Recognizer");
     for (const hint of recognition().querySelectorAll<HTMLElement>(".grp .what small")) expect(hint.textContent.length).toBeLessThanOrEqual(HINT_BUDGET);
-    expect(Array.from(recognition().querySelectorAll("select"), (select) => select.getAttribute("aria-label"))).toEqual(["Model for On this computer"]);
+    expect(Array.from(recognition().querySelectorAll("select"), (select) => select.getAttribute("aria-label"))).toEqual(["Model for On this computer", "App for this replacement"]);
     expect(recognition().textContent).not.toContain("Live streams.");
   });
 
