@@ -287,8 +287,8 @@ impl RecognizerError {
     }
 }
 
-/// How long a buffering session gets for its final after the capture ends: a buffered upload's 10 s
-/// timeout and a second to spare.
+/// How long a buffering session gets for its final after the capture ends, unless its own request
+/// timeout says otherwise.
 const BUFFERED_FINAL_WAIT: Duration = Duration::from_secs(11);
 
 /// How long the engine waits past a request's own timeout, so that timeout's error is the one shown.
