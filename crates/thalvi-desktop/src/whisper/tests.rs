@@ -1968,11 +1968,7 @@ async fn the_session_reports_the_language_its_helper_detected() {
         }
         session.finish_audio().await.unwrap();
         let _ = within(session.next_event()).await.unwrap();
-        assert_eq!(
-            session.language().map(|language| language.code()),
-            expected,
-            "{case}"
-        );
+        assert_eq!(session.language().map(Language::code), expected, "{case}");
     }
 }
 
