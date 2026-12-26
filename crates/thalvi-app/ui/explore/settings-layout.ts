@@ -507,6 +507,21 @@ async function checkOpeningAdd(page: Page, pass: Pass): Promise<void> {
   else console.log(`${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Writing & formatting > Opening phrase field and Add: one row, one height`);
 }
 
+/** Every replacement row, and the row that adds one, ends its first line with its button. */
+async function checkReplacementButtons(page: Page, pass: Pass): Promise<void> {
+  const problems = await page.locator(".trow.replacement").evaluateAll((rows) => rows.flatMap((row) => {
+    const first = row.firstElementChild?.getBoundingClientRect();
+    const button = row.querySelector(":scope > button")?.getBoundingClientRect();
+    if (first === undefined || button === undefined) return ["a replacement row has no button"];
+    const middle = (first.top + first.bottom) / 2;
+    return button.top < middle && middle < button.bottom && Math.abs(row.getBoundingClientRect().right - button.right) <= 0.5
+      ? []
+      : [`a replacement's button sits at (${button.left.toFixed(1)}, ${button.top.toFixed(1)}), not at the end of the line at ${first.top.toFixed(1)}`];
+  }));
+  if (problems.length) fail(pass, "Speech & spelling > replacement buttons", problems);
+  else console.log(`${pass.engine} ${pass.size} ${pass.look} ${pass.mode} Speech & spelling > replacement buttons: at the end of their line`);
+}
+
 /** Loads Settings into the page until its shell, its pages and its fonts are in; no layout is checked yet. */
 async function open(page: Page, url: string): Promise<void> {
   await page.clock.setFixedTime(new Date("2026-11-17T12:00:00Z"));
@@ -625,6 +640,7 @@ async function sweep(page: Page, pass: Pass): Promise<void> {
       await page.keyboard.press("Escape");
       await page.getByRole("group", { name: "Edit Key 1" }).waitFor({ state: "hidden" });
     }
+    if (name === "Speech & spelling") await checkReplacementButtons(page, pass);
     if (name === "Writing & formatting") {
       await checkOpeningAdd(page, pass);
       const prompt = page.getByRole("textbox", { name: "Writing prompt", exact: true });

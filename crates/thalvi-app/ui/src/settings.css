@@ -120,7 +120,7 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 .trow.replacement > button { grid-area: 1 / 4; }
 .trow.replacement select, .trow.replacement .supporting { grid-column: 1 / -1; min-width: 0; max-width: 100%; }
 @media (min-width: 700px) {
-  .trow.replacement { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) minmax(0, 8em) auto; }
+  .trow.replacement { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) minmax(0, 9em) auto; }
   .trow.replacement > button { grid-area: auto; }
   .trow.replacement select, .trow.replacement .supporting { grid-column: auto; overflow-wrap: anywhere; }
 }
