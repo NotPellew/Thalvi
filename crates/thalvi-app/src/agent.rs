@@ -1071,7 +1071,6 @@ mod tests {
 
     use super::*;
     use crate::app::SyncedConfig;
-    use crate::settings::Store;
     use crate::settings::fakes::{speech_key, store_at, writing_key};
     use crate::status::FailureKind;
 
