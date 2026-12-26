@@ -1084,7 +1084,11 @@ async fn a_failed_install_is_remembered_by_every_start_until_another_version_run
     let dir = std::env::temp_dir().join(format!("thalvi-update-failed-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (marker, failed) = (dir.join(Marker::FILE), dir.join(FailedInstall::FILE));
-    let store = Store::new(Some(dir.join("desktop.json"))).unwrap();
+    let store = Store::new(
+        Some(dir.join("desktop.json")),
+        crate::settings::fakes::FakeKeyring::default().keyring(),
+    )
+    .unwrap();
     let start = |running| Start::read(&store, &v(running)).snapshot;
     let error = "No space left on device.";
     let failure = Phase::Failed {

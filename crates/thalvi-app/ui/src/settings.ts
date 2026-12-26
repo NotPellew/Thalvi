@@ -1,6 +1,6 @@
 // The settings window: sidebar, search, pages, and the one way a change is applied.
 
-import type { AudioStatus, Backend, Look, Settings, Status } from "./contract.ts";
+import type { AudioStatus, Backend, Look, OpenAiEntry, RealtimeEntry, Settings, SpeechEntry, Status, WritingSettings } from "./contract.ts";
 import { errorText } from "./contract.ts";
 import { createControls } from "./controls.ts";
 import { banner, el } from "./dom.ts";
@@ -30,6 +30,9 @@ interface Typing {
   start: number | null;
   end: number | null;
 }
+
+/** What can hold an API key. */
+type KeyHolder = RealtimeEntry | OpenAiEntry | WritingSettings;
 
 type PageInputs = Pick<PageContext, "microphones" | "holdKeyUnavailable" | "appStylesUnavailable" | "keyDefaults" | "startAtLogin" | "menuEntry" | "pasteKeys">;
 
@@ -500,6 +503,24 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     live.opened(current);
   }
 
+  /** Replaces each key just saved in `next` with what the desktop says about it now: that there is one, and any warning. */
+  async function readKeys(next: Settings): Promise<void> {
+    const typed = (holder: SpeechEntry | WritingSettings | null | undefined): holder is KeyHolder => holder !== null && holder !== undefined && "api_key" in holder;
+    if (![...next.stt.entries, next.writing].some(typed)) return;
+    // The save went through; should this read fail, the window goes on with what it sent.
+    const loaded = await backend.getSettings().catch(() => null);
+    if (loaded === null) return;
+    const take = (holder: SpeechEntry | WritingSettings | null, saved: SpeechEntry | WritingSettings | null | undefined): void => {
+      if (!typed(holder) || saved === null || saved === undefined || !("has_key" in saved)) return;
+      delete holder.api_key;
+      holder.has_key = saved.has_key;
+      if (saved.key_warning === undefined) delete holder.key_warning;
+      else holder.key_warning = saved.key_warning;
+    };
+    for (const entry of next.stt.entries) take(entry, loaded.stt.entries.find((saved) => saved.id === entry.id));
+    take(next.writing, loaded.writing);
+  }
+
   /** Applies one change on top of what the desktop holds; rejects with the plain reason it was refused, and then nothing changed. */
   function apply(change: (settings: Settings) => void, options: ApplyOptions = {}): Promise<void> {
     const run = async (): Promise<void> => {
@@ -514,6 +535,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
         const reason = errorText(error);
         throw new Error(options.explain ? options.explain(reason) : reason);
       }
+      await readKeys(next);
       for (const key of Object.keys(settings)) Reflect.deleteProperty(settings, key);
       Object.assign(settings, next);
       if ("color_scheme" in patch) root.dataset["colorScheme"] = next.color_scheme;

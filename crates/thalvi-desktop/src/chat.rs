@@ -621,7 +621,7 @@ impl Chat {
         let endpoint = Endpoint {
             url: format!("http://127.0.0.1:{}/v1", server.port),
             model: self.files.model.file_name.to_owned(),
-            key: server.key.clone(),
+            key: server.key.clone().into(),
         };
         if server.ready {
             return Ok(Ready {
@@ -740,7 +740,9 @@ mod tests {
         let told = RefCell::new(Vec::new());
         let result = chat.ready(|again| told.borrow_mut().push(again)).await;
         (
-            result.map(|ready| ready.endpoint.key).map_err(|f| f.error),
+            result
+                .map(|ready| ready.endpoint.key.value().to_owned())
+                .map_err(|f| f.error),
             told.into_inner(),
         )
     }

@@ -8,6 +8,7 @@ use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::keyring::{ApiKey, Place};
 use crate::report::UserError;
 use crate::secondary::base_url;
 use crate::spoken;
@@ -113,6 +114,7 @@ struct RawWriting {
     model: Option<String>,
     #[serde(default)]
     api_key: String,
+    key: Option<Place>,
     #[serde(default)]
     local: bool,
     chat_build: Option<crate::chat::Build>,
@@ -141,16 +143,12 @@ fn on() -> bool {
     true
 }
 
-fn is_blank(value: &&str) -> bool {
-    value.is_empty()
-}
-
 /// A validated chat-completions destination. Its key is omitted from debug output.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Endpoint {
     pub url: String,
     pub model: String,
-    pub key: String,
+    pub key: ApiKey,
 }
 
 impl fmt::Debug for Endpoint {
@@ -219,8 +217,8 @@ impl Serialize for Writing {
             url: Option<&'a str>,
             #[serde(skip_serializing_if = "Option::is_none")]
             model: Option<&'a str>,
-            #[serde(skip_serializing_if = "is_blank")]
-            api_key: &'a str,
+            #[serde(flatten)]
+            api_key: Option<&'a ApiKey>,
             #[serde(skip_serializing_if = "std::ops::Not::not")]
             local: bool,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -250,7 +248,7 @@ impl Serialize for Writing {
         Stored {
             url: endpoint.map(|e| e.url.as_str()),
             model: endpoint.map(|e| e.model.as_str()),
-            api_key: self.key(),
+            api_key: self.api_key().filter(|key| **key != ApiKey::None),
             local,
             chat_build: self.chat_build,
             prompt: self.prompt.as_deref(),
@@ -452,15 +450,21 @@ impl Writing {
         matches!(self.destination, Destination::Computer { .. }).then_some(self.chat_build)
     }
 
-    /// The key kept in the config when a settings form leaves it unchanged.
+    /// The key of the manual endpoint, also while the local model is selected.
     #[must_use]
-    pub fn key(&self) -> &str {
+    pub fn api_key(&self) -> Option<&ApiKey> {
         match &self.destination {
-            Destination::Manual(endpoint) => &endpoint.key,
-            Destination::Computer { saved, .. } => {
-                saved.as_ref().map_or("", |endpoint| endpoint.key.as_str())
-            }
-            Destination::None => "",
+            Destination::Manual(endpoint) => Some(&endpoint.key),
+            Destination::Computer { saved } => saved.as_ref().map(|endpoint| &endpoint.key),
+            Destination::None => None,
+        }
+    }
+
+    pub(crate) fn api_key_mut(&mut self) -> Option<&mut ApiKey> {
+        match &mut self.destination {
+            Destination::Manual(endpoint) => Some(&mut endpoint.key),
+            Destination::Computer { saved } => saved.as_mut().map(|endpoint| &mut endpoint.key),
+            Destination::None => None,
         }
     }
 }
@@ -488,8 +492,8 @@ impl Endpoint {
             .post(format!("{}/chat/completions", self.url))
             .header("Accept", "text/event-stream")
             .json(&body);
-        if !self.key.is_empty() {
-            request = request.bearer_auth(&self.key);
+        if !self.key.value().is_empty() {
+            request = request.bearer_auth(self.key.value());
         }
         let response = request.send().await.map_err(|error| {
             crate::report::CertificateProblem::from_error(&error)
@@ -534,7 +538,7 @@ impl TryFrom<RawWriting> for Writing {
                 Some("apps")
             } else if raw.chat_build.is_some() {
                 Some("chat_build")
-            } else if !raw.api_key.is_empty() {
+            } else if !raw.api_key.is_empty() || raw.key.is_some() {
                 Some("api_key")
             } else {
                 None
@@ -556,7 +560,7 @@ impl TryFrom<RawWriting> for Writing {
                 Some(Endpoint {
                     url,
                     model: model.to_owned(),
-                    key: std::mem::take(&mut raw.api_key),
+                    key: ApiKey::from_file(std::mem::take(&mut raw.api_key), raw.key),
                 })
             }
         };
@@ -805,7 +809,7 @@ mod tests {
             Vec::new(),
         )
         .unwrap();
-        assert_eq!(writing.key(), "secret");
+        assert_eq!(writing.api_key().unwrap().value(), "secret");
         assert_eq!(
             format!("{writing:?}"),
             r#"Writing { url: "http://host/v1", model: "m", .. }"#

@@ -112,19 +112,32 @@ class RetiredReportedKeys(unittest.TestCase):
                 self.assertEqual(set(retired), removed)
                 self.assertEqual(differences, lost)
 
-    def test_start_requires_the_original_file_bytes_including_retired_keys(self):
-        on_disk = b'{"live_words":"field","microphone":"USB Mic"}\n'
-        with tempfile.TemporaryDirectory() as scratch:
-            before = Path(scratch) / "release-desktop.json"
-            after = Path(scratch) / "desktop.json"
-            before.write_bytes(on_disk)
-            after.write_bytes(on_disk)
-            upgrade.require_unchanged_config(before, after)
-            for changed in (b'{"microphone":"USB Mic"}\n', b'{ "live_words":"field","microphone":"USB Mic"}\n'):
-                with self.subTest(changed=changed):
-                    after.write_bytes(changed)
-                    with self.assertRaisesRegex(RuntimeError, r"changed desktop\.json on upgrade"):
-                        upgrade.require_unchanged_config(before, after)
+    def test_start_may_only_move_the_api_keys_and_windows_must(self):
+        def config(home, writing, **extra):
+            return {"live_words": "field", "stt": {"entries": [{"id": "home"} | home]}, "writing": writing} | extra
+
+        keyed, moved = {"api_key": "k"}, {"key": "keyring"}
+        empty = {"api_key": ""}
+        original = config(keyed, keyed)
+        for name, before, after, linux, windows in [
+            ("nothing moved", original, original, False, None),
+            ("both moved", original, config(moved, moved), True, True),
+            ("an empty key stays", config(empty, keyed), config(empty, moved), True, True),
+            ("one key moved", original, config(moved, keyed), None, None),
+            ("a key is gone", original, config({}, moved), None, None),
+            ("another setting changed", original, config(moved, moved, live_words="overlay"), None, None),
+        ]:
+            for on_windows, expected in [(False, linux), (True, windows)]:
+                with self.subTest(name=name, windows=on_windows), tempfile.TemporaryDirectory() as scratch, \
+                        patch.object(upgrade, "WINDOWS", on_windows):
+                    old, new = Path(scratch) / "release-desktop.json", Path(scratch) / "desktop.json"
+                    old.write_text(json.dumps(before), encoding="utf-8")
+                    new.write_text(json.dumps(after), encoding="utf-8")
+                    if expected is None:
+                        with self.assertRaisesRegex(RuntimeError, r"more than the API keys in desktop\.json"):
+                            upgrade.require_only_keys_moved(old, new)
+                    else:
+                        self.assertIs(upgrade.require_only_keys_moved(old, new), expected)
 
 
 if __name__ == "__main__":

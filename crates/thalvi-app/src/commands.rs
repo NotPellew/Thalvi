@@ -19,6 +19,7 @@ use thalvi_desktop::draft::DraftView;
 use thalvi_desktop::entries::{self, Realtime};
 use thalvi_desktop::history::{Entry, HistoryError, Store as History};
 use thalvi_desktop::host::{AppMatchLimit, Desktop, Host, WebUrl, WindowApp};
+use thalvi_desktop::keyring::ApiKey;
 use thalvi_desktop::learn::LearningView;
 use thalvi_desktop::metrics::{Event, Recorder};
 use thalvi_desktop::models::{
@@ -648,7 +649,8 @@ pub async fn word_list_support(entry: Value, state: State<'_, AppState>) -> Resu
         api_key,
     } = serde_json::from_value::<Asked>(entry).map_err(|error| error.to_string())?;
     let config = state.config();
-    let key = api_key.unwrap_or_else(|| config.stt.entries.key_of(&id).to_owned());
+    let saved = config.stt.entries.key_of(&id);
+    let key = api_key.map_or_else(|| saved.cloned().unwrap_or_default(), ApiKey::from);
     let realtime = Realtime::new(&address, &model, key)?;
     let recorder = Recorder::per_user(config.recordings).map_err(|error| error.to_string())?;
     thalvi_desktop::phrases::realtime_boosts(&realtime, &recorder.metrics()).await
@@ -1120,7 +1122,11 @@ mod tests {
     fn accepting_a_suggestion_saves_the_word_through_the_settings_form() {
         let dir = std::env::temp_dir().join(format!("thalvi-accept-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let store = crate::settings::Store::new(Some(dir.join("desktop.json"))).unwrap();
+        let store = crate::settings::Store::new(
+            Some(dir.join("desktop.json")),
+            crate::settings::fakes::FakeKeyring::default().keyring(),
+        )
+        .unwrap();
         let config = DesktopConfig::from_json_str("{}").unwrap();
         let form = add_to_word_list(&config, "Cybrex2").unwrap();
         let saved = store.save(form, &config).unwrap();

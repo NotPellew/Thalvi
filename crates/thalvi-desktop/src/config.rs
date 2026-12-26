@@ -15,6 +15,7 @@ use crate::entries::{Entries, EntryError, RawStt};
 use crate::history::HistoryConfig;
 use crate::hold::{Action, KeyBind, KeyMode, KeyName, validate_keys};
 use crate::host::{App, Desktop, HostError, Modifier, References, Shortcut, WebUrl};
+use crate::keyring::{ApiKey, WRITING};
 use crate::metrics::RecordKinds;
 use crate::phrases::WordList;
 use crate::recognizer::SpeechSource;
@@ -180,6 +181,24 @@ impl DesktopConfig {
     #[must_use]
     pub fn speech_source(&self) -> SpeechSource {
         self.stt.entries.active_live().source()
+    }
+
+    /// The API key of every endpoint that can have one, by its account in the credential store.
+    pub fn api_keys(&self) -> impl Iterator<Item = (&str, &ApiKey)> {
+        let speech = self.stt.entries.live().iter();
+        let writing = self.writing.as_ref().and_then(Writing::api_key);
+        speech
+            .filter_map(|entry| Some((entry.id.as_str(), entry.kind.api_key()?)))
+            .chain(writing.map(|key| (WRITING, key)))
+    }
+
+    /// As [`Self::api_keys`], to change what is known of each key.
+    pub fn api_keys_mut(&mut self) -> impl Iterator<Item = (&str, &mut ApiKey)> {
+        let speech = self.stt.entries.live_mut().iter_mut();
+        let writing = self.writing.as_mut().and_then(Writing::api_key_mut);
+        speech
+            .filter_map(|entry| Some((entry.id.as_str(), entry.kind.api_key_mut()?)))
+            .chain(writing.map(|key| (WRITING, key)))
     }
 }
 
@@ -896,7 +915,7 @@ fn repeated_ignored(
 }
 
 /// The first repeated field found in a value, at any depth.
-fn duplicate_field(raw: &str) -> Option<String> {
+pub fn duplicate_field(raw: &str) -> Option<String> {
     let trimmed = raw.trim_start();
     if !trimmed.starts_with('{') && !trimmed.starts_with('[') {
         return None;

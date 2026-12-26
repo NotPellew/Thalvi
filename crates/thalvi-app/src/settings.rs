@@ -3,15 +3,21 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-use thalvi_desktop::config::{ConfigError, DesktopConfig, IgnoredSetting, LoadedConfig};
+use serde_json::{Map, Value};
+use thalvi_desktop::config::{
+    ConfigError, DesktopConfig, IgnoredSetting, LoadedConfig, duplicate_field,
+};
 use thalvi_desktop::entries::{self, LiveKind};
 use thalvi_desktop::hold::KeyBind;
 use thalvi_desktop::host::{Desktop, HostError};
+use thalvi_desktop::keyring::{ApiKey, Changed, Keyring, KeyringError, WRITING, same_account};
 use thalvi_desktop::models::CatalogSpeech;
 use thalvi_desktop::transducer::{SpeechChoice, check_folder};
 use thalvi_desktop::wake::validate_wake_model;
 use thalvi_desktop::writing::{DEFAULT_PROMPT, Writing};
+
+#[cfg(test)]
+pub(crate) mod fakes;
 
 /// Where the config lives.
 #[derive(Clone, Debug)]
@@ -19,6 +25,7 @@ pub struct Store {
     path: PathBuf,
     /// Whether the file must exist: a path given on the command line does.
     required: bool,
+    keyring: Keyring,
 }
 
 /// The effective configuration and diagnostics from starting with a saved file.
@@ -28,14 +35,70 @@ pub struct StartedSettings {
     pub first_start: bool,
     pub ignored: Option<Ignored>,
     pub unknown: Vec<String>,
+    /// What the user is told about their API keys.
+    pub keys: Vec<KeyNotice>,
+}
+
+/// A dialog about the API keys at start.
+#[derive(Debug, PartialEq, Eq)]
+pub struct KeyNotice {
+    pub title: &'static str,
+    pub notice: String,
+    /// Whether it tells of a failure, which the tray then offers to copy.
+    pub failed: bool,
+}
+
+impl KeyNotice {
+    fn moved(copies: &[PathBuf]) -> Self {
+        let mut notice = format!(
+            "Your API keys moved from desktop.json to the {}.",
+            Desktop::KEYRING
+        );
+        if !copies.is_empty() {
+            notice.push_str(
+                "\nOlder copies of your settings still hold them in plain text. Delete the copies you no longer need:",
+            );
+            for copy in copies {
+                notice.push('\n');
+                notice.push_str(&copy.display().to_string());
+            }
+        }
+        Self {
+            title: "API keys moved",
+            notice,
+            failed: false,
+        }
+    }
+
+    fn refused(reason: &str) -> Self {
+        Self {
+            title: "API keys not moved",
+            notice: format!(
+                "Your API keys stay in plain text in desktop.json, because they could not be moved to the {}: {reason}. Thalvi tries again at its next start.",
+                Desktop::KEYRING
+            ),
+            failed: true,
+        }
+    }
+
+    fn unread(error: &KeyringError) -> Self {
+        Self {
+            title: "An API key couldn't be read",
+            notice: format!(
+                "Thalvi could not read an API key from the {}: {error}. Its server may refuse requests until Thalvi is restarted or the key is entered again.",
+                Desktop::KEYRING
+            ),
+            failed: true,
+        }
+    }
 }
 
 impl Store {
-    /// The config at `path`, or at the per-user default when `None`.
+    /// The config at `path`, or at the per-user default when `None`, with its API keys in `keyring`.
     ///
     /// # Errors
     /// Fails when the platform has no per-user config directory.
-    pub fn new(path: Option<PathBuf>) -> Result<Self, String> {
+    pub fn new(path: Option<PathBuf>, keyring: Keyring) -> Result<Self, String> {
         let required = path.is_some();
         let path = match path {
             Some(path) => path,
@@ -44,7 +107,11 @@ impl Store {
                 .join("thalvi")
                 .join("desktop.json"),
         };
-        Ok(Self { path, required })
+        Ok(Self {
+            path,
+            required,
+            keyring,
+        })
     }
 
     /// A file named `name` beside the config.
@@ -97,16 +164,31 @@ impl Store {
     /// Why the file cannot be read or is invalid, or why the defaults or a backup cannot be written.
     pub fn start(&self) -> Result<StartedSettings, String> {
         let first_start = !self.path.exists();
-        let original = if first_start {
+        let mut original = if first_start {
             None
         } else {
             std::fs::read_to_string(&self.path).ok()
         };
+        // Before the backup below, so that it holds no key that moved.
+        let mut keys: Vec<KeyNotice> = original
+            .as_mut()
+            .and_then(|text| self.move_keys(text))
+            .into_iter()
+            .collect();
+        let (loaded, read) = self.load_lenient()?;
         let LoadedConfig {
-            config,
+            mut config,
             unreadable: reasons,
             unknown,
-        } = self.load_lenient()?;
+        } = loaded;
+        if keys.iter().any(|notice| notice.failed) {
+            for (_, key) in config.api_keys_mut() {
+                if let ApiKey::Plain { refused, .. } = key {
+                    *refused = true;
+                }
+            }
+        }
+        keys.extend(read.err().as_ref().map(KeyNotice::unread));
         let ignored = if reasons.is_empty() {
             None
         } else {
@@ -126,7 +208,91 @@ impl Store {
             first_start,
             ignored,
             unknown,
+            keys,
         })
+    }
+
+    /// Moves every plaintext key in `text`, the file's contents, to the keyring, then replaces the
+    /// file and `text` with one that says so; works on the JSON, so a setting that cannot be read
+    /// stays as written. Without a keyring nothing changes, and Settings says so beside each key.
+    fn move_keys(&self, text: &mut String) -> Option<KeyNotice> {
+        // The loader reports a file that is no JSON.
+        let mut settings: Value = serde_json::from_str(text).ok()?;
+        let mut plain = Vec::new();
+        let mut accounts = Vec::new();
+        for (account, fields) in key_holders(&mut settings) {
+            if let Some(key) = plain_key(fields) {
+                plain.push((account.clone(), key.to_owned()));
+            } else if !fields.contains_key("key") {
+                continue;
+            }
+            accounts.push(account);
+        }
+        if plain.is_empty() {
+            return None;
+        }
+        let mut moved = || {
+            if let Some(field) = duplicate_field(text) {
+                // Writing the JSON back would drop one of the two values, which may be a key.
+                return Err(KeyringError::Refused(format!(
+                    "desktop.json has the field “{field}” twice"
+                )));
+            }
+            distinct(accounts.iter().map(String::as_str))?;
+            let changed = self.keyring.put(&plain)?;
+            for (_, fields) in key_holders(&mut settings) {
+                if plain_key(fields).is_some() {
+                    fields.remove("api_key");
+                    fields.insert("key".to_owned(), "keyring".into());
+                }
+            }
+            let json = format!("{settings:#}");
+            if let Err(error) = write_atomically(&self.path, &json) {
+                changed.undo();
+                return Err(KeyringError::Refused(format!(
+                    "desktop.json could not be written: {error}"
+                )));
+            }
+            Ok(json)
+        };
+        match moved() {
+            Ok(json) => {
+                *text = json;
+                Some(KeyNotice::moved(&self.copies_with_keys()))
+            }
+            Err(KeyringError::Unavailable) => None,
+            Err(KeyringError::Refused(reason)) => Some(KeyNotice::refused(&reason)),
+        }
+    }
+
+    /// The backups beside the config that hold an API key in plain text.
+    fn copies_with_keys(&self) -> Vec<PathBuf> {
+        let holds_key = |path: &PathBuf| {
+            std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .is_some_and(|mut copy: Value| {
+                    key_holders(&mut copy)
+                        .iter()
+                        .any(|(_, fields)| plain_key(fields).is_some())
+                })
+        };
+        let folder = self.path.parent().map(std::fs::read_dir);
+        let mut copies: Vec<PathBuf> = folder
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flatten()
+            .filter(|file| {
+                file.file_name()
+                    .to_string_lossy()
+                    .starts_with(BACKUP_IGNORED)
+            })
+            .map(|file| file.path())
+            .filter(holds_key)
+            .collect();
+        copies.sort();
+        copies
     }
 
     /// The config in effect, as tests read it back from the file.
@@ -135,11 +301,12 @@ impl Store {
     /// Fails when the file cannot be read or is not valid.
     #[cfg(test)]
     pub(crate) fn load(&self) -> Result<DesktopConfig, String> {
-        self.load_lenient().map(|loaded| loaded.config)
+        self.load_lenient().map(|(loaded, _)| loaded.config)
     }
 
-    fn load_lenient(&self) -> Result<LoadedConfig, String> {
-        if self.required || self.path.exists() {
+    /// The file's config with its keys from the keyring, and why one of them could not be read.
+    fn load_lenient(&self) -> Result<(LoadedConfig, Result<(), KeyringError>), String> {
+        let mut loaded = if self.required || self.path.exists() {
             DesktopConfig::load(&self.path)
         } else {
             DesktopConfig::from_json_str("{}").map(|config| LoadedConfig {
@@ -148,7 +315,9 @@ impl Store {
                 unknown: Vec::new(),
             })
         }
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        let read = self.keyring.fill(&mut loaded.config);
+        Ok((loaded, read))
     }
 
     /// Validates `settings` as the loader does at startup, then replaces the file in one step.
@@ -160,8 +329,94 @@ impl Store {
     /// why the file could not be written.
     pub fn save(&self, settings: Value, current: &DesktopConfig) -> Result<DesktopConfig, String> {
         let config = Self::check(settings, current)?;
-        self.write(&config)?;
+        self.replace(config, current, |_, write| write())
+    }
+
+    /// Replaces the saved `current` with `config`: new API keys go to the keyring first, then
+    /// `take_effect` gets the config as saved and `write`, which replaces the file and deletes the
+    /// items of keys that are gone. An error leaves the file and the keyring as they were.
+    ///
+    /// # Errors
+    /// Why a key could not be stored or deleted, or the error of `take_effect`.
+    pub fn replace(
+        &self,
+        mut config: DesktopConfig,
+        current: &DesktopConfig,
+        take_effect: impl FnOnce(&DesktopConfig, &dyn Fn() -> Result<(), String>) -> Result<(), String>,
+    ) -> Result<DesktopConfig, String> {
+        let stored = self.store_keys(&mut config, current)?;
+        let gone: Vec<String> = current
+            .api_keys()
+            .filter(|(account, key)| {
+                key.in_keyring()
+                    && !config
+                        .api_keys()
+                        .any(|(kept, key)| *key != ApiKey::None && same_account(kept, account))
+            })
+            .map(|(account, _)| account.to_owned())
+            .collect();
+        let write = || {
+            self.write(&config)?;
+            if gone.is_empty() {
+                return Ok(());
+            }
+            self.keyring.remove(&gone).map(drop).map_err(|error| {
+                let reason = format!(
+                    "The API key could not be deleted from the {}: {error}.",
+                    Desktop::KEYRING
+                );
+                match self.write(current) {
+                    Ok(()) => reason,
+                    Err(restoring) => format!("{reason} {restoring}"),
+                }
+            })
+        };
+        if let Err(reason) = take_effect(&config, &write) {
+            if let Some(stored) = stored {
+                stored.undo();
+            }
+            return Err(reason);
+        }
         Ok(config)
+    }
+
+    /// Puts the keys `config` brings into the keyring. A key the file already holds waits for the
+    /// next start, and without a keyring a new one goes to the file too.
+    fn store_keys(
+        &self,
+        config: &mut DesktopConfig,
+        current: &DesktopConfig,
+    ) -> Result<Option<Changed>, String> {
+        let new: Vec<(String, String)> = config
+            .api_keys()
+            .filter(|(account, key)| {
+                matches!(key, ApiKey::Plain { .. })
+                    && !current.api_keys().any(|saved| saved == (*account, *key))
+            })
+            .map(|(account, key)| (account.to_owned(), key.value().to_owned()))
+            .collect();
+        if new.is_empty() {
+            return Ok(None);
+        }
+        let held = config
+            .api_keys()
+            .filter(|(_, key)| **key != ApiKey::None)
+            .map(|(account, _)| account);
+        match distinct(held).and_then(|()| self.keyring.put(&new)) {
+            Ok(changed) => {
+                for (account, key) in config.api_keys_mut() {
+                    if new.iter().any(|(stored, _)| stored == account) {
+                        *key = ApiKey::Stored(key.value().to_owned());
+                    }
+                }
+                Ok(Some(changed))
+            }
+            Err(KeyringError::Unavailable) => Ok(None),
+            Err(KeyringError::Refused(reason)) => Err(format!(
+                "The API key could not be saved to the {}: {reason}.",
+                Desktop::KEYRING
+            )),
+        }
     }
 
     /// Validates `settings` as [`Store::save`] does, without writing anything.
@@ -171,7 +426,7 @@ impl Store {
     pub fn check(mut settings: Value, current: &DesktopConfig) -> Result<DesktopConfig, String> {
         prepare(&mut settings, current);
         check_keys(&settings, current, Desktop::check_hold_keys)?;
-        load(&settings)
+        load(&settings, current)
     }
 
     /// Replaces the file with `config` in one step.
@@ -247,7 +502,7 @@ impl Ignored {
 }
 
 /// Fills in what the form never carries: the OS switches' preferences are `current`'s, and each
-/// speech entry without an `api_key` keeps the one saved for its id. What the form only shows,
+/// endpoint without an `api_key` keeps the one saved for it. What the form only shows,
 /// the default writing prompt, is dropped.
 fn prepare(settings: &mut Value, current: &DesktopConfig) {
     if let Some(settings) = settings.as_object_mut() {
@@ -293,17 +548,76 @@ fn writing_has_endpoint(writing: &serde_json::Map<String, Value>) -> bool {
     filled("url") && filled("model")
 }
 
-/// Validates `settings` as the loader does at startup.
-fn load(settings: &Value) -> Result<DesktopConfig, String> {
-    DesktopConfig::from_json_str(&settings.to_string()).map_err(|error| match error {
-        // The window writes this JSON itself, so a line and column would mean nothing.
-        ConfigError::Invalid(error) => {
-            let text = error.to_string();
-            let position = format!(" at line {} column {}", error.line(), error.column());
-            text.strip_suffix(&position).unwrap_or(&text).to_owned()
+/// Validates `settings` as the loader does at startup, with the unchanged keys of `current`.
+fn load(settings: &Value, current: &DesktopConfig) -> Result<DesktopConfig, String> {
+    let mut config =
+        DesktopConfig::from_json_str(&settings.to_string()).map_err(|error| match error {
+            // The window writes this JSON itself, so a line and column would mean nothing.
+            ConfigError::Invalid(error) => {
+                let text = error.to_string();
+                let position = format!(" at line {} column {}", error.line(), error.column());
+                text.strip_suffix(&position).unwrap_or(&text).to_owned()
+            }
+            error => error.to_string(),
+        })?;
+    for (account, key) in config.api_keys_mut() {
+        let saved = current
+            .api_keys()
+            .find(|(known, saved)| *known == account && **saved != ApiKey::None);
+        if let Some((_, saved)) = saved
+            && (*key == ApiKey::Unread || (*key != ApiKey::None && key.value() == saved.value()))
+        {
+            *key = saved.clone();
         }
-        error => error.to_string(),
-    })
+    }
+    Ok(config)
+}
+
+/// Every place in `settings` that can hold an API key, with its account.
+fn key_holders(settings: &mut Value) -> Vec<(String, &mut Map<String, Value>)> {
+    let mut holders = Vec::new();
+    for (name, value) in settings.as_object_mut().into_iter().flatten() {
+        if name == "stt" {
+            let entries = value.get_mut("entries").and_then(Value::as_array_mut);
+            for entry in entries
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object_mut)
+            {
+                let id = entry.get("id").and_then(Value::as_str).unwrap_or_default();
+                let id = id.trim().to_owned();
+                if !id.is_empty() {
+                    holders.push((id, entry));
+                }
+            }
+        } else if name == WRITING
+            && let Some(writing) = value.as_object_mut()
+        {
+            holders.push((WRITING.to_owned(), writing));
+        }
+    }
+    holders
+}
+
+fn plain_key(fields: &Map<String, Value>) -> Option<&str> {
+    fields
+        .get("api_key")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty())
+}
+
+/// Refuses two endpoints whose keys would share one item, where one would replace the other.
+fn distinct<'a>(accounts: impl Iterator<Item = &'a str>) -> Result<(), KeyringError> {
+    let mut seen: Vec<&str> = Vec::new();
+    for account in accounts {
+        if seen.iter().any(|known| same_account(known, account)) {
+            return Err(KeyringError::Refused(format!(
+                "two endpoints have the id “{account}”, so one key would replace the other"
+            )));
+        }
+        seen.push(account);
+    }
+    Ok(())
 }
 
 /// `patch` merged over the form of `current`: how every change to the settings is built, so that
@@ -351,7 +665,7 @@ pub fn merge_patch(target: &mut Value, patch: &Value) {
 pub fn judge(mut settings: Value, current: &DesktopConfig) -> Result<DesktopConfig, String> {
     prepare(&mut settings, current);
     check_keys(&settings, current, Desktop::check_hold_keys)?;
-    let config = load(&settings)?;
+    let config = load(&settings, current)?;
     let mut before = serde_json::to_value(current).map_err(|error| error.to_string())?;
     let known: Vec<Value> = entries_of(&mut before)
         .map(|entry| Value::Object(entry.clone()))
@@ -385,7 +699,7 @@ pub fn judge(mut settings: Value, current: &DesktopConfig) -> Result<DesktopConf
 }
 
 /// The settings window's form of `config`: the file form, without the OS switches, with API keys
-/// replaced by whether the entry has one, the writing prompt in effect, and the default prompt
+/// replaced by whether the entry has one and what to warn about, the writing prompt in effect, and the default prompt
 /// the window offers to restore.
 ///
 /// # Errors
@@ -420,19 +734,17 @@ pub fn settings_json(config: &DesktopConfig) -> Result<Value, String> {
         );
     }
     for entry in entries_of(&mut settings) {
-        if let Some(key) = entry.remove("api_key") {
-            entry.insert(
-                "has_key".to_owned(),
-                Value::Bool(key != Value::String(String::new())),
-            );
+        let saved = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| config.stt.entries.key_of(id));
+        if let Some(key) = saved {
+            show_key(entry, key);
         }
     }
     if let Some(writing) = settings.get_mut("writing").and_then(Value::as_object_mut) {
-        let key = writing.remove("api_key").unwrap_or(Value::Null);
-        writing.insert(
-            "has_key".to_owned(),
-            Value::Bool(key.as_str().is_some_and(|key| !key.is_empty())),
-        );
+        let saved = config.writing.as_ref().and_then(Writing::api_key);
+        show_key(writing, saved.unwrap_or(&ApiKey::None));
         writing.insert(
             "prompt".to_owned(),
             Value::String(
@@ -528,30 +840,48 @@ fn entries_of(settings: &mut Value) -> impl Iterator<Item = &mut serde_json::Map
         .filter_map(Value::as_object_mut)
 }
 
-/// Gives each entry without an `api_key` the one saved for its id: the form only carries a key it
+/// Replaces the key in `fields` with what the form shows of it.
+fn show_key(fields: &mut Map<String, Value>, key: &ApiKey) {
+    fields.remove("api_key");
+    fields.remove("key");
+    fields.insert("has_key".to_owned(), (*key != ApiKey::None).into());
+    if let Some(warning) = key.warning() {
+        fields.insert("key_warning".to_owned(), warning.into());
+    }
+}
+
+/// Drops what the form shows of a key, and gives fields without an `api_key` the `saved` one.
+fn unmask_key(fields: &mut Map<String, Value>, keyed: bool, saved: Option<&ApiKey>) {
+    for shown in ["has_key", "key_warning", "key"] {
+        fields.remove(shown);
+    }
+    if keyed && !fields.contains_key("api_key") {
+        let saved = serde_json::to_value(saved.unwrap_or(&ApiKey::None));
+        if let Ok(Value::Object(saved)) = saved {
+            fields.extend(saved);
+        }
+    }
+}
+
+/// Gives each endpoint without an `api_key` the one saved for it: the form only carries a key it
 /// replaces or clears.
 fn unmask_keys(settings: &mut Value, current: &DesktopConfig) {
     for entry in entries_of(settings) {
-        entry.remove("has_key");
         let keyed = matches!(
             entry.get("kind").and_then(Value::as_str),
             Some("realtime" | "open_ai")
         );
-        if keyed && !entry.contains_key("api_key") {
-            let saved = entry
-                .get("id")
-                .and_then(Value::as_str)
-                .map_or("", |id| current.stt.entries.key_of(id));
-            entry.insert("api_key".to_owned(), Value::String(saved.to_owned()));
-        }
+        let saved = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| current.stt.entries.key_of(id));
+        unmask_key(entry, keyed, saved);
     }
     if let Some(writing) = settings.get_mut("writing").and_then(Value::as_object_mut) {
-        writing.remove("has_key");
         // A key belongs to an endpoint, so it goes when only local formatting is left.
-        if writing_has_endpoint(writing) && !writing.contains_key("api_key") {
-            let saved = current.writing.as_ref().map_or("", Writing::key);
-            writing.insert("api_key".to_owned(), Value::String(saved.to_owned()));
-        }
+        let keyed = writing_has_endpoint(writing);
+        let saved = current.writing.as_ref().and_then(Writing::api_key);
+        unmask_key(writing, keyed, saved);
     }
 }
 
@@ -568,9 +898,20 @@ mod tests {
     use thalvi_desktop::config::Look;
     use thalvi_desktop::entries::LiveKind;
     use thalvi_desktop::hold::{Action, KeyMode, KeyName};
+    use thalvi_desktop::keyring::Items;
     use thalvi_desktop::transducer::SpeechChoice;
 
+    use super::fakes::{FakeKeyring, Fault};
     use super::*;
+
+    fn speech_key<'a>(config: &'a DesktopConfig, id: &str) -> &'a str {
+        config.stt.entries.key_of(id).map_or("", ApiKey::value)
+    }
+
+    fn writing_key(config: &DesktopConfig) -> &str {
+        let writing = config.writing.as_ref().unwrap();
+        writing.api_key().map_or("", ApiKey::value)
+    }
 
     #[test]
     fn switching_to_the_lighter_model_changes_only_the_active_on_device_entry() {
@@ -589,7 +930,7 @@ mod tests {
             current.stt.entries.live().len()
         );
         assert_eq!(
-            saved.stt.entries.key_of("server"),
+            speech_key(&saved, "server"),
             "saved",
             "a server's key survives the switch"
         );
@@ -623,10 +964,14 @@ mod tests {
     }
 
     fn store(name: &str) -> (Store, PathBuf) {
+        store_with(name, &FakeKeyring::default())
+    }
+
+    fn store_with(name: &str, keyring: &FakeKeyring) -> (Store, PathBuf) {
         let dir = std::env::temp_dir().join(format!("thalvi-app-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("nested").join("desktop.json");
-        (Store::new(Some(path)).unwrap(), dir)
+        (Store::new(Some(path), keyring.keyring()).unwrap(), dir)
     }
 
     #[test]
@@ -646,7 +991,7 @@ mod tests {
         assert!(!format!("{:?}", config.writing).contains("test-secret"));
         let manual = merged(&config, &json!({"writing":{"local":false}})).unwrap();
         let config = judge(manual, &config).unwrap();
-        assert_eq!(config.writing.as_ref().unwrap().key(), "test-secret");
+        assert_eq!(writing_key(&config), "test-secret");
         assert_eq!(
             config.writing.as_ref().unwrap().chat_build(),
             Some(thalvi_desktop::chat::Build::Cpu)
@@ -924,6 +1269,7 @@ mod tests {
         let store = Store {
             path: path.clone(),
             required: false,
+            keyring: FakeKeyring::default().keyring(),
         };
 
         let StartedSettings {
@@ -968,6 +1314,7 @@ mod tests {
         let required = Store {
             path: dir.join("missing.json"),
             required: true,
+            keyring: FakeKeyring::default().keyring(),
         };
         assert!(
             required.start().is_err(),
@@ -988,7 +1335,8 @@ mod tests {
         let named = ignored.expect("a bad key must be reported").backup;
         std::fs::write(&named, original).unwrap();
 
-        let from_backup = Store::new(Some(named.clone())).unwrap();
+        let from_backup =
+            Store::new(Some(named.clone()), FakeKeyring::default().keyring()).unwrap();
         let StartedSettings {
             config: restored,
             ignored,
@@ -1026,7 +1374,8 @@ mod tests {
         std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
         let path = store.sibling("desktop.json.ignored.tmp");
         std::fs::write(&path, original).unwrap();
-        let from_temporary = Store::new(Some(path.clone())).unwrap();
+        let from_temporary =
+            Store::new(Some(path.clone()), FakeKeyring::default().keyring()).unwrap();
         let StartedSettings { ignored, .. } = from_temporary.start().unwrap_or_else(|error| {
             panic!("a config at a backup's temp name should start: {error}")
         });
@@ -1434,7 +1783,9 @@ mod tests {
 
     #[test]
     fn keys_never_reach_the_form_and_stay_unless_replaced_or_cleared() {
-        let (store, dir) = store("keys");
+        let keyring = FakeKeyring::default();
+        let (store, dir) = store_with("keys", &keyring);
+        let file = || std::fs::read_to_string(&store.path).unwrap();
         let entry = |id: &str, kind: &str, address: &str, key: Option<&str>| {
             let mut entry = json!({"kind": kind, "id": id, "name": id, "active": id == "live",
                 "address": address, "model": "m"});
@@ -1452,7 +1803,20 @@ mod tests {
         ]});
         store.save(settings, &store_defaults()).unwrap();
         let saved = store.load().unwrap();
-        assert_eq!(saved.stt.entries.key_of("open-ai"), "open-ai-secret");
+        assert_eq!(speech_key(&saved, "open-ai"), "open-ai-secret");
+
+        assert_eq!(
+            keyring.items(),
+            items(&[
+                ("live", "live-secret"),
+                ("open-ai", "open-ai-secret"),
+                ("second", "second-secret")
+            ])
+        );
+        assert!(!file().contains("secret"), "{}", file());
+        let written: Value = serde_json::from_str(&file()).unwrap();
+        assert_eq!(written["stt"]["entries"][0]["key"], json!("keyring"));
+        assert_eq!(written["stt"]["entries"][0].get("api_key"), None);
 
         let form = settings_json(&saved).unwrap();
         assert!(!form.to_string().contains("secret"), "{form}");
@@ -1471,8 +1835,7 @@ mod tests {
 
         // An untouched form keeps both keys; a replaced key changes and a cleared one empties.
         let keys = |config: &DesktopConfig| {
-            ["live", "open-ai", "second", "blank"]
-                .map(|id| config.stt.entries.key_of(id).to_owned())
+            ["live", "open-ai", "second", "blank"].map(|id| speech_key(config, id).to_owned())
         };
         let after_untouched = store.save(form.clone(), &saved).unwrap();
         let mut edited = form;
@@ -1480,6 +1843,20 @@ mod tests {
         edited["stt"]["entries"][1]["api_key"] = json!("open-ai-replaced");
         edited["stt"]["entries"][2]["api_key"] = json!("");
         let after_edit = store.save(edited, &after_untouched).unwrap();
+        assert_eq!(
+            keyring.items(),
+            items(&[("live", "replaced"), ("open-ai", "open-ai-replaced")]),
+            "a cleared key leaves the keyring"
+        );
+        assert_eq!(store.load().unwrap(), after_edit);
+        let mut removed = settings_json(&after_edit).unwrap();
+        removed["stt"]["entries"].as_array_mut().unwrap().remove(1);
+        store.save(removed, &after_edit).unwrap();
+        assert_eq!(
+            keyring.items(),
+            items(&[("live", "replaced")]),
+            "a deleted entry's key leaves the keyring"
+        );
         let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(
@@ -1487,6 +1864,334 @@ mod tests {
             ["live-secret", "open-ai-secret", "second-secret", ""]
         );
         assert_eq!(keys(&after_edit), ["replaced", "open-ai-replaced", "", ""]);
+    }
+
+    fn items(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+        let owned = |(account, key): &(&str, &str)| ((*account).to_owned(), (*key).to_owned());
+        expected.iter().map(owned).collect()
+    }
+
+    /// A file with two speech servers and a writing endpoint, each with the fields of its key.
+    fn keyed_file(home: &Value, office: &Value, writing: &Value) -> Value {
+        let with = |mut fields: Value, key: &Value| {
+            let key = key.as_object().unwrap().clone();
+            fields.as_object_mut().unwrap().extend(key);
+            fields
+        };
+        json!({
+            "stt": {"entries": [
+                with(json!({"kind": "realtime", "id": "home", "name": "Home", "active": true,
+                    "address": "ws://127.0.0.1:8012", "model": "m"}), home),
+                with(json!({"kind": "open_ai", "id": "office", "name": "Office", "active": false,
+                    "address": "http://127.0.0.1:9/v1", "model": "m"}), office),
+            ]},
+            "writing": with(json!({"url": "http://127.0.0.1:9/v1", "model": "m"}), writing),
+        })
+    }
+
+    fn write_file(store: &Store, contents: &str) {
+        std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        std::fs::write(&store.path, contents).unwrap();
+    }
+
+    #[test]
+    fn a_save_whose_key_change_fails_leaves_the_file_and_the_keyring() {
+        let typed = |key: &str| json!({"api_key": key});
+        let home = |key: &str| json!({"stt": {"entries": keyed_file(&typed(key), &json!({}), &json!({}))["stt"]["entries"]}});
+        // (what goes wrong, the change, what the refusal says)
+        let cases = [
+            (Fault::Write("home"), home("new"), "the disk is full"),
+            (Fault::Cut("home"), home("replaced"), "read back"),
+            (
+                Fault::Write("writing"),
+                json!({"stt": home("new")["stt"], "writing": {"api_key": "new"}}),
+                "the disk is full",
+            ),
+            (Fault::Delete, home(""), "the item is in use"),
+            (
+                Fault::None,
+                json!({"stt": {"entries": [
+                    {"kind": "realtime", "id": "Writing", "name": "W", "active": true,
+                     "address": "ws://127.0.0.1:8012", "model": "m", "api_key": "new"}]}}),
+                "one key would replace the other",
+            ),
+        ];
+        for (fault, change, reason) in cases {
+            let keyring = FakeKeyring::default();
+            let (store, dir) = store_with("key-fails", &keyring);
+            write_file(
+                &store,
+                &keyed_file(&typed("old"), &json!({}), &typed("w")).to_string(),
+            );
+            let current = store.start().unwrap().config;
+            let before = std::fs::read_to_string(&store.path).unwrap();
+            keyring.fail(fault);
+            let form = merged(&current, &change).unwrap();
+            let refused = store.save(form, &current).unwrap_err();
+            let after = std::fs::read_to_string(&store.path).unwrap();
+            assert!(refused.contains(reason), "{fault:?}: {refused}");
+            for key in ["new", "replaced", "old"] {
+                assert!(!refused.contains(&format!("“{key}”")), "{refused}");
+            }
+            assert_eq!(
+                keyring.items(),
+                items(&[("home", "old"), ("writing", "w")]),
+                "{fault:?}"
+            );
+            let json = |text: &str| serde_json::from_str::<DesktopConfig>(text).unwrap();
+            assert_eq!(json(&after), json(&before), "{fault:?}");
+
+            // A file that cannot be written takes the stored key back too.
+            keyring.fail(Fault::None);
+            let config = Store::check(merged(&current, &home("new")).unwrap(), &current).unwrap();
+            let refused = store.replace(config, &current, |_, _| Err("No space left.".to_owned()));
+            assert_eq!(refused.unwrap_err(), "No space left.");
+            assert_eq!(
+                keyring.items(),
+                items(&[("home", "old"), ("writing", "w")]),
+                "{fault:?}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn without_a_keyring_a_key_stays_in_the_file_with_a_warning_until_a_start_finds_one() {
+        let keyring = FakeKeyring::default();
+        let (store, dir) = store_with("no-keyring", &keyring);
+        keyring.fail(Fault::Unavailable);
+        let typed = json!({"api_key": "secret"});
+        let change = keyed_file(&typed, &json!({}), &typed);
+        let form = merged(&store_defaults(), &change).unwrap();
+        let saved = store.save(form, &store_defaults()).unwrap();
+        let file = || std::fs::read_to_string(&store.path).unwrap();
+        assert_eq!(file().matches("\"api_key\": \"secret\"").count(), 2);
+        let warning = format!(
+            "This key is stored in plain text in desktop.json because {}.",
+            Desktop::NO_KEYRING
+        );
+        let shown = settings_json(&saved).unwrap();
+        assert_eq!(shown["stt"]["entries"][0]["key_warning"], warning);
+        assert_eq!(shown["stt"]["entries"][1].get("key_warning"), None);
+        assert_eq!(shown["writing"]["key_warning"], warning);
+        assert!(!shown.to_string().contains("secret"), "{shown}");
+
+        let started = store.start().unwrap();
+        assert_eq!((started.config, started.keys), (saved.clone(), Vec::new()));
+
+        keyring.fail(Fault::None);
+        let look = merged(&saved, &json!({"look": "holo"})).unwrap();
+        store.save(look, &saved).unwrap();
+        assert_eq!(keyring.items(), [], "only a start moves a saved key");
+
+        let started = store.start().unwrap();
+        assert_eq!(
+            keyring.items(),
+            items(&[("home", "secret"), ("writing", "secret")])
+        );
+        assert!(!file().contains("secret"), "{}", file());
+        assert_eq!(started.keys.len(), 1);
+        let shown = settings_json(&started.config).unwrap();
+        assert_eq!(shown["writing"]["has_key"], true);
+        assert!(!shown.to_string().contains("key_warning"), "{shown}");
+        assert_eq!(store.start().unwrap().keys, [], "told once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_start_moves_every_plaintext_key_or_leaves_the_file_and_says_why() {
+        // High risk: a key that is in neither place is lost.
+        let plain = |key: &str| json!({"api_key": key});
+        let all = keyed_file(&plain("h-key"), &plain("o-key"), &plain("w-key"));
+        let every: &[_] = &[("home", "h-key"), ("office", "o-key"), ("writing", "w-key")];
+        let mut unreadable = all.clone();
+        unreadable["ending_pause"] = json!({"paste": 9});
+        let mut broken_speech = all.clone();
+        broken_speech["stt"]["entries"][1]["address"] = json!("no address");
+        let mut same_id = all.clone();
+        same_id["stt"]["entries"][1]["id"] = json!("HOME");
+        let twice = all.to_string().replace(
+            r#""api_key":"h-key""#,
+            r#""api_key":"h-key","api_key":"other""#,
+        );
+        let half = keyed_file(&json!({"key": "keyring"}), &plain("o-key"), &json!({}));
+        let pasted = keyed_file(
+            &json!({"key": "keyring", "api_key": "h-key"}),
+            &json!({}),
+            &json!({}),
+        );
+        // (case, the file, what goes wrong, the keyring afterwards, why nothing moved)
+        type Case<'a> = (
+            &'a str,
+            String,
+            Fault,
+            &'a [(&'a str, &'a str)],
+            Option<&'a str>,
+        );
+        let old: &[_] = &[("home", "old")];
+        let cases: [Case; 10] = [
+            ("every key", all.to_string(), Fault::None, every, None),
+            (
+                "an unreadable setting",
+                unreadable.to_string(),
+                Fault::None,
+                every,
+                None,
+            ),
+            (
+                "an unreadable server",
+                broken_speech.to_string(),
+                Fault::None,
+                every,
+                None,
+            ),
+            (
+                "one is stored already",
+                half.to_string(),
+                Fault::None,
+                &[("home", "old"), ("office", "o-key")],
+                None,
+            ),
+            (
+                "a key pasted over a stored one",
+                pasted.to_string(),
+                Fault::None,
+                &[("home", "h-key")],
+                None,
+            ),
+            (
+                "the last write fails",
+                all.to_string(),
+                Fault::Write("writing"),
+                old,
+                Some("the disk is full"),
+            ),
+            (
+                "a key is cut",
+                all.to_string(),
+                Fault::Cut("office"),
+                old,
+                Some("read back"),
+            ),
+            (
+                "two ids share an item",
+                same_id.to_string(),
+                Fault::None,
+                old,
+                Some("one key would replace the other"),
+            ),
+            (
+                "a repeated field",
+                twice,
+                Fault::None,
+                old,
+                Some("“api_key” twice"),
+            ),
+            (
+                "nothing to move",
+                keyed_file(&json!({"key": "keyring"}), &json!({}), &json!({})).to_string(),
+                Fault::None,
+                old,
+                None,
+            ),
+        ];
+        for (case, original, fault, expected, refusal) in cases {
+            let keyring = FakeKeyring::default();
+            let (store, dir) = store_with("moves", &keyring);
+            keyring.set("home", "old").unwrap();
+            keyring.fail(fault);
+            write_file(&store, &original);
+            let copy = store.sibling("desktop.json.ignored-1");
+            std::fs::write(&copy, &original).unwrap();
+
+            let started = store.start().unwrap();
+            let file = std::fs::read_to_string(&store.path).unwrap();
+            let kept = std::fs::read_to_string(&copy).unwrap();
+            let backup = started
+                .ignored
+                .map(|ignored| std::fs::read_to_string(ignored.backup).unwrap());
+            let _ = std::fs::remove_dir_all(&dir);
+
+            assert_eq!(keyring.items(), items(expected), "{case}");
+            assert_eq!(kept, original, "{case}: an older copy is not rewritten");
+            if let Some(reason) = refusal {
+                assert_eq!(file, original, "{case}");
+                let [told] = started.keys.as_slice() else {
+                    panic!("{case}: {:?}", started.keys);
+                };
+                assert!(
+                    told.failed && told.notice.contains(reason),
+                    "{case}: {told:?}"
+                );
+                assert!(!told.notice.contains("-key"), "{case}: {told:?}");
+                let shown = settings_json(&started.config).unwrap().to_string();
+                assert!(!shown.contains(Desktop::NO_KEYRING), "{case}: {shown}");
+                continue;
+            }
+            for text in std::iter::once(&file).chain(&backup) {
+                assert!(!text.contains("-key\""), "{case}: {text}");
+            }
+            let mut wanted: Value = serde_json::from_str(&original).unwrap();
+            for (_, fields) in key_holders(&mut wanted) {
+                if fields.remove("api_key").is_some() {
+                    fields.insert("key".to_owned(), json!("keyring"));
+                }
+            }
+            assert_eq!(
+                serde_json::from_str::<Value>(&file).unwrap(),
+                wanted,
+                "{case}"
+            );
+            assert_eq!(started.keys.len(), usize::from(file != original), "{case}");
+            for told in &started.keys {
+                assert!(
+                    !told.failed && told.notice.contains("desktop.json.ignored-1"),
+                    "{case}: {told:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stored_key_that_cannot_be_read_is_told_and_its_reference_is_kept() {
+        let stored = json!({"key": "keyring"});
+        let original = keyed_file(&stored, &json!({}), &stored).to_string();
+        for (fault, reason) in [
+            (Fault::Unavailable, Desktop::NO_KEYRING),
+            (Fault::None, "it has no key for “home”"),
+        ] {
+            let keyring = FakeKeyring::default();
+            let (store, dir) = store_with("unread", &keyring);
+            write_file(&store, &original);
+            keyring.fail(fault);
+            let started = store.start().unwrap();
+            assert_eq!(started.keys.len(), 1);
+            assert!(
+                started.keys[0].notice.contains(reason),
+                "{:?}",
+                started.keys
+            );
+            let shown = settings_json(&started.config).unwrap();
+            assert_eq!(shown["writing"]["has_key"], true);
+            let warning = shown["writing"]["key_warning"].as_str().unwrap();
+            assert!(warning.contains("could not be read"), "{warning}");
+
+            let form = merged(&started.config, &json!({"look": "holo"})).unwrap();
+            store.save(form, &started.config).unwrap();
+            keyring.fail(Fault::None);
+            keyring.set("home", "h").unwrap();
+            keyring.set("writing", "w").unwrap();
+            let again = store.start().unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!(again.keys, []);
+            assert_eq!(
+                (
+                    speech_key(&again.config, "home"),
+                    writing_key(&again.config)
+                ),
+                ("h", "w")
+            );
+        }
     }
 
     #[test]
@@ -1606,7 +2311,7 @@ mod tests {
             assert!(shown["writing"].get("api_key").is_none());
             assert_eq!(
                 shown["writing"]["has_key"],
-                !current.writing.as_ref().unwrap().key().is_empty()
+                !writing_key(&current).is_empty()
             );
             shown["writing"]["model"] = json!("updated");
             let expected = replacement.unwrap_or("k");
@@ -1614,7 +2319,7 @@ mod tests {
                 shown["writing"]["api_key"] = json!(key);
             }
             current = store.save(shown, &current).unwrap();
-            assert_eq!(current.writing.as_ref().unwrap().key(), expected);
+            assert_eq!(writing_key(&current), expected);
             assert_eq!(store.load().unwrap(), current);
         }
         std::fs::remove_dir_all(dir).unwrap();
@@ -1733,7 +2438,7 @@ mod tests {
             refused.contains("could not be loaded") && refused.contains("missing.onnx"),
             "{refused}"
         );
-        let saved = load(&patch).unwrap();
+        let saved = load(&patch, &defaults).unwrap();
         assert!(judged(&saved, &json!({"look": "neon"})).is_ok());
     }
 

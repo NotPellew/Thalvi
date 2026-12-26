@@ -137,6 +137,7 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 .trow.server .phrase { flex: 1 1 var(--phrase-basis); white-space: normal; overflow-wrap: anywhere; }
 .supporting { color: var(--mut); font: var(--fs-12)/1.4 var(--sans); }
 .trow.server > .supporting { flex-basis: 100%; overflow-wrap: anywhere; }
+.trow.server > .banner { flex-basis: 100%; }
 .badge[data-saved="false"] { color: var(--amber); border-color: var(--amber); }
 .editor { display: flex; flex-direction: column; }
 .editor[hidden] { display: none; }
