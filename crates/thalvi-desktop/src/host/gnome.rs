@@ -215,8 +215,7 @@ fn token_file() -> Option<PathBuf> {
 impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
     fn gio_open(&self, what: &str) -> Result<(), HostError> {
         self.run
-            .run("gio", &["open", what], None)
-            .map(|_| ())
+            .spawn_detached("gio", &["open", what])
             .map_err(|error| tool(&error))
     }
 
