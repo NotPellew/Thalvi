@@ -751,7 +751,6 @@ cmd_proof() {
       echo "--- portal: $([ -e /tmp/out/portal.ready ] && echo run-local-xdg-desktop-portal-up || echo not-started-no-portal-binaries)"
       echo "--- X on the host'"'"'s abstract :0 without the run'"'"'s cookie: $(env -u XAUTHORITY DISPLAY=:0 timeout 5 xdpyinfo 2>&1 | head -1)"
       echo "--- X on the run'"'"'s socket $DISPLAY with its cookie: $(timeout 5 xdpyinfo 2>&1 | grep -m1 "^name of display")"
-      echo "--- the GNOME compositor runs in its own network namespace, so its Xwayland abstract socket is not visible to the host; apps reach X through the socket file in the run"
     else
       echo "--- unless the run is --offline, abstract unix sockets share the host network namespace; X11 is off (no DISPLAY, xwayland disabled)"
     fi
