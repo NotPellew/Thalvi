@@ -59,11 +59,10 @@ while [ "$1" != /tmp/supervisor.sh ]; do
   fi
   shift
 done
-mkdir -p "$run/sysbus" "$run/locks"
-export RIG_TEST_RUN=$run RIG_TEST_X_LOCKS=$run/locks
+mkdir -p "$run/sysbus"
+export RIG_TEST_RUN=$run
 sed -e "s|/home/rig|$run/home|g" -e "s|/tmp/out|$run/out|g" -e "s|/run/dbus|$run/sysbus|g" \
   -e "s|/tmp/thalvi-gnome-rig.py|${0%/*}/helper|g" -e "s|/usr/libexec/|${0%/*}/|g" \
-  -e "s|/tmp/.X\${n}-lock|$run/locks/.X\${n}-lock|g" \
   -e "s|^RUN=.*|export RUN=$run/rt|" "$run/supervisor.sh" > "$run/fixture-supervisor.sh"
 exec bash "$run/fixture-supervisor.sh"
 STUB
@@ -111,63 +110,6 @@ signal.pause()' ;;
 esac
 STUB
   chmod +x "$1/fixture"
-}
-
-# The GNOME fixture: stubs for the supervisor's daemons and tools. RIG_TEST_SHELL selects the
-# gnome-shell behavior (0 normal, 16 fake clock, never hangs, exit crashes); RIG_TEST_SHM=1 makes
-# xdpyinfo offer MIT-SHM. The gnome-shell stub walks $RIG_TEST_X_LOCKS for the first free display,
-# as real mutter walks the lock files; the stub bwrap redirects the supervisor's /tmp/.X*-lock there.
-write_gnome_fixture() {
-  cat > "$1/gnome-fixture" <<'STUB'
-#!/usr/bin/env bash
-set -eu
-hold() { exec python3 -c 'import signal; signal.pause()'; }
-bind() {
-  cd "$(dirname "$1")"
-  exec python3 -c 'import signal,socket,sys
-socket.socket(socket.AF_UNIX).bind(sys.argv[1])
-signal.pause()' "$(basename "$1")"
-}
-case ${0##*/} in
-  dbus-daemon) bind "$(sed -n 's|.*<listen>unix:path=\([^<]*\)</listen>.*|\1|p' "${1#--config-file=}")" ;;
-  pipewire) mkfifo "$RIG_TEST_RUN/home/mic.fifo"; bind "$RUN/rig-pipewire" ;;
-  wireplumber | xdg-desktop-portal | xdg-desktop-portal-gnome) hold ;;
-  gdbus) echo '(true,)' ;;
-  xdpyinfo)
-    echo '    BIG-REQUESTS  (opcode: 133)'
-    [ "$RIG_TEST_SHM" = 0 ] || echo '    MIT-SHM  (opcode: 130, base event: 65, base error: 128)' ;;
-  grep)
-    if [[ $RIG_TEST_SHELL = 16 && ${2:-} = 'GNOME Shell started' ]]; then
-      probes=0
-      [ ! -e "$RUN/gnome-probes" ] || read -r probes < "$RUN/gnome-probes"
-      printf '%s\n' "$(( probes + 1 ))" > "$RUN/gnome-probes"
-      # The old limit was 150 probes and a final check, which must all miss.
-      (( probes >= 151 )) || exit 1
-      echo 1016.00 > "$RIG_TEST_CLOCK.new"
-      mv "$RIG_TEST_CLOCK.new" "$RIG_TEST_CLOCK"
-    fi
-    exec /bin/grep "$@" ;;
-  sleep) [ "$RIG_TEST_SHELL" = 16 ] || exec /bin/sleep "$@" ;;
-  helper)
-    case $1 in
-      input) bind "$RUN/rig-input.sock" ;;
-      execd) bind "$RUN/rig-exec.sock" ;;
-      *) hold ;;
-    esac ;;
-  gnome-shell)
-    case $RIG_TEST_SHELL in
-      never) for i in $(seq 25); do echo "gnome-shell log line $i"; done; hold ;;
-      exit) echo "gnome-shell log line crash"; exit 1 ;;
-    esac
-    touch "$RUN/.mutter-Xwaylandauth.fixture"
-    n=0
-    while [ -e "$RIG_TEST_X_LOCKS/.X${n}-lock" ]; do n=$((n+1)); done
-    echo "Using public X11 display :$n, (using :$((n+1)) for managed X11 display)"
-    echo 'GNOME Shell started at fixture'
-    hold ;;
-esac
-STUB
-  chmod +x "$1/gnome-fixture"
 }
 
 test_hyprland_startup() {
@@ -230,8 +172,54 @@ test_gnome_startup() {
   mkdir "$THALVI_RIG_BASE"
   stubs+=("$stub")
   stub_bwrap "$stub"
-  write_gnome_fixture "$stub"
-  chmod +x "$stub/bwrap"
+  cat > "$stub/gnome-fixture" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+hold() { exec python3 -c 'import signal; signal.pause()'; }
+bind() {
+  cd "$(dirname "$1")"
+  exec python3 -c 'import signal,socket,sys
+socket.socket(socket.AF_UNIX).bind(sys.argv[1])
+signal.pause()' "$(basename "$1")"
+}
+case ${0##*/} in
+  dbus-daemon) bind "$(sed -n 's|.*<listen>unix:path=\([^<]*\)</listen>.*|\1|p' "${1#--config-file=}")" ;;
+  pipewire) mkfifo "$RIG_TEST_RUN/home/mic.fifo"; bind "$RUN/rig-pipewire" ;;
+  wireplumber | xdg-desktop-portal | xdg-desktop-portal-gnome) hold ;;
+  gdbus) echo '(true,)' ;;
+  xdpyinfo)
+    echo '    BIG-REQUESTS  (opcode: 133)'
+    [ "$RIG_TEST_SHM" = 0 ] || echo '    MIT-SHM  (opcode: 130, base event: 65, base error: 128)' ;;
+  grep)
+    if [[ $RIG_TEST_SHELL = 16 && ${2:-} = 'GNOME Shell started' ]]; then
+      probes=0
+      [ ! -e "$RUN/gnome-probes" ] || read -r probes < "$RUN/gnome-probes"
+      printf '%s\n' "$(( probes + 1 ))" > "$RUN/gnome-probes"
+      # The old limit was 150 probes and a final check, which must all miss.
+      (( probes >= 151 )) || exit 1
+      echo 1016.00 > "$RIG_TEST_CLOCK.new"
+      mv "$RIG_TEST_CLOCK.new" "$RIG_TEST_CLOCK"
+    fi
+    exec /bin/grep "$@" ;;
+  sleep) [ "$RIG_TEST_SHELL" = 16 ] || exec /bin/sleep "$@" ;;
+  helper)
+    case $1 in
+      input) bind "$RUN/rig-input.sock" ;;
+      execd) bind "$RUN/rig-exec.sock" ;;
+      *) hold ;;
+    esac ;;
+  gnome-shell)
+    case $RIG_TEST_SHELL in
+      never) for i in $(seq 25); do echo "gnome-shell log line $i"; done; hold ;;
+      exit) echo "gnome-shell log line crash"; exit 1 ;;
+    esac
+    touch "$RUN/.mutter-Xwaylandauth.fixture"
+    echo 'Using public X11 display :0, (using :1 for managed X11 display)'
+    echo 'GNOME Shell started at fixture'
+    hold ;;
+esac
+STUB
+  chmod +x "$stub/bwrap" "$stub/gnome-fixture"
   local command
   for command in dbus-daemon pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-gnome gdbus xdpyinfo grep sleep helper gnome-shell; do
     ln -s gnome-fixture "$stub/$command"
@@ -260,10 +248,13 @@ test_gnome_startup() {
     fi
     return
   fi
-  local description='GNOME up waits for a shell that starts after the old 15 s limit and returns RUN_DIR'
+  local description='GNOME up waits for a shell that starts after the old 15 s limit, returns RUN_DIR and unshares the compositor network namespace'
   if [ "$shell" != never ] && [ "$shell" != exit ]; then
-    if [ "$rc" = 0 ] && grep -q '^RUN_DIR=' "$THALVI_RIG_BASE/stdout" &&
-        grep -qx 1016.00 "$THALVI_RIG_BASE"/run-*/out/ready.at; then
+    local run
+    run=$(sed -n 's/^RUN_DIR=//p' "$THALVI_RIG_BASE/stdout")
+    if [ "$rc" = 0 ] && [ -n "$run" ] &&
+        grep -qx 1016.00 "$run/out/ready.at" &&
+        tr '\0' '\n' < "$run/bwrap-args" | grep -qx -- '--unshare-net'; then
       pass "$description"
     else
       cat "$THALVI_RIG_BASE/stderr" >&2
@@ -286,6 +277,46 @@ test_gnome_startup() {
   else
     cat "$THALVI_RIG_BASE/stderr" >&2
     fail "$description (exit $rc in ${elapsed}ms)"
+  fi
+}
+
+# proof compares the GNOME compositor's network namespace with the host's: equal namespaces fail,
+# different ones pass. The stubbed exec client answers readlink, and the stubbed bwrap runs the
+# sandbox-side proof shell as a no-op since only the host-side check is under test.
+test_proof_gnome_netns() {
+  local fixture stub run host_net rc=0
+  fixture=$(mktemp -d "$scratch/case.XXXXXX")
+  stub=$fixture/stubs
+  mkdir "$stub"
+  stub_bwrap "$stub"
+  chmod +x "$stub/bwrap"
+  cat > "$stub/python3" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$RIG_TEST_NETNS"
+STUB
+  chmod +x "$stub/python3"
+  run=$fixture/run-proof
+  mkdir -p "$run/out" "$run/rt"
+  touch "$run/gnome" "$run/software"
+  python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$run/rt/rig-exec.sock"
+  host_net=$(readlink /proc/self/ns/net)
+
+  PATH="$stub:$PATH" RIG_TEST_NETNS="$host_net" "$rig" proof "$run" > /dev/null 2> "$fixture/shared.err" || rc=$?
+  if [ "$rc" = 1 ] && grep -Fq "shares the host's network namespace" "$fixture/shared.err" &&
+      grep -Fq 'FAIL:' "$run/out/isolation.txt"; then
+    pass 'proof fails when the GNOME compositor shares the host network namespace'
+  else
+    cat "$fixture/shared.err" >&2
+    fail "proof accepted a compositor sharing the host network namespace (exit $rc)"
+  fi
+
+  rc=0
+  PATH="$stub:$PATH" RIG_TEST_NETNS='net:[999999999]' "$rig" proof "$run" > /dev/null 2> "$fixture/private.err" || rc=$?
+  if [ "$rc" = 0 ] && grep -Fq 'ok:' "$run/out/isolation.txt"; then
+    pass 'proof passes when the GNOME compositor has its own network namespace'
+  else
+    cat "$fixture/private.err" >&2
+    fail "proof rejected a compositor with its own network namespace (exit $rc)"
   fi
 }
 
@@ -429,45 +460,6 @@ test_up_refused() {
   fi
 }
 
-# A GNOME run claims X display numbers 0-39 with lock files holding the supervisor's live PID,
-# so its Xwayland picks a display no desktop uses and its abstract socket (visible on the host
-# when the network namespace is shared) is on X40+, which no host program tries. The fixture
-# gnome-shell walks the lock files for the first free display, as real mutter does, so the
-# display-number readback fails when the claiming loop is removed from the supervisor.
-test_gnome_x_display_claim() {
-  local fixture stub rc=0 run display_number
-  fixture=$(mktemp -d "$scratch/case.XXXXXX")
-  stub=$fixture/stubs
-  mkdir "$stub"
-  export THALVI_RIG_BASE=$fixture/base
-  mkdir "$THALVI_RIG_BASE"
-  stubs+=("$stub")
-  stub_bwrap "$stub"
-  write_gnome_fixture "$stub"
-  chmod +x "$stub/bwrap"
-  local command
-  for command in dbus-daemon pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-gnome gdbus xdpyinfo grep sleep helper gnome-shell; do
-    ln -s gnome-fixture "$stub/$command"
-  done
-
-  env PATH="$stub:$PATH" THALVI_RIG_STARTUP_TIMEOUT=30 RIG_TEST_SHELL=0 RIG_TEST_SHM=0 RIG_TEST_PAUSE=0 \
-    timeout --kill-after=1s 60s "$rig" up --gnome --software \
-    > "$THALVI_RIG_BASE/stdout" 2> "$THALVI_RIG_BASE/stderr" || rc=$?
-  run=$(sed -n 's/^RUN_DIR=//p' "$THALVI_RIG_BASE/stdout")
-  if [ "$rc" != 0 ] || [ -z "$run" ]; then
-    cat "$THALVI_RIG_BASE/stderr" >&2
-    fail "GNOME x display claim: up failed (exit $rc)"
-    return
-  fi
-  read -r display_number < "$run/x11.number"
-  if [ "$display_number" = 40 ]; then
-    pass 'GNOME up claims X displays 0-39 with lock files and its Xwayland uses a display no desktop uses'
-  else
-    fail "GNOME x display claim: display_number=$display_number (want 40, the first free after the claimed 0-39)"
-  fi
-  "$rig" down "$run" > /dev/null 2>&1 || true
-}
-
 test_down_stale_pid
 test_down_unstopped
 test_up_refused
@@ -478,7 +470,7 @@ test_gnome_startup 16 ''
 test_gnome_startup never 3
 test_gnome_startup exit ''
 test_gnome_startup 0 '' 1
-test_gnome_x_display_claim
+test_proof_gnome_netns
 test_render_node_choice render-node
 test_render_node_choice vgem
 test_render_node_choice primary-only
