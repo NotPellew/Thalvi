@@ -658,7 +658,7 @@ async fn toggle(running: &impl Running, wait: Duration) -> String {
 }
 
 async fn cancel(running: &impl Running, wait: Duration) -> String {
-    let stoppable = |status: &Status| capturing(status) || status.cancellable();
+    let stoppable = |status: &Status| status.cancellable();
     let mut status = running.status();
     let mut feeding = running.feeding();
     let (busy, working) = {
@@ -813,7 +813,7 @@ async fn paste_last(running: &impl Running, wait: Duration) -> String {
         while status.changed().await.is_ok() {
             match &*status.borrow_and_update() {
                 Status::Done { notice, .. } => return Ok(notice.clone()),
-                Status::Failed { notice, .. } => return Err(notice.clone()),
+                Status::Failed { headline, .. } => return Err(headline.clone()),
                 _ => {}
             }
         }
@@ -1120,6 +1120,8 @@ mod tests {
         overlay: AtomicBool,
         copy_refused: AtomicBool,
         ignoring: AtomicBool,
+        /// The status a paste-last press ends in, instead of the delivered one, when set.
+        paste_failure: Mutex<Option<Status>>,
         /// Whether the engine takes a press while Thalvi is loading, rather than refusing it.
         loading_takes_press: AtomicBool,
         keys: HoldInput,
@@ -1173,6 +1175,7 @@ mod tests {
                 overlay: AtomicBool::new(true),
                 copy_refused: AtomicBool::new(false),
                 ignoring: AtomicBool::new(false),
+                paste_failure: Mutex::new(None),
                 loading_takes_press: AtomicBool::new(false),
                 keys,
                 presses: Mutex::new(Presses::new(state)),
@@ -1290,12 +1293,13 @@ mod tests {
             }
             match (down, self.current()) {
                 (true, Status::Listening) if kind == Action::PasteLast => {
-                    self.set_status(Status::Done {
+                    let failure = lock(&self.paste_failure).take();
+                    self.set_status(failure.unwrap_or(Status::Done {
                         target: Some("kitty".to_owned()),
                         route: CaptureRoute::Paste,
                         notice: "Delivered.".to_owned(),
                         wake_words: true,
-                    });
+                    }));
                 }
                 (true, Status::Listening) => self.set_status(Status::Capturing {
                     target: Some("kitty".to_owned()),
@@ -1553,10 +1557,16 @@ mod tests {
             .push(entry("cybrex2", "realtime", true, Some(SECRET)));
 
         assert!(before["settings"]["stt"].get("replacements").is_none());
-        let replacements = json!([{"heard": "get hub", "written": "GitHub"}]);
-        let set = rig.set(json!({"stt": {
-            "entries": entries, "phrases": ["Cybrex2"], "replacements": replacements
-        }}));
+        let replacements = json!([
+            {"heard": "get hub", "written": "GitHub"},
+            {"heard": "neon", "written": "Gemini 4 Neon", "app": "t3code"}
+        ]);
+        let set = rig.set(json!({
+            "apps": {"t3code": {"classes": ["t3code"]}},
+            "stt": {
+                "entries": entries, "phrases": ["Cybrex2"], "replacements": replacements
+            }
+        }));
         assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
 
         let after = rig.ask(&Request::SettingsGet);
@@ -1590,23 +1600,33 @@ mod tests {
         let unchanged = rig.set(json!({"look": "holo"}));
         assert_eq!(unchanged, json!({"ok": true, "changed": false}));
 
-        let invalid = json!({"stt": {"replacements": [
-            {"heard": "get hub", "written": "GitHub"},
-            {"heard": "GET HUB", "written": "github"}
-        ]}});
-        let message = "Each heard phrase must be unique, ignoring case.";
-        assert_eq!(
-            rig.ask(&Request::SettingsCheck {
-                settings: invalid.clone()
-            })["error"],
-            message
-        );
-        assert_eq!(rig.set(invalid)["error"], message);
-        assert_eq!(
-            rig.ask(&Request::SettingsGet)["settings"]["stt"]["replacements"],
-            replacements
-        );
-        assert_eq!(rig.fake.saves.store.load().unwrap(), rig.fake.config());
+        let config = rig.fake.config();
+        for (invalid, message) in [
+            (
+                json!({"stt": {"replacements": [
+                    {"heard": "get hub", "written": "GitHub"},
+                    {"heard": "GET HUB", "written": "github"}
+                ]}}),
+                "Each heard phrase must be unique, ignoring case, within one app.",
+            ),
+            (
+                json!({"apps": {"t3code": null}}),
+                r#"stt.replacements names the app "t3code", which is not in apps."#,
+            ),
+            (
+                json!({"stt": {"replacements": [{"heard": "a", "written": "b", "app": "gone"}]}}),
+                r#"stt.replacements names the app "gone", which is not in apps."#,
+            ),
+        ] {
+            let settings = invalid.clone();
+            let checked = rig.ask(&Request::SettingsCheck { settings });
+            assert_eq!(checked["error"], message);
+            assert_eq!(rig.set(invalid)["error"], message);
+            let shown = rig.ask(&Request::SettingsGet);
+            assert_eq!(shown["settings"]["stt"]["replacements"], replacements);
+            assert_eq!(rig.fake.config(), config);
+            assert_eq!(rig.fake.saves.store.load().unwrap(), config);
+        }
     }
 
     #[test]
@@ -2300,6 +2320,26 @@ mod tests {
             lock(&rig.fake.presses).take().is_none(),
             "a refused paste presses nothing"
         );
+    }
+
+    #[test]
+    fn a_paste_last_that_fails_never_replies_with_the_dictated_text() {
+        let rig = Rig::new("paste-last-fails", "{}");
+        *lock(&rig.fake.paste_failure) = Some(Status::Failed {
+            notice: "Nothing was delivered. Clipboard recovery failed: No clipboard. Your text follows:\nmy password is hunter2".to_owned(),
+            headline: "Clipboard failed — text in Settings".to_owned(),
+            causes: Vec::new(),
+            kind: FailureKind::Delivery,
+            offer: None,
+        });
+        let reply = rig.ask(&Request::PasteLast);
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["took_effect"], false);
+        assert_eq!(reply["error"], "Clipboard failed — text in Settings");
+        let text = reply.to_string();
+        for said in ["hunter2", "my password"] {
+            assert!(!text.contains(said), "{text}");
+        }
     }
 
     #[test]
