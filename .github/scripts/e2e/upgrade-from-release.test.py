@@ -3,10 +3,10 @@
 
 import importlib.util
 import json
-from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 E2E = Path(__file__).resolve().parent
@@ -46,7 +46,7 @@ class UpgradeStop(unittest.TestCase):
                 app = desktop.app = Mock()
                 app.poll.return_value = exit_code
                 app.returncode = None
-                app.kill.side_effect = lambda: setattr(app, "returncode", late_exit)
+                app.kill.side_effect = lambda a=app, le=late_exit: setattr(a, "returncode", le)
                 final_code = 1 if late_exit is None else late_exit
                 app.wait.side_effect = ([subprocess.TimeoutExpired("thalvi-desktop", 10), final_code]
                                         if exit_code is None else [exit_code])

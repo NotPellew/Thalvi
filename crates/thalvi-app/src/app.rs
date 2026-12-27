@@ -44,7 +44,7 @@ use crate::runner::{AudioStatus, Control, EngineLink};
 use serde_json::Value;
 
 use crate::settings::{StartedSettings, Store};
-use crate::startup::{self, APP_NAME, LOGIN_ARG, Registration};
+use crate::startup::{self, Registration};
 use crate::status::{Failure, FailureKind, LastError, Status};
 use crate::tray::{self, CopyItem, Tray};
 use crate::update::{self, Arrival, Inbox, Marker, Restarter, Start, Stop, TrayClick, Updates};
@@ -762,20 +762,10 @@ pub fn run() -> ExitCode {
     });
     let (login, config) = match launch {
         Ok(Launch::Ask(request)) => return client::run(&request),
-        Ok(Launch::Watch { json }) => {
-            return match crate::watch::run(json) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    println!(
-                        "{}",
-                        refusal(&format!("The view could not be shown: {error}."))
-                    );
-                    ExitCode::FAILURE
-                }
-            };
-        }
+        Ok(Launch::Watch { json }) => return crate::watch::run(json),
         Ok(Launch::Open { login, config }) => (login, config),
         Err(message) => {
+            Desktop::attach_terminal();
             println!("{}", refusal(&message));
             return ExitCode::from(2);
         }
@@ -817,18 +807,12 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
     }
     // GTK's backend is fixed when it starts, which the builder below does.
     Desktop::prepare_toolkit().map_err(|error| error.to_string())?;
-    let app = tauri::Builder::default()
+    let app = startup::register(tauri::Builder::default())
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if relaunch_shows_settings(&args) {
                 show_settings(app);
             }
         }))
-        .plugin(
-            tauri_plugin_autostart::Builder::new()
-                .app_name(APP_NAME)
-                .arg(LOGIN_ARG)
-                .build(),
-        )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
