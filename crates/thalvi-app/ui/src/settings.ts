@@ -1,20 +1,23 @@
 // The settings window: sidebar, search, pages, and the one way a change is applied.
 
-import type { AudioStatus, Backend, Look, ScriptSettings, Settings, Status } from "./contract.ts";
+import type { AudioStatus, Backend, Look, ScriptSettings, Settings, Status, WritingAppStyle } from "./contract.ts";
 import { errorText } from "./contract.ts";
 import { createControls } from "./controls.ts";
-import { banner, el } from "./dom.ts";
+import { banner, disclosureMemory, el } from "./dom.ts";
 import { applyLook } from "./look.ts";
 import { settingsPatch } from "./patch.ts";
 import {
   APPLIED_LATER_TEXT,
   APPLIED_TEXT,
+  appStyleIndex,
   type ApplyOptions,
   buildPages,
   DURING_CAPTURE,
   type Page,
   type PageContext,
   type PasteKeysRead,
+  scriptIndex,
+  showDroppedText,
   type SwitchRead,
 } from "./settings-pages.ts";
 
@@ -23,7 +26,7 @@ export { APPLIED_LATER_TEXT, APPLIED_TEXT };
 /** What identifies a list entry (a script or an app style) across a reload, so typed text returns to the same entry. */
 type EntryIdentity =
   | { kind: "script"; before: ScriptSettings[]; index: number; field: number }
-  | { kind: "appStyle"; app: string; field: number };
+  | { kind: "appStyle"; before: WritingAppStyle[]; index: number; field: number };
 
 /** The focused field, so a refresh from outside keeps the focus, the caret and any typed, unsaved text. */
 interface Typing {
@@ -358,11 +361,6 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     feedback();
   }
 
-  /** True when two scripts hold the same saved phrase, action, destination and label. */
-  function sameScript(a: ScriptSettings, b: ScriptSettings): boolean {
-    return a.phrase === b.phrase && a.action === b.action && a.destination === b.destination && (a.label ?? null) === (b.label ?? null);
-  }
-
   /** The script cards under a node, in list order. */
   function scriptCards(node: HTMLElement): HTMLElement[] {
     return Array.from(node.querySelectorAll<HTMLElement>("[data-script]"));
@@ -393,11 +391,10 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       if (container === null || !row.contains(container)) return null;
       const apps = before.writing?.apps ?? [];
       const index = appStyleContainers(row).indexOf(container);
-      const app = apps[index];
-      if (app === undefined) return null;
+      if (index < 0 || index >= apps.length) return null;
       const field = Array.from(container.querySelectorAll("input, textarea")).indexOf(active);
       if (field < 0) return null;
-      return { kind: "appStyle", app: app.app, field };
+      return { kind: "appStyle", before: structuredClone(apps), index, field };
     }
     return null;
   }
@@ -424,40 +421,19 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
 
   /**
    * Finds the field in the rebuilt page that the entry identity points to, or null when the entry is gone or ambiguous.
-   * A script is the same one by position when the list is otherwise unchanged, else by its saved values when exactly one matches.
-   * An app style is the one for the same app.
+   * A script or app style is the same one by position when the list is otherwise unchanged, else by its saved values when exactly one matches.
    */
   function entryField(page: Page, entry: EntryIdentity, loaded: Settings): HTMLInputElement | HTMLTextAreaElement | null {
     if (entry.kind === "script") {
-      const scripts = loaded.scripts;
-      const typed = entry.before[entry.index];
-      if (typed === undefined) return null;
-      let index: number;
-      if (scripts.length === entry.before.length && scripts.every((script, at) => {
-        if (at === entry.index) return true;
-        const before = entry.before[at];
-        return before !== undefined && sameScript(script, before);
-      })) {
-        index = entry.index;
-      } else {
-        // The saved values must be unique in both lists, or the match is ambiguous.
-        const beforeCount = entry.before.filter((script) => sameScript(script, typed)).length;
-        const matches = scripts.map((script, at) => (sameScript(script, typed) ? at : -1)).filter((at) => at >= 0);
-        if (beforeCount !== 1 || matches.length !== 1) return null;
-        const found = matches[0];
-        if (found === undefined) return null;
-        index = found;
-      }
+      const index = scriptIndex(entry.before, entry.index, loaded.scripts);
+      if (index === null) return null;
       const card = scriptCards(page.node)[index];
       if (card === undefined) return null;
       return card.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")[entry.field] ?? null;
     }
-    const apps = loaded.writing?.apps ?? [];
-    const matches = apps.map((style, at) => (style.app === entry.app ? at : -1)).filter((at) => at >= 0);
-    if (matches.length !== 1) return null;
-    const found = matches[0];
-    if (found === undefined) return null;
-    const container = appStyleContainers(page.node)[found];
+    const index = appStyleIndex(entry.before, entry.index, loaded.writing?.apps ?? []);
+    if (index === null) return null;
+    const container = appStyleContainers(page.node)[index];
     if (container === undefined) return null;
     return container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")[entry.field] ?? null;
   }
@@ -470,12 +446,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     if (typing.entry !== undefined) {
       field = entryField(page, typing.entry, loaded);
       if (field === null) {
-        // The entry changed elsewhere or cannot be identified: drop the typed text and say so on the page.
-        const notice = row?.querySelector<HTMLElement>(":scope > .ctl > .stack.wide > .note");
-        if (notice != null) {
-          notice.textContent = "This entry changed elsewhere, so the typed text was dropped.";
-          notice.hidden = false;
-        }
+        if (typing.typed !== null) showDroppedText(row);
         return;
       }
     } else {
@@ -483,6 +454,12 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     }
     if (!field) return;
     if (typing.typed !== null) field.value = typing.typed;
+    const fold = field.closest<HTMLDetailsElement>("details");
+    if (fold !== null) {
+      fold.open = true;
+      const foldId = fold.dataset["fold"];
+      if (foldId !== undefined) disclosureMemory().add(foldId);
+    }
     field.focus();
     // A number field has no caret.
     if (typing.start !== null && typing.end !== null) field.setSelectionRange(typing.start, typing.end);

@@ -111,6 +111,58 @@ export interface ApplyOptions {
   explain?: (reason: string) => string;
 }
 
+const DROPPED_TEXT = "This entry changed elsewhere, so the typed text was dropped.";
+
+/** Shows on the row that its entry changed elsewhere and the typed text was dropped. */
+export function showDroppedText(row: HTMLElement | null | undefined): void {
+  const notice = row?.querySelector<HTMLElement>(":scope > .ctl > .stack.wide > .note");
+  if (notice == null) return;
+  notice.textContent = DROPPED_TEXT;
+  notice.hidden = false;
+}
+
+function droppedTextError(rowLabel: string): Error {
+  const row = Array.from(document.querySelectorAll<HTMLElement>(".row")).find((known) => known.dataset["label"] === rowLabel);
+  showDroppedText(row);
+  return new Error(DROPPED_TEXT);
+}
+
+function sameScript(a: ScriptSettings, b: ScriptSettings): boolean {
+  return a.phrase === b.phrase && a.action === b.action && a.destination === b.destination && (a.label ?? null) === (b.label ?? null);
+}
+
+function sameAppStyle(a: WritingAppStyle, b: WritingAppStyle): boolean {
+  return a.app === b.app && (a.title ?? null) === (b.title ?? null);
+}
+
+/** Finds the entry that was at `index` in `before` in `after`, or null when it changed or cannot be identified. */
+function matchedEntry<T>(before: readonly T[], index: number, after: readonly T[], same: (a: T, b: T) => boolean): number | null {
+  const typed = before[index];
+  if (typed === undefined) return null;
+  if (after.length === before.length && after.every((entry, at) => {
+    if (at === index) return true;
+    const earlier = before[at];
+    return earlier !== undefined && same(entry, earlier);
+  })) {
+    return index;
+  }
+  // The saved values must be unique in both lists, or the match is ambiguous.
+  const beforeCount = before.filter((entry) => same(entry, typed)).length;
+  const matches = after.map((entry, at) => (same(entry, typed) ? at : -1)).filter((at) => at >= 0);
+  if (beforeCount !== 1 || matches.length !== 1) return null;
+  return matches[0] ?? null;
+}
+
+/** The index a script built at `index` from `before` has in `after`, or null when it is gone or ambiguous. */
+export function scriptIndex(before: readonly ScriptSettings[], index: number, after: readonly ScriptSettings[]): number | null {
+  return matchedEntry(before, index, after, sameScript);
+}
+
+/** The index an app style built at `index` from `before` has in `after`, or null when it is gone or ambiguous. */
+export function appStyleIndex(before: readonly WritingAppStyle[], index: number, after: readonly WritingAppStyle[]): number | null {
+  return matchedEntry(before, index, after, sameAppStyle);
+}
+
 /** An OS switch as read, or why it could not be. */
 export type SwitchRead = SwitchState | { kind: "unreadable"; message: string };
 
@@ -2589,11 +2641,19 @@ function speech(context: PageContext): SpeechRows {
         prompt.defaultValue = style.prompt;
         return el("div", { class: "stack wide", "data-app-style": "" }, el("div", { class: "trow server" }, el("span", { class: "phrase" }, style.app), el("span", { class: "supporting" }, `Title contains: ${style.title ?? "—"}`)), prompt);
       }
-      const update = (change: (app: WritingAppStyle) => WritingAppStyle): Promise<void> =>
-        setAppStyles((known) => known.map((other, at) => at === index ? change(other) : other), false).catch((error: unknown) => {
+      const update = (change: (app: WritingAppStyle) => WritingAppStyle): Promise<void> => {
+        say(appStyleProblem, "");
+        return apply((next) => {
+          if (next.writing === null) throw new Error("Set the writing endpoint first: the address and the model.");
+          const apps = next.writing.apps ?? [];
+          const found = appStyleIndex(settings.writing?.apps ?? [], index, apps);
+          if (found === null) throw droppedTextError("app styles");
+          next.writing.apps = apps.map((other, at) => at === found ? change(other) : other);
+        }).catch((error: unknown) => {
           say(appStyleProblem, errorText(error));
           throw error;
         });
+      };
       const app = controls.text(style.app, (value) => update((other) => ({ ...other, app: value.trim() })), { label: `App for “${style.app}”` });
       const title = controls.text(style.title ?? "", (value) => update((other) => {
         const next = { ...other };
@@ -3066,20 +3126,18 @@ function scriptsTable({ settings, controls, apply }: PageContext, appNames: HTML
         }, "destructive");
         remove.setAttribute("aria-label", `Remove script ${String(index + 1)}`);
         removes.push(remove);
-        const edit = (apply_: (script: ScriptSettings, value: string) => void) => (value: string): Promise<void> =>
+        const edit = <T>(apply_: (script: ScriptSettings, value: T) => void) => (value: T): Promise<void> =>
           apply((next) => {
-            const found = next.scripts[index];
+            const at = scriptIndex(settings.scripts, index, next.scripts);
+            if (at === null) throw droppedTextError("scripts");
+            const found = next.scripts[at];
             if (found) apply_(found, value);
           });
         return el(
           "div",
           { class: "card", "data-script": "" },
           miniField("Phrase", controls.text(script.phrase, edit((found, value) => { found.phrase = value; }), { label: `Phrase of script ${String(index + 1)}` })),
-          miniField("Action", controls.select(SCRIPT_ACTIONS, script.action, (value) =>
-            apply((next) => {
-              const found = next.scripts[index];
-              if (found) found.action = value;
-            }), `Action of script ${String(index + 1)}`)),
+          miniField("Action", controls.select(SCRIPT_ACTIONS, script.action, edit((found: ScriptSettings, value: ScriptActionKind) => { found.action = value; }), `Action of script ${String(index + 1)}`)),
           miniField("Destination", controls.text(script.destination, edit((found, value) => { found.destination = value; }), { list: appNames.id, label: `Destination of script ${String(index + 1)}` })),
           details(
             `commands/scripts/${String(index)}/label`,
