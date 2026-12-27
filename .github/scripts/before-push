@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Run every quick check a pull request's CI runs, before the push.
+
+Reads PR_TITLE_FILE, PR_BODY_FILE, BASE_SHA and HEAD_SHA from the environment.
+Without the two files, skips the title and description checks and says so.
+Without the two SHAs, uses the merge base with origin/main and HEAD.
+
+Runs the "before push" checks from ci-checks.txt in parallel, doesn't stop at the first
+failure, prints each failed check's own output, and exits 1 if any failed.
+A check that exits 77 did not run, because a tool is missing for example: its
+notice is shown and the run does not end with "all checks passed".
+
+Usage: .github/scripts/before-push [--list]
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+CHECKS_FILE = ROOT / ".github" / "scripts" / "ci-checks.txt"
+
+# The @-commands ci-checks.txt can use, and what each runs.
+SPECIAL_COMMANDS = frozenset({"@title", "@commits", "@changed-tests", "@guard-changes"})
+
+# The exit code of a check that did not run; quick-checks returns it too.
+SKIPPED = 77
+
+
+def git(*args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=ROOT, check=True, capture_output=True,
+        text=True, encoding="utf-8", errors="replace",
+    ).stdout.strip()
+
+
+def read_checks() -> list[tuple[str, str, str, str]]:
+    """Parse ci-checks.txt into (name, when, reason, command) tuples."""
+    checks = []
+    for line in CHECKS_FILE.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("|", 3)
+        if len(parts) != 4:
+            raise ValueError(f"ci-checks.txt: bad line: {line!r}")
+        checks.append(tuple(parts))
+    return checks
+
+
+def run_command(cmd: str) -> tuple[int, str]:
+    """Run a shell command from the repo root; return its exit code and output."""
+    result = subprocess.run(
+        ["sh", "-c", cmd], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace",
+    )
+    return result.returncode, result.stdout
+
+
+def check_commits(base_sha: str, head_sha: str) -> tuple[int, str]:
+    """Run .githooks/commit-msg on every non-merge commit from base to head."""
+    failures = []
+    for sha in git("rev-list", "--no-merges", f"{base_sha}..{head_sha}").splitlines():
+        msg = git("log", "-1", "--format=%B", sha)
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".msg", delete=False, encoding="utf-8"
+        ) as f:
+            f.write(msg)
+            msg_file = f.name
+        try:
+            code, output = run_command(f".githooks/commit-msg {msg_file!r}")
+        finally:
+            Path(msg_file).unlink()
+        if code:
+            short = git("log", "-1", "--format=%h %s", sha)
+            failures.append(f"commit {short}:\n{output}")
+    return int(bool(failures)), "\n".join(failures)
+
+
+def resolve_shas() -> tuple[str, str]:
+    """Return (base, head) from the environment or the merge base with origin/main."""
+    base = os.environ.get("BASE_SHA", "")
+    head = os.environ.get("HEAD_SHA", "")
+    if base and head:
+        return base, head
+    base = git("merge-base", "origin/main", "HEAD")
+    head = git("rev-parse", "HEAD")
+    return base, head
+
+
+def run_special(cmd: str, base_sha: str, head_sha: str) -> tuple[int, str]:
+    """Run one of SPECIAL_COMMANDS; return its exit code and output."""
+    if cmd == "@commits":
+        return check_commits(base_sha, head_sha)
+    variable = "PR_TITLE_FILE" if cmd == "@title" else "PR_BODY_FILE"
+    file = os.environ.get(variable, "")
+    if not file:
+        return SKIPPED, f"before-push: {variable} is not set, skipping the {cmd[1:]} check\n"
+    if cmd == "@title":
+        return run_command(f".githooks/commit-msg {file!r}")
+    return run_command(
+        f"python3 .github/scripts/{cmd[1:]} --body {file!r} {base_sha} {head_sha}"
+    )
+
+
+def print_list() -> None:
+    """Print both groups from ci-checks.txt."""
+    checks = read_checks()
+    for group in ("before push", "CI only"):
+        print(f"{group}:")
+        for name, when, reason, command in checks:
+            if when != group:
+                continue
+            detail = reason or command
+            print(f"  {name}" + (f": {detail}" if detail else ""))
+        print()
+
+
+def main() -> int:
+    if "--list" in sys.argv[1:]:
+        print_list()
+        return 0
+
+    base_sha, head_sha = resolve_shas()
+
+    def run(command: str) -> tuple[int, str]:
+        if command in SPECIAL_COMMANDS:
+            return run_special(command, base_sha, head_sha)
+        return run_command(command)
+
+    checks = [(name, command) for name, when, _reason, command in read_checks() if when == "before push"]
+    with ThreadPoolExecutor() as pool:
+        results = list(pool.map(run, [command for _name, command in checks]))
+
+    failures: list[tuple[str, str]] = []
+    skipped = False
+    for (name, _command), (code, output) in zip(checks, results, strict=True):
+        if code == SKIPPED:
+            skipped = True
+            print(output, file=sys.stderr, end="")
+        elif code:
+            failures.append((name, output))
+
+    if failures:
+        for name, output in failures:
+            print(f"\n=== {name} ===", file=sys.stderr)
+            print(output, file=sys.stderr, end="")
+        print(f"\nbefore-push: {len(failures)} check(s) failed", file=sys.stderr)
+        return 1
+    if skipped:
+        print("before-push: done; some checks were skipped (see notices above)", file=sys.stderr)
+        return 0
+    print("before-push: all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

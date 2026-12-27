@@ -640,6 +640,59 @@ describe("applying a change", () => {
       expect(control("Show the draft", "input").checked).toBe(false);
     });
 
+    // (field, page, the control, the outside change to its setting, what the control then shows)
+    const focusedOnly: [string, string, () => HTMLInputElement | HTMLTextAreaElement, (settings: Settings) => void, string][] = [
+      ["a number", "commands", () => control("Quiet before paste", "input"), (s) => { s.ending_pause.paste = 2.5; }, "2.5"],
+      ["a text field", "commands", () => root.querySelector<HTMLInputElement>('input[aria-label="Label of script 1"]') as HTMLInputElement, (s) => { (s.scripts[0] as Settings["scripts"][number]).label = "their label"; }, "their label"],
+      ["a slider", "listening", () => control("Threshold (dictation)", "input"), (s) => { s.wake.capture.threshold = 0.8; }, "0.8"],
+      ["a read-only prompt", "chat", () => root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt for app “firefox”"]') as HTMLTextAreaElement, (s) => { (s.writing?.apps?.[0] as { prompt: string }).prompt = "Their prompt."; }, "Their prompt."],
+    ];
+
+    it.each(focusedOnly)("shows the new value in %s that has focus but no typed text, and saves nothing on leaving", async (_kind, page, field, change, shown) => {
+      // App styles the desktop cannot match show their prompts read-only.
+      const applied: Settings = { ...SETTINGS, writing: { url: "http://127.0.0.1:8000/v1", model: "writer", apps: [{ app: "firefox", prompt: "One." }] } };
+      const stub = stubBackend(applied);
+      stub.backend.getAppStylesUnavailable.mockResolvedValue("GNOME doesn't say which app you're in.");
+      mountSettings(root, stub.backend);
+      await settle();
+      goTo(page);
+      const changed = structuredClone(applied);
+      change(changed);
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      field().focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(field().value).toBe(shown);
+      expect(document.activeElement).toBe(field());
+      // A slider's thumb and the number beside it agree.
+      if (field().type === "range") expect(field().closest(".slider")?.querySelector("output")?.textContent).toBe(Number(field().value).toFixed(2));
+      field().blur();
+      await settle();
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    });
+
+    it.each(["typed before the reload", "typed during the reload", "saved during the reload"] as const)("keeps only unsaved text: %s", async (when) => {
+      const stub = await open();
+      goTo("commands");
+      const field = (): HTMLInputElement => control("Quiet before paste", "input");
+      const read = deferred();
+      // The other program's change lands after anything saved here, so it is what the reload reads.
+      const changed = structuredClone(SETTINGS);
+      changed.ending_pause.paste = 2.5;
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      stub.backend.listMicrophones.mockImplementationOnce(() => read.promise.then(() => []));
+      field().focus();
+      if (when === "typed before the reload") typeIn(field(), "1.5");
+      stub.changedElsewhere();
+      await settle();
+      if (when !== "typed before the reload") typeIn(field(), "1.5");
+      if (when === "saved during the reload") field().dispatchEvent(new Event("change", { bubbles: true }));
+      await settle();
+      read.resolve();
+      await settle();
+      expect(field().value).toBe(when === "saved during the reload" ? "2.5" : "1.5");
+    });
+
     it("loads the new settings and stays on the current page", async () => {
       const stub = await open(several());
       const changed = several();
@@ -1266,7 +1319,7 @@ describe("recognition replacements", () => {
       ...SETTINGS, stt: { ...stt([device()]), replacements: [{ heard: "get hub", written: "GitHub" }] },
     });
     goTo("recognition");
-    const refusal = "Each heard phrase must be unique, ignoring case.";
+    const refusal = "Each heard phrase must be unique, ignoring case, within one app.";
     stub.backend.saveSettings.mockRejectedValueOnce(refusal);
     type(field("Heard phrase"), "GET HUB");
     type(field("Written replacement"), "github again");
@@ -1279,6 +1332,70 @@ describe("recognition replacements", () => {
     expect(field("Written replacement").value).toBe("github again");
     expect(rowOf("Replacements").querySelectorAll('button[aria-label^="Remove replacement"]')).toHaveLength(1);
     expect(stub.applied()).toHaveLength(0);
+  });
+
+  it("adds a replacement limited to one app and shows the app on its row", async () => {
+    const stub = await open({
+      ...SETTINGS,
+      apps: { t3code: { classes: ["t3code"], executables: [], input_keys: [] } },
+      stt: { ...stt([device()]) },
+    });
+    goTo("recognition");
+    type(field("Heard phrase"), "neon");
+    type(field("Written replacement"), "Gemini 4 Neon");
+    const appSelect = rowOf("Replacements").querySelector<HTMLSelectElement>('select[aria-label="App for this replacement"]');
+    if (!appSelect) throw new Error("no app select");
+    appSelect.value = "t3code";
+    within(rowOf("Replacements"), "Add").click();
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
+      stt: { replacements: [{ heard: "neon", written: "Gemini 4 Neon", app: "t3code" }] },
+    });
+    expect(rowOf("Replacements").textContent).toContain("t3code");
+  });
+
+  it("removes one of two entries with the same heard in different apps", async () => {
+    const stub = await open({
+      ...SETTINGS,
+      apps: {
+        one: { classes: ["one"], executables: [], input_keys: [] },
+        two: { classes: ["two"], executables: [], input_keys: [] },
+      },
+      stt: { ...stt([device()]), replacements: [
+        { heard: "neon", written: "A", app: "one" },
+        { heard: "neon", written: "B", app: "two" },
+      ] },
+    });
+    goTo("recognition");
+    const removes = rowOf("Replacements").querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove replacement"]');
+    expect(removes).toHaveLength(2);
+    removes[0]?.click();
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
+      stt: { replacements: [{ heard: "neon", written: "B", app: "two" }] },
+    });
+  });
+
+  it("shows the unavailable reason, disables the app choice and still lists saved app entries", async () => {
+    const reason = "GNOME doesn't say which app you're in, so app styles don't apply here.";
+    const stub = stubBackend({
+      ...SETTINGS,
+      apps: { t3code: { classes: ["t3code"], executables: [], input_keys: [] } },
+      stt: { ...stt([device()]), replacements: [
+        { heard: "neon", written: "Gemini 4 Neon", app: "t3code" },
+        { heard: "get hub", written: "GitHub" },
+      ] },
+    });
+    stub.backend.getAppStylesUnavailable.mockResolvedValue(reason);
+    mountSettings(root, stub.backend);
+    await settle();
+    goTo("recognition");
+    const row = rowOf("Replacements");
+    expect(row.textContent).toContain(reason);
+    expect(row.textContent).toContain("t3code");
+    expect(row.textContent).toContain("Everywhere");
+    const appSelect = row.querySelector<HTMLSelectElement>('select[aria-label="App for this replacement"]');
+    expect(appSelect?.disabled).toBe(true);
   });
 });
 
@@ -1650,7 +1767,7 @@ describe("the Recognition page", () => {
     expect(choices().getAttribute("role")).toBe("radiogroup");
     expect(document.getElementById(choices().getAttribute("aria-labelledby") ?? "")?.textContent).toBe("Recognizer");
     for (const hint of recognition().querySelectorAll<HTMLElement>(".grp .what small")) expect(hint.textContent.length).toBeLessThanOrEqual(HINT_BUDGET);
-    expect(Array.from(recognition().querySelectorAll("select"), (select) => select.getAttribute("aria-label"))).toEqual(["Model for On this computer"]);
+    expect(Array.from(recognition().querySelectorAll("select"), (select) => select.getAttribute("aria-label"))).toEqual(["Model for On this computer", "App for this replacement"]);
     expect(recognition().textContent).not.toContain("Live streams.");
   });
 

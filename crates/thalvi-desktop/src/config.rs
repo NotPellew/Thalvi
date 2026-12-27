@@ -304,7 +304,9 @@ impl TryFrom<RawDesktopConfig> for DesktopConfig {
     type Error = String;
 
     fn try_from(raw: RawDesktopConfig) -> Result<Self, String> {
-        build(raw, &desktop_defaults())
+        let config = build(raw, &desktop_defaults())?;
+        config.stt.replacements.validate_apps(&config.apps)?;
+        Ok(config)
     }
 }
 
@@ -796,8 +798,8 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "ending_pause",
     "capture_limits",
     "endings",
-    "stt",
     "apps",
+    "stt",
     "scripts",
     "overlay",
     "microphone",
@@ -809,8 +811,8 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "start_at_login",
     "show_in_menu",
     "keys",
-    "desktop_control",
     "control_key",
+    "desktop_control",
     "audio",
     "writing",
     "gnome_paste",
@@ -969,6 +971,15 @@ impl<'de> Deserialize<'de> for Duplicates {
     }
 }
 
+fn build_settings(
+    settings: &serde_json::Map<String, serde_json::Value>,
+    defaults: &KeyDefaults,
+) -> Result<DesktopConfig, String> {
+    let raw = serde_json::from_value(serde_json::Value::Object(settings.clone()))
+        .map_err(|error| error.to_string())?;
+    build(raw, defaults)
+}
+
 /// Reads `json` as the config at `path`, with the desktop's `defaults` and key `check`.
 fn load_with(
     path: &Path,
@@ -997,13 +1008,16 @@ fn load_with(
         let Some(position) = top.keys().position(|name| name == key) else {
             continue;
         };
+        // Speech settings that name an app stay when `apps` could not be read.
+        let apps_unread = top.contains_key("apps") && !kept.contains_key("apps");
         let mut candidate = kept.clone();
         candidate.insert((*key).to_owned(), top[*key].clone());
-        let validated = serde_json::from_value::<RawDesktopConfig>(serde_json::Value::Object(
-            candidate.clone(),
-        ))
-        .map_err(|error| error.to_string())
-        .and_then(|raw| build(raw, defaults).map(drop));
+        let validated = build_settings(&candidate, defaults).and_then(|config| {
+            if apps_unread {
+                return Ok(());
+            }
+            config.stt.replacements.validate_apps(&config.apps)
+        });
         match validated {
             Ok(()) => kept = candidate,
             Err(reason) => ignored.push((
@@ -1018,11 +1032,7 @@ fn load_with(
     ignored.sort_by_key(|(position, _)| *position);
 
     let built = |kept: &serde_json::Map<String, serde_json::Value>| {
-        serde_json::from_value::<RawDesktopConfig>(serde_json::Value::Object(kept.clone()))
-            .map_err(invalid)
-            .and_then(|raw| {
-                build(raw, defaults).map_err(|message| invalid(serde::de::Error::custom(message)))
-            })
+        build_settings(kept, defaults).map_err(|message| invalid(serde::de::Error::custom(message)))
     };
     let mut config = built(&kept)?;
     if let Err(source) = check(&config.keys) {
@@ -1038,8 +1048,23 @@ fn load_with(
                     reason: source.to_string(),
                 },
             ));
-            ignored.sort_by_key(|(position, _)| *position);
             kept.remove("keys");
+            // The default rows can conflict with the Control key; the dictation keys win, so
+            // the Control key setting is set aside with the usual notice. Only a stored
+            // control_key can conflict: the default Control key never equals a default row.
+            if let Err(ConfigError::InvalidFile { source, .. }) = built(&kept) {
+                ignored.push((
+                    top.keys()
+                        .position(|name| name == "control_key")
+                        .unwrap_or_default(),
+                    IgnoredSetting {
+                        key: "control_key".to_owned(),
+                        reason: source.to_string(),
+                    },
+                ));
+                kept.remove("control_key");
+            }
+            ignored.sort_by_key(|(position, _)| *position);
             config = built(&kept)?;
             check(&config.keys).map_err(|source| ConfigError::UnbindableKeys {
                 path: path.to_owned(),
@@ -1298,6 +1323,50 @@ mod tests {
         ] {
             let refused = loaded(json, &HYPRLAND()).unwrap_err();
             assert!(refused.contains(because), "{json}: {refused}");
+        }
+    }
+
+    #[test]
+    fn the_control_key_is_read_before_desktop_control_is_checked_against_it() {
+        let accept = |_: &[KeyBind]| -> Result<(), HostError> { Ok(()) };
+        // (desktop, the default Control key another shortcut takes, the Control key moved to)
+        for (desktop, taken, moved) in [(HYPRLAND, "F11", "F7"), (WINDOWS, "Alt+KeyC", "F7")] {
+            let defaults = desktop();
+            let json = format!(
+                r#"{{"keys": [{{"action": "audio", "mode": "hold", "key": "{taken}"}}], "desktop_control": true, "control_key": "{moved}"}}"#
+            );
+            let config = loaded(&json, &defaults).unwrap();
+
+            let written = config
+                .serialize_for(serde_json::value::Serializer, &defaults)
+                .unwrap()
+                .to_string();
+            let LoadedConfig {
+                config: again,
+                unreadable,
+                ..
+            } = load_with(Path::new("desktop.json"), &written, &defaults, accept)
+                .unwrap_or_else(|error| panic!("{written}: {error}"));
+            assert_eq!(again, config, "{written}");
+            assert!(unreadable.is_empty(), "{written}: {unreadable:?}");
+
+            let conflict = format!(
+                r#"{{"keys": [{{"action": "audio", "mode": "hold", "key": "{moved}"}}], "desktop_control": true, "control_key": "{moved}"}}"#
+            );
+            let LoadedConfig {
+                config, unreadable, ..
+            } = load_with(Path::new("desktop.json"), &conflict, &defaults, accept)
+                .unwrap_or_else(|error| panic!("{conflict}: {error}"));
+            assert!(!config.desktop_control, "{conflict}");
+            assert_eq!(unreadable.len(), 1, "{conflict}: {unreadable:?}");
+            assert_eq!(unreadable[0].key, "desktop_control", "{conflict}");
+            assert!(
+                unreadable[0]
+                    .reason
+                    .contains(&format!("{moved} is already assigned")),
+                "{conflict}: {}",
+                unreadable[0].reason
+            );
         }
     }
 
@@ -1601,7 +1670,7 @@ mod tests {
                     .is_none()
             );
         }
-        let full: Vec<_> = (0..100)
+        let full: Vec<_> = (0..1000)
             .map(|index| json!({"heard": format!("term {index}"), "written": "term"}))
             .collect();
         let config = parse(&json!({"stt": {"replacements": full}}).to_string()).unwrap();
@@ -1614,7 +1683,7 @@ mod tests {
     #[test]
     fn replacement_validation_names_the_failed_rule() {
         let entry = |heard: &str, written: &str| json!({"heard": heard, "written": written});
-        let too_many: Vec<_> = (0..101)
+        let too_many: Vec<_> = (0..1001)
             .map(|index| entry(&format!("term {index}"), "term"))
             .collect();
         let mut mismatches = Vec::new();
@@ -1641,11 +1710,11 @@ mod tests {
             ),
             (
                 json!([entry("ÄΣ", "one"), entry("äς", "two")]),
-                "Each heard phrase must be unique, ignoring case.",
+                "Each heard phrase must be unique, ignoring case, within one app.",
             ),
             (
                 json!(too_many),
-                "Replacements can hold at most 100 entries.",
+                "Replacements can hold at most 1000 entries.",
             ),
         ] {
             let actual = parse(&json!({"stt": {"replacements": entries}}).to_string())
@@ -2396,6 +2465,34 @@ mod tests {
     }
 
     #[test]
+    fn a_replacement_limited_to_an_app_loads_when_apps_cannot_be_read() {
+        let load = |apps: serde_json::Value| {
+            let json = json!({
+                "apps": apps,
+                "stt": {"phrases": ["Thalvi"], "replacements": [
+                    {"heard": "get hub", "written": "GitHub"},
+                    {"heard": "neon", "written": "Gemini 4 Neon", "app": "T3 Code"},
+                ]},
+            });
+            let json = json.to_string();
+            load_with(Path::new("desktop.json"), &json, &HYPRLAND(), |_| Ok(())).unwrap()
+        };
+        let t3 = json!({"classes": ["t3code"]});
+        let good = load(json!({"T3 Code": t3}));
+        assert!(good.unreadable.is_empty(), "{:?}", good.unreadable);
+        assert!(!good.config.stt.replacements.is_empty());
+
+        let broken = load(json!({"T3 Code": t3, "editor": {"classes": "oops"}}));
+        assert_eq!(broken.config.stt, good.config.stt);
+        assert_eq!(broken.unreadable.len(), 1, "{:?}", broken.unreadable);
+        assert_eq!(broken.unreadable[0].key, "apps");
+
+        let missing = load(json!({"editor": t3}));
+        assert_eq!(missing.unreadable.len(), 1, "{:?}", missing.unreadable);
+        assert!(missing.unreadable[0].reason.contains("T3 Code"));
+    }
+
+    #[test]
     fn a_key_this_desktop_cannot_bind_falls_back_to_the_default_rows() {
         let path = Path::new("desktop.json");
         let refuses_other = |keys: &[KeyBind]| {
@@ -2418,6 +2515,29 @@ mod tests {
         assert_eq!(ignored[0].key, "keys");
         assert!(
             ignored[0].reason.contains("F1 to F12"),
+            "{}",
+            ignored[0].reason
+        );
+
+        // The default rows restored after the fallback can conflict with the Control key; the
+        // dictation keys win, so the Control key setting is set aside and the app starts.
+        let json = r#"{"keys": [{"action": "dictate", "mode": "hold", "key": "Alt+KeyA"}], "control_key": "F9", "desktop_control": true}"#;
+        let LoadedConfig {
+            config,
+            unreadable: ignored,
+            ..
+        } = load_with(path, json, &HYPRLAND(), refuses_other).unwrap_or_else(|error| {
+            panic!("unbindable keys with a Control key conflict should start: {error}")
+        });
+        assert_eq!(config.keys, default_keys(&HYPRLAND()));
+        assert!(config.desktop_control);
+        assert_eq!(config.control_key, KeyName::f11());
+        assert_eq!(ignored.len(), 2, "{ignored:?}");
+        // serde_json::Map sorts keys alphabetically, so control_key (position 0) precedes keys.
+        assert_eq!(ignored[0].key, "control_key");
+        assert_eq!(ignored[1].key, "keys");
+        assert!(
+            ignored[0].reason.contains("F9 is already assigned"),
             "{}",
             ignored[0].reason
         );

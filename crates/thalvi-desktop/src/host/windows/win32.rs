@@ -5,9 +5,13 @@
     reason = "platform: desktop window, clipboard and input operations rely on Win32 FFI; each block states its safety conditions"
 )]
 
+mod lock;
+
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::io;
 use std::mem::size_of;
+use std::os::windows::io::AsRawHandle;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -21,6 +25,10 @@ use ::windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenIntegrityLevel,
 };
+use ::windows::Win32::System::Console::{
+    ATTACH_PARENT_PROCESS, AttachConsole, CONSOLE_MODE, ENABLE_PROCESSED_INPUT,
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, SetConsoleMode,
+};
 use ::windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
     GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -32,6 +40,7 @@ use ::windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThreadId, GetProcessTimes, OpenProcess, OpenProcessToken,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+use ::windows::Win32::UI::Accessibility::UnhookWinEvent;
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VSC_TO_VK, MAPVK_VSC_TO_VK_EX,
@@ -52,10 +61,43 @@ use ::windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 use super::{
     Clip, ClipboardRefusal, CopiedAs, Data, Format, Hwnd, Identity, KeyEvent, Process,
-    SNAPSHOT_LIMIT, Unsnapshottable, Win32, copied_as,
+    SNAPSHOT_LIMIT, Unsnapshottable, Win32, Windows, copied_as,
 };
 use crate::hold::{self, HoldChange, HoldHooks, KeyBind, KeyName, Verdict};
 use crate::host::{HoldWatch, HostError, Modifier};
+
+impl Windows<Real> {
+    /// Connects a command to the terminal that started it, which Windows does not do for a GUI program
+    /// such as a release build. `false` when its output goes nowhere.
+    pub fn attach_terminal() -> bool {
+        // Attaching would replace a file or pipe that cmd gave as the output.
+        if !io::stdout().as_raw_handle().is_null() {
+            return true;
+        }
+        // SAFETY: takes a process ID and no pointer.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok()
+    }
+
+    /// Lets the terminal end this process on Ctrl+C and draw its escape sequences.
+    ///
+    /// Shells don't wait for a GUI program. Their prompt sets the terminal up for itself again, and
+    /// `PowerShell`'s reads Ctrl+C as a key, so a command that keeps running calls this repeatedly.
+    pub fn keep_terminal() {
+        add_console_mode(&io::stdin(), ENABLE_PROCESSED_INPUT);
+        add_console_mode(&io::stdout(), ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    }
+}
+
+/// Does nothing when `stream` is no console, such as redirected input.
+fn add_console_mode(stream: &impl AsRawHandle, wanted: CONSOLE_MODE) {
+    let console = HANDLE(stream.as_raw_handle());
+    let mut mode = CONSOLE_MODE::default();
+    // SAFETY: a standard handle stays open for the process's life, and `mode` outlives the call.
+    if unsafe { GetConsoleMode(console, &raw mut mode) }.is_ok() && !mode.contains(wanted) {
+        // SAFETY: as above.
+        let _ = unsafe { SetConsoleMode(console, mode | wanted) };
+    }
+}
 
 /// The live Windows desktop.
 pub struct Real;
@@ -214,6 +256,8 @@ struct Rules {
     on_change: OnChange,
 }
 
+mod switch;
+
 thread_local! {
     static RULES: RefCell<Option<Rules>> = const { RefCell::new(None) };
 }
@@ -348,12 +392,15 @@ pub(super) fn watch_hold_keys(
                     return;
                 }
             };
+            let switches = switch::watch_desktop_switches();
             // SAFETY: no arguments.
             let _ = ready_tx.send(Ok(unsafe { GetCurrentThreadId() }));
             let mut message = MSG::default();
-            // Windows calls the hook from inside this wait. GetMessageW returns 0 on WM_QUIT.
+            // Windows calls both hooks from inside this wait. GetMessageW returns 0 on WM_QUIT.
             // SAFETY: `message` is a valid MSG.
             while unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0 > 0 {}
+            // SAFETY: `switches` came from this thread's call above and is removed once.
+            let _ = unsafe { UnhookWinEvent(switches) };
             // SAFETY: `hook` came from the successful call above and is removed once.
             let _ = unsafe { UnhookWindowsHookEx(hook) };
             RULES.with(|rules| {
@@ -687,7 +734,7 @@ impl Win32 for Real {
             return 0;
         };
         // SAFETY: `inputs` is a valid slice of INPUT structures and `size` is the size of one.
-        unsafe { SendInput(&inputs, size) as usize }
+        unsafe { SendInput(&inputs, size) as usize }.min(events.len())
     }
 
     fn clipboard_sequence(&self) -> u32 {
