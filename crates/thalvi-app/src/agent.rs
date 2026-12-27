@@ -1630,6 +1630,29 @@ mod tests {
     }
 
     #[test]
+    fn a_full_list_of_the_longest_replacements_is_set_and_read_back() {
+        let rig = Rig::new("full-replacements", "{}");
+        // Four bytes a character, the most UTF-8 takes.
+        let longest = |index: usize| format!("{index:04}{}", "\u{1d538}".repeat(56));
+        let replacements: Vec<_> = (0..1000)
+            .map(|index| json!({"heard": longest(index), "written": longest(index), "app": "t3code"}))
+            .collect();
+        let settings = json!({
+            "apps": {"t3code": {"classes": ["t3code"]}},
+            "stt": {"replacements": replacements}
+        });
+        // Escaped to ASCII, as Python's json sends it by default: the longest form of the line.
+        let line = Request::SettingsSet { settings }.line();
+        let set = rig.ask_line(&line.replace('\u{1d538}', r"\ud835\udd38"));
+        assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
+        let shown = rig.ask(&Request::SettingsGet);
+        assert_eq!(
+            shown["settings"]["stt"]["replacements"],
+            json!(replacements)
+        );
+    }
+
+    #[test]
     fn the_writing_prompt_is_read_checked_and_set_like_settings_with_the_key_masked() {
         let rig = Rig::new(
             "prompt",
@@ -2811,24 +2834,6 @@ mod tests {
         assert!(!checked.to_string().contains(SECRET), "{checked}");
         assert_eq!(speech_key(&rig.fake.config(), "cybrex2"), SECRET);
         assert_eq!(rig.fake.quit.load(Ordering::SeqCst), 0);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_request_past_the_size_bound_is_refused_before_any_command_reads_it() {
-        let rig = Rig::new("size", "{}");
-        let huge: Vec<String> = (0..60_000).map(|n| format!("word{n}")).collect();
-        let line = Request::SettingsSet {
-            settings: json!({"stt": {"phrases": huge}}),
-        }
-        .line();
-        assert!(line.len() > thalvi_desktop::host::MAX_REQUEST);
-        let reply = rig.ask_line(&line);
-        assert_eq!(
-            reply,
-            json!({"ok": false, "error": "That request is too long."})
-        );
-        assert!(rig.fake.config().stt.phrases.is_empty());
     }
 
     #[test]

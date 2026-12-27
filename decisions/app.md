@@ -1,11 +1,9 @@
 # App and settings
 
-Looks, settings, history, recordings, controls, errors and login.
-
 - **Four fixed looks for the desktop UI.** `look` is Plain (default), Gunmetal, Holo or Neon. Plain and Neon use `color_scheme` (system by default, light or dark) in Settings and the overlay. The overlay is 460 × 200 at the top of usable space. A saved `themes` key is refused.
   Why: plain is a neutral first impression; overrides were mostly colour knobs.
   Rejected: per-property overrides (#470), dropping the neon pill, y = 0, a size per look.
-- **The overlay shows on the monitor under the pointer.** One kept surface per monitor; each show asks Hyprland for the focused monitor and draws at the top of its usable area at its scale, else on a surface Hyprland places.
+- **The overlay shows on the monitor under the pointer.** One surface per monitor. Each show uses the focused monitor’s scale and usable area, falling back to Hyprland placement.
   Why: the user looks where they point, and destroying a layer surface moves Hyprland's keyboard focus (#814). GNOME keeps the primary monitor: `XWayland` does not know the pointer outside X11 windows, and a Mutter-placed X11 window ignored it.
   Rejected: destroying and remaking the surface on each show, putting focus back after hiding, changing `float_switch_override_focus` at runtime, following the overlay while it shows, a GNOME Shell extension.
 - **A bad setting starts at its default.** An unreadable value gets a calm dialog and a backup. Unknown top-level keys stay quiet and appear only in the tray's Copy details, and the next save leaves them out.
@@ -17,12 +15,13 @@ Looks, settings, history, recordings, controls, errors and login.
 - **Opt-in recordings.** Metrics, dictation text and mic audio (with ~2 s before each wake) are each
   written locally by settings switches, applied between captures. Why: to judge changes on real use. Off by default: private.
 - **Dictation history is on by default.** `history` keeps the text, time, target and outcome of the last 200
-  captures (1 to 1000) in one file in the per-user data directory; switching it off stops writes and deletes nothing.
-  Why: the user can recover what they dictated; the text stays on the computer. Rejected: opt-in, deleting entries when switched off.
-- **The last dictation is an in-memory draft.** Settings → History & privacy holds the latest capture, even a failed or cancelled one, to
-  edit and Copy; a newer capture waits while the draft is edited. Why: fix a dictation without dictating it again;
-  Windows refuses to bring the bound window to the front from Settings.
-  Rejected: persisting drafts, replacing edits, Paste from Settings (a key pastes into the window in front), a self-retrying partial delivery.
+  captures (1 to 1000) in one file; switching it off stops writes and deletes nothing.
+  Why: the user can recover what they dictated; text never leaves the computer. Rejected: opt-in, deleting when switched off.
+- **The last dictation is an in-memory draft.** Settings holds the latest capture, even failed or cancelled, to
+  edit and Copy; a newer one waits while it is edited. Why: fix a dictation without dictating it again.
+  Rejected: persisting drafts, replacing edits, Paste from Settings (Windows won't raise the bound window), a self-retrying partial delivery.
+- **One Delete removes a dictation everywhere:** history entry, correction, draft and recordings, linked by the capture's `<date>/<time>`. Clear history does so for all.
+  Why: a kept copy misleads. Rejected: a draft-only Discard.
 - **Desktop recordings by wake.** `recordings/` holds only recordings: `metrics.jsonl` and a
   `<date>/<time>/` per wake (`wake.wav`, `speech.wav`, `text.txt`). Wake metrics: near misses
   and quiet refusals, empty captures and a summary each minute.

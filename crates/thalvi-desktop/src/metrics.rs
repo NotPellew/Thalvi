@@ -1,7 +1,6 @@
 //! Opt-in local metrics and the recordings of each dictation, written off the capture path.
 
 use std::collections::BTreeMap;
-use std::fmt::{self, Display};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -16,6 +15,12 @@ use serde_json::{Value, json};
 
 use crate::private;
 use crate::report::UserError;
+
+mod dictation;
+
+use dictation::Names;
+pub(crate) use dictation::delete_recording;
+pub use dictation::{Dictation, NotADictation};
 
 /// How many events may wait for the writer before new ones are dropped.
 pub const QUEUE_CAPACITY: usize = 256;
@@ -205,37 +210,6 @@ enum Message {
         pcm: Vec<i16>,
     },
     Shutdown,
-}
-
-/// The folder of one wake's recordings: `<date>/<time>` in local time, with `-2`, `-3` for
-/// wakes within the same second. Nothing exists on disk until a file is written into it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Dictation(String);
-
-impl Display for Dictation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Names dictation folders by the second they began.
-#[derive(Default)]
-struct Names {
-    last: String,
-    repeats: u32,
-}
-
-impl Names {
-    fn next(&mut self, at: &ZonedDateTime) -> Dictation {
-        let name = at.strftime("%Y-%m-%d/%H-%M-%S").to_string();
-        if name == self.last {
-            self.repeats += 1;
-            return Dictation(format!("{name}-{}", self.repeats + 1));
-        }
-        self.last.clone_from(&name);
-        self.repeats = 0;
-        Dictation(name)
-    }
 }
 
 /// The kinds that are on, shared by a recorder and its handles so a change reaches them all.
@@ -540,7 +514,7 @@ impl Writer {
     }
 
     fn folder(&self, dictation: &Dictation) -> io::Result<PathBuf> {
-        let dir = self.root.join(&dictation.0);
+        let dir = self.root.join(dictation.to_string());
         private::create_dir(&dir)?;
         Ok(dir)
     }

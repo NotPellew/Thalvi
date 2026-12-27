@@ -185,7 +185,11 @@ async fn run_service<H: Host + 'static>(
 }
 
 impl<S: Rig> Runner<S> {
-    fn record_command(&self, text: Option<String>, outcome: Outcome) {
+    fn record_command(&mut self, text: Option<String>, outcome: Outcome) {
+        let dictation = self
+            .session
+            .as_mut()
+            .and_then(|session| session.engine.take_dictation());
         if let Some(text) = text.filter(|s| !s.trim().is_empty()) {
             self.history.record_in_background(
                 self.config.history,
@@ -195,6 +199,7 @@ impl<S: Rig> Runner<S> {
                     route: Some(CaptureRoute::Control),
                     outcome,
                     cleanup: None,
+                    dictation,
                 },
             );
         }
