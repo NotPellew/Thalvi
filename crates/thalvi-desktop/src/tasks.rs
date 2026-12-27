@@ -28,23 +28,21 @@ impl UserError for NotConfigured {
 /// [`NotConfigured`] when the text matches no script and is not a valid `open` request.
 pub fn decide(text: &str, scripts: &[Script]) -> Result<Task, NotConfigured> {
     let spoken = normalize(text);
-    for script in scripts {
-        let phrase = normalize(&script.phrase);
-        match &script.action {
-            ScriptAction::OpenUrl(url) if spoken == phrase => {
-                return Ok(Task::OpenUrl {
-                    url: url.clone(),
-                    label: script.label.clone(),
-                });
-            }
-            ScriptAction::FocusApp { app, .. } if spoken == phrase => {
-                return Ok(Task::FocusApp {
-                    app: app.clone(),
-                    label: script.label.clone(),
-                });
-            }
-            ScriptAction::OpenUrl(_) | ScriptAction::FocusApp { .. } => {}
-        }
+    if let Some(script) = scripts
+        .iter()
+        .find(|script| normalize(&script.phrase) == spoken)
+    {
+        let label = script.label.clone();
+        return Ok(match &script.action {
+            ScriptAction::OpenUrl(url) => Task::OpenUrl {
+                url: url.clone(),
+                label,
+            },
+            ScriptAction::FocusApp { app, .. } => Task::FocusApp {
+                app: app.clone(),
+                label,
+            },
+        });
     }
     spoken_url(text).ok_or(NotConfigured)
 }
