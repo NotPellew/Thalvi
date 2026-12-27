@@ -49,8 +49,10 @@ class MutantsModels(unittest.TestCase):
 
     def test_each_job_that_runs_mutants_first_restores_the_desktop_jobs_models(self) -> None:
         step = r"uses: actions/cache%s@.*\n +with:\n +path: target/tmp/models\n +key: (.+)\n"
-        saved = re.search(step % "", jobs((WORKFLOWS / "ci.yml").read_text())["desktop-linux"])
-        self.assertIsNotNone(saved, "desktop-linux saves no test models")
+        setup = "uses: ./.github/actions/desktop-setup\n"
+        self.assertIn(setup, jobs((WORKFLOWS / "ci.yml").read_text())["desktop-linux"])
+        saved = re.search(step % "", (WORKFLOWS.parent / "actions/desktop-setup/action.yml").read_text())
+        self.assertIsNotNone(saved, "the desktop jobs save no test models")
         tested = 0
         for workflow in sorted(WORKFLOWS.glob("*.yml")):
             for name, job in jobs(workflow.read_text()).items():
@@ -65,6 +67,17 @@ class MutantsModels(unittest.TestCase):
         self.assertGreater(tested, 0, "no job runs cargo mutants")
 
 
+class TryWorkflow(unittest.TestCase):
+    """try.yml runs commands on code nobody reviewed, so it can only read."""
+
+    def test_it_can_write_nothing_and_gets_no_secret(self) -> None:
+        text = (WORKFLOWS / "try.yml").read_text()
+        self.assertEqual(re.findall(r"permissions:.*\n(?:[ ]+.*\n)*", text), ["permissions:\n  contents: read\n"])
+        self.assertEqual(re.findall(r"cache-mode: .*", text), ["cache-mode: read"])
+        self.assertEqual(text.count("persist-credentials: false"), text.count("uses: actions/checkout@"))
+        self.assertNotIn("secrets", text)
+
+
 class MutantsShards(unittest.TestCase):
     """mutants-shards turns a planned mutant count into a capped shard count and matrix."""
 
@@ -75,7 +88,7 @@ class MutantsShards(unittest.TestCase):
         for count, shards in cases.items():
             with self.subTest(count=count):
                 done = subprocess.run(
-                    [str(SCRIPTS / "mutants-shards"), str(count)],
+                    ["bash", str(SCRIPTS / "mutants-shards"), str(count)],
                     check=True, capture_output=True, text=True,
                 )
                 fields = dict(line.split("=", 1) for line in done.stdout.splitlines())
@@ -96,7 +109,7 @@ class MutantsShards(unittest.TestCase):
         for desktop, app, d_shards, a_shards in cases:
             with self.subTest(desktop=desktop, app=app):
                 done = subprocess.run(
-                    [str(SCRIPTS / "mutants-shards"), "--packages", str(desktop), str(app)],
+                    ["bash", str(SCRIPTS / "mutants-shards"), "--packages", str(desktop), str(app)],
                     check=True, capture_output=True, text=True,
                 )
                 fields = dict(line.split("=", 1) for line in done.stdout.splitlines())
@@ -111,7 +124,7 @@ class MutantsShards(unittest.TestCase):
         for args in (["many"], ["--packages", "1", "many"]):
             with self.subTest(args=args):
                 done = subprocess.run(
-                    [str(SCRIPTS / "mutants-shards"), *args], capture_output=True, text=True,
+                    ["bash", str(SCRIPTS / "mutants-shards"), *args], capture_output=True, text=True,
                 )
                 self.assertEqual(done.returncode, 2)
 

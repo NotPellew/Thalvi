@@ -346,6 +346,7 @@ impl Host for FakeHost {
         &self,
         target: &FakeWindow,
         reference: Reference,
+        _locked: &dyn Fn() -> bool,
     ) -> Result<Linking, HostError> {
         self.record(
             "link_reference",

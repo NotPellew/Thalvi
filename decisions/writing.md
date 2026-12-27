@@ -13,6 +13,8 @@ The chat model: writing, cleanup and prompts.
   Why: tidier dictation must never cost the user their words.
   Rejected: cleaning by default, a user-editable cleanup prompt, pasting a partial reply.
 - **Phrase replacements correct the final dictation.** After the ending is stripped, `stt.replacements` matches whole words ignoring case, taking the longest match and then the earliest.
+  A replacement may name an `app` key from `apps`; it then applies only when that app owns the window bound at wake, and beats a global entry with the same heard phrase. With no bound window, only global entries apply.
+  When the heard phrase occurs inside its own written name, the words of that name said directly beside the match are replaced together with it, with any other match inside them, so a name said in full is written once; number words equal digits, with "for"=4, "to"/"too"=2 and "point"/"Punkt" for a decimal, with "oh" as its 0; thousands separators do not count, and the dictation may lack the name's sentence marks ("Yahoo! Mail") but not its symbols ("C++").
   Paste, submit and write use the result before number formatting, cleanup, writing or confirmation. Inserted spans are kept as written.
   Why: repeated recognition mistakes have a deterministic local fix. Rejected: feeding replacements back through the same list.
 - **Spoken formatting and symbols are opt-in.** Both lists match whole English and German phrases without regard to case or the selected language. The longer command wins.
@@ -23,6 +25,7 @@ The chat model: writing, cleanup and prompts.
   Why: recognizers vary in how they write numbers. Local rules produce consistent digits offline, including without a chat endpoint.
   Rejected: relying on the cleanup prompt or encoding number style in the word list.
 - **Dictation styles are local rules.** After replacements, spoken formatting, numbers and any cleanup, `writing.style` shapes paste and submit text before delivery and the submit confirmation. As said leaves the text unchanged.
+  Mid-line, a listed abbreviation, or a number's period in German or unreported text, ends no sentence.
   Why: offline, instant, and consistent across recognizers. Rejected: a prompt per style.
 - **Local chat is a pinned prebuilt child.** Settings installs llama.cpp b12255 and Qwen3 4B Q4_K_M (Apache-2.0); the runtime's own Vulkan device check chooses GPU or CPU, with a CPU override. Writing lazily starts one loopback child with a fresh key, deterministic sampling and thinking disabled in the template; loading is cancellable and measured separately. One crash gets one restart on the next use, and quitting stops it.
   Why: the 4B kept EN/DE/ES meaning in the fixed comparison and CPU generation stayed below 1.6 s on the desktop; the smaller candidates invented text or translated it. Windows laptop acceptance remains required.

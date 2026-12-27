@@ -201,9 +201,11 @@ impl<R: CommandRunner> Hyprland<R> {
         &self,
         target: &Window,
         reference: Reference,
+        locked: &dyn Fn() -> bool,
     ) -> Result<Linking, HostError> {
         let found = offered(
             reference,
+            locked,
             |list, remaining| {
                 let (menus, pid, list) = (Arc::clone(&self.menus), target.pid, list.to_owned());
                 within(remaining, move || menus.selected(pid, &list)).unwrap_or(Err(Unreadable))
@@ -293,13 +295,15 @@ mod tests {
         let unreadable = Err(HostError::Unsupported(format!(
             "Thalvi can't read this app's pull request menu, so the number stays as text. {HINT}"
         )));
-        for (shows, active, linked, pressed) in [
-            (Ok(Some(7)), "0x1", Ok(Linking::Linked), true),
-            (Ok(Some(8)), "0x1", Ok(Linking::NotOffered), false),
-            (Err(Unreadable), "0x1", unreadable, false),
+        for (shows, active, locked, linked, pressed) in [
+            (Ok(Some(7)), "0x1", false, Ok(Linking::Linked), true),
+            (Ok(Some(8)), "0x1", false, Ok(Linking::NotOffered), false),
+            (Ok(Some(7)), "0x1", true, Ok(Linking::NotOffered), false),
+            (Err(Unreadable), "0x1", false, unreadable, false),
             (
                 Ok(Some(7)),
                 "0x2",
+                false,
                 Err(HostError::NothingTyped(
                     "The window changed before Thalvi could link the pull request.".to_owned(),
                 )),
@@ -318,8 +322,8 @@ mod tests {
                 kind: References::T3PullRequest,
                 number: 1114,
             };
-            let picked = host.pick_reference(&window("0x1", 7, "t3"), reference);
-            assert_eq!(picked, linked, "{shows:?}");
+            let picked = host.pick_reference(&window("0x1", 7, "t3"), reference, &|| locked);
+            assert_eq!(picked, linked, "{shows:?}, locked {locked}");
             assert_eq!(
                 commands(&host).iter().any(|c| c == tab),
                 pressed,
@@ -346,6 +350,7 @@ mod tests {
                     kind: References::T3PullRequest,
                     number: 1114,
                 },
+                &|| false,
             );
             let _ = tx.send((host, picked));
         });

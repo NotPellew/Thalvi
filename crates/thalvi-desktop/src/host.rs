@@ -9,6 +9,8 @@ mod gnome;
 #[cfg(target_os = "linux")]
 mod hyprland;
 mod line;
+mod screen;
+pub use screen::follow_screen;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "windows")]
@@ -94,7 +96,7 @@ impl Delivered {
 /// Whether the desktop offers the opt-in switch that makes Thalvi press the paste keys itself
 /// (GNOME through the `RemoteDesktop` portal), and how that is going.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PasteKeys {
     /// This desktop pastes the keys itself or never asks, so no switch is offered.
     NotOffered,
@@ -173,6 +175,11 @@ pub fn overlay_failure(reason: &str) -> (&'static str, String) {
     )
 }
 
+/// `text` with line endings of any style as `\n`.
+fn plain_breaks(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// Text to paste: line breaks (as `\n`) and tabs, but no other control character, so pasting a
 /// single line can only insert text and never act in a terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,7 +201,7 @@ impl PasteText {
                     .to_owned(),
             ));
         }
-        Ok(Self(text.replace("\r\n", "\n").replace('\r', "\n")))
+        Ok(Self(plain_breaks(text)))
     }
 
     /// The checked text.
@@ -443,10 +450,12 @@ const LINK_READ: Duration = Duration::from_millis(500);
 const LINK_POLLS: u32 = 60;
 
 /// Reads the menu `reference` is listed in with `selected` until its selected entry is that
-/// reference, pausing with `pause` between reads; whether it was before the wait ran out.
+/// reference, pausing with `pause` between reads; whether it was before the wait ran out or the
+/// screen was `locked`.
 /// Each `selected` call gets the time left of `LINK_WAIT`, so a frozen app cannot block past it.
 fn offered<E>(
     reference: Reference,
+    locked: &dyn Fn() -> bool,
     mut selected: impl FnMut(&str, Duration) -> Result<Option<String>, E>,
     mut pause: impl FnMut(Duration),
 ) -> Result<bool, E> {
@@ -456,9 +465,12 @@ fn offered<E>(
         if remaining < LINK_READ {
             break;
         }
-        if selected(reference.kind.menu(), remaining)?
-            .is_some_and(|entry| reference.kind.names(&entry, reference.number))
-        {
+        let found = selected(reference.kind.menu(), remaining)?
+            .is_some_and(|entry| reference.kind.names(&entry, reference.number));
+        if locked() {
+            break;
+        }
+        if found {
             return Ok(true);
         }
         pause(LINK_POLL);
@@ -554,7 +566,7 @@ pub trait Host: Send + Sync {
 
     /// Waits a bounded time for `target`'s open menu to highlight `reference`, which a paste
     /// ending in it opens, then presses Tab to pick it. Never presses Enter, and
-    /// presses nothing unless that entry is highlighted.
+    /// presses nothing unless that entry is highlighted and the screen is not `locked`.
     ///
     /// # Errors
     /// [`HostError::Unsupported`] when this desktop cannot read the menu;
@@ -564,6 +576,7 @@ pub trait Host: Send + Sync {
         &self,
         target: &Self::Target,
         reference: Reference,
+        locked: &dyn Fn() -> bool,
     ) -> Result<Linking, HostError>;
 
     /// Puts `text` on the clipboard.
@@ -649,40 +662,52 @@ pub trait Host: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     #[test]
     fn a_reference_is_offered_once_its_menu_selects_exactly_that_entry() {
-        for (shown, offered_now, reads) in [
+        let bench = "Merged #1114 test(desktop): a bench";
+        for (shown, locked_at, offered_now, reads) in [
+            (Some((3, "Pull requests", bench)), None, true, 3),
+            // The screen is locked during the read that finds it, or before.
+            (Some((3, "Pull requests", bench)), Some(3), false, 3),
+            (Some((3, "Pull requests", bench)), Some(2), false, 2),
             (
-                Some((3, "Pull requests", "Merged #1114 test(desktop): a bench")),
-                true,
-                3,
-            ),
-            (Some((1, "Pull requests", "Open #11140 other")), false, 60),
-            (
-                Some((1, "Pull requests", "Open #42 reverts #1114")),
+                Some((1, "Pull requests", "Open #11140 other")),
+                None,
                 false,
                 60,
             ),
-            (Some((1, "Pull requests", "#1114")), false, 60),
-            (Some((1, "Issues", "Open #1114 title")), false, 60),
-            (None, false, 60),
+            (
+                Some((1, "Pull requests", "Open #42 reverts #1114")),
+                None,
+                false,
+                60,
+            ),
+            (Some((1, "Pull requests", "#1114")), None, false, 60),
+            (Some((1, "Issues", "Open #1114 title")), None, false, 60),
+            (None, None, false, 60),
         ] {
-            let mut count = 0;
+            let count = Cell::new(0);
             let found = offered(
                 Reference {
                     kind: References::T3PullRequest,
                     number: 1114,
                 },
+                &|| locked_at.is_some_and(|read| count.get() >= read),
                 |menu, _remaining| {
-                    count += 1;
+                    count.set(count.get() + 1);
                     Ok::<_, ()>(shown.and_then(|(after, list, entry)| {
-                        (count >= after && list == menu).then(|| entry.to_owned())
+                        (count.get() >= after && list == menu).then(|| entry.to_owned())
                     }))
                 },
                 |_| {},
             );
-            assert_eq!((found, count), (Ok(offered_now), reads), "{shown:?}");
+            assert_eq!(
+                (found, count.get()),
+                (Ok(offered_now), reads),
+                "{shown:?}, locked at {locked_at:?}"
+            );
         }
     }
 
