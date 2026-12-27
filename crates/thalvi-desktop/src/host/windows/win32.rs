@@ -814,7 +814,7 @@ mod tests {
 
     use super::super::{Windows, clipboard::MARKS, dictation};
     use super::*;
-    use crate::host::{Host, Restored};
+    use crate::host::{CopyKind, Host, Restored};
 
     fn registered(name: &str) -> u32 {
         // SAFETY: the name is a NUL-terminated wide string that outlives the call.
@@ -863,7 +863,7 @@ mod tests {
         let unicode = 13;
         let desktop = Windows::new(Real).unwrap();
 
-        desktop.copy("dictated").unwrap();
+        desktop.copy("dictated", CopyKind::Dictation).unwrap();
         let copied = Real.snapshot_clipboard().unwrap();
         for mark in MARKS {
             assert!(holds(&copied, registered(mark), &[0; 4]), "{mark}");

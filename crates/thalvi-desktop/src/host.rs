@@ -491,6 +491,16 @@ impl AudioDelivery {
     }
 }
 
+/// Why [`Host::copy`] puts text on the clipboard, which decides whether clipboard history
+/// managers are asked to skip it. Windows marks every write and GNOME cannot mark one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyKind {
+    /// A dictation or writing result.
+    Dictation,
+    /// A copy the user asked for.
+    Requested,
+}
+
 /// What a desktop can do for Thalvi. Calls block; run them off the capture loop.
 ///
 /// Every method returns a typed reason when this desktop cannot do it, never a silent no-op.
@@ -574,11 +584,11 @@ pub trait Host: Send + Sync {
         locked: &dyn Fn() -> bool,
     ) -> Result<Linking, HostError>;
 
-    /// Puts `text` on the clipboard.
+    /// Puts `text` on the clipboard, offered as `kind` says.
     ///
     /// # Errors
     /// Why the clipboard could not be set.
-    fn copy(&self, text: &str) -> Result<(), HostError>;
+    fn copy(&self, text: &str, kind: CopyKind) -> Result<(), HostError>;
 
     /// The focused window a recording may be pasted into, without the shell fallback used for
     /// dictation.

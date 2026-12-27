@@ -1024,7 +1024,7 @@ fn the_clipboard_and_the_browser_report_what_windows_refused() {
     let desktop = windows(Fake::desktop());
     let url = WebUrl::parse("https://github.com/NotPellew/Thalvi").unwrap();
 
-    desktop.copy("kept").unwrap();
+    desktop.copy("kept", CopyKind::Requested).unwrap();
     desktop.open_url(&url).unwrap();
     desktop
         .open_folder(Path::new(r"C:\Users\me\thalvi"))
@@ -1057,7 +1057,7 @@ fn the_clipboard_and_the_browser_report_what_windows_refused() {
             .with(|state| state.clipboard_refuses = Some(refusal));
         let notice = format!("Windows would not let Thalvi use the clipboard: {reason}.");
         assert_eq!(
-            nothing_typed_text(desktop.copy("lost").unwrap_err()),
+            nothing_typed_text(desktop.copy("lost", CopyKind::Requested).unwrap_err()),
             notice
         );
         assert_eq!(

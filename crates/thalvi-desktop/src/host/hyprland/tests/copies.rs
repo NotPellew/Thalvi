@@ -23,8 +23,8 @@ fn nothing_is_pressed_when_the_text_cannot_be_put_on_the_clipboard() {
 #[test]
 fn the_clipboard_gets_the_text_on_stdin_and_empty_text_leaves_it_alone() {
     let host = host(|_, _| Ok(String::new()));
-    assert_eq!(host.copy("keep café"), Ok(()));
-    assert_eq!(host.copy(""), Ok(()));
+    assert_eq!(host.copy("keep café", CopyKind::Requested), Ok(()));
+    assert_eq!(host.copy("", CopyKind::Requested), Ok(()));
     assert_eq!(
         commands(&host),
         ["wl-copy --type text/plain;charset=utf-8 <keep café>"]
@@ -44,6 +44,43 @@ fn the_clipboard_gets_the_text_on_stdin_and_empty_text_leaves_it_alone() {
             b"file:///run/user/caf%C3%A9%20%231.wav\r\n".to_vec()
         )]
     );
+}
+
+#[tokio::test]
+async fn a_held_back_dictation_is_marked_sensitive_and_a_requested_copy_is_not() {
+    use crate::capture::{CaptureRequest, CaptureRoute};
+    use crate::config::DesktopConfig;
+    use crate::delivery::Delivery;
+    use crate::engine::CaptureOutcome;
+    use crate::metrics::Recorder;
+
+    let clipboard = FakeClipboard::holding(vec![Format::text("mine")]);
+    let delivery = Delivery::new(holding(
+        clipboard.clone(),
+        vec![row("0x1", 1, "kitty", 0)],
+        "0x1",
+    ));
+    let recorder = Recorder::disabled();
+    let config = DesktopConfig::from_json_str("{}").unwrap();
+    let bound = delivery.bind(&recorder).await;
+    // Unconfirmed lines are held back from a terminal, so they are only copied.
+    let outcome = CaptureOutcome::Accepted(CaptureRequest {
+        route: CaptureRoute::Paste,
+        text: "one\ntwo".to_owned(),
+    });
+    delivery
+        .finish(&outcome, &bound, &config, &recorder)
+        .await
+        .unwrap();
+    assert_eq!(clipboard.formats(), dictated("one\ntwo"));
+    assert!(
+        !commands(delivery.host())
+            .iter()
+            .any(|command| command.contains("sendshortcut"))
+    );
+
+    delivery.copy_text(&recorder, "one\ntwo").await.unwrap();
+    assert_eq!(clipboard.formats(), [Format::text("one\ntwo")]);
 }
 
 #[test]

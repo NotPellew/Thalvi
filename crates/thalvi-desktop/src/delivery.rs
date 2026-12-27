@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 use crate::capture::CaptureRoute;
 use crate::config::DesktopConfig;
 use crate::engine::{CaptureOutcome, EngineState};
-use crate::host::{Delivered, Host, HostError, PasteText, WindowApp};
+use crate::host::{CopyKind, Delivered, Host, HostError, PasteText, WindowApp};
 use crate::learn::{FieldLimit, FieldProbe};
 use crate::metrics::{Event, Metrics, Recorder};
 use crate::report::{UserError, causes};
@@ -517,7 +517,7 @@ where
             match self
                 .call(recorder, "copy", move |host| {
                     guard.check()?;
-                    host.copy(&owned)
+                    host.copy(&owned, CopyKind::Dictation)
                 })
                 .await
             {

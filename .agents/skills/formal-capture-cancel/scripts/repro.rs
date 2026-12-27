@@ -20,7 +20,7 @@ use thalvi_desktop::frame::Frame;
 use thalvi_desktop::history::{Capture, Outcome, Store as History};
 use thalvi_desktop::hold::{HoldInput, KeyState, Presses, Refusal};
 use thalvi_desktop::host::{
-    App, AppMatchLimit, AudioDelivery, Delivered, Host, HostError, InputCall, Linking, PasteKeys, PasteText, Restored,
+    App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, Host, HostError, InputCall, Linking, PasteKeys, PasteText, Restored,
     Reference, WebUrl, WindowApp,
 };
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
@@ -93,7 +93,7 @@ impl Host for RecordingHost {
         self.called("link_reference");
         Ok(Linking::NotOffered)
     }
-    fn copy(&self, _: &str) -> Result<(), HostError> {
+    fn copy(&self, _: &str, _: CopyKind) -> Result<(), HostError> {
         self.called("copy");
         Ok(())
     }
