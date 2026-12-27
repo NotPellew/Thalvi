@@ -25,7 +25,11 @@
       "AltGrWait",
       "KeyPhase",
       "KeyState::push",
-      "FORGOTTEN"
+      "FORGOTTEN",
+      "KeyState::end_hold"
+    ],
+    "crates/thalvi-desktop/src/hold/lock.rs": [
+      "HoldInput::set_locked"
     ]
   }
 }

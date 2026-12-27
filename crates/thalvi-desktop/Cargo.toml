@@ -43,6 +43,8 @@ wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "staging"] }
 # The fallback for a compositor without ext-data-control-v1.
 wayland-protocols-wlr = { workspace = true, features = ["client"] }
+# Reads the Hyprland protocol in `protocols`, which no published crate carries.
+wayland-scanner.workspace = true
 x11rb.workspace = true
 xkbcommon.workspace = true
 zbus.workspace = true

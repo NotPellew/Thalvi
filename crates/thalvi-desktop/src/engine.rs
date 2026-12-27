@@ -14,6 +14,7 @@ mod listen;
 mod live;
 mod outcome;
 mod release;
+mod screen;
 mod start;
 mod submit_preview;
 mod write;
@@ -49,6 +50,7 @@ use crate::writing::Writing;
 pub use audio_hold::{AudioClip, AudioHold, AudioHoldOutcome};
 use live::{Live, Started, Woke};
 pub use outcome::{CaptureError, CaptureOutcome, ListenError};
+pub use screen::{Screen, UntilLocked};
 pub use submit_preview::{PreviewError, SubmitPreview};
 
 /// How long the wake cue and a recognizer that is not loading a model have to be ready before the capture is abandoned.
@@ -126,6 +128,11 @@ pub trait FrameSource {
     /// A known failure, even while frames queued before it are still readable.
     fn failure(&mut self) -> Option<AudioError> {
         None
+    }
+
+    /// Resolves once the screen is locked; never for a source that does not follow it.
+    fn locked(&mut self) -> impl Future<Output = ()> {
+        pending()
     }
 
     /// Whether the frames now come from a file rather than a microphone.
@@ -378,6 +385,7 @@ struct FinalTextRules {
     style: Style,
     words: Vec<String>,
     language_hint: Option<Language>,
+    apps: std::collections::BTreeMap<String, crate::host::App>,
 }
 
 /// Wake listening and capture, owning everything they share.
@@ -518,6 +526,7 @@ where
                     .map_or_else(Style::default, Writing::style),
                 words: config.stt.phrases.phrases().to_vec(),
                 language_hint: config.stt.entries.active_live().language(),
+                apps: config.apps.clone(),
             },
             language: config.stt.entries.active_live().language(),
             chat: parts.chat,
