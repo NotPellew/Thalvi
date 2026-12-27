@@ -17,7 +17,7 @@ use thalvi_desktop::history::{Capture, Store as History};
 use thalvi_desktop::hold::{Presses, Refusal};
 use thalvi_desktop::host::{AudioDelivery, Host};
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
-use thalvi_desktop::metrics::Recorder;
+use thalvi_desktop::metrics::{Dictation, Recorder};
 use thalvi_desktop::recognizer::RecognizerError;
 use tokio::sync::{oneshot, watch};
 
@@ -128,12 +128,14 @@ impl<S: Rig> Runner<S> {
                     }
                     let refused = RefCell::new(Vec::new());
                     let cleanup = engine.take_cleanup();
+                    let dictation = engine.take_dictation();
                     let finished = Settling {
                         delivery,
                         history,
                         drafts,
                         config,
                         recorder: engine.recorder(),
+                        dictation,
                         learning,
                         watch_enabled,
                         watch_cancel,
@@ -361,6 +363,8 @@ pub(super) struct Settling<'a, H: Host + 'static> {
     pub(super) drafts: &'a Arc<Drafts>,
     pub(super) config: &'a DesktopConfig,
     pub(super) recorder: &'a Recorder,
+    /// The capture's name, which ties its history entry, draft and recordings together.
+    pub(super) dictation: Option<Dictation>,
     pub(super) learning: &'a Arc<Learning>,
     pub(super) watch_enabled: &'a watch::Sender<bool>,
     pub(super) watch_cancel: &'a mut Option<oneshot::Sender<()>>,
@@ -492,13 +496,18 @@ impl<H: Host + 'static> Settling<'_, H> {
             if let Some((how, _)) = cleanup {
                 capture.cleanup = Some(how.clone());
             }
+            capture.dictation.clone_from(&self.dictation);
             self.history
                 .record_in_background(self.config.history, capture)
         });
         let draft = if !task
-            && let Some(draft) =
-                Draft::with_raw(kept, finished, bound, cleanup.map(|(_, raw)| raw.clone()))
-        {
+            && let Some(draft) = Draft::with_raw(
+                kept,
+                finished,
+                bound,
+                cleanup.map(|(_, raw)| raw.clone()),
+                self.dictation.clone(),
+            ) {
             Some(self.drafts.offer(draft))
         } else {
             None

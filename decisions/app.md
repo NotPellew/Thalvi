@@ -15,13 +15,13 @@ The running app: looks, settings, history and recordings, controls, errors and l
   written locally by settings switches, applied between captures. Why: to judge changes and
   misrecognitions on real use. Off by default: they are personal data.
 - **Dictation history is on by default.** `history` keeps the text, time, target and outcome of the last 200
-  captures (1 to 1000) in one file in the per-user data directory; switching it off stops writes and deletes nothing.
-  Why: the user can recover what they dictated; text alone never leaves the computer. Rejected: opt-in like the
-  recordings, deleting entries when switched off.
-- **The last dictation is an in-memory draft.** Settings → History & privacy holds the latest capture, even a failed or cancelled one, to
-  edit and Copy; a newer capture waits while the draft is edited. Why: fix a dictation without dictating it again;
-  Windows refuses to bring the bound window to the front from Settings, so Paste could not work there.
-  Rejected: persisting drafts, replacing edits, Paste into the bound window from Settings (a key pastes into the window in front), a self-retrying partial delivery.
+  captures (1 to 1000) in one file; switching it off stops writes and deletes nothing.
+  Why: the user can recover what they dictated; text never leaves the computer. Rejected: opt-in, deleting when switched off.
+- **The last dictation is an in-memory draft.** Settings holds the latest capture, even failed or cancelled, to
+  edit and Copy; a newer one waits while it is edited. Why: fix a dictation without dictating it again.
+  Rejected: persisting drafts, replacing edits, Paste from Settings (Windows won't raise the bound window), a self-retrying partial delivery.
+- **One Delete removes a dictation everywhere:** history entry, correction, draft and recordings, linked by the capture's `<date>/<time>`. Clear history does so for all.
+  Why: a kept copy misleads. Rejected: a draft-only Discard.
 - **Desktop recordings by wake.** `recordings/` holds only recordings: `metrics.jsonl` and a
   `<date>/<time>/` folder per wake (`wake.wav`, `speech.wav`, `text.txt`). Wake metrics: near misses
   and quiet refusals, empty captures and a summary each minute.
