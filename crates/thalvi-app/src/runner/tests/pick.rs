@@ -140,11 +140,31 @@ struct Played {
     scored: u32,
 }
 
+/// A name, the steps, what they paste of "one", "two" and "three", and how often the list opens.
+type Gesture<'a> = (&'a str, &'a [Step], Option<&'a str>, usize);
+
+const NONE: Option<&str> = None;
+
+async fn check(gestures: &[Gesture<'_>]) {
+    LocalSet::new()
+        .run_until(async {
+            for (name, steps, pasted, opened) in gestures {
+                let played = played(name, &["one", "two", "three"], true, steps).await;
+                assert_eq!(played.pasted, Vec::from_iter(*pasted), "{name}");
+                assert_eq!(
+                    (played.opened, played.closed),
+                    (*opened, *opened),
+                    "{name}: the keys go back once"
+                );
+            }
+        })
+        .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn each_gesture_of_the_paste_last_key_pastes_its_dictation_once_or_nothing() {
-    use Step::{Cancel, Dictate, Lock, Pause, Press, Release, Resume, Switch, Unlock, Wait};
-    const NONE: Option<&str> = None;
-    let cases: &[(&str, &[Step], Option<&str>, usize)] = &[
+    use Step::{Cancel, Dictate, Pause, Press, Release, Resume, Switch, Wait};
+    let cases: &[Gesture] = &[
         ("tap", &[Press, Wait(150), Release], Some("one"), 0),
         ("hold", &[Press, HOLD, Release], Some("one"), 1),
         (
@@ -192,6 +212,32 @@ async fn each_gesture_of_the_paste_last_key_pastes_its_dictation_once_or_nothing
         ("cancelled", &[Press, HOLD, Cancel, Release], NONE, 1),
         ("paused", &[Press, HOLD, Pause, Release], NONE, 1),
         (
+            "a press while paused",
+            &[Pause, Press, HOLD, Release, Resume],
+            NONE,
+            0,
+        ),
+        (
+            "a press during a capture",
+            &[Dictate, Press, HOLD, Release, Cancel],
+            NONE,
+            0,
+        ),
+        (
+            "a list key after the list closed",
+            &[Press, HOLD, ESCAPE, ENTER, Release],
+            NONE,
+            1,
+        ),
+    ];
+    check(cases).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_lock_closes_the_list_and_pastes_nothing() {
+    use Step::{Lock, Press, Release, Unlock, Wait};
+    check(&[
+        (
             "locked before the list opens",
             &[Press, Wait(100), Lock, Release, Unlock],
             NONE,
@@ -215,38 +261,8 @@ async fn each_gesture_of_the_paste_last_key_pastes_its_dictation_once_or_nothing
             Some("one"),
             1,
         ),
-        (
-            "a press while paused",
-            &[Pause, Press, HOLD, Release, Resume],
-            NONE,
-            0,
-        ),
-        (
-            "a press during a capture",
-            &[Dictate, Press, HOLD, Release, Cancel],
-            NONE,
-            0,
-        ),
-        (
-            "a list key after the list closed",
-            &[Press, HOLD, ESCAPE, ENTER, Release],
-            NONE,
-            1,
-        ),
-    ];
-    LocalSet::new()
-        .run_until(async {
-            for (name, steps, pasted, opened) in cases {
-                let played = played(name, &["one", "two", "three"], true, steps).await;
-                assert_eq!(played.pasted, Vec::from_iter(*pasted), "{name}");
-                assert_eq!(
-                    (played.opened, played.closed),
-                    (*opened, *opened),
-                    "{name}: the keys go back once"
-                );
-            }
-        })
-        .await;
+    ])
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
