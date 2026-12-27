@@ -49,6 +49,11 @@ impl AudioHold {
 pub struct AudioClip(Vec<i16>);
 
 impl AudioClip {
+    #[cfg(test)]
+    pub(crate) fn test_clip(samples: Vec<i16>) -> Self {
+        Self(samples)
+    }
+
     #[must_use]
     pub fn samples(&self) -> &[i16] {
         &self.0

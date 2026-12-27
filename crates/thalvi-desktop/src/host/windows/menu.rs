@@ -11,6 +11,7 @@ impl<A: Win32> Windows<A> {
         &self,
         target: &Target,
         reference: Reference,
+        locked: &dyn Fn() -> bool,
     ) -> Result<Linking, HostError> {
         let window = target
             .window()
@@ -19,6 +20,7 @@ impl<A: Win32> Windows<A> {
         self.check_input_reaches(&process)?;
         let offered = super::super::offered(
             reference,
+            locked,
             |list| Ok::<_, Infallible>(self.api.selected_in_list(window, list)),
             |pause| self.api.sleep(pause),
         )

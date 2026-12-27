@@ -698,8 +698,13 @@ impl<A: Win32> Host for Windows<A> {
         Ok(delivered)
     }
 
-    fn link_reference(&self, target: &Target, reference: Reference) -> Result<Linking, HostError> {
-        self.pick_reference(target, reference)
+    fn link_reference(
+        &self,
+        target: &Target,
+        reference: Reference,
+        locked: &dyn Fn() -> bool,
+    ) -> Result<Linking, HostError> {
+        self.pick_reference(target, reference, locked)
     }
 
     fn copy(&self, text: &str) -> Result<(), HostError> {

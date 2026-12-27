@@ -18,9 +18,11 @@ use crate::report::{UserError, causes};
 use crate::tasks::{self, Task};
 
 mod clipboard;
+mod lock;
 mod references;
 mod spacing;
-pub use clipboard::{AudioConfig, AudioFile};
+pub use clipboard::{AudioConfig, AudioCopy, AudioFile};
+use lock::Lock;
 use references::Links;
 use spacing::Continuable;
 
@@ -30,6 +32,7 @@ pub(crate) mod fakes;
 /// The window a capture started in, or why none could be bound.
 pub struct Bound<T> {
     result: Result<T, HostError>,
+    lock: Lock,
 }
 
 impl<T: Display> Bound<T> {
@@ -197,7 +200,10 @@ where
         let result = self
             .call(recorder, "capture_target", H::capture_target)
             .await;
-        Bound { result }
+        Bound {
+            result,
+            lock: Lock::default(),
+        }
     }
 
     /// The bound app and its title, when this desktop can name them.
@@ -229,6 +235,7 @@ where
             } => Some(
                 self.keep(
                     recorder,
+                    &bound.lock,
                     recoverable_text.as_deref().unwrap_or_default(),
                     error,
                 )
@@ -257,7 +264,10 @@ where
                         .await
                 }
                 CaptureRoute::Control => return None,
-                CaptureRoute::Task => self.run_task(recorder, config, &request.text).await,
+                CaptureRoute::Task => {
+                    self.run_task(recorder, &bound.lock, config, &request.text)
+                        .await
+                }
             }),
         }
     }
@@ -290,17 +300,20 @@ where
             );
         }
         let _clipboard = self.clipboard.lock().await;
+        if bound.lock.stopped() {
+            return Finished::stopped_by_lock(false);
+        }
         let mut armed = None;
         let mut unlinked = None;
         let result = match (&bound.result, PasteText::new(&self.spaced(bound, text))) {
             (Ok(target), Ok(pasted)) => {
                 if !enter && pasted.as_str().contains('\n') && self.host.is_terminal(target) {
-                    return self.keep(recorder, text, &TerminalLines).await;
+                    return self.keep(recorder, &bound.lock, text, &TerminalLines).await;
                 }
                 let cut = references::cut(pasted.as_str());
                 match links {
                     Links::Linking(kind) if !cut.leads.is_empty() => self
-                        .paste_linking(recorder, target, kind, &cut, enter)
+                        .paste_linking(recorder, bound, target, kind, &cut, enter)
                         .await
                         .map(|(delivered, note)| {
                             unlinked = note;
@@ -312,11 +325,11 @@ where
                         {
                             unlinked = Some(why.to_owned());
                         }
-                        let target = target.clone();
                         if learn {
-                            armed = Some(self.host.watch_field(&target));
+                            armed = Some(self.host.watch_field(target));
                         }
-                        self.deliver_piece(recorder, &target, pasted, enter).await
+                        self.deliver_piece(recorder, bound, target, pasted, enter)
+                            .await
                     }
                 }
             }
@@ -372,24 +385,25 @@ where
                     ..Finished::delivered(notice.to_owned(), in_window)
                 }
             }
-            Err(error) => Finished {
-                maybe_partial: matches!(error, HostError::MaybePartial(_)),
-                ..self.keep(recorder, text, &error).await
-            },
+            Err(error) => self.unpasted(recorder, bound, text, &error).await,
         }
     }
 
-    /// Pastes one piece into `target` and records the host's input calls.
+    /// Pastes one piece into `target`, unless the screen was locked, and records the host's input
+    /// calls.
     async fn deliver_piece(
         &self,
         recorder: &Recorder,
+        bound: &Bound<H::Target>,
         target: &H::Target,
         pasted: PasteText,
         enter: bool,
     ) -> Result<Delivered, HostError> {
+        let lock = bound.lock.clone();
         let target = target.clone();
         let result = self
             .call(recorder, "deliver", move |host| {
+                lock.check()?;
                 host.deliver(&target, &pasted, enter)
             })
             .await;
@@ -451,11 +465,17 @@ where
         }
     }
 
-    async fn run_task(&self, recorder: &Recorder, config: &DesktopConfig, text: &str) -> Finished {
+    async fn run_task(
+        &self,
+        recorder: &Recorder,
+        lock: &Lock,
+        config: &DesktopConfig,
+        text: &str,
+    ) -> Finished {
         let task = match tasks::decide(text, &config.scripts) {
             Ok(task) => task,
             Err(error) => {
-                return self.keep(recorder, text, &error).await;
+                return self.keep(recorder, lock, text, &error).await;
             }
         };
         let target = match &task {
@@ -466,8 +486,12 @@ where
             Task::OpenUrl { .. } => ("open_url", text.to_owned()),
             Task::FocusApp { .. } => ("focus_app", text.to_owned()),
         };
+        let guard = lock.clone();
         match self
-            .call(recorder, call, move |host| tasks::execute(&task, host))
+            .call(recorder, call, move |host| {
+                guard.check()?;
+                tasks::execute(&task, host)
+            })
             .await
         {
             Ok(notice) => Finished {
@@ -476,7 +500,7 @@ where
             },
             Err(error) => Finished {
                 task_target: Some(target),
-                ..self.keep(recorder, &keep, &error).await
+                ..self.keep(recorder, lock, &keep, &error).await
             },
         }
     }
@@ -486,6 +510,7 @@ where
     async fn keep(
         &self,
         recorder: &Recorder,
+        lock: &Lock,
         text: &str,
         error: &(impl UserError + 'static),
     ) -> Finished {
@@ -494,8 +519,12 @@ where
             (what_happened, error.headline())
         } else {
             let owned = text.to_owned();
+            let guard = lock.clone();
             match self
-                .call(recorder, "copy", move |host| host.copy(&owned))
+                .call(recorder, "copy", move |host| {
+                    guard.check()?;
+                    host.copy(&owned)
+                })
                 .await
             {
                 Ok(()) => (
@@ -504,6 +533,7 @@ where
                     }),
                     error.headline(),
                 ),
+                Err(_) if lock.stopped() => return Finished::stopped_by_lock(false),
                 Err(copy_error) => (
                     format!(
                         "{what_happened} Clipboard recovery failed: {copy_error} Your text follows:\n{text}"
@@ -1507,10 +1537,12 @@ mod tests {
     fn a_bound_window_names_its_app_only_when_bound_and_supported() {
         let bound = Bound {
             result: Ok(FakeWindow("firefox")),
+            lock: Lock::default(),
         };
         assert_eq!(bound.window().as_deref(), Some("firefox"));
         let failed = Bound::<FakeWindow> {
             result: Err(HostError::Unsupported(String::new())),
+            lock: Lock::default(),
         };
         assert_eq!(failed.window(), None);
         for (host, copies_only, expected) in [

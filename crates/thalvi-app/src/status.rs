@@ -139,14 +139,8 @@ impl Status {
                     route: CaptureRoute::Control,
                     ..
                 }
-                | Self::Finishing {
-                    route: CaptureRoute::Control,
-                    ..
-                }
-                | Self::Transcribing {
-                    route: CaptureRoute::Control,
-                    ..
-                }
+                | Self::Finishing { .. }
+                | Self::Transcribing { .. }
                 | Self::RecordingAudio { .. }
                 | Self::Pending { .. }
                 | Self::Writing { .. }
@@ -1221,6 +1215,34 @@ mod tests {
                 causes: vec!["connection refused (os error 111)".to_owned()],
             }
         );
+    }
+
+    #[test]
+    fn finishing_and_transcribing_are_cancellable_for_every_route() {
+        for route in [
+            CaptureRoute::Paste,
+            CaptureRoute::Submit,
+            CaptureRoute::Write,
+            CaptureRoute::Task,
+            CaptureRoute::Control,
+        ] {
+            assert!(
+                Status::Finishing {
+                    target: None,
+                    route,
+                }
+                .cancellable(),
+                "Finishing {route:?}"
+            );
+            assert!(
+                Status::Transcribing {
+                    target: None,
+                    route,
+                }
+                .cancellable(),
+                "Transcribing {route:?}"
+            );
+        }
     }
 
     #[test]
