@@ -42,8 +42,8 @@ function around(control: HTMLElement, { applied, problem }: Verdict): HTMLElemen
   return el("span", { class: "stack" }, control, applied, problem);
 }
 
-/** `confirmation` is the text a control shows once its value is applied; `atOnce` is for a setting the running capture takes up too. */
-export function createControls(confirmation: (atOnce?: boolean) => string) {
+/** `confirmation` is the text a control shows once its value is applied; `atOnce` is for a setting the running capture takes up too. `canSave` is false while the page is being replaced. */
+export function createControls(confirmation: (atOnce?: boolean) => string, canSave: () => boolean) {
   /** Runs one attempt to apply; on a refusal shows the reason and calls `revert`. */
   async function attempt({ applied, problem }: Verdict, apply: Promise<void>, revert: () => void, atOnce = false): Promise<void> {
     applied.textContent = "";
@@ -63,7 +63,7 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     // The value a save is running for, so a change followed by blur does not save twice.
     let saving: string | null = null;
     function save(): void {
-      if (input.value === appliedValue() || input.value === saving) return;
+      if (!canSave() || input.value === appliedValue() || input.value === saving) return;
       const wanted = input.value;
       saving = wanted;
       void attempt(shown, commit(wanted), () => {
