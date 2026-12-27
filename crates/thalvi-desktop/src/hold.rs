@@ -10,8 +10,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
-use tokio::time::Instant;
+use tokio::{sync::watch, time::Instant};
 
 use crate::frame::Order;
 use crate::host::Modifier;
@@ -1258,6 +1257,7 @@ impl HoldHook {
 /// Decides, event by event, which keys are a keybind's key, one [`HoldHook`] per row. Pure.
 pub struct HoldHooks(Vec<(usize, HoldHook)>);
 
+mod away;
 impl HoldHooks {
     #[must_use]
     pub fn new(binds: &[KeyBind]) -> Self {
