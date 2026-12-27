@@ -248,10 +248,13 @@ STUB
     fi
     return
   fi
-  local description='GNOME up waits for a shell that starts after the old 15 s limit and returns RUN_DIR'
+  local description='GNOME up waits for a shell that starts after the old 15 s limit, returns RUN_DIR and unshares the compositor network namespace'
   if [ "$shell" != never ] && [ "$shell" != exit ]; then
-    if [ "$rc" = 0 ] && grep -q '^RUN_DIR=' "$THALVI_RIG_BASE/stdout" &&
-        grep -qx 1016.00 "$THALVI_RIG_BASE"/run-*/out/ready.at; then
+    local run
+    run=$(sed -n 's/^RUN_DIR=//p' "$THALVI_RIG_BASE/stdout")
+    if [ "$rc" = 0 ] && [ -n "$run" ] &&
+        grep -qx 1016.00 "$run/out/ready.at" &&
+        tr '\0' '\n' < "$run/bwrap-args" | grep -qx -- '--unshare-net'; then
       pass "$description"
     else
       cat "$THALVI_RIG_BASE/stderr" >&2
@@ -274,6 +277,46 @@ STUB
   else
     cat "$THALVI_RIG_BASE/stderr" >&2
     fail "$description (exit $rc in ${elapsed}ms)"
+  fi
+}
+
+# proof compares the GNOME compositor's network namespace with the host's: equal namespaces fail,
+# different ones pass. The stubbed exec client answers readlink, and the stubbed bwrap runs the
+# sandbox-side proof shell as a no-op since only the host-side check is under test.
+test_proof_gnome_netns() {
+  local fixture stub run host_net rc=0
+  fixture=$(mktemp -d "$scratch/case.XXXXXX")
+  stub=$fixture/stubs
+  mkdir "$stub"
+  stub_bwrap "$stub"
+  chmod +x "$stub/bwrap"
+  cat > "$stub/python3" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$RIG_TEST_NETNS"
+STUB
+  chmod +x "$stub/python3"
+  run=$fixture/run-proof
+  mkdir -p "$run/out" "$run/rt"
+  touch "$run/gnome" "$run/software"
+  python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$run/rt/rig-exec.sock"
+  host_net=$(readlink /proc/self/ns/net)
+
+  PATH="$stub:$PATH" RIG_TEST_NETNS="$host_net" "$rig" proof "$run" > /dev/null 2> "$fixture/shared.err" || rc=$?
+  if [ "$rc" = 1 ] && grep -Fq "shares the host's network namespace" "$fixture/shared.err" &&
+      grep -Fq 'FAIL:' "$run/out/isolation.txt"; then
+    pass 'proof fails when the GNOME compositor shares the host network namespace'
+  else
+    cat "$fixture/shared.err" >&2
+    fail "proof accepted a compositor sharing the host network namespace (exit $rc)"
+  fi
+
+  rc=0
+  PATH="$stub:$PATH" RIG_TEST_NETNS='net:[999999999]' "$rig" proof "$run" > /dev/null 2> "$fixture/private.err" || rc=$?
+  if [ "$rc" = 0 ] && grep -Fq 'ok:' "$run/out/isolation.txt"; then
+    pass 'proof passes when the GNOME compositor has its own network namespace'
+  else
+    cat "$fixture/private.err" >&2
+    fail "proof rejected a compositor with its own network namespace (exit $rc)"
   fi
 }
 
@@ -428,6 +471,7 @@ test_gnome_startup 16 ''
 test_gnome_startup never 3
 test_gnome_startup exit ''
 test_gnome_startup 0 '' 1
+test_proof_gnome_netns
 test_render_node_choice render-node
 test_render_node_choice vgem
 test_render_node_choice primary-only
