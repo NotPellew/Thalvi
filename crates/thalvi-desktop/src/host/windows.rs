@@ -414,19 +414,6 @@ impl Windows {
         win32::message_box(title, message);
     }
 
-    /// Where the status overlay's window goes.
-    ///
-    /// # Errors
-    /// Never on Windows; the signature matches the Linux desktops'.
-    #[expect(
-        clippy::unused_self,
-        clippy::unnecessary_wraps,
-        reason = "one signature for every desktop's host"
-    )]
-    pub fn overlay_plan(&self) -> Result<OverlayPlan, HostError> {
-        Ok(OverlayPlan)
-    }
-
     /// Chooses the windowing backend the windows run on. Windows has no toolkit backend to choose.
     ///
     /// # Errors
@@ -699,8 +686,13 @@ impl<A: Win32> Host for Windows<A> {
         Ok(delivered)
     }
 
-    fn link_reference(&self, target: &Target, reference: Reference) -> Result<Linking, HostError> {
-        self.pick_reference(target, reference)
+    fn link_reference(
+        &self,
+        target: &Target,
+        reference: Reference,
+        locked: &dyn Fn() -> bool,
+    ) -> Result<Linking, HostError> {
+        self.pick_reference(target, reference, locked)
     }
 
     fn copy(&self, text: &str) -> Result<(), HostError> {
