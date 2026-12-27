@@ -1319,7 +1319,7 @@ describe("recognition replacements", () => {
       ...SETTINGS, stt: { ...stt([device()]), replacements: [{ heard: "get hub", written: "GitHub" }] },
     });
     goTo("recognition");
-    const refusal = "Each heard phrase must be unique, ignoring case.";
+    const refusal = "Each heard phrase must be unique, ignoring case, within one app.";
     stub.backend.saveSettings.mockRejectedValueOnce(refusal);
     type(field("Heard phrase"), "GET HUB");
     type(field("Written replacement"), "github again");
@@ -1332,6 +1332,70 @@ describe("recognition replacements", () => {
     expect(field("Written replacement").value).toBe("github again");
     expect(rowOf("Replacements").querySelectorAll('button[aria-label^="Remove replacement"]')).toHaveLength(1);
     expect(stub.applied()).toHaveLength(0);
+  });
+
+  it("adds a replacement limited to one app and shows the app on its row", async () => {
+    const stub = await open({
+      ...SETTINGS,
+      apps: { t3code: { classes: ["t3code"], executables: [], input_keys: [] } },
+      stt: { ...stt([device()]) },
+    });
+    goTo("recognition");
+    type(field("Heard phrase"), "neon");
+    type(field("Written replacement"), "Gemini 4 Neon");
+    const appSelect = rowOf("Replacements").querySelector<HTMLSelectElement>('select[aria-label="App for this replacement"]');
+    if (!appSelect) throw new Error("no app select");
+    appSelect.value = "t3code";
+    within(rowOf("Replacements"), "Add").click();
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
+      stt: { replacements: [{ heard: "neon", written: "Gemini 4 Neon", app: "t3code" }] },
+    });
+    expect(rowOf("Replacements").textContent).toContain("t3code");
+  });
+
+  it("removes one of two entries with the same heard in different apps", async () => {
+    const stub = await open({
+      ...SETTINGS,
+      apps: {
+        one: { classes: ["one"], executables: [], input_keys: [] },
+        two: { classes: ["two"], executables: [], input_keys: [] },
+      },
+      stt: { ...stt([device()]), replacements: [
+        { heard: "neon", written: "A", app: "one" },
+        { heard: "neon", written: "B", app: "two" },
+      ] },
+    });
+    goTo("recognition");
+    const removes = rowOf("Replacements").querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove replacement"]');
+    expect(removes).toHaveLength(2);
+    removes[0]?.click();
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
+      stt: { replacements: [{ heard: "neon", written: "B", app: "two" }] },
+    });
+  });
+
+  it("shows the unavailable reason, disables the app choice and still lists saved app entries", async () => {
+    const reason = "GNOME doesn't say which app you're in, so app styles don't apply here.";
+    const stub = stubBackend({
+      ...SETTINGS,
+      apps: { t3code: { classes: ["t3code"], executables: [], input_keys: [] } },
+      stt: { ...stt([device()]), replacements: [
+        { heard: "neon", written: "Gemini 4 Neon", app: "t3code" },
+        { heard: "get hub", written: "GitHub" },
+      ] },
+    });
+    stub.backend.getAppStylesUnavailable.mockResolvedValue(reason);
+    mountSettings(root, stub.backend);
+    await settle();
+    goTo("recognition");
+    const row = rowOf("Replacements");
+    expect(row.textContent).toContain(reason);
+    expect(row.textContent).toContain("t3code");
+    expect(row.textContent).toContain("Everywhere");
+    const appSelect = row.querySelector<HTMLSelectElement>('select[aria-label="App for this replacement"]');
+    expect(appSelect?.disabled).toBe(true);
   });
 });
 
@@ -1703,7 +1767,7 @@ describe("the Recognition page", () => {
     expect(choices().getAttribute("role")).toBe("radiogroup");
     expect(document.getElementById(choices().getAttribute("aria-labelledby") ?? "")?.textContent).toBe("Recognizer");
     for (const hint of recognition().querySelectorAll<HTMLElement>(".grp .what small")) expect(hint.textContent.length).toBeLessThanOrEqual(HINT_BUDGET);
-    expect(Array.from(recognition().querySelectorAll("select"), (select) => select.getAttribute("aria-label"))).toEqual(["Model for On this computer"]);
+    expect(Array.from(recognition().querySelectorAll("select"), (select) => select.getAttribute("aria-label"))).toEqual(["Model for On this computer", "App for this replacement"]);
     expect(recognition().textContent).not.toContain("Live streams.");
   });
 
@@ -4865,7 +4929,7 @@ describe("history", () => {
 
     within(group(), "Clear history").click();
     expect(group().querySelector(".trow")?.hasAttribute("hidden")).toBe(false);
-    expect(group().textContent).toContain("Delete every entry? This cannot be undone.");
+    expect(group().textContent).toContain("Delete every entry and its recording? This cannot be undone.");
     expect(within(group(), "Clear history").hidden).toBe(true);
     within(group(), "Keep history").click();
     await settle();
@@ -4985,7 +5049,7 @@ describe("last dictation", () => {
       await openDraft({ ...DRAFT, outcome });
       expect(area().value, outcome).toBe(DRAFT.text);
       expect(notes()[0], outcome).toBe(sentence);
-      expect(buttons(), outcome).toEqual(["Copy text", "Reset to original", "Discard"]);
+      expect(buttons(), outcome).toEqual(["Copy text", "Reset to original", "Delete"]);
     }
   });
 
@@ -5086,7 +5150,7 @@ describe("last dictation", () => {
     stub.emit({ state: "listening" });
     await settle();
     expect(area().value).toBe("A newer one, fixed.");
-    expect(notes()).toContain("A newer dictation is waiting. Discard this one to see it.");
+    expect(notes()).toContain("A newer dictation is waiting. Delete this one to see it.");
   });
 
   it("ignores a draft answer that a newer refresh and a later edit superseded", async () => {
@@ -5122,53 +5186,54 @@ describe("last dictation", () => {
     expect(stub.backend.editDraft).toHaveBeenLastCalledWith(DRAFT.original);
   });
 
-  it("discards the draft and shows the one that waited", async () => {
+  it("deletes the draft and shows the one that waited", async () => {
     const stub = await openDraft({ ...DRAFT, newerWaiting: true });
     stub.backend.getDraft.mockResolvedValueOnce({ ...DRAFT, id: 9, original: "Waiting.", text: "Waiting." });
-    confirmIn(section(), "Discard", "Yes, discard");
+    confirmIn(section(), "Delete", "Yes, delete");
     await settle();
-    expect(stub.backend.discardDraft).toHaveBeenCalledOnce();
+    expect(stub.backend.deleteDraft).toHaveBeenCalledExactlyOnceWith(DRAFT.id);
     expect(area().value).toBe("Waiting.");
-    expect(notes()).not.toContain("A newer dictation is waiting. Discard this one to see it.");
+    expect(notes()).not.toContain("A newer dictation is waiting. Delete this one to see it.");
 
     stub.backend.getDraft.mockResolvedValueOnce(null);
-    confirmIn(section(), "Discard", "Yes, discard");
+    confirmIn(section(), "Delete", "Yes, delete");
     await settle();
     expect(notes()[0]).toContain("Nothing to recover yet.");
   });
 
   it.each([
     ["nothing is left", null, null, "Nothing to recover yet. The last dictation appears here, also when it failed or you cancelled it."],
-    ["a newer draft waits", { ...DRAFT, id: 9, original: "Waiting.", text: "Waiting." }, null, "Discard"],
-    ["the discard is refused", null, "The draft could not be removed.", "Discard"],
-  ] as const)("after Discard when %s, focus is on the empty note, else on Discard", async (_case, next, refusal, expected) => {
+    ["a newer draft waits", { ...DRAFT, id: 9, original: "Waiting.", text: "Waiting." }, null, "Delete"],
+    ["the delete is refused", null, "The draft could not be removed.", "Delete"],
+  ] as const)("after deleting the draft when %s, focus is on the empty note, else on Delete", async (_case, next, refusal, expected) => {
     const stub = await openDraft({ ...DRAFT, newerWaiting: next !== null });
     goTo("history");
     await settle();
-    if (refusal) stub.backend.discardDraft.mockRejectedValueOnce(refusal);
+    if (refusal) stub.backend.deleteDraft.mockRejectedValueOnce(refusal);
     else stub.backend.getDraft.mockResolvedValueOnce(next);
-    confirmIn(section(), "Discard", "Yes, discard");
+    confirmIn(section(), "Delete", "Yes, delete");
     await settle();
     expect(document.activeElement?.textContent).toBe(expected);
   });
 
   it.each([
-    ["Delete", () => root.querySelector<HTMLElement>(".entry") ?? root, "Delete this entry? This cannot be undone.", "Yes, delete", /^Delete the entry from .*\d/, "Nothing has been kept yet."],
-    ["Discard", section, "Discard the last dictation? This cannot be undone.", "Yes, discard", /^Discard$/, "Nothing to recover yet. The last dictation appears here, also when it failed or you cancelled it."],
-  ] as const)("%s asks first: Keep changes nothing and returns to it, the yes acts once", async (action, scope, question, yes, name, after) => {
+    ["an entry", () => root.querySelector<HTMLElement>(".entry") ?? root, /^Delete the entry from .*\d/, "Nothing has been kept yet."],
+    ["the last dictation", section, /^Delete the last dictation$/, "Nothing to recover yet. The last dictation appears here, also when it failed or you cancelled it."],
+  ] as const)("deleting %s asks first: Keep changes nothing and returns to it, the yes acts once and empties both lists", async (what, scope, name, after) => {
+    const question = "Delete this dictation and its recording? This cannot be undone.";
     const stub = stubBackend();
     let entries: HistoryEntry[] = [{ id: 30, timestamp_ms: Date.UTC(2026, 10, 3, 9, 30), text: "Remind me to call.", target: "Slack", outcome: "accepted" }];
     let draft: Draft | null = DRAFT;
     stub.backend.getHistory.mockImplementation(() => Promise.resolve(structuredClone(entries)));
-    stub.backend.deleteHistoryEntry.mockImplementation(() => { entries = []; return Promise.resolve(); });
+    stub.backend.deleteHistoryEntry.mockImplementation(() => { entries = []; draft = null; return Promise.resolve(); });
     stub.backend.getDraft.mockImplementation(() => Promise.resolve(structuredClone(draft)));
-    stub.backend.discardDraft.mockImplementation(() => { draft = null; return Promise.resolve(); });
+    stub.backend.deleteDraft.mockImplementation(() => { entries = []; draft = null; return Promise.resolve(); });
     mountSettings(root, stub.backend);
     await settle();
     goTo("history");
     await settle();
-    const sent = action === "Delete" ? stub.backend.deleteHistoryEntry : stub.backend.discardDraft;
-    const ask = within(scope(), action);
+    const sent = what === "an entry" ? stub.backend.deleteHistoryEntry : stub.backend.deleteDraft;
+    const ask = within(scope(), "Delete");
     expect(ask.getAttribute("aria-label") ?? ask.textContent).toMatch(name);
     const asking = (): HTMLElement | null => scope().querySelector<HTMLElement>(`[role="group"][aria-label="${question}"]`);
 
@@ -5189,10 +5254,12 @@ describe("last dictation", () => {
     expect(document.activeElement).toBe(ask);
 
     ask.click();
-    within(scope(), yes).click();
+    within(scope(), "Yes, delete").click();
     await settle();
     expect(sent).toHaveBeenCalledOnce();
     expect(document.activeElement?.textContent).toBe(after);
+    expect(root.querySelector(".entries")?.textContent).toBe("Nothing has been kept yet.");
+    expect(notes()[0]).toContain("Nothing to recover yet.");
   });
 
   it("opens on the Recognition page, where a first start leaves it", async () => {

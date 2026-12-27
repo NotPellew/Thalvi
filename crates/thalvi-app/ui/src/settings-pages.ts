@@ -693,13 +693,27 @@ function wordListTable({ settings, controls, apply }: PageContext): { node: HTML
 }
 
 /** Edits the corrections applied after recognition. */
-function replacementsTable({ settings, apply }: PageContext): HTMLElement {
+function replacementsTable({ settings, apply, appStylesUnavailable }: PageContext): HTMLElement {
   const list = el("div", { class: "table" });
   const problem = note();
   const heard = el("input", { type: "text", "aria-label": "Heard phrase", placeholder: "Heard", spellcheck: "false", autocomplete: "off" });
   const written = el("input", { type: "text", "aria-label": "Written replacement", placeholder: "Written", spellcheck: "false", autocomplete: "off" });
+  const app = el("select", { "aria-label": "App for this replacement" });
+  // The apps table can change the configured apps after this page was built; refill the choice
+  // from the current settings each time the select is opened, keeping the current choice.
+  const fillApps = (): void => {
+    const current = app.value;
+    app.replaceChildren(
+      el("option", { value: "" }, "Everywhere"),
+      ...Object.keys(settings.apps).map((name) => el("option", { value: name }, name)),
+    );
+    if (current in settings.apps) app.value = current;
+  };
+  app.addEventListener("focus", fillApps);
+  fillApps();
+  if (appStylesUnavailable !== null) app.disabled = true;
   const add = el("button", { type: "submit" }, "Add");
-  const form = el("form", { class: "trow add replacement" }, heard, el("span", { "aria-hidden": "true" }, "→"), written, add);
+  const form = el("form", { class: "trow add replacement" }, heard, el("span", { "aria-hidden": "true" }, "→"), written, app, add);
 
   async function change(edit: (rules: PhraseReplacement[]) => PhraseReplacement[]): Promise<boolean> {
     try {
@@ -720,7 +734,7 @@ function replacementsTable({ settings, apply }: PageContext): HTMLElement {
     list.replaceChildren(...(settings.stt.replacements ?? []).map((rule, index) => {
       const remove = button("×", () => {
         busy(remove, true);
-        void change((rules) => rules.filter((known) => known.heard !== rule.heard)).then((applied) => {
+        void change((rules) => rules.filter((known) => known.heard !== rule.heard || known.app !== rule.app)).then((applied) => {
           if (!applied) {
             busy(remove, false);
             return;
@@ -735,6 +749,7 @@ function replacementsTable({ settings, apply }: PageContext): HTMLElement {
         el("span", { class: "phrase" }, rule.heard),
         el("span", { "aria-hidden": "true" }, "→"),
         el("span", { class: "phrase" }, rule.written),
+        el("span", { class: "supporting" }, rule.app ?? "Everywhere"),
         remove,
       );
     }));
@@ -743,7 +758,8 @@ function replacementsTable({ settings, apply }: PageContext): HTMLElement {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (add.getAttribute("aria-disabled") === "true") return;
-    const rule = { heard: heard.value, written: written.value };
+    const rule: PhraseReplacement = { heard: heard.value, written: written.value };
+    if (app.value !== "") rule.app = app.value;
     busy(add, true);
     void change((rules) => [...rules, rule]).then((applied) => {
       busy(add, false);
@@ -751,12 +767,16 @@ function replacementsTable({ settings, apply }: PageContext): HTMLElement {
       render();
       if (heard.value === rule.heard && written.value === rule.written) {
         heard.value = written.value = "";
+        app.value = "";
       }
       if (document.activeElement === add) heard.focus();
     });
   });
   render();
-  return el("div", { class: "stack wide" }, list, form, problem);
+  const unavailableNote = appStylesUnavailable !== null
+    ? unavailable({ kind: "unavailable", reason: appStylesUnavailable, line: null })
+    : null;
+  return el("div", { class: "stack wide" }, ...(unavailableNote ? [unavailableNote] : []), list, form, problem);
 }
 
 /** The switch and the pending names, both driven by what learning holds in memory. */
@@ -3285,10 +3305,12 @@ function entryCard(entry: HistoryEntry, remove: () => void, copyText: (text: str
     );
   }, "quiet");
   copy.setAttribute("aria-label", `Copy the entry from ${time.textContent}`);
-  const [deleting, del] = confirmed("Delete", "Delete this entry? This cannot be undone.", "Yes, delete", "Keep", remove, `Delete the entry from ${time.textContent}`);
+  const [deleting, del] = confirmed("Delete", DELETE_QUESTION, "Yes, delete", "Keep", remove, `Delete the entry from ${time.textContent}`);
   const kept = entry.corrected === undefined ? [] : [el("p", { class: "corrected" }, `Heard: ${entry.text}`)];
   return [el("article", { class: "entry", "data-outcome": entry.outcome }, header, el("p", {}, body), ...kept, result, el("span", { class: "trow" }, copy, deleting)), del];
 }
+
+const DELETE_QUESTION = "Delete this dictation and its recording? This cannot be undone.";
 
 /** A button that asks before it acts: it is replaced by the question and a yes and a no. Returns the whole and the button. */
 function confirmed(label: string, question: string, yes: string, no: string, act: () => void, askLabel?: string): [HTMLElement, HTMLButtonElement] {
@@ -3316,13 +3338,13 @@ function startingText(draft: Draft): string {
   return draft.corrected !== null && draft.text === draft.original ? draft.corrected : draft.text;
 }
 
-/** The last dictation: editable, with Copy, Reset and Discard. Editing sends and copies nothing. */
-function lastDictation({ backend, live }: PageContext): { row: HTMLElement[]; refresh: () => void } {
+/** The last dictation: editable, with Copy, Reset and Delete. Editing sends and copies nothing. `deleted` runs once its history entry is gone too. */
+function lastDictation({ backend, live }: PageContext, deleted: () => void): { row: HTMLElement[]; refresh: () => void } {
   let current: Draft | null = null;
   const empty = el("p", { class: "note ok", tabindex: "-1" }, "Nothing to recover yet. The last dictation appears here, also when it failed or you cancelled it.");
   const outcome = el("p", { class: "note ok" });
   const newer = banner("warning");
-  newer.textContent = "A newer dictation is waiting. Discard this one to see it.";
+  newer.textContent = "A newer dictation is waiting. Delete this one to see it.";
   const text = el("textarea", { rows: "4", spellcheck: "false", "aria-label": "Last dictation text" });
   const heardLine = el("p", { class: "note ok", hidden: true });
   const done = el("p", { class: "note ok", role: "status", hidden: true });
@@ -3346,14 +3368,18 @@ function lastDictation({ backend, live }: PageContext): { row: HTMLElement[]; re
     text.focus();
     saveEdit();
   }, "quiet");
-  const [discard] = confirmed("Discard", "Discard the last dictation? This cannot be undone.", "Yes, discard", "Keep", () => {
+  const [remove] = confirmed("Delete", DELETE_QUESTION, "Yes, delete", "Keep", () => {
+    if (current === null) return;
     say(problem, "");
     say(done, "");
-    backend.discardDraft().then(refresh, (error: unknown) => {
+    backend.deleteDraft(current.id).then(() => {
+      refresh();
+      deleted();
+    }, (error: unknown) => {
       say(problem, errorText(error));
     });
-  });
-  const editor = el("div", { class: "stack wide", hidden: true }, newer, outcome, text, heardLine, el("span", { class: "trow" }, copy, reset, discard), done);
+  }, "Delete the last dictation");
+  const editor = el("div", { class: "stack wide", hidden: true }, newer, outcome, text, heardLine, el("span", { class: "trow" }, copy, reset, remove), done);
 
   function saveEdit(): void {
     latestRefresh += 1;
@@ -3421,7 +3447,7 @@ function lastDictation({ backend, live }: PageContext): { row: HTMLElement[]; re
 
 function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement[]; entries: HTMLElement[]; recent: HTMLElement[]; clear: HTMLElement[] } {
   const { settings, backend, controls, live, apply } = context;
-  const last = lastDictation(context);
+  const last = lastDictation(context, refresh);
   const list = el("div", { class: "entries" });
   const problem = note();
   const nothing = el("p", { class: "note ok", tabindex: "-1" }, "Nothing has been kept yet.");
@@ -3447,7 +3473,10 @@ function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement
   }
   function change(done: Promise<void>): void {
     say(problem, "");
-    done.then(refresh, (error: unknown) => {
+    done.then(() => {
+      refresh();
+      last.refresh();
+    }, (error: unknown) => {
       say(problem, errorText(error));
     });
   }
@@ -3479,11 +3508,11 @@ function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement
           }))),
     ],
     recent: [
-      row("Recent dictations", "Newest first. Deleting takes effect at once.", el("div", { class: "stack wide" }, problem, list)),
+      row("Recent dictations", "Newest first. Delete removes the recording too.", el("div", { class: "stack wide" }, problem, list)),
     ],
     clear: [
-      row("Clear history", "Deletes every saved entry and a damaged file.",
-        confirmed("Clear history", "Delete every entry? This cannot be undone.", "Yes, clear history", "Keep history", () => {
+      row("Clear history", "Deletes entries, recordings and a damaged file.",
+        confirmed("Clear history", "Delete every entry and its recording? This cannot be undone.", "Yes, clear history", "Keep history", () => {
           change(backend.clearHistory());
         })[0]),
     ],

@@ -313,6 +313,7 @@ jobs:
         run: .github/scripts/gates desktop-windows
         shell: bash
         env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
           TESTS: ${{ needs.changes.outputs.windows_tests }}
 
   package-windows:

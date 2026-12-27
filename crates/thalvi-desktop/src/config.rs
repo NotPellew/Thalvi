@@ -304,7 +304,9 @@ impl TryFrom<RawDesktopConfig> for DesktopConfig {
     type Error = String;
 
     fn try_from(raw: RawDesktopConfig) -> Result<Self, String> {
-        build(raw, &desktop_defaults())
+        let config = build(raw, &desktop_defaults())?;
+        config.stt.replacements.validate_apps(&config.apps)?;
+        Ok(config)
     }
 }
 
@@ -796,8 +798,8 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "ending_pause",
     "capture_limits",
     "endings",
-    "stt",
     "apps",
+    "stt",
     "scripts",
     "overlay",
     "microphone",
@@ -969,6 +971,15 @@ impl<'de> Deserialize<'de> for Duplicates {
     }
 }
 
+fn build_settings(
+    settings: &serde_json::Map<String, serde_json::Value>,
+    defaults: &KeyDefaults,
+) -> Result<DesktopConfig, String> {
+    let raw = serde_json::from_value(serde_json::Value::Object(settings.clone()))
+        .map_err(|error| error.to_string())?;
+    build(raw, defaults)
+}
+
 /// Reads `json` as the config at `path`, with the desktop's `defaults` and key `check`.
 fn load_with(
     path: &Path,
@@ -997,13 +1008,16 @@ fn load_with(
         let Some(position) = top.keys().position(|name| name == key) else {
             continue;
         };
+        // Speech settings that name an app stay when `apps` could not be read.
+        let apps_unread = top.contains_key("apps") && !kept.contains_key("apps");
         let mut candidate = kept.clone();
         candidate.insert((*key).to_owned(), top[*key].clone());
-        let validated = serde_json::from_value::<RawDesktopConfig>(serde_json::Value::Object(
-            candidate.clone(),
-        ))
-        .map_err(|error| error.to_string())
-        .and_then(|raw| build(raw, defaults).map(drop));
+        let validated = build_settings(&candidate, defaults).and_then(|config| {
+            if apps_unread {
+                return Ok(());
+            }
+            config.stt.replacements.validate_apps(&config.apps)
+        });
         match validated {
             Ok(()) => kept = candidate,
             Err(reason) => ignored.push((
@@ -1018,11 +1032,7 @@ fn load_with(
     ignored.sort_by_key(|(position, _)| *position);
 
     let built = |kept: &serde_json::Map<String, serde_json::Value>| {
-        serde_json::from_value::<RawDesktopConfig>(serde_json::Value::Object(kept.clone()))
-            .map_err(invalid)
-            .and_then(|raw| {
-                build(raw, defaults).map_err(|message| invalid(serde::de::Error::custom(message)))
-            })
+        build_settings(kept, defaults).map_err(|message| invalid(serde::de::Error::custom(message)))
     };
     let mut config = built(&kept)?;
     if let Err(source) = check(&config.keys) {
@@ -1660,7 +1670,7 @@ mod tests {
                     .is_none()
             );
         }
-        let full: Vec<_> = (0..100)
+        let full: Vec<_> = (0..1000)
             .map(|index| json!({"heard": format!("term {index}"), "written": "term"}))
             .collect();
         let config = parse(&json!({"stt": {"replacements": full}}).to_string()).unwrap();
@@ -1673,7 +1683,7 @@ mod tests {
     #[test]
     fn replacement_validation_names_the_failed_rule() {
         let entry = |heard: &str, written: &str| json!({"heard": heard, "written": written});
-        let too_many: Vec<_> = (0..101)
+        let too_many: Vec<_> = (0..1001)
             .map(|index| entry(&format!("term {index}"), "term"))
             .collect();
         let mut mismatches = Vec::new();
@@ -1700,11 +1710,11 @@ mod tests {
             ),
             (
                 json!([entry("ÄΣ", "one"), entry("äς", "two")]),
-                "Each heard phrase must be unique, ignoring case.",
+                "Each heard phrase must be unique, ignoring case, within one app.",
             ),
             (
                 json!(too_many),
-                "Replacements can hold at most 100 entries.",
+                "Replacements can hold at most 1000 entries.",
             ),
         ] {
             let actual = parse(&json!({"stt": {"replacements": entries}}).to_string())
@@ -2452,6 +2462,34 @@ mod tests {
             "a file that is not an object stays an error"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_replacement_limited_to_an_app_loads_when_apps_cannot_be_read() {
+        let load = |apps: serde_json::Value| {
+            let json = json!({
+                "apps": apps,
+                "stt": {"phrases": ["Thalvi"], "replacements": [
+                    {"heard": "get hub", "written": "GitHub"},
+                    {"heard": "neon", "written": "Gemini 4 Neon", "app": "T3 Code"},
+                ]},
+            });
+            let json = json.to_string();
+            load_with(Path::new("desktop.json"), &json, &HYPRLAND(), |_| Ok(())).unwrap()
+        };
+        let t3 = json!({"classes": ["t3code"]});
+        let good = load(json!({"T3 Code": t3}));
+        assert!(good.unreadable.is_empty(), "{:?}", good.unreadable);
+        assert!(!good.config.stt.replacements.is_empty());
+
+        let broken = load(json!({"T3 Code": t3, "editor": {"classes": "oops"}}));
+        assert_eq!(broken.config.stt, good.config.stt);
+        assert_eq!(broken.unreadable.len(), 1, "{:?}", broken.unreadable);
+        assert_eq!(broken.unreadable[0].key, "apps");
+
+        let missing = load(json!({"editor": t3}));
+        assert_eq!(missing.unreadable.len(), 1, "{:?}", missing.unreadable);
+        assert!(missing.unreadable[0].reason.contains("T3 Code"));
     }
 
     #[test]

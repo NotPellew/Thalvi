@@ -62,6 +62,7 @@ async fn settled(
         drafts: &drafts,
         config: &config,
         recorder: &recorder,
+        dictation: Some(recorder.begin()),
         learning: &learning,
         watch_enabled: &watch_enabled,
         watch_cancel: &mut watch_cancel,
@@ -114,6 +115,7 @@ async fn settle_watching(
         drafts: &drafts,
         config: &config,
         recorder: &Recorder::disabled(),
+        dictation: None,
         learning: &learning,
         watch_enabled: &enabled,
         watch_cancel: &mut cancel,
@@ -460,6 +462,7 @@ impl GatedWatch {
             Shared {
                 rig: NoticeRig,
                 key: ends.key,
+                screen: ends.screen,
                 quitting: ends.quitting,
                 history: Arc::clone(&history),
                 drafts: Arc::clone(&drafts),
@@ -553,6 +556,7 @@ async fn turning_learning_off_and_on_ends_a_blocked_watch_but_a_settings_change_
             drafts: &watch.drafts,
             config: &watch.runner.config,
             recorder: &watch.recorder,
+            dictation: None,
             learning: &watch.learning,
             watch_enabled: &watch.runner.watch_enabled,
             watch_cancel: &mut watch.runner.watch_cancel,
@@ -717,6 +721,10 @@ async fn a_capture_with_text_is_kept_once_and_reaches_no_host_when_a_control_end
         assert_eq!(entries.len(), 1, "{label}");
         assert_eq!(entries[0].outcome, history, "{label}");
         assert_eq!(entries[0].target.as_deref(), window, "{label}");
+        assert!(
+            entries[0].dictation.is_some(),
+            "{label}: names its recordings"
+        );
         assert_eq!(view.as_ref().map(|view| view.outcome), draft, "{label}");
         if let Some(view) = view {
             assert_eq!(view.id, 1, "{label}: offered once");

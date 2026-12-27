@@ -33,6 +33,7 @@ fn notice_runner() -> (EngineLink, Arc<Publisher>, Runner<NoticeRig>) {
         Shared {
             rig: NoticeRig,
             key: ends.key,
+            screen: ends.screen,
             quitting: ends.quitting,
             history: Arc::new(History::at("unused-history")),
             drafts: Arc::new(Drafts::default()),
