@@ -23,7 +23,8 @@
       "Settling::start_watch",
       "Settling::keep",
       "while_delivering",
-      "Runner::audio_hold"
+      "Runner::audio_hold",
+      "copy_recording"
     ],
     "crates/thalvi-app/src/runner/apply.rs": [
       "retunes_only",
@@ -65,7 +66,8 @@
       "Engine::interrupt",
       "Engine::recover_interruption",
       "Engine::drain_interrupted_audio",
-      "Engine::drain_interrupted"
+      "Engine::drain_interrupted",
+      "Engine::conclude_unlocked"
     ],
     "crates/thalvi-desktop/src/engine/release.rs": [
       "Engine::hold_done",
@@ -130,10 +132,27 @@
     "crates/thalvi-app/src/runner/command.rs": [
       "Runner::command",
       "Toggle::stop",
-      "Toggle::revoke"
+      "Toggle::revoke",
+      "Toggle::set_locked"
     ],
     "crates/thalvi-desktop/src/engine/listen.rs": [
       "Engine::finish_ending_cues"
+    ],
+    "crates/thalvi-desktop/src/engine/screen.rs": [
+      "UntilLocked::next",
+      "UntilLocked::failure",
+      "UntilLocked::locked",
+      "UntilLocked::stopped",
+      "UntilLocked::lock",
+      "UntilLocked::resume",
+      "Screen::set",
+      "Screen::is_locked"
+    ],
+    "crates/thalvi-app/src/runner/lock.rs": [
+      "withheld",
+      "Stopped::of",
+      "Runner::tell_stopped",
+      "EngineLink::screen_lock"
     ]
   }
 }

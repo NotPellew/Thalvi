@@ -12,7 +12,9 @@ def state(variables: dict[str, str]) -> str:
             return 'recognizer connecting or loading'
         return 'listening [a stop was seen]' if variables['cancelPending'] == 'TRUE' else 'listening'
     if stage == 'finish':
-        return 'settling [a stop was seen]' if variables['ended'] == 'TRUE' else 'settling'
+        if variables['ended'] == 'TRUE':
+            return 'settling [a stop was seen]'
+        return 'settling [a screen lock was seen]' if variables['locked'] == 'TRUE' else 'settling'
     return {
         'pre': 'reading controls queued before the capture',
         'cleaning': 'dictation cleanup before Enter',
@@ -46,6 +48,8 @@ ACTIONS = {
     'FaultAudioSent': 'queued audio reached the recognizer',
     'FaultInputEnded': 'finishes recognizer input',
     'FaultReturns': 'recovery finishes',
+    'ScreenLocks': 'the screen locks',
+    'LockStops': None,
     'CueReturns': None,
     'CloseReturns': 'recognizer released',
     'PreviewReturns': 'preview is shown or unavailable',
