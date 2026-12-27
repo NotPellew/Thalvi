@@ -35,7 +35,7 @@ enum Picked {
     /// A tap, or a hold with no list to show: the newest dictation.
     Newest,
     Listed(String),
-    /// The list closed, or a control ended the press.
+    /// The list closed, or a control or the screen lock ended the press.
     Nothing,
 }
 
@@ -51,13 +51,18 @@ impl<S: Rig> Runner<S> {
             let Some(session) = self.session.as_ref() else {
                 return Flow::Continue;
             };
-            self.delivery.bind(session.engine.recorder()).await
+            let bound = self.delivery.bind(session.engine.recorder()).await;
+            bound.until_locked(&self.screen)
         };
         let mut requests = Requests {
             hold_problem: self.hold_problem.take(),
             ..Requests::default()
         };
-        let text = match self.pick(&bound, &release, opens, &mut requests).await {
+        let picked = self.pick(&bound, &release, opens, &mut requests).await;
+        let text = match picked {
+            _ if self.screen.borrow().is_locked() => {
+                return self.after_capture(requests, Mode::Idle, None);
+            }
             Picked::Newest => self.drafts.to_paste(),
             Picked::Listed(text) => Some(text),
             Picked::Nothing => {
@@ -115,6 +120,7 @@ impl<S: Rig> Runner<S> {
                         return Picked::Nothing;
                     }
                 }
+                () = bound.locked() => return Picked::Nothing,
                 () = self.key.released(release) => return Picked::Newest,
                 () = sleep_until(opens) => break,
             }
@@ -196,6 +202,7 @@ impl<S: Rig> Runner<S> {
                         continue;
                     }
                 },
+                () = bound.locked() => return Picked::Nothing,
                 // Letting go picks as Enter does.
                 () = self.key.released(release) => ListKey::Enter,
                 () = &mut left => return Picked::Nothing,

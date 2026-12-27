@@ -28,6 +28,8 @@ enum Step {
     Cancel,
     Pause,
     Resume,
+    Lock,
+    Unlock,
     /// The dictation key starts a capture.
     Dictate,
     /// The microphone hears a frame.
@@ -97,6 +99,7 @@ async fn played(name: &str, texts: &[&str], history: bool, steps: &[Step]) -> Pl
         KeyName::parse("F8").unwrap(),
     );
     let key = script.link.hold_input();
+    let screen = script.link.screen_lock();
     for step in steps {
         match step {
             Step::Press => key.key(2, &bind, true),
@@ -107,6 +110,8 @@ async fn played(name: &str, texts: &[&str], history: bool, steps: &[Step]) -> Pl
             Step::Cancel => script.link.send(Control::Cancel),
             Step::Pause => script.link.send(Control::SetListening(false)),
             Step::Resume => script.link.send(Control::SetListening(true)),
+            Step::Lock => screen(true),
+            Step::Unlock => screen(false),
             Step::Dictate => key.set(true),
             Step::Hear => script.send_frame(&[0; thalvi_desktop::frame::FRAME_SAMPLES]),
         }
@@ -137,7 +142,7 @@ struct Played {
 
 #[tokio::test(start_paused = true)]
 async fn each_gesture_of_the_paste_last_key_pastes_its_dictation_once_or_nothing() {
-    use Step::{Cancel, Dictate, Pause, Press, Release, Resume, Switch, Wait};
+    use Step::{Cancel, Dictate, Lock, Pause, Press, Release, Resume, Switch, Unlock, Wait};
     const NONE: Option<&str> = None;
     let cases: &[(&str, &[Step], Option<&str>, usize)] = &[
         ("tap", &[Press, Wait(150), Release], Some("one"), 0),
@@ -186,6 +191,30 @@ async fn each_gesture_of_the_paste_last_key_pastes_its_dictation_once_or_nothing
         ),
         ("cancelled", &[Press, HOLD, Cancel, Release], NONE, 1),
         ("paused", &[Press, HOLD, Pause, Release], NONE, 1),
+        (
+            "locked before the list opens",
+            &[Press, Wait(100), Lock, Release, Unlock],
+            NONE,
+            0,
+        ),
+        (
+            "locked with the list open",
+            &[Press, HOLD, DOWN, Lock, Release, Unlock],
+            NONE,
+            1,
+        ),
+        (
+            "released after the unlock",
+            &[Press, HOLD, Lock, Wait(50), Unlock, Wait(50), Release],
+            NONE,
+            1,
+        ),
+        (
+            "a tap after a lock closed the list",
+            &[Press, HOLD, Lock, Unlock, Press, Release],
+            Some("one"),
+            1,
+        ),
         (
             "a press while paused",
             &[Pause, Press, HOLD, Release, Resume],

@@ -28,6 +28,7 @@ use crate::update::Stop;
 
 mod fed;
 mod loading;
+mod lock;
 mod microphone;
 mod notices;
 mod pick;
@@ -139,6 +140,9 @@ enum AudioFault {
 
 type NextAudioFault = Arc<Mutex<Option<AudioFault>>>;
 
+/// What happens while the next pull request is linked, which then succeeds.
+type WhileLinking = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
 /// The window and the calls a host saw.
 #[derive(Clone, Default)]
 pub(super) struct TestHost(
@@ -149,6 +153,7 @@ pub(super) struct TestHost(
     NextAudioFault,
     Option<super::command::Toggle>,
     Front,
+    WhileLinking,
 );
 
 /// The window in front.
@@ -182,6 +187,7 @@ impl TestHost {
             NextAudioFault::default(),
             None,
             Front::default(),
+            WhileLinking::default(),
         )
     }
 
@@ -197,6 +203,7 @@ impl TestHost {
             NextAudioFault::default(),
             None,
             Front::default(),
+            WhileLinking::default(),
         )
     }
 
@@ -276,9 +283,16 @@ impl Host for TestHost {
         &self,
         _: &String,
         _: thalvi_desktop::host::Reference,
+        _: &dyn Fn() -> bool,
     ) -> Result<thalvi_desktop::host::Linking, thalvi_desktop::host::HostError> {
         self.called("link_reference");
-        Ok(thalvi_desktop::host::Linking::NotOffered)
+        Ok(match self.7.lock().unwrap().take() {
+            Some(happens) => {
+                happens();
+                thalvi_desktop::host::Linking::Linked
+            }
+            None => thalvi_desktop::host::Linking::NotOffered,
+        })
     }
 
     fn audio_target(&self) -> Result<Option<String>, thalvi_desktop::host::HostError> {
@@ -624,6 +638,7 @@ struct FedRun {
     host_calls: Arc<Mutex<Vec<&'static str>>>,
     audio_fault: NextAudioFault,
     front: Front,
+    while_linking: WhileLinking,
     texts: Arc<Mutex<Vec<String>>>,
     status: watch::Receiver<Status>,
     audio: watch::Receiver<AudioStatus>,
@@ -725,6 +740,7 @@ impl FedRun {
         let texts = Arc::new(Mutex::new(Vec::new()));
         let audio_fault = NextAudioFault::default();
         let front = Front::default();
+        let while_linking = WhileLinking::default();
         let host = TestHost(
             Arc::clone(&host_calls),
             Arc::clone(&texts),
@@ -733,6 +749,7 @@ impl FedRun {
             Arc::clone(&audio_fault),
             options.stop_during_focus.then(|| link.command.clone()),
             front.clone(),
+            Arc::clone(&while_linking),
         );
         let status = link.status_updates();
         let audio = link.audio_updates();
@@ -758,6 +775,7 @@ impl FedRun {
             host_calls,
             audio_fault,
             front,
+            while_linking,
             texts,
             status,
             audio,

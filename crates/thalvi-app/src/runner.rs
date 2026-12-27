@@ -9,6 +9,7 @@ use serde::Serialize;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::Delivery;
 use thalvi_desktop::draft::Drafts;
+use thalvi_desktop::engine::Screen;
 use thalvi_desktop::feed::{Clip, Feed, FeedEnd};
 use thalvi_desktop::history::Store as History;
 use thalvi_desktop::hold::{HoldInput, KeyState, ListKey, Presses, Refusal};
@@ -32,6 +33,7 @@ use run::{Runner, Shared};
 
 mod apply;
 mod command;
+mod lock;
 mod microphone;
 mod pick;
 mod publisher;
@@ -150,6 +152,7 @@ pub struct EngineLink {
     feeding: watch::Receiver<bool>,
     stopped: Mutex<std_mpsc::Receiver<()>>,
     key: HoldInput,
+    screen: watch::Sender<Screen>,
     pub last_writing_window: Arc<Mutex<Option<WindowApp>>>,
 }
 
@@ -206,6 +209,8 @@ impl EngineLink {
         ready
             .recv()
             .map_err(|_| "Thalvi could not start the engine.".to_owned())??;
+        thalvi_desktop::host::follow_screen(link.screen_lock())
+            .map_err(|error| format!("Thalvi could not start: {error}"))?;
         Ok(link)
     }
 
@@ -249,6 +254,7 @@ impl EngineLink {
         let (watch_enabled, watch_enabled_rx) = watch::channel(config.stt.learn_from_corrections);
         let (quitting, quitting_rx) = watch::channel(false);
         let (key, key_state) = HoldInput::new();
+        let (screen, screen_state) = watch::channel(Screen::default());
         let (stopped_tx, stopped) = std_mpsc::channel();
         let link = Self {
             command: command::Toggle::new(control.clone()),
@@ -261,6 +267,7 @@ impl EngineLink {
             feeding,
             stopped: Mutex::new(stopped),
             key,
+            screen,
             last_writing_window: Arc::clone(&last_writing_window),
         };
         let ends = RunnerEnds {
@@ -270,6 +277,7 @@ impl EngineLink {
             audio: audio_tx,
             feeding: Arc::new(feeding_tx),
             key: key_state,
+            screen: screen_state,
             quitting: quitting_rx,
             last_writing_window,
             learning,
@@ -416,6 +424,7 @@ struct RunnerEnds {
     audio: watch::Sender<AudioStatus>,
     feeding: Arc<watch::Sender<bool>>,
     key: watch::Receiver<KeyState>,
+    screen: watch::Receiver<Screen>,
     quitting: watch::Receiver<bool>,
     last_writing_window: Arc<Mutex<Option<WindowApp>>>,
     learning: Arc<Learning>,
@@ -446,6 +455,7 @@ impl RunnerEnds {
             Shared {
                 rig,
                 key: self.key,
+                screen: self.screen,
                 quitting: self.quitting,
                 history,
                 drafts,

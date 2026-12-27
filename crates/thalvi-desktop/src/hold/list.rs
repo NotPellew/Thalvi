@@ -82,6 +82,11 @@ impl ListHook {
         self.kept.push(event.vk);
         (Verdict::Swallow, key)
     }
+
+    /// Takes every key as up, as [`HoldHooks::let_go`](super::HoldHooks::let_go) does.
+    pub fn let_go(&mut self) {
+        self.kept.clear();
+    }
 }
 
 #[cfg(test)]
@@ -128,6 +133,18 @@ mod tests {
                 "the program never saw {key:?} go down"
             );
             assert_eq!(step(true, false, None), PASS, "{key:?} after the list");
+            assert_eq!(step(false, false, None), PASS);
+
+            assert_eq!(step(true, true, None), (Verdict::Swallow, Some(key)));
+            hook.let_go();
+            assert_eq!(
+                hook.on_event(event(vk, true), false, |_| false),
+                PASS,
+                "{key:?} came up on another desktop"
+            );
+            let mut step = |down, open, held: Option<u16>| {
+                hook.on_event(event(vk, down), open, |vk| Some(vk) == held)
+            };
             assert_eq!(step(false, false, None), PASS);
 
             assert_eq!(

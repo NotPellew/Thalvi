@@ -28,7 +28,11 @@
       "FORGOTTEN",
       "Cutoff::passed",
       "Presses::released",
-      "KeyBind::acts_on_release"
+      "KeyBind::acts_on_release",
+      "KeyState::end_hold"
+    ],
+    "crates/thalvi-desktop/src/hold/lock.rs": [
+      "HoldInput::set_locked"
     ]
   }
 }
