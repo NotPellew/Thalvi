@@ -4,7 +4,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::HostError;
 
@@ -17,8 +17,12 @@ const STDERR_LIMIT: u64 = 4096;
 /// How long a failed tool's stderr may take to arrive once the tool has exited.
 const STDERR_GRACE: Duration = Duration::from_millis(200);
 
-/// How long a detached program may take to fail at once before it is left running.
-const START_GRACE: Duration = Duration::from_millis(200);
+/// How long a detached program is watched for a failure at start; a browser read from a cold disk
+/// takes about 300 ms to fail.
+const START_GRACE: Duration = Duration::from_secs(1);
+
+/// How often a detached program is checked within [`START_GRACE`].
+const START_POLL: Duration = Duration::from_millis(20);
 
 /// Longest reason shown to the user, in characters.
 const REASON_CHARS: usize = 200;
@@ -117,30 +121,17 @@ impl CommandRunner for SystemRunner {
     }
 }
 
-/// Drains `pipe` on its own thread, keeping the first [`STDERR_LIMIT`] bytes for the failure
-/// reason and dropping the rest, so a chatty tool never blocks on a full pipe.
-fn kept_stderr(mut pipe: std::process::ChildStderr) -> mpsc::Receiver<Vec<u8>> {
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut kept = Vec::new();
-        let _ = (&mut pipe).take(STDERR_LIMIT).read_to_end(&mut kept);
-        let _ = std::io::copy(&mut pipe, &mut std::io::sink());
-        let _ = sender.send(kept);
-    });
-    receiver
-}
-
 /// Starts `program` with `args` as a detached process Thalvi never ends.
 ///
 /// The process leads its own process group, so a signal to Thalvi's group (such as Ctrl+C in a
 /// terminal) does not reach it, and its stdin, stdout and stderr go to the null device, so it
 /// never blocks on or is ended by a pipe Thalvi owns. Returns the child once the program has
-/// started; dropping it leaves the process running. A program that cannot start, or exits within
-/// [`START_GRACE`] with an error, gives an error.
+/// exited with success or outlived [`START_GRACE`]; dropping it leaves the process running. A
+/// program that cannot start, or exits within that time with an error, gives an error.
 fn spawn_detached(program: &str, args: &[&str]) -> Result<Child, CommandError> {
-    let failed = |reason| CommandError::Failed {
+    let failed = || CommandError::Failed {
         program: program.to_owned(),
-        reason,
+        reason: None,
     };
     let mut child = Command::new(program)
         .args(args)
@@ -153,14 +144,17 @@ fn spawn_detached(program: &str, args: &[&str]) -> Result<Child, CommandError> {
             if error.kind() == ErrorKind::NotFound {
                 CommandError::NotInstalled(program.to_owned())
             } else {
-                failed(None)
+                failed()
             }
         })?;
-    std::thread::sleep(START_GRACE);
-    match child.try_wait() {
-        Ok(Some(status)) if !status.success() => Err(failed(None)),
-        Ok(Some(_) | None) => Ok(child),
-        Err(_) => Err(failed(None)),
+    let deadline = Instant::now() + START_GRACE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(child),
+            Ok(None) if Instant::now() >= deadline => return Ok(child),
+            Ok(None) => std::thread::sleep(START_POLL),
+            Ok(Some(_)) | Err(_) => return Err(failed()),
+        }
     }
 }
 
@@ -197,7 +191,16 @@ fn run_within(
         std::thread::spawn(move || pipe.write_all(text.as_bytes()));
     }
     let mut stdout = child.stdout.take().ok_or_else(|| failed(None))?;
-    let stderr = child.stderr.take().map(kept_stderr);
+    let stderr = child.stderr.take().map(|mut pipe| {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            let _ = (&mut pipe).take(STDERR_LIMIT).read_to_end(&mut kept);
+            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+            let _ = sender.send(kept);
+        });
+        receiver
+    });
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let mut output = String::new();
@@ -299,13 +302,13 @@ mod tests {
             process_group(std::process::id()),
             "the detached program is not in Thalvi's process group"
         );
-        let deadline = std::time::Instant::now() + Duration::from_secs(9);
+        let deadline = Instant::now() + Duration::from_secs(9);
         loop {
             assert!(
                 child.try_wait().expect("try_wait").is_none(),
                 "the detached program was ended before the old time limit"
             );
-            if std::time::Instant::now() >= deadline {
+            if Instant::now() >= deadline {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -319,14 +322,17 @@ mod tests {
             CommandError::NotInstalled("thalvi-no-such-tool".to_owned())
         );
 
-        // A program that exits at once with an error is an error.
-        assert_eq!(
-            spawn_detached("false", &[]).unwrap_err(),
-            CommandError::Failed {
-                program: "false".to_owned(),
-                reason: None,
-            }
-        );
+        // A program that exits at once with an error is an error, also when it is slow to load.
+        for script in ["exit 1", "sleep 0.4; exit 1"] {
+            assert_eq!(
+                spawn_detached("sh", &["-c", script]).unwrap_err(),
+                CommandError::Failed {
+                    program: "sh".to_owned(),
+                    reason: None,
+                },
+                "{script}"
+            );
+        }
 
         // A program that exits at once successfully is fine (it handed off, like xdg-open).
         assert!(spawn_detached("true", &[]).is_ok());
