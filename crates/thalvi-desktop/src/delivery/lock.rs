@@ -90,3 +90,53 @@ impl<H: Host + 'static> Delivery<H> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::{CaptureRequest, CaptureRoute};
+    use crate::config::DesktopConfig;
+    use crate::delivery::fakes::FakeHost;
+    use crate::engine::{CaptureError, CaptureOutcome};
+
+    #[tokio::test]
+    async fn a_lock_before_delivery_keeps_words_out_of_the_clipboard_and_the_notice() {
+        let config = DesktopConfig::from_json_str(
+            r#"{
+            "scripts": [{"phrase":"open the project page","action":"open_url",
+                "destination":"https://github.com/NotPellew/Thalvi","label":"the project page"}]
+        }"#,
+        )
+        .unwrap();
+        let recorder = Recorder::disabled();
+        let text = "open the project page";
+        for outcome in [
+            CaptureOutcome::Failed {
+                error: CaptureError::MicStopped,
+                recoverable_text: Some(text.to_owned()),
+            },
+            CaptureOutcome::Accepted(CaptureRequest {
+                route: CaptureRoute::Task,
+                text: text.to_owned(),
+            }),
+            CaptureOutcome::Accepted(CaptureRequest {
+                route: CaptureRoute::Paste,
+                text: text.to_owned(),
+            }),
+        ] {
+            let delivery = Delivery::new(FakeHost::default());
+            let (sender, screen) = watch::channel(Screen::default());
+            let bound = delivery.bind(&recorder).await.until_locked(&screen);
+            sender.send_modify(|state| state.set(true));
+            sender.send_modify(|state| state.set(false));
+            let finished = delivery
+                .finish(&outcome, &bound, &config, &recorder)
+                .await
+                .unwrap();
+            assert_eq!(delivery.host().calls(), ["capture_target"]);
+            assert!(!finished.delivered);
+            assert!(finished.notice.contains("Last dictation"));
+            assert!(!finished.notice.contains(text));
+        }
+    }
+}
