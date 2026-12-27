@@ -184,6 +184,8 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
   let copyNote = "";
   let audio: AudioStatus = { selected: null, active: null, paused: false, problem: null };
   let status: Status = { state: "listening" };
+  /** True while the pages are being replaced, when the old focused field's removal events must not save into the new settings. */
+  let replacingPages = false;
   // Applies run one after another, each on top of the one before.
   let queue: Promise<unknown> = Promise.resolve();
   const live: PageContext["live"] = {
@@ -198,7 +200,10 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     words: () => undefined,
     update: () => undefined,
   };
-  const controls = createControls((atOnce = false) => (!atOnce && DURING_CAPTURE.includes(status.state) ? APPLIED_LATER_TEXT : APPLIED_TEXT));
+  const controls = createControls(
+    (atOnce = false) => (!atOnce && DURING_CAPTURE.includes(status.state) ? APPLIED_LATER_TEXT : APPLIED_TEXT),
+    () => !replacingPages,
+  );
 
   /** A row, a nested field, or its hint matches. Only the row's own hint, so a nested row matches on its own. */
   function matchesQuery(node: HTMLElement, query: string): boolean {
@@ -460,12 +465,12 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
   function typeAgain(typing: Typing, loaded: Settings): void {
     const page = pages.find((known) => known.id === typing.page);
     if (page === undefined) return;
+    const row = Array.from(page.node.querySelectorAll<HTMLElement>(".row")).find((known) => known.dataset["label"] === typing.row);
     let field: HTMLInputElement | HTMLTextAreaElement | null | undefined;
     if (typing.entry !== undefined) {
       field = entryField(page, typing.entry, loaded);
       if (field === null) {
         // The entry changed elsewhere or cannot be identified: drop the typed text and say so on the page.
-        const row = Array.from(page.node.querySelectorAll<HTMLElement>(".row")).find((known) => known.dataset["label"] === typing.row);
         const notice = row?.querySelector<HTMLElement>(":scope > .ctl > .stack.wide > .note");
         if (notice != null) {
           notice.textContent = "This entry changed elsewhere, so the typed text was dropped.";
@@ -474,7 +479,6 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
         return;
       }
     } else {
-      const row = Array.from(page.node.querySelectorAll<HTMLElement>(".row")).find((known) => known.dataset["label"] === typing.row);
       field = row?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")[typing.index];
     }
     if (!field) return;
@@ -588,7 +592,9 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     pages = buildPages({
       ...nextInputs, settings: loaded, backend, open, focusSearch: () => { search.focus({ preventScroll: true }); }, controls, audio, live, apply, reloadWordList, showLook,
     });
+    replacingPages = true;
     pagesNode.replaceChildren(...pages.map((page) => page.node));
+    replacingPages = false;
     // Keep the fixed sidebar attached so its buttons never lose focus during a reload.
     if (navButtons.length === 0) {
       navButtons = pages.map((page) => {

@@ -731,6 +731,23 @@ describe("applying a change", () => {
     const phraseOf = (n: number): HTMLInputElement => root.querySelector<HTMLInputElement>(`input[aria-label="Phrase of script ${String(n)}"]`) as HTMLInputElement;
     const scriptsNotice = (): string => rowOf("Scripts").querySelector(":scope > .ctl > .stack.wide > .note:not([hidden])")?.textContent ?? "";
 
+    /** Reloads while Chromium's change and blur events from removing the old focused field fire during page replacement. */
+    async function replaceFiring(old: HTMLInputElement | HTMLTextAreaElement, change: () => void): Promise<void> {
+      const pagesNode = root.querySelector<HTMLElement>(".pages") as HTMLElement;
+      const replaceChildren = pagesNode.replaceChildren.bind(pagesNode);
+      pagesNode.replaceChildren = (...nodes: Node[]) => {
+        old.dispatchEvent(new Event("change", { bubbles: true }));
+        old.dispatchEvent(new Event("blur"));
+        replaceChildren(...nodes);
+      };
+      try {
+        change();
+        await settle();
+      } finally {
+        Reflect.deleteProperty(pagesNode, "replaceChildren");
+      }
+    }
+
     it("keeps typed text in the same script when an earlier script is removed elsewhere", async () => {
       const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo, scriptThree] });
       goTo("commands");
@@ -751,6 +768,43 @@ describe("applying a change", () => {
         { ...scriptTwo, phrase: "two typed" },
         scriptThree,
       ]);
+    });
+
+    it("ignores change and blur from the old field when an earlier script is removed elsewhere", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo, scriptThree] });
+      goTo("commands");
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [scriptTwo, scriptThree];
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      const old = phraseOf(2);
+      typeIn(old, "two typed");
+      old.focus();
+      await replaceFiring(old, () => { stub.changedElsewhere(); });
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      expect(phraseOf(1).value).toBe("two typed");
+      expect(document.activeElement).toBe(phraseOf(1));
+      phraseOf(1).blur();
+      await settle();
+      expect(sent(stub).scripts).toEqual([
+        { ...scriptTwo, phrase: "two typed" },
+        scriptThree,
+      ]);
+    });
+
+    it("ignores change and blur from the old field when the script being typed in is removed elsewhere", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo, scriptThree] });
+      goTo("commands");
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [scriptOne, scriptThree];
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      const old = phraseOf(2);
+      typeIn(old, "two typed");
+      old.focus();
+      await replaceFiring(old, () => { stub.changedElsewhere(); });
+      expect(scriptsNotice()).toBe("This entry changed elsewhere, so the typed text was dropped.");
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      expect(phraseOf(1).value).toBe(scriptOne.phrase);
+      expect(phraseOf(2).value).toBe(scriptThree.phrase);
     });
 
     it("drops typed text and shows a notice when the script being typed in is removed elsewhere", async () => {
