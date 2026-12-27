@@ -38,6 +38,7 @@ use ::windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThreadId, GetProcessTimes, OpenProcess, OpenProcessToken,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+use ::windows::Win32::UI::Accessibility::UnhookWinEvent;
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VSC_TO_VK, MAPVK_VSC_TO_VK_EX,
@@ -253,6 +254,8 @@ struct Rules {
     on_change: OnChange,
 }
 
+mod switch;
+
 thread_local! {
     static RULES: RefCell<Option<Rules>> = const { RefCell::new(None) };
 }
@@ -387,12 +390,15 @@ pub(super) fn watch_hold_keys(
                     return;
                 }
             };
+            let switches = switch::watch_desktop_switches();
             // SAFETY: no arguments.
             let _ = ready_tx.send(Ok(unsafe { GetCurrentThreadId() }));
             let mut message = MSG::default();
-            // Windows calls the hook from inside this wait. GetMessageW returns 0 on WM_QUIT.
+            // Windows calls both hooks from inside this wait. GetMessageW returns 0 on WM_QUIT.
             // SAFETY: `message` is a valid MSG.
             while unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0 > 0 {}
+            // SAFETY: `switches` came from this thread's call above and is removed once.
+            let _ = unsafe { UnhookWinEvent(switches) };
             // SAFETY: `hook` came from the successful call above and is removed once.
             let _ = unsafe { UnhookWindowsHookEx(hook) };
             RULES.with(|rules| {
