@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercises the GNOME AppImage teardown shared by both entry points.
+# Exercises the GNOME AppImage teardown and the shared models-ready check used by both entry points.
 set -euo pipefail
 
 dir=$(dirname "$0")
@@ -75,15 +75,25 @@ for entry in appimage-smoke spoken-endings; do
     echo "$entry does not use shared unmount teardown" >&2
     exit 1
   fi
+  # shellcheck disable=SC2016 # literal string being matched, not an expansion
+  if ! grep -Fxq 'source "$root/.github/scripts/e2e/gnome/models-ready"' "$dir/$entry"; then
+    echo "$entry does not use the shared models-ready check" >&2
+    exit 1
+  fi
+  if grep -q '^models_ready()' "$dir/$entry"; then
+    echo "$entry still defines its own models_ready" >&2
+    exit 1
+  fi
 done
 
 out=$(mktemp -d)
+models_dir=$(mktemp -d)
 case_pid=
 cleanup_driver() {
   if [[ -n $case_pid ]]; then
     kill -KILL -- "-$case_pid" 2>/dev/null || true
   fi
-  rm -rf "$out"
+  rm -rf "$out" "$models_dir"
 }
 trap cleanup_driver EXIT
 
@@ -109,3 +119,76 @@ busy_first_attempt 0 detached-after-wait yes target is busy
 detached_during_error 0 failed yes detached while the call failed
 still_mounted 1 still-mounted no target is busy
 CASES
+
+# The shared models-ready check: every pinned file at its pinned size, and nothing less.
+# Sizes come from models_pinned, which reads models.rs — the same source models_ready uses.
+# shellcheck disable=SC1091 # sourced at runtime from the same directory
+source "$dir/models-ready"
+
+root=$(cd "$dir/../../../.." && pwd)
+models_rs=$root/crates/thalvi-desktop/src/models.rs
+
+write_pinned_models() {
+  local dir=$1 name size
+  mkdir -p "$dir"
+  while read -r name size; do
+    truncate -s "$size" "$dir/$name"
+  done < <(models_pinned "$models_rs")
+}
+
+# Every pinned file at its pinned size counts as ready.
+write_pinned_models "$models_dir/ready"
+if ! models_ready "$models_dir/ready"; then
+  echo "models_ready rejected a complete pinned model directory" >&2
+  exit 1
+fi
+
+# An old wake model file (a version that is not pinned) does not count as ready.
+write_pinned_models "$models_dir/old-wake"
+hey_current=$(models_pinned "$models_rs" | grep '^hey_thalvi' | cut -d' ' -f1)
+rm "$models_dir/old-wake/$hey_current"
+truncate -s 395406 "$models_dir/old-wake/hey_thalvi_v0.0.13.onnx"
+if models_ready "$models_dir/old-wake"; then
+  echo "models_ready accepted an old wake model file" >&2
+  exit 1
+fi
+
+# A cut-off file (right name, wrong size) does not count as ready.
+write_pinned_models "$models_dir/cut-off"
+truncate -s 1000 "$models_dir/cut-off/nemotron_160ms.encoder.int8.onnx"
+if models_ready "$models_dir/cut-off"; then
+  echo "models_ready accepted a cut-off model file" >&2
+  exit 1
+fi
+
+# A missing file does not count as ready.
+write_pinned_models "$models_dir/missing"
+rm "$models_dir/missing/melspectrogram.onnx"
+if models_ready "$models_dir/missing"; then
+  echo "models_ready accepted a directory with a missing file" >&2
+  exit 1
+fi
+
+# A changed pin in models.rs makes the old directory not ready, so a cache
+# restored by restore-keys after a models.rs change does not start the run offline.
+modified_rs=$models_dir/modified-models.rs
+sed "s/$hey_current/hey_thalvi_changed.onnx/g" "$models_rs" > "$modified_rs"
+grep -q 'hey_thalvi_changed.onnx' "$modified_rs" || {
+  echo "test setup: sed did not change the hey_thalvi pin in models.rs" >&2
+  exit 1
+}
+if models_ready "$models_dir/ready" "$modified_rs"; then
+  echo "models_ready accepted the old cache after a models.rs pin change" >&2
+  exit 1
+fi
+
+# Pins that cannot be read do not count as ready.
+unreadable_rs=$models_dir/unreadable-models.rs
+sed "s/$hey_current/thalvi_changed.onnx/g" "$models_rs" > "$unreadable_rs"
+if models_ready "$models_dir/ready" "$unreadable_rs" 2> "$models_dir/unreadable.err"; then
+  echo "models_ready accepted a directory without reading the pins" >&2
+  exit 1
+fi
+grep -Fq 'models_pinned: expected one hey_thalvi pin' "$models_dir/unreadable.err"
+
+echo "models-ready tests passed"

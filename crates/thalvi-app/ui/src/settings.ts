@@ -9,12 +9,15 @@ import { settingsPatch } from "./patch.ts";
 import {
   APPLIED_LATER_TEXT,
   APPLIED_TEXT,
+  appStyleIndex,
   type ApplyOptions,
   buildPages,
   DURING_CAPTURE,
   type Page,
   type PageContext,
   type PasteKeysRead,
+  scriptIndex,
+  showDroppedText,
   type SwitchRead,
 } from "./settings-pages.ts";
 
@@ -24,7 +27,10 @@ export { APPLIED_LATER_TEXT, APPLIED_TEXT };
 interface Typing {
   page: string;
   row: string;
+  /** The field's number among those in the same entry card, or among the row's fields outside any card. */
   index: number;
+  /** The script or app style's position in the row, or null when the field is not in one. */
+  entry: number | null;
   /** The typed, unsaved text; null when the field shows what is applied. */
   typed: string | null;
   start: number | null;
@@ -180,6 +186,8 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
   let copyNote = "";
   let audio: AudioStatus = { selected: null, active: null, paused: false, problem: null };
   let status: Status = { state: "listening" };
+  /** True while the pages are being replaced, when the old focused field's removal events must not save into the new settings. */
+  let replacingPages = false;
   // Applies run one after another, each on top of the one before.
   let queue: Promise<unknown> = Promise.resolve();
   const live: PageContext["live"] = {
@@ -194,7 +202,10 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     words: () => undefined,
     update: () => undefined,
   };
-  const controls = createControls((atOnce = false) => (!atOnce && DURING_CAPTURE.includes(status.state) ? APPLIED_LATER_TEXT : APPLIED_TEXT));
+  const controls = createControls(
+    (atOnce = false) => (!atOnce && DURING_CAPTURE.includes(status.state) ? APPLIED_LATER_TEXT : APPLIED_TEXT),
+    () => !replacingPages,
+  );
 
   /** A row, a nested field, or its hint matches. Only the row's own hint, so a nested row matches on its own. */
   function matchesQuery(node: HTMLElement, query: string): boolean {
@@ -349,17 +360,23 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     feedback();
   }
 
+  /** The row's fields in one entry card, or those outside every card, so an entry added or removed elsewhere shifts neither. */
+  function fieldsIn(row: HTMLElement, card: HTMLElement | null): (HTMLInputElement | HTMLTextAreaElement)[] {
+    return Array.from(row.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")).filter((field) => field.closest("[data-entry]") === card);
+  }
+
   function typingNow(): Typing | null {
     const active = document.activeElement;
     if (!(active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) || !pagesNode.contains(active)) return null;
     const row = active.closest<HTMLElement>(".row");
     const page = active.closest<HTMLElement>("section[data-page]");
     if (!row || !page) return null;
-    const inputs = Array.from(row.querySelectorAll("input, textarea"));
+    const card = active.closest<HTMLElement>("[data-entry]");
     return {
       page: page.dataset["page"] ?? "",
       row: row.dataset["label"] ?? "",
-      index: inputs.indexOf(active),
+      index: fieldsIn(row, card).indexOf(active),
+      entry: card === null ? null : Array.from(row.querySelectorAll<HTMLElement>("[data-entry]")).indexOf(card),
       // A slider is not typed in, and writing a value back would leave its thumb and its number apart.
       typed: active.type === "range" || active.value === active.defaultValue ? null : active.value,
       start: active.selectionStart,
@@ -367,12 +384,26 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     };
   }
 
-  function typeAgain(typing: Typing): void {
+  function typeAgain(typing: Typing, previous: Settings, loaded: Settings): void {
     const page = pages.find((known) => known.id === typing.page);
     const row = Array.from(page?.node.querySelectorAll<HTMLElement>(".row") ?? []).find((known) => known.dataset["label"] === typing.row);
-    const field = row?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")[typing.index];
+    if (!row) return;
+    let card: HTMLElement | null = null;
+    if (typing.entry !== null) {
+      const at = typing.row === "scripts"
+        ? scriptIndex(previous.scripts, typing.entry, loaded.scripts)
+        : appStyleIndex(previous.writing?.apps ?? [], typing.entry, loaded.writing?.apps ?? []);
+      if (at === null) {
+        if (typing.typed !== null) showDroppedText(row);
+        return;
+      }
+      card = row.querySelectorAll<HTMLElement>("[data-entry]")[at] ?? null;
+    }
+    const field = fieldsIn(row, card)[typing.index];
     if (!field) return;
     if (typing.typed !== null) field.value = typing.typed;
+    const fold = field.closest<HTMLDetailsElement>("details");
+    if (fold !== null) fold.open = true;
     field.focus();
     // A number field has no caret.
     if (typing.start !== null && typing.end !== null) field.setSelectionRange(typing.start, typing.end);
@@ -471,10 +502,11 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       refresh();
       return;
     }
+    // Read as the pages are replaced: a save may have finished, or more been typed, while the settings were read.
+    const previous = settings;
+    const typing = typingNow();
     settings = loaded;
     pageInputs = nextInputs;
-    // Read as the pages are replaced: a save may have finished, or more been typed, while the settings were read.
-    const typing = typingNow();
     root.dataset["colorScheme"] = loaded.color_scheme;
     showLook(loaded.look);
     live.opened = () => undefined;
@@ -482,7 +514,9 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     pages = buildPages({
       ...nextInputs, settings: loaded, backend, open, focusSearch: () => { search.focus({ preventScroll: true }); }, controls, audio, live, apply, reloadWordList, showLook,
     });
+    replacingPages = typing !== null && typing.entry !== null;
     pagesNode.replaceChildren(...pages.map((page) => page.node));
+    replacingPages = false;
     // Keep the fixed sidebar attached so its buttons never lose focus during a reload.
     if (navButtons.length === 0) {
       navButtons = pages.map((page) => {
@@ -499,7 +533,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     showAudio(audio);
     feedback();
     applyView();
-    if (typing) typeAgain(typing);
+    if (typing && previous !== null) typeAgain(typing, previous, loaded);
     live.opened(current);
   }
 
