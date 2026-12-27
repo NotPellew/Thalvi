@@ -5,9 +5,6 @@ The running app: looks, settings, history and recordings, controls, errors and l
 - **Four fixed looks for the desktop UI.** `look` is Plain (default), Gunmetal, Holo or Neon. Plain and Neon use `color_scheme` (system by default, light or dark) in Settings and the overlay. The overlay is 460 × 200 at the top of usable space. A saved `themes` key is refused.
   Why: plain gives a neutral first impression; per-property overrides were mostly colour knobs, not real customization.
   Rejected: per-property overrides (#470), dropping the neon pill, y = 0, a size per look.
-- **The overlay shows on the monitor under the pointer.** One kept surface per monitor; each show asks Hyprland which monitor has focus and draws at the top of that monitor's usable area at its scale, with a failed query falling back to the surface with no output that Hyprland places itself.
-  Why: the user looks where they point, and destroying a layer surface makes Hyprland move keyboard focus (#814). GNOME keeps the primary monitor: `XWayland` keeps the pointer where it last left an X11 window, and a Mutter-placed X11 window ignored the pointer.
-  Rejected: destroying and remaking the surface on each show, putting focus back after hiding, changing `float_switch_override_focus` at runtime, following the overlay while it shows (it would jump mid-sentence), a GNOME Shell extension.
 - **A bad setting starts at its default.** An unreadable value gets a calm dialog and a backup. Unknown top-level keys stay quiet and appear only in the tray's Copy details, and the next save leaves them out.
   Why: a bad value must leave the rest of the user's setup usable; a dialog about a retired key looked like a user error (#988).
   Rejected: keeping raw values in memory and restoring them on save (#761).
@@ -39,6 +36,9 @@ The running app: looks, settings, history and recordings, controls, errors and l
   Where an anchor is empty because the paste touched a field edge, added text beyond the paste on that side is not a correction while the pasted part stays byte-equal after trimming. Why: nothing outside that span is remembered, and field text never reaches metrics, logs or recordings.
   Windows keeps the UI Automation element focused for the whole watch. Hyprland uses AT-SPI `object:text-changed` events; Chromium and Electron on Hyprland need `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility`.
   Rejected: recording whole fields, keeping a rewrite or text typed outside the paste, adding words without the user's click, reading fields on GNOME until it exposes them.
+- **Words and replacements are records, synced through a folder the user already syncs.** `words.json` holds each word, replacement and app name with an ID, a time and a deleted flag; the newest change per ID wins. In `stt.words_folder` each PC writes only its `thalvi-words-<device>.json` and reads all of them at start and when Settings opens.
+  Why: a deletion must beat another PC's older copy, and a file with one writer gets no conflict copies. Blood reads these files too, so change the format in both (examples: `crates/thalvi-desktop/tests/fixtures/words/`).
+  Rejected: a server or sign-in (the user's own tools move files already), one shared file, a timed check.
 - **Live words show only in the overlay.** Paste delivery starts when the capture ends.
   Why: Electron kept the preview as plain text on blur (#950), and Wayland could not identify the original field on return (#961).
   Rejected: a text-field preview through `zwp_input_method_v2`.

@@ -519,7 +519,7 @@ where
                     .map_or_else(Style::default, Writing::style),
                 words: config.stt.phrases.phrases().to_vec(),
                 language_hint: config.stt.entries.active_live().language(),
-                apps: config.apps.clone(),
+                apps: config.known_apps(),
             },
             language: config.stt.entries.active_live().language(),
             chat: parts.chat,

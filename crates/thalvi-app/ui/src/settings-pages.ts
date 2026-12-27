@@ -95,14 +95,16 @@ export interface PageContext {
     look: (look: Look) => void;
     /** The app's state changed, so what a page shows from disk may be out of date. */
     refresh: () => void;
-    /** The held word list was read again. */
+    /** The held word list and replacements were read again and differ. */
     words: () => void;
+    /** What `getWordsNotes` says may have changed. */
+    wordsNotes: () => void;
     /** The update's state changed. */
     update: (state: UpdateState) => void;
   };
   /** Applies `change` on top of the settings now held; rejects with the plain reason it was refused, and then nothing changed. */
   apply: (change: (settings: Settings) => void, options?: ApplyOptions) => Promise<void>;
-  /** Reads the word list again after a suggestion was accepted. */
+  /** Reads the word list and replacements again. */
   reloadWordList: () => void;
 }
 
@@ -693,7 +695,7 @@ function wordListTable({ settings, controls, apply }: PageContext): { node: HTML
 }
 
 /** Edits the corrections applied after recognition. */
-function replacementsTable({ settings, apply, appStylesUnavailable }: PageContext): HTMLElement {
+function replacementsTable({ settings, apply, appStylesUnavailable }: PageContext): { node: HTMLElement; render: () => void } {
   const list = el("div", { class: "table" });
   const problem = note();
   const heard = el("input", { type: "text", "aria-label": "Heard phrase", placeholder: "Heard", spellcheck: "false", autocomplete: "off" });
@@ -731,7 +733,8 @@ function replacementsTable({ settings, apply, appStylesUnavailable }: PageContex
   }
 
   function render(): void {
-    list.replaceChildren(...(settings.stt.replacements ?? []).map((rule, index) => {
+    const focused = Array.from(list.querySelectorAll("button")).findIndex((node) => node === document.activeElement);
+    list.replaceChildren(...(settings.stt.replacements ?? []).map((rule) => {
       const remove = button("×", () => {
         busy(remove, true);
         void change((rules) => rules.filter((known) => known.heard !== rule.heard || known.app !== rule.app)).then((applied) => {
@@ -739,9 +742,7 @@ function replacementsTable({ settings, apply, appStylesUnavailable }: PageContex
             busy(remove, false);
             return;
           }
-          const focused = document.activeElement === remove;
           render();
-          if (focused) focusAfterRemoval(Array.from(list.querySelectorAll("button")), index, heard);
         });
       }, "destructive");
       remove.setAttribute("aria-label", `Remove replacement for ${rule.heard}`);
@@ -753,6 +754,7 @@ function replacementsTable({ settings, apply, appStylesUnavailable }: PageContex
         remove,
       );
     }));
+    if (focused !== -1) focusAfterRemoval(Array.from(list.querySelectorAll("button")), focused, heard);
   }
 
   form.addEventListener("submit", (event) => {
@@ -776,7 +778,52 @@ function replacementsTable({ settings, apply, appStylesUnavailable }: PageContex
   const unavailableNote = appStylesUnavailable !== null
     ? unavailable({ kind: "unavailable", reason: appStylesUnavailable, line: null })
     : null;
-  return el("div", { class: "stack wide" }, ...(unavailableNote ? [unavailableNote] : []), list, form, problem);
+  return { node: el("div", { class: "stack wide" }, ...(unavailableNote ? [unavailableNote] : []), list, form, problem), render };
+}
+
+/** The folder other computers share the word list and replacements through, and what is wrong with it. */
+function syncFolder({ settings, backend, apply, live }: PageContext): HTMLElement {
+  const path = el("code", { class: "line" });
+  const problem = note();
+  const notes = el("div", { role: "status" });
+  const save = (folder: string | undefined): Promise<void> =>
+    apply((next) => {
+      if (folder === undefined) delete next.stt.words_folder;
+      else next.stt.words_folder = folder;
+    }).then(render);
+  const press = (action: () => Promise<void>): void => {
+    say(problem, "");
+    action().catch((error: unknown) => {
+      say(problem, errorText(error));
+    });
+  };
+  const choose = button("Choose folder…", () => {
+    press(async () => {
+      const folder = await backend.pickWordsFolder();
+      if (folder !== null) await save(folder);
+    });
+  });
+  const off = button("Turn off", () => {
+    press(() => save(undefined));
+  }, "quiet");
+  off.setAttribute("aria-label", "Turn off the sync folder");
+  function render(): void {
+    const folder = settings.stt.words_folder;
+    if (folder === undefined && document.activeElement === off) choose.focus();
+    path.textContent = folder ?? "";
+    path.hidden = off.hidden = folder === undefined;
+  }
+  live.wordsNotes = () => {
+    backend.getWordsNotes().then((texts) => {
+      notes.replaceChildren(...texts.map((text) => el("p", { class: "note" }, text)));
+    }, (error: unknown) => {
+      say(problem, errorText(error));
+    });
+  };
+  render();
+  live.wordsNotes();
+  return row("Sync folder", ["Shares words & replacements between computers.", "Pick one Syncthing, OneDrive or a NAS syncs."],
+    el("div", { class: "stack wide" }, path, el("div", { class: "trow" }, choose, off), problem, notes));
 }
 
 /** The switch and the pending names, both driven by what learning holds in memory. */
@@ -1443,6 +1490,7 @@ interface SpeechRows {
     recognizer: HTMLElement[];
     words: HTMLElement;
     replacements: HTMLElement;
+    sync: HTMLElement;
     learning: HTMLElement;
   };
   speechServers: HTMLElement[];
@@ -2665,7 +2713,11 @@ function speech(context: PageContext): SpeechRows {
   }
 
   const words = wordListTable(context);
-  context.live.words = words.render;
+  const replacements = replacementsTable(context);
+  context.live.words = () => {
+    words.render();
+    replacements.render();
+  };
   const wordProblem = note();
   words.node.append(wordProblem);
   const learned = learning(context);
@@ -2751,7 +2803,8 @@ function speech(context: PageContext): SpeechRows {
     recognition: {
       recognizer: [head, el("div", { class: "recognizer-status" }, nextDictation, summaryActions), choiceList, addDeviceRow, addRecognizer],
       words: wordRow,
-      replacements: row("Replacements", "Fix words after recognition.", replacementsTable(context)),
+      replacements: row("Replacements", "Fix words after recognition.", replacements.node),
+      sync: syncFolder(context),
       learning: learned.switchRow,
     },
     speechServers: [
@@ -3742,6 +3795,7 @@ export function buildPages(context: PageContext): Page[] {
       { heading: "Words & corrections", rows: [
         speechRows.recognition.words,
         speechRows.recognition.replacements,
+        speechRows.recognition.sync,
         speechRows.recognition.learning,
       ] },
     ]],

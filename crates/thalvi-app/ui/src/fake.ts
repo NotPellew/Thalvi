@@ -116,7 +116,7 @@ const SETTINGS: Settings = {
 function fillLists(base: Settings): Settings {
   return {
     ...base,
-    stt: { ...base.stt, phrases: ["Cybrex2", "Thalvi"], replacements: [{ heard: "get hub", written: "GitHub" }, { heard: "open ai", written: "OpenAI" }] },
+    stt: { ...base.stt, phrases: ["Cybrex2", "Thalvi"], replacements: [{ heard: "get hub", written: "GitHub" }, { heard: "open ai", written: "OpenAI" }], words_folder: "/home/user/Sync/Thalvi" },
     audio: { ...base.audio, skip: ["Slack.exe", "firefox"] },
     apps: { ...base.apps, firefox: { classes: ["firefox"], executables: [], input_keys: [] } },
     scripts: [...base.scripts, { phrase: "open the news", action: "open_url", destination: "https://news.example", label: "news" }],
@@ -405,6 +405,14 @@ export function fakeBackend(params: URLSearchParams): Backend {
       emitAudio({ selected: next.microphone, active: audioState.paused ? null : activeFor(next.microphone), paused: audioState.paused, problem: null });
       return Promise.resolve();
     }),
+    pickWordsFolder: () => Promise.resolve(text("/home/user/Sync/Thalvi")),
+    getWordsNotes: () => Promise.resolve(params.has("words-notes")
+      ? [
+        text("The sync folder /home/user/Sync/Thalvi can't be used: it does not answer. Dictation goes on with this computer's copy, and Thalvi tries again when it starts or Settings opens."),
+        text("Skipped thalvi-words-0f8e2c4b6a1d4735b9c0d1e2f3a4b5c6.json in the sync folder: it is incomplete or damaged (EOF while parsing a value at line 1 column 0). What it held before stays in use."),
+      ]
+      : []),
+    onWordsChanged: () => undefined,
     setListening: (on) => {
       emitAudio({ selected: audioState.selected, active: on ? activeFor(audioState.selected) : null, paused: !on, problem: null });
       emit(on ? { state: "listening" } : { state: "paused" });

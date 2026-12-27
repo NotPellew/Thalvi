@@ -11,7 +11,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::host::{App, WindowApp};
 use crate::{numbers, secondary::Language, spoken};
 
-const MAX_REPLACEMENTS: usize = 100;
+pub(crate) const MAX_REPLACEMENTS: usize = 100;
 const MAX_REPLACEMENT_CHARS: usize = 60;
 /// The marks of a written name that may be missing in the dictation. Symbols such as "+" may not.
 const SENTENCE_MARKS: [char; 8] = ['.', '!', '?', ',', ':', ';', '\'', '’'];
@@ -21,15 +21,17 @@ const SENTENCE_MARKS: [char; 8] = ['.', '!', '?', ',', ':', ';', '\'', '’'];
 #[serde(try_from = "Vec<FileReplacement>")]
 pub struct Replacements(Vec<Replacement>);
 
+/// One validated correction.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-struct Replacement {
-    heard: String,
-    written: String,
+pub(crate) struct Replacement {
+    pub(crate) heard: String,
+    pub(crate) written: String,
     /// The key of an `apps` entry this replacement is limited to; `None` means every app.
     #[serde(skip_serializing_if = "Option::is_none")]
-    app: Option<String>,
+    pub(crate) app: Option<String>,
+    /// `heard` as it is matched, the same for every spelling that differs only in case.
     #[serde(skip)]
-    folded: String,
+    pub(crate) folded: String,
     #[serde(skip)]
     length: usize,
 }
@@ -41,15 +43,15 @@ struct Match<'a> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FileReplacement {
-    heard: String,
-    written: String,
+pub(crate) struct FileReplacement {
+    pub(crate) heard: String,
+    pub(crate) written: String,
     #[serde(default)]
-    app: Option<String>,
+    pub(crate) app: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
-enum ReplacementError {
+pub(crate) enum ReplacementError {
     #[error("Replacements can hold at most {MAX_REPLACEMENTS} entries.")]
     TooMany,
     #[error("Heard phrases must be 1 to {MAX_REPLACEMENT_CHARS} characters.")]
@@ -73,10 +75,19 @@ impl Replacements {
         self.0.is_empty()
     }
 
+    /// The first `rules` up to the limit; no two may be for the same phrase and app.
+    pub(crate) fn first(rules: impl Iterator<Item = Replacement>) -> Self {
+        Self(rules.take(MAX_REPLACEMENTS).collect())
+    }
+
+    pub(crate) fn rules(&self) -> &[Replacement] {
+        &self.0
+    }
+
     /// Every app a replacement names must be configured; the error names the first unknown one.
     pub fn validate_apps(&self, apps: &BTreeMap<String, App>) -> Result<(), String> {
         for name in self.0.iter().filter_map(|rule| rule.app.as_deref()) {
-            if !apps.contains_key(name) {
+            if !apps.keys().any(|known| same_app(known, name)) {
                 return Err(format!(
                     "stt.replacements names the app {name:?}, which is not in apps."
                 ));
@@ -97,9 +108,12 @@ impl Replacements {
 
         let applicable = self.0.iter().filter(|rule| match &rule.app {
             None => true,
-            Some(name) => context
-                .window
-                .is_some_and(|window| context.apps.get(name).is_some_and(|app| app.owns(window))),
+            Some(name) => context.window.is_some_and(|window| {
+                context
+                    .apps
+                    .iter()
+                    .any(|(known, app)| same_app(known, name) && app.owns(window))
+            }),
         });
         let mut by_heard: BTreeMap<&str, &Replacement> = BTreeMap::new();
         for rule in applicable {
@@ -161,32 +175,10 @@ impl TryFrom<Vec<FileReplacement>> for Replacements {
         if entries.len() > MAX_REPLACEMENTS {
             return Err(ReplacementError::TooMany);
         }
-        let mut rules = Vec::with_capacity(entries.len());
-        for FileReplacement {
-            heard,
-            written,
-            app,
-        } in entries
-        {
-            let length = heard.chars().count();
-            if !(1..=MAX_REPLACEMENT_CHARS).contains(&length) {
-                return Err(ReplacementError::HeardLength);
-            }
-            if !heard.chars().any(char::is_alphanumeric) {
-                return Err(ReplacementError::HeardWord);
-            }
-            if !(1..=MAX_REPLACEMENT_CHARS).contains(&written.chars().count()) {
-                return Err(ReplacementError::WrittenLength);
-            }
-            let folded = heard.chars().map(fold_case).collect();
-            rules.push(Replacement {
-                heard,
-                written,
-                app,
-                folded,
-                length,
-            });
-        }
+        let rules = entries
+            .into_iter()
+            .map(Replacement::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
         // Unique ignoring case within one app, and within the global entries.
         let mut known = BTreeSet::new();
         if rules
@@ -197,6 +189,42 @@ impl TryFrom<Vec<FileReplacement>> for Replacements {
         }
         Ok(Self(rules))
     }
+}
+
+impl TryFrom<FileReplacement> for Replacement {
+    type Error = ReplacementError;
+
+    fn try_from(
+        FileReplacement {
+            heard,
+            written,
+            app,
+        }: FileReplacement,
+    ) -> Result<Self, Self::Error> {
+        let length = heard.chars().count();
+        if !(1..=MAX_REPLACEMENT_CHARS).contains(&length) {
+            return Err(ReplacementError::HeardLength);
+        }
+        if !heard.chars().any(char::is_alphanumeric) {
+            return Err(ReplacementError::HeardWord);
+        }
+        if !(1..=MAX_REPLACEMENT_CHARS).contains(&written.chars().count()) {
+            return Err(ReplacementError::WrittenLength);
+        }
+        let folded = heard.chars().map(fold_case).collect();
+        Ok(Self {
+            heard,
+            written,
+            app,
+            folded,
+            length,
+        })
+    }
+}
+
+/// Whether two keys of `apps` name the same app: computers may spell it in different case.
+pub(crate) fn same_app(one: &str, other: &str) -> bool {
+    one.to_lowercase() == other.to_lowercase()
 }
 
 /// The first code point in the Unicode simple case-folding class.

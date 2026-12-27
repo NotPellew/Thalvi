@@ -1,0 +1,17 @@
+{
+  "about": "For one ID the newest change wins, whichever computer made it.",
+  "copies": [
+    {"version": 1, "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "records": [
+      {"id": "00000000000000000000000000000001", "created": 1798290000000, "changed": 1798290000010, "deleted": false, "kind": "replacement", "heard": "get hub", "written": "GitHub"}
+    ]},
+    {"version": 1, "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "records": [
+      {"id": "00000000000000000000000000000001", "created": 1798290000000, "changed": 1798290000030, "deleted": false, "kind": "replacement", "heard": "get hub", "written": "GitHub.com"}
+    ]},
+    {"version": 1, "device": "cccccccccccccccccccccccccccccccc", "records": [
+      {"id": "00000000000000000000000000000001", "created": 1798290000000, "changed": 1798290000020, "deleted": false, "kind": "replacement", "heard": "get hub", "written": "Github"}
+    ]}
+  ],
+  "merged": [
+    {"id": "00000000000000000000000000000001", "created": 1798290000000, "changed": 1798290000030, "deleted": false, "kind": "replacement", "heard": "get hub", "written": "GitHub.com"}
+  ]
+}

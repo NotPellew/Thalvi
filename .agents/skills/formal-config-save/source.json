@@ -10,6 +10,16 @@
       "write_atomically",
       "merged"
     ],
+    "crates/thalvi-app/src/settings/words.rs": [
+      "Store::open_words",
+      "Store::drop_lists",
+      "Store::write_words",
+      "Store::edit_words",
+      "Store::write_with",
+      "Store::save_words",
+      "Store::merge_words",
+      "over_merged"
+    ],
     "crates/thalvi-desktop/src/private.rs": [
       "write_atomically",
       "write_new"
@@ -25,6 +35,7 @@
       "AppState::config",
       "AppState::save_form",
       "SyncedConfig::save_form",
+      "SyncedConfig::merge_words",
       "SyncedConfig::remember",
       "AppState::remember",
       "AppState::remember_login",

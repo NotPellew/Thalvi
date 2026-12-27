@@ -11,7 +11,8 @@ Spec: none — the packaged smoke checks open Settings but do not change Wake so
 - `settings-open` opens on first start, from the tray or `ctl show [page]`; closing it hides it.
 - `settings-pages` lists **Listening & keys**, **Speech & spelling**, **Paste & actions**, **Providers**, **Writing & formatting**, **Spoken formatting**, **Overlay & sounds**, **History & privacy**, and **App updates** in that order. The narrow page picker keeps the same order.
 - `settings-autosave` a change saves at once and shows **Applied.**, or **Applied. From the next dictation.** during a capture.
-- `settings-persist` the saved value is in `desktop.json` and returns after a restart.
+- `settings-persist` the saved value is in `desktop.json` (word list and replacements: `words.json` beside it) and returns after a restart.
+- `settings-sync-folder` two profiles with the same `stt.words_folder` get each other's words, replacements and deletions at a start and when Settings opens.
 
 ## How to get to it (user POV)
 
@@ -31,6 +32,15 @@ Preconditions:
 - **Read it back.** `$H ctl $R settings get` shows `settings.cues.wake: false`, and `$R/home/.config/thalvi/desktop.json` has `cues.wake: false`. Read only that key.
 - **Restart.** `$H ctl $R quit` (log ends `Stopped.`), `$H app-stop $R`, then `app-start` the same binary **without** `--config`, which would overwrite the file. Wait for `ctl status` to leave `unavailable`/`loading`.
 - **Proof.** `$H ctl $R show overlay`; the screenshot shows Wake sound off, and `settings get` still says `false`.
+
+### Sync folder
+
+Two config folders and one shared folder in the run's home; the profiles run one after another, each on its own `--config`.
+
+- **Write on the first.** Start on profile one, `settings set` a word and `stt.words_folder`. Its `thalvi-words-<device>.json` appears in the shared folder.
+- **Read on the second.** Start on profile two with the same folder. `settings get` shows the word, and `words.json` beside its config has it.
+- **Read without a restart.** Copy profile one's file, edited by a second start of profile one, into place while profile two runs; `show recognition` brings the entry in, **Speech & spelling** shows it, and a deleted one is gone.
+- **Unreachable.** Rename the shared folder and `show recognition`: the **Sync folder** row names it, and a dictation still pastes.
 
 ## Layout and timing
 

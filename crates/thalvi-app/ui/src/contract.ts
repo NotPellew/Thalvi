@@ -197,6 +197,12 @@ export interface PhraseReplacement {
   app?: string;
 }
 
+/** The word list and replacements a change was made on. */
+export interface SeenLists {
+  phrases: string[];
+  replacements: PhraseReplacement[];
+}
+
 /** The desktop config file with every field filled. */
 export interface Settings {
   /** `enabled` is the voice activation switch: off, only the hold keys start a capture. */
@@ -212,6 +218,8 @@ export interface Settings {
     phrases?: string[];
     /** Corrections applied to final dictation text; absent when empty. */
     replacements?: PhraseReplacement[];
+    /** The folder the word list and replacements are synced through; absent when sync is off. */
+    words_folder?: string;
     /** Whether Thalvi watches a field after a paste. */
     learn_from_corrections: boolean;
   };
@@ -395,8 +403,14 @@ export interface Backend {
   previewOverlay(state: OverlayPreviewState, scale: number): Promise<ArrayBuffer>;
   /** Says this window has its styles, so a show asked for meanwhile can happen. */
   settingsReady(): Promise<void>;
-  /** Applies a merge patch of the settings that changed: it is merged into the config the desktop holds when it runs, so it can't undo a change saved since. Rejects with the plain reason it was refused. */
-  saveSettings(patch: SettingsPatch): Promise<void>;
+  /** Applies a merge patch of the settings that changed: it is merged into the config the desktop holds when it runs, so it can't undo a change saved since. Rejects with the plain reason it was refused. With a changed word list or replacements, `seen` holds both lists as they were before the change, so entries that arrived from another computer since are kept. */
+  saveSettings(patch: SettingsPatch, seen?: SeenLists): Promise<void>;
+  /** Opens the system folder chooser; null when it was closed without a choice. */
+  pickWordsFolder(): Promise<string | null>;
+  /** Why the word list and replacements are not synced or not all in use, one sentence each. */
+  getWordsNotes(): Promise<string[]>;
+  /** The word list, the replacements or their notes may have changed. */
+  onWordsChanged(listener: () => void): void;
   setListening(on: boolean): Promise<void>;
   /** The user dismissed the latest error; the overlay stops showing it. */
   dismissError(): Promise<void>;

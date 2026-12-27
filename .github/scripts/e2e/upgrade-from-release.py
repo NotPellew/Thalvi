@@ -69,6 +69,7 @@ SETTINGS = {
              "request": "transcriptions", "language": ""},
         ],
         "phrases": ["Thalvi", "Kubernetes"],
+        "replacements": [{"heard": "get hub", "written": "GitHub"}],
         "learn_from_corrections": True,
     },
     "apps": {
@@ -147,7 +148,25 @@ def compare_settings(before, after):
 
 
 def require_unchanged_config(before, after):
-    require(before.read_bytes() == after.read_bytes(), "The current package changed desktop.json on upgrade")
+    """The file is the same, except that lists still in it moved to words.json, each entry of them."""
+    config = json.loads(before.read_bytes())
+    stt = config.get("stt", {})
+    lists = {name: stt.pop(name) for name in ("phrases", "replacements") if name in stt}
+    if not lists:
+        require(before.read_bytes() == after.read_bytes(), "The current package changed desktop.json on upgrade")
+        return
+    require(json.loads(after.read_bytes()) == config, "The current package changed desktop.json on upgrade")
+    records = json.loads((after.parent / "words.json").read_bytes())["records"]
+    live = sorted((record for record in records if not record["deleted"]),
+                  key=lambda record: (record["created"], record["id"]))
+    fields = ("heard", "written", "app")
+    moved = {
+        "phrases": [record["word"] for record in live if record["kind"] == "word"],
+        "replacements": [{field: record[field] for field in fields if field in record}
+                         for record in live if record["kind"] == "replacement"],
+    }
+    for name, entries in moved.items():
+        require(entries == lists.get(name, []), f"words.json holds other {name} than desktop.json did: {entries}")
 
 
 def subset(actual, expected):
@@ -274,7 +293,7 @@ def drive(old, current, out, tag=""):
             "cleanup": {},
             "retired_settings": retired,
             "settings_kept": not lost,
-            "file_unchanged": True,
+            "file_kept": True,
         }
         # The current package must quit cleanly within the same budget before this reports success.
         receipt["current_exit_code"] = desktop.stop("current")

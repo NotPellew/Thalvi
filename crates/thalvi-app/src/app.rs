@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
@@ -15,6 +16,7 @@ use tauri::{
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use thalvi_desktop::config::DesktopConfig;
+use thalvi_desktop::config::words::{Book, WordsFolder};
 use thalvi_desktop::delivery::{AudioFile, Delivery};
 use thalvi_desktop::device::Adapters;
 use thalvi_desktop::draft::Drafts;
@@ -29,7 +31,7 @@ use thalvi_desktop::metrics::{Event, Recorder};
 use thalvi_desktop::models::{CatalogHead, ModelStore, SpeechDownloads};
 use thalvi_desktop::speech_device::SpeechDevices;
 use thalvi_desktop::wake::HeadModel;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use crate::agent::{self, Catalog, ModelRow, Running, Switch};
 use crate::build::{self, BuildKind};
@@ -46,6 +48,7 @@ use serde_json::Value;
 use crate::settings::{StartedSettings, Store};
 use crate::startup::{self, Registration};
 use crate::status::{Failure, FailureKind, LastError, Status};
+use crate::sync::{self, Local, Pass};
 use crate::tray::{self, CopyItem, Tray};
 use crate::update::{self, Arrival, Inbox, Marker, Restarter, Start, Stop, TrayClick, Updates};
 use crate::updater::PluginSource;
@@ -64,6 +67,9 @@ const OPEN_PAGE_EVENT: &str = "thalvi://open-page";
 
 /// Sent when a save outside the window changes what it shows; the window's own saves never send it.
 pub(crate) const CHANGED_ELSEWHERE_EVENT: &str = "thalvi://settings-elsewhere";
+
+/// Sent when the word list, the replacements or what `words_notes` says may have changed.
+const WORDS_EVENT: &str = "thalvi://words";
 
 /// The running config and the file it is saved to. One lock orders every save
 /// from reading the config through writing the file and applying the result.
@@ -113,9 +119,37 @@ impl SyncedConfig {
         let Some(settings) = settings else {
             return Ok((value, false));
         };
-        let config = Store::check(settings, &current)?;
-        take_effect(&current, &config, &|| self.store.write(&config))?;
+        let mut config = Store::check(settings, &current)?;
+        let words = self.store.edit_words(&current, &mut config)?;
+        take_effect(&current, &config, &|| {
+            self.store.write_with(&config, words.as_ref())
+        })?;
         Ok((value, true))
+    }
+
+    /// This computer's records; `None` while the config file still holds the lists.
+    pub(crate) fn words(&self) -> Option<Book> {
+        self.store.words()
+    }
+
+    /// Merges the copies found in `folder` into the records and applies the lists when they
+    /// changed. A `folder` that is no longer the chosen one changes nothing.
+    pub(crate) fn merge_words(
+        &self,
+        folder: &Path,
+        copies: Vec<Book>,
+        apply: impl FnOnce(&DesktopConfig, &DesktopConfig),
+    ) -> Result<(), String> {
+        let _save = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = self.config();
+        if current.stt.words_folder.as_ref().map(WordsFolder::path) != Some(folder) {
+            return Ok(());
+        }
+        let config = self.store.merge_words(copies, &current)?;
+        if config != current {
+            apply(&current, &config);
+        }
+        Ok(())
     }
 
     fn remember(&self, change: impl FnOnce(&mut DesktopConfig)) -> Result<(), String> {
@@ -306,6 +340,12 @@ pub struct AppState {
     last_error: LastError,
     /// The unknown top-level keys found on startup, for the tray report.
     unknown_settings: Vec<String>,
+    /// Why the word list and replacements are still in the config file, if they are.
+    words_problem: Option<String>,
+    /// What is wrong with the sync folder and its files, for Settings.
+    sync_notes: Mutex<Vec<String>>,
+    /// Asks for passes over the sync folder.
+    sync: mpsc::UnboundedSender<Pass>,
     /// Set once the engine's first status is in; the tray menu and the commands update it.
     tray: OnceLock<Tray>,
     host: Arc<Desktop>,
@@ -342,6 +382,8 @@ struct Started {
     /// The dialog's title and body for what the file could not use, when anything could not.
     ignored: Option<(String, String)>,
     inbox: Inbox,
+    /// The passes over the sync folder that were asked for.
+    passes: mpsc::UnboundedReceiver<Pass>,
     /// What the last update came to, and how long the restart took.
     arrival: Option<(Arrival, Duration)>,
 }
@@ -360,7 +402,9 @@ impl AppState {
             first_start,
             ignored,
             unknown: unknown_settings,
+            words_problem,
         } = store.start()?;
+        let (sync, passes) = mpsc::unbounded_channel();
         let start = Start::read(&store, running);
         let (updates, inbox) = update::channel(start.snapshot);
         let history = Arc::new(history::Store::per_user());
@@ -425,6 +469,9 @@ impl AppState {
             delivery,
             last_error: LastError::default(),
             unknown_settings,
+            words_problem,
+            sync_notes: Mutex::new(Vec::new()),
+            sync,
             tray: OnceLock::new(),
             host: Arc::clone(&host),
             overlay_shown: AtomicBool::new(config.overlay.show),
@@ -445,6 +492,7 @@ impl AppState {
             first_start,
             ignored: ignored.map(|ignored| (ignored.title().to_owned(), ignored.notice())),
             inbox,
+            passes,
             arrival: start.arrival,
         })
     }
@@ -523,7 +571,32 @@ impl AppState {
             self.link.command.enable(config.desktop_control);
         }
         self.apply(config, crate::runner::needs_rebuild(current, config));
+        if current.stt.words_folder != config.stt.words_folder {
+            self.sync_words(Pass::Read);
+        } else if current.stt != config.stt || current.apps != config.apps {
+            self.sync_words(Pass::Write);
+        }
         Ok(())
+    }
+
+    fn sync_words(&self, pass: Pass) {
+        // The other end is gone only while the app closes.
+        let _ = self.sync.send(pass);
+    }
+
+    /// What Settings says about the word list and replacements: why they are not synced, and how
+    /// many a limit keeps out of use.
+    pub fn words_notes(&self) -> Vec<String> {
+        let mut notes: Vec<String> = self.words_problem.clone().into_iter().collect();
+        notes.extend(
+            self.sync_notes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .cloned(),
+        );
+        notes.extend(self.saves.words().and_then(|book| book.over_limit()));
+        notes
     }
 
     fn unregister_command(&self) {
@@ -824,6 +897,7 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
             commands::preview_overlay,
             commands::settings_ready,
             commands::save_settings,
+            commands::get_words_notes,
             commands::set_listening,
             commands::dismiss_error,
             commands::copy_report,
@@ -912,6 +986,7 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
         first_start,
         ignored,
         inbox,
+        passes,
         arrival,
     } = AppState::start(config, &app.package_info().version, whisper_helpers)?;
     state.restore_login(app);
@@ -933,6 +1008,12 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
             let _ = handle.emit("thalvi://learning-changed", learning.view());
         }
     });
+    tauri::async_runtime::spawn(sync::drive(passes, app.clone()));
+    app.state::<AppState>().sync_words(Pass::Read);
+    if let Some(problem) = app.state::<AppState>().words_problem.clone() {
+        let headline = "The word list couldn't move to its own file";
+        note_failure(&app.state::<AppState>().last_error, headline, problem);
+    }
     serve_requests(app);
     create_windows(app).map_err(|error| error.to_string())?;
     if first_start {
@@ -1275,7 +1356,36 @@ pub(crate) fn show_settings(app: &AppHandle) {
     }
 }
 
+impl Local for AppHandle {
+    fn folder(&self) -> Option<PathBuf> {
+        let folder = self.state::<AppState>().config().stt.words_folder;
+        folder.map(|folder| folder.path().to_owned())
+    }
+
+    fn copy(&self) -> Option<Book> {
+        self.state::<AppState>().saves.words()
+    }
+
+    fn merge(&self, folder: &Path, copies: Vec<Book>) -> Result<(), String> {
+        let state = self.state::<AppState>();
+        state.saves.merge_words(folder, copies, |current, config| {
+            state.apply(config, crate::runner::needs_rebuild(current, config));
+            let _ = self.emit(WORDS_EVENT, ());
+        })
+    }
+
+    fn show(&self, notes: Vec<String>) {
+        *self
+            .state::<AppState>()
+            .sync_notes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = notes;
+        let _ = self.emit(WORDS_EVENT, ());
+    }
+}
+
 fn reveal_settings(app: &AppHandle) {
+    app.state::<AppState>().sync_words(Pass::Read);
     if let Some(window) = app.get_webview_window(SETTINGS) {
         let _ = window.show();
         let _ = window.unminimize();

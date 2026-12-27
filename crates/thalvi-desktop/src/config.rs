@@ -23,6 +23,8 @@ use crate::style::Style;
 use crate::wake::WakeConfig;
 use crate::writing::Writing;
 
+pub mod words;
+
 /// Why the desktop config could not be used. Messages are shown to the user as written.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -586,6 +588,10 @@ pub struct SttConfig {
     pub phrases: WordList,
     /// Corrections to the final dictation text.
     pub replacements: Replacements,
+    /// App names from the records in `words.json` that `apps` lacks; never part of this file.
+    pub app_names: BTreeMap<String, App>,
+    /// The folder the word list and replacements are synced through; `None` keeps them here.
+    pub words_folder: Option<words::WordsFolder>,
     /// Whether Thalvi learns from a cleanup of the text it pasted. Off by default, so the file
     /// keeps the switch only when it is on.
     pub learn_from_corrections: bool,
@@ -602,12 +608,15 @@ impl Serialize for SttConfig {
             replacements: &'a Replacements,
             #[serde(skip_serializing_if = "Option::is_none")]
             learn_from_corrections: Option<bool>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            words_folder: Option<&'a words::WordsFolder>,
         }
         FileStt {
             entries: &self.entries,
             phrases: &self.phrases,
             replacements: &self.replacements,
             learn_from_corrections: self.learn_from_corrections.then_some(true),
+            words_folder: self.words_folder.as_ref(),
         }
         .serialize(serializer)
     }

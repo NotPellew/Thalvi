@@ -1,34 +1,52 @@
 stateDiagram-v2
-  state "Settings save has the config to itself" as s1
-  state "Settings save replaced desktop.json" as s2
+  state "Settings save has its files in place" as s1
+  state "Settings save has the config to itself" as s2
   state "Settings save replacing desktop.json" as s3
-  state "Settings save updated the running app" as s4
-  state "agent settings change has the config to itself" as s5
-  state "agent settings change replaced desktop.json" as s6
-  state "agent settings change replacing desktop.json" as s7
-  state "agent settings change updated the running app" as s8
-  state "every save returned [desktop.json, app and runner agree]" as s9
-  state "login switch has the config to itself" as s10
-  state "login switch replaced desktop.json" as s11
-  state "login switch replacing desktop.json" as s12
-  state "login switch updated the running app" as s13
-  state "no save in progress" as s14
-  [*] --> s14
-  s1 --> s3: merges its change over the config
-  s2 --> s4: sets the running config
-  s3 --> s2: renames the new file over desktop.json
-  s4 --> s9: unlocks
-  s4 --> s14: unlocks
-  s5 --> s7: merges its change over the config
-  s6 --> s8: sets the running config
-  s7 --> s6: renames the new file over desktop.json
-  s8 --> s9: unlocks
-  s8 --> s14: unlocks
-  s10 --> s12: merges its change over the config
-  s11 --> s13: sets the running config
-  s12 --> s11: renames the new file over desktop.json
-  s13 --> s9: unlocks
-  s13 --> s14: unlocks
-  s14 --> s1: locks the config
-  s14 --> s5: locks the config
-  s14 --> s10: locks the config
+  state "Settings save replacing words.json" as s4
+  state "Settings save updated the running app" as s5
+  state "agent settings change has its files in place" as s6
+  state "agent settings change has the config to itself" as s7
+  state "agent settings change replacing desktop.json" as s8
+  state "agent settings change replacing words.json" as s9
+  state "agent settings change updated the running app" as s10
+  state "every save returned [both files, app and runner agree]" as s11
+  state "login switch has its files in place" as s12
+  state "login switch has the config to itself" as s13
+  state "login switch replacing desktop.json" as s14
+  state "login switch updated the running app" as s15
+  state "merge from the sync folder has its files in place" as s16
+  state "merge from the sync folder has the config to itself" as s17
+  state "merge from the sync folder replacing words.json" as s18
+  state "merge from the sync folder updated the running app" as s19
+  state "no save in progress" as s20
+  [*] --> s20
+  s1 --> s5: sets the running config
+  s2 --> s4: merges its change over the config
+  s3 --> s11: puts words.json back and returns an error
+  s3 --> s20: puts words.json back and returns an error
+  s3 --> s1: renames the new file over desktop.json
+  s4 --> s3: renames the new file over words.json
+  s5 --> s11: unlocks
+  s5 --> s20: unlocks
+  s6 --> s10: sets the running config
+  s7 --> s9: merges its change over the config
+  s8 --> s11: puts words.json back and returns an error
+  s8 --> s20: puts words.json back and returns an error
+  s8 --> s6: renames the new file over desktop.json
+  s9 --> s8: renames the new file over words.json
+  s10 --> s11: unlocks
+  s10 --> s20: unlocks
+  s12 --> s15: sets the running config
+  s13 --> s14: merges its change over the config
+  s14 --> s12: renames the new file over desktop.json
+  s15 --> s11: unlocks
+  s15 --> s20: unlocks
+  s16 --> s19: sets the running config
+  s17 --> s18: merges its change over the config
+  s18 --> s16: renames the new file over words.json
+  s19 --> s11: unlocks
+  s19 --> s20: unlocks
+  s20 --> s2: locks the config
+  s20 --> s7: locks the config
+  s20 --> s13: locks the config
+  s20 --> s17: locks the config

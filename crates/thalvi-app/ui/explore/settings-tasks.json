@@ -14,6 +14,7 @@
   {"id": "recognition-new-server", "goal": "Set up another speech-to-text service using a server address I was given.", "page": "providers", "row": "Add a speech server"},
   {"id": "recognition-teach-name", "goal": "It keeps misspelling my colleague's name; teach it the right spelling.", "page": "recognition", "row": "Word list"},
   {"id": "recognition-fix-word", "goal": "It always writes one word where I mean another; make it swap them automatically.", "page": "recognition", "row": "Replacements"},
+  {"id": "recognition-share-words", "goal": "Names I taught it on my laptop should also be known on my desktop PC.", "page": "recognition", "row": "Sync folder"},
   {"id": "recognition-remember-fixes", "goal": "When I fix a pasted sentence, keep that fix in mind for next time.", "page": "recognition", "row": "Learn from my corrections"},
   {"id": "commands-finish-phrase", "goal": "I want to finish by saying \"send it\" instead of the phrase I use now.", "page": "commands", "row": "Ending phrases"},
   {"id": "commands-pause-before-send", "goal": "Give me a moment to correct myself before it inserts my words without sending them.", "page": "commands", "row": "Quiet before paste"},

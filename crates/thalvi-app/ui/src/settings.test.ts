@@ -208,7 +208,7 @@ describe("pages", () => {
         title: "Speech & spelling",
         groups: {
           Recognizer: ["recognizer · speech model · on this computer"],
-          "Words & corrections": ["word list", "replacements", "learn from my corrections"],
+          "Words & corrections": ["word list", "replacements", "sync folder", "learn from my corrections"],
         },
       },
       {
@@ -1302,14 +1302,17 @@ describe("recognition replacements", () => {
     await settle();
     expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
       stt: { replacements: [{ heard: "get hub", written: " GitHub " }] },
-    });
+    }, { phrases: ["Thalvi"], replacements: [] });
     expect(rowOf("Replacements").textContent).toContain("GitHub");
     expect(field("Written replacement").value).toBe("");
     const remove = rowOf("Replacements").querySelector<HTMLButtonElement>('[aria-label="Remove replacement for get hub"]');
     if (!remove) throw new Error("no remove button for get hub");
     remove.click();
     await settle();
-    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({ stt: { replacements: null } });
+    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith(
+      { stt: { replacements: null } },
+      { phrases: ["Thalvi"], replacements: [{ heard: "get hub", written: " GitHub " }] },
+    );
     expect(rowOf("Replacements").textContent).not.toContain("GitHub");
     expect(sent(stub).stt.phrases).toEqual(["Thalvi"]);
   });
@@ -1350,7 +1353,7 @@ describe("recognition replacements", () => {
     await settle();
     expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
       stt: { replacements: [{ heard: "neon", written: "Gemini 4 Neon", app: "t3code" }] },
-    });
+    }, { phrases: [], replacements: [] });
     expect(rowOf("Replacements").textContent).toContain("t3code");
   });
 
@@ -1373,7 +1376,10 @@ describe("recognition replacements", () => {
     await settle();
     expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
       stt: { replacements: [{ heard: "neon", written: "B", app: "two" }] },
-    });
+    }, { phrases: [], replacements: [
+      { heard: "neon", written: "A", app: "one" },
+      { heard: "neon", written: "B", app: "two" },
+    ] });
   });
 
   it("shows the unavailable reason, disables the app choice and still lists saved app entries", async () => {
@@ -1396,6 +1402,74 @@ describe("recognition replacements", () => {
     expect(row.textContent).toContain("Everywhere");
     const appSelect = row.querySelector<HTMLSelectElement>('select[aria-label="App for this replacement"]');
     expect(appSelect?.disabled).toBe(true);
+  });
+});
+
+describe("the sync folder", () => {
+  const FOLDER = "/sync/thalvi";
+  const line = (): HTMLElement => rowOf("Sync folder").querySelector("code") as HTMLElement;
+  const notes = (): (string | null)[] => Array.from(rowOf("Sync folder").querySelectorAll('[role="status"] .note'), (note) => note.textContent);
+
+  it("chooses a folder, turns sync off again, and says why a folder was refused", async () => {
+    const stub = await open({ ...SETTINGS, stt: { ...stt([device()]), phrases: ["Thalvi"] } });
+    goTo("recognition");
+    const [choose, off] = [within(rowOf("Sync folder"), "Choose folder…"), within(rowOf("Sync folder"), "Turn off")];
+    expect([line().hidden, off.hidden]).toEqual([true, true]);
+    stub.backend.pickWordsFolder.mockResolvedValueOnce(null);
+    choose.click();
+    await settle();
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+
+    stub.backend.saveSettings.mockRejectedValueOnce("stt.words_folder must be a full path.");
+    choose.click();
+    await settle();
+    expect(rowOf("Sync folder").querySelector('[role="alert"]')?.textContent).toBe("stt.words_folder must be a full path.");
+    expect(line().hidden).toBe(true);
+
+    choose.click();
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({ stt: { words_folder: FOLDER } });
+    expect([line().textContent, line().hidden, off.hidden]).toEqual([FOLDER, false, false]);
+
+    off.focus();
+    off.click();
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({ stt: { words_folder: null } });
+    expect([line().hidden, off.hidden]).toEqual([true, true]);
+    expect(document.activeElement).toBe(choose);
+    expect(sent(stub).stt.phrases).toEqual(["Thalvi"]);
+  });
+
+  it("says that the folder is unreachable or a file was skipped, until that is over", async () => {
+    const stub = stubBackend({ ...SETTINGS, stt: { ...stt([device()]), words_folder: FOLDER } });
+    const unreachable = `The sync folder ${FOLDER} can't be used: it does not answer.`;
+    const skipped = "Skipped thalvi-words-1.json in the sync folder: it is incomplete or damaged.";
+    stub.backend.getWordsNotes.mockResolvedValueOnce([unreachable]);
+    mountSettings(root, stub.backend);
+    await settle();
+    expect(notes()).toEqual([unreachable]);
+    stub.backend.getWordsNotes.mockResolvedValueOnce([skipped]);
+    stub.wordsChanged();
+    await settle();
+    expect(notes()).toEqual([skipped]);
+    stub.wordsChanged();
+    await settle();
+    expect(notes()).toEqual([]);
+  });
+
+  it("shows entries that arrive while Settings is open and keeps what is being typed", async () => {
+    const before = { ...SETTINGS, stt: { ...stt([device()]), phrases: ["Thalvi"], replacements: [{ heard: "get hub", written: "GitHub" }] } };
+    const stub = await open(before);
+    goTo("recognition");
+    const box = rowOf("Word list").querySelector('input[aria-label="New word"]') as HTMLInputElement;
+    box.focus();
+    type(box, "Kuber");
+    stub.backend.getSettings.mockResolvedValue({ ...before, stt: { ...stt([device()]), phrases: ["Thalvi", "Cybrex2"] } });
+    stub.wordsChanged();
+    await settle();
+    expect(Array.from(rowOf("Word list").querySelectorAll(".chip > span"), (chip) => chip.textContent)).toEqual(["Thalvi", "Cybrex2"]);
+    expect(rowOf("Replacements").textContent).not.toContain("GitHub");
+    expect([document.activeElement, box.value]).toEqual([box, "Kuber"]);
   });
 });
 

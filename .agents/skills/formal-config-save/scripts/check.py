@@ -34,9 +34,11 @@ MUTATIONS = [
     ('SettingsMergeOutsideLock', 'EachFieldKeepsItsLastSave'),
     ('ApplyOutsideLock', 'RunningMatchesFile'),
     ('RenameBeforeWrite', 'FileAlwaysWhole'),
+    ('MergeOutsideLock', 'RunningMatchesFile'),
+    ('KeepsWordsOnFailure', 'RunningMatchesFile'),
 ]
 
-WRITERS = {'S': 'Settings save', 'A': 'agent settings change', 'L': 'login switch'}
+WRITERS = {'S': 'Settings save', 'A': 'agent settings change', 'L': 'login switch', 'M': 'merge from the sync folder'}
 
 
 def steps(output):

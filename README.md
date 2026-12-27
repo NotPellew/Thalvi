@@ -74,7 +74,7 @@ On first launch, Thalvi writes default settings, opens Settings, and downloads t
 - **Wake words** (**Settings → Listening & keys → Wake phrase & activation**, **Settings → Listening & keys → Capture limits**): choose **Hey Thalvi**, **Hey Mycroft**, **Hey Jarvis**, or a custom `.onnx` model, tune thresholds and capture limits, or turn wake words off.
 - **Overlay, theme & sounds** (**Settings → Overlay & sounds**): toggle the overlay pill, live draft preview, five audio cues, and pick between the fixed **Plain** (default), **Gunmetal**, **Holo**, and **Neon** looks.
 - **Last dictation, history & privacy** (**Settings → History & privacy**): **Last dictation** keeps the latest dictation in memory (even if cancelled or failed) to edit and copy. Local **History** is on by default (last 200 entries, configurable 1–1000). Metrics, text, and audio recordings are all **off by default** and stay strictly on your computer (`~/.local/share/thalvi` on Linux, `%LOCALAPPDATA%\thalvi` on Windows).
-- **Config:** stored in `desktop.json` under `~/.config/thalvi/` (Linux) or `%APPDATA%\thalvi\` (Windows).
+- **Config:** stored in `desktop.json` under `~/.config/thalvi/` (Linux) or `%APPDATA%\thalvi\` (Windows), with the word list and replacements in `words.json` beside it. To share those two between computers, choose a folder that Syncthing, OneDrive or a NAS syncs in **Settings → Speech & spelling → Sync folder**.
 
 ## Self-hosted GPU recognizer (optional)
 

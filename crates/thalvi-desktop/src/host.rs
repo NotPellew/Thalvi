@@ -363,7 +363,7 @@ impl AppMatchLimit {
 }
 
 /// A configured app and how each desktop recognises its windows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct App {
     /// Window classes on Linux desktops.
     pub classes: Vec<String>,

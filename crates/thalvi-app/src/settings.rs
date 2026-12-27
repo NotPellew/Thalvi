@@ -2,8 +2,10 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde_json::Value;
+use thalvi_desktop::config::words::Book;
 use thalvi_desktop::config::{ConfigError, DesktopConfig, IgnoredSetting, LoadedConfig};
 use thalvi_desktop::entries::{self, LiveKind};
 use thalvi_desktop::hold::KeyBind;
@@ -13,12 +15,19 @@ use thalvi_desktop::transducer::{SpeechChoice, check_folder};
 use thalvi_desktop::wake::validate_wake_model;
 use thalvi_desktop::writing::{DEFAULT_PROMPT, Writing};
 
+mod words;
+
+pub use words::over_merged;
+
 /// Where the config lives.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Store {
     path: PathBuf,
     /// Whether the file must exist: a path given on the command line does.
     required: bool,
+    /// The word list and replacements, in `words.json` beside the config; `None` until a start
+    /// moved them there from the config.
+    words: Mutex<Option<Book>>,
 }
 
 /// The effective configuration and diagnostics from starting with a saved file.
@@ -28,6 +37,8 @@ pub struct StartedSettings {
     pub first_start: bool,
     pub ignored: Option<Ignored>,
     pub unknown: Vec<String>,
+    /// Why the word list and replacements could not move out of the config file.
+    pub words_problem: Option<String>,
 }
 
 impl Store {
@@ -44,7 +55,11 @@ impl Store {
                 .join("thalvi")
                 .join("desktop.json"),
         };
-        Ok(Self { path, required })
+        Ok(Self {
+            path,
+            required,
+            words: Mutex::new(None),
+        })
     }
 
     /// A file named `name` beside the config.
@@ -103,7 +118,7 @@ impl Store {
             std::fs::read_to_string(&self.path).ok()
         };
         let LoadedConfig {
-            config,
+            mut config,
             unreadable: reasons,
             unknown,
         } = self.load_lenient()?;
@@ -121,11 +136,13 @@ impl Store {
         if first_start {
             self.write(&config)?;
         }
+        let words_problem = self.open_words(&mut config, write_atomically).err();
         Ok(StartedSettings {
             config,
             first_start,
             ignored,
             unknown,
+            words_problem,
         })
     }
 
@@ -151,7 +168,8 @@ impl Store {
         .map_err(|error| error.to_string())
     }
 
-    /// Validates `settings` as the loader does at startup, then replaces the file in one step.
+    /// Validates `settings` as the loader does at startup, then replaces the file in one step, and
+    /// `words.json` before it when the word list, replacements or their apps changed.
     /// The OS switches' preferences are `current`'s: the form never carries them, because a switch
     /// acts at once and a form opened earlier would otherwise write a stale value back.
     ///
@@ -159,8 +177,9 @@ impl Store {
     /// The loader's message when the settings are invalid, in which case nothing is written; or
     /// why the file could not be written.
     pub fn save(&self, settings: Value, current: &DesktopConfig) -> Result<DesktopConfig, String> {
-        let config = Self::check(settings, current)?;
-        self.write(&config)?;
+        let mut config = Self::check(settings, current)?;
+        let words = self.edit_words(current, &mut config)?;
+        self.write_with(&config, words.as_ref())?;
         Ok(config)
     }
 
@@ -171,7 +190,7 @@ impl Store {
     pub fn check(mut settings: Value, current: &DesktopConfig) -> Result<DesktopConfig, String> {
         prepare(&mut settings, current);
         check_keys(&settings, current, Desktop::check_hold_keys)?;
-        load(&settings)
+        load(&settings, current)
     }
 
     /// Replaces the file with `config` in one step.
@@ -293,9 +312,11 @@ fn writing_has_endpoint(writing: &serde_json::Map<String, Value>) -> bool {
     filled("url") && filled("model")
 }
 
-/// Validates `settings` as the loader does at startup.
-fn load(settings: &Value) -> Result<DesktopConfig, String> {
-    DesktopConfig::from_json_str(&settings.to_string()).map_err(|error| match error {
+/// Validates `settings` as the loader does at startup, with the app names `current` knows from
+/// other computers.
+fn load(settings: &Value, current: &DesktopConfig) -> Result<DesktopConfig, String> {
+    let checked = DesktopConfig::from_form(&settings.to_string(), &current.stt.app_names);
+    checked.map_err(|error| match error {
         // The window writes this JSON itself, so a line and column would mean nothing.
         ConfigError::Invalid(error) => {
             let text = error.to_string();
@@ -351,7 +372,7 @@ pub fn merge_patch(target: &mut Value, patch: &Value) {
 pub fn judge(mut settings: Value, current: &DesktopConfig) -> Result<DesktopConfig, String> {
     prepare(&mut settings, current);
     check_keys(&settings, current, Desktop::check_hold_keys)?;
-    let config = load(&settings)?;
+    let config = load(&settings, current)?;
     let mut before = serde_json::to_value(current).map_err(|error| error.to_string())?;
     let known: Vec<Value> = entries_of(&mut before)
         .map(|entry| Value::Object(entry.clone()))
@@ -924,6 +945,7 @@ mod tests {
         let store = Store {
             path: path.clone(),
             required: false,
+            words: Mutex::default(),
         };
 
         let StartedSettings {
@@ -968,6 +990,7 @@ mod tests {
         let required = Store {
             path: dir.join("missing.json"),
             required: true,
+            words: Mutex::default(),
         };
         assert!(
             required.start().is_err(),
@@ -1733,7 +1756,7 @@ mod tests {
             refused.contains("could not be loaded") && refused.contains("missing.onnx"),
             "{refused}"
         );
-        let saved = load(&patch).unwrap();
+        let saved = load(&patch, &defaults).unwrap();
         assert!(judged(&saved, &json!({"look": "neon"})).is_ok());
     }
 

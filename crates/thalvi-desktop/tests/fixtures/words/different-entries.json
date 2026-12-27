@@ -1,0 +1,19 @@
+{
+  "about": "Edits to different entries on two computers both survive.",
+  "copies": [
+    {"version": 1, "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "records": [
+      {"id": "00000000000000000000000000000001", "created": 1798290000000, "changed": 1798290000050, "deleted": false, "kind": "word", "word": "Cybrex2"},
+      {"id": "00000000000000000000000000000002", "created": 1798290000001, "changed": 1798290000001, "deleted": false, "kind": "replacement", "heard": "Neon", "written": "Gemini 4 Neon"}
+    ]},
+    {"version": 1, "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "records": [
+      {"id": "00000000000000000000000000000001", "created": 1798290000000, "changed": 1798290000000, "deleted": false, "kind": "word", "word": "Cybrex"},
+      {"id": "00000000000000000000000000000002", "created": 1798290000001, "changed": 1798290000060, "deleted": false, "kind": "replacement", "heard": "Neon", "written": "Gemini 4 Neon in Antigravity"},
+      {"id": "00000000000000000000000000000003", "created": 1798290000009, "changed": 1798290000009, "deleted": false, "kind": "word", "word": "Thalvi"}
+    ]}
+  ],
+  "merged": [
+    {"id": "00000000000000000000000000000001", "created": 1798290000000, "changed": 1798290000050, "deleted": false, "kind": "word", "word": "Cybrex2"},
+    {"id": "00000000000000000000000000000002", "created": 1798290000001, "changed": 1798290000060, "deleted": false, "kind": "replacement", "heard": "Neon", "written": "Gemini 4 Neon in Antigravity"},
+    {"id": "00000000000000000000000000000003", "created": 1798290000009, "changed": 1798290000009, "deleted": false, "kind": "word", "word": "Thalvi"}
+  ]
+}

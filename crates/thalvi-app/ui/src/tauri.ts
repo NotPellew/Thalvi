@@ -54,7 +54,14 @@ export function tauriBackend(): Backend {
     },
     previewOverlay: (state: OverlayPreviewState, scale: number) => invoke<ArrayBuffer>("preview_overlay", { state, scale }),
     settingsReady: () => invoke<undefined>("settings_ready"),
-    saveSettings: (patch) => invoke<undefined>("save_settings", { patch }),
+    saveSettings: (patch, seen) => invoke<undefined>("save_settings", { patch, seen }),
+    pickWordsFolder: () => open({ multiple: false, directory: true }),
+    getWordsNotes: () => invoke<string[]>("get_words_notes"),
+    onWordsChanged: (listener) => {
+      void listen("thalvi://words", () => {
+        listener();
+      });
+    },
     setListening: (on) => invoke<undefined>("set_listening", { on }),
     dismissError: () => invoke<undefined>("dismiss_error"),
     copyReport: (message, causes) => invoke<undefined>("copy_report", { message, causes }),

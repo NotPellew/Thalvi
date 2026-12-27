@@ -48,6 +48,11 @@ impl WordList {
             .map(Self)
     }
 
+    /// The first of `phrases`, each already checked, up to the limit.
+    pub(crate) fn first(phrases: impl Iterator<Item = String>) -> Self {
+        Self(phrases.take(MAX_PHRASES).collect())
+    }
+
     #[must_use]
     pub fn phrases(&self) -> &[String] {
         &self.0

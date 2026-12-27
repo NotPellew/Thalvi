@@ -126,6 +126,38 @@ class RetiredReportedKeys(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, r"changed desktop\.json on upgrade"):
                         upgrade.require_unchanged_config(before, after)
 
+    def test_start_may_only_move_the_lists_and_every_entry_of_them(self):
+        def config(**lists):
+            return json.dumps({"look": "holo", "stt": {"learn_from_corrections": True, **lists}})
+
+        rule = {"heard": "neon", "written": "Gemini", "app": "T3 Code"}
+        record = {"id": "a", "created": 2, "changed": 2, "deleted": False}
+        thalvi = record | {"kind": "word", "word": "Thalvi"}
+        kubernetes = record | {"id": "b", "created": 1, "kind": "word", "word": "Kubernetes"}
+        neon = record | {"id": "c", "kind": "replacement", **rule}
+        name = record | {"id": "d", "kind": "app-name", "app": "T3 Code", "class": "t3-code"}
+        lists = {"phrases": ["Kubernetes", "Thalvi"], "replacements": [rule]}
+        moved = [thalvi, kubernetes, neon, name]
+        for after_config, records, problem in [
+            (config(), moved, None),
+            (config(**lists), moved, r"changed desktop\.json on upgrade"),
+            (config().replace("holo", "neon"), moved, r"changed desktop\.json on upgrade"),
+            (config(), [thalvi, neon], "other phrases"),
+            (config(), [thalvi | {"deleted": True}, kubernetes, neon], "other phrases"),
+            (config(), [thalvi, kubernetes, neon | {"written": "Neon"}], "other replacements"),
+        ]:
+            with self.subTest(problem=problem, records=len(records)), tempfile.TemporaryDirectory() as scratch:
+                before = Path(scratch) / "release-desktop.json"
+                after = Path(scratch) / "desktop.json"
+                before.write_text(config(**lists), encoding="utf-8")
+                after.write_text(after_config, encoding="utf-8")
+                (Path(scratch) / "words.json").write_text(json.dumps({"records": records}), encoding="utf-8")
+                if problem is None:
+                    upgrade.require_unchanged_config(before, after)
+                    continue
+                with self.assertRaisesRegex(RuntimeError, problem):
+                    upgrade.require_unchanged_config(before, after)
+
 
 if __name__ == "__main__":
     unittest.main()

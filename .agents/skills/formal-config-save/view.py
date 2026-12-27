@@ -1,8 +1,16 @@
 """Chart view of ConfigSave.tla: who holds the config and how far that save got."""
 import re
 
-WRITERS = {'S': 'Settings save', 'A': 'agent settings change', 'L': 'login switch'}
-LAST_STEP = {'S': 9, 'A': 9, 'L': 8}  # length of Flow(o) in the faithful, serialized design
+WRITERS = {'S': 'Settings save', 'A': 'agent settings change', 'L': 'login switch', 'M': 'merge from the sync folder'}
+REPLACE = ['rmtmp', 'create', 'write', 'rename']
+# Flow(o) in the faithful, serialized design.
+FORM = ['lock', 'snap', 'words', *REPLACE, 'apply', 'send', 'unlock']
+FLOW = {
+    'S': FORM,
+    'A': FORM,
+    'L': ['lock', 'snap', *REPLACE, 'apply', 'unlock'],
+    'M': ['lock', 'snap', 'words', 'apply', 'send', 'unlock'],
+}
 
 
 def by_writer(value: str) -> dict[str, str]:
@@ -14,26 +22,30 @@ def state(variables: dict[str, str]) -> str:
     failed = by_writer(variables['failed'])
     holder = variables['lock'].strip('"')
     if holder == 'nobody':
-        if all(step[o] > LAST_STEP[o] or failed[o] == 'TRUE' for o in WRITERS):
-            return 'every save returned [desktop.json, app and runner agree]'
+        if all(step[o] > len(FLOW[o]) or failed[o] == 'TRUE' for o in WRITERS):
+            return 'every save returned [both files, app and runner agree]'
         return 'no save in progress'
-    who, at = WRITERS[holder], step[holder]
-    if at <= 2:
+    who, at = WRITERS[holder], FLOW[holder][step[holder] - 1]
+    if at in ('lock', 'snap'):
         return f'{who} has the config to itself'
-    if at <= 6:
+    if at == 'words':
+        return f'{who} replacing words.json'
+    if at in REPLACE:
         return f'{who} replacing desktop.json'
-    if at == 7:
-        return f'{who} replaced desktop.json'
+    if at == 'apply':
+        return f'{who} has its files in place'
     return f'{who} updated the running app'
 
 
 ACTIONS = {
     'Lock': 'locks the config',
     'Snap': 'merges its change over the config',
+    'Words': 'renames the new file over words.json',
     'RmTmp': None,
     'Create': None,
     'Write': None,
     'Rename': 'renames the new file over desktop.json',
+    'Refuse': 'puts words.json back and returns an error',
     'Apply': 'sets the running config',
     'Send': None,
     'Unlock': 'unlocks',

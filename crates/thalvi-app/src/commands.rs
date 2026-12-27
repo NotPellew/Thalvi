@@ -35,7 +35,7 @@ use crate::menu_entry;
 use crate::model_switch::PendingModel;
 use crate::overlay::{self, Sample, View};
 use crate::runner::{AudioStatus, Control};
-use crate::settings::{merged, settings_json};
+use crate::settings::{merged, over_merged, settings_json};
 use crate::startup;
 use crate::status::Status;
 use crate::switch::{SwitchState, Unavailable};
@@ -94,9 +94,27 @@ pub fn settings_ready(app: AppHandle, state: State<'_, AppState>) {
 }
 
 /// Saves what Settings changed: `patch` holds only the changed settings, as a JSON merge patch.
+/// With a changed word list or replacements, `seen` holds the lists the change was made on.
 #[tauri::command]
-pub fn save_settings(patch: Value, state: State<'_, AppState>) -> Result<(), String> {
-    save(&state, settings_patch(&patch)).map(drop)
+pub fn save_settings(
+    patch: Value,
+    seen: Option<Value>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    save(&state, |current| {
+        let patch = match &seen {
+            Some(seen) => over_merged(patch, seen, current),
+            None => patch,
+        };
+        settings_patch(&patch)(current)
+    })
+    .map(drop)
+}
+
+/// Why the word list and replacements are not synced or not all in use, one sentence each.
+#[tauri::command]
+pub fn get_words_notes(state: State<'_, AppState>) -> Vec<String> {
+    state.words_notes()
 }
 
 /// The form of a Settings save: the patch merged over the config read under the save lock, as an

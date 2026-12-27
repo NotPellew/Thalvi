@@ -1,11 +1,12 @@
 //! Owns recognizer entries, their validation, and the choice of the active one.
 
-use std::{fmt, path::PathBuf};
+use std::{collections::BTreeMap, fmt, path::PathBuf};
 
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::config::SttConfig;
+use crate::config::words::WordsFolder;
 use crate::models::CatalogSpeech;
 use crate::phrases::WordList;
 use crate::recognizer::SpeechSource;
@@ -394,6 +395,8 @@ pub(crate) struct RawStt {
     phrases: WordList,
     #[serde(default)]
     replacements: Replacements,
+    #[serde(default)]
+    words_folder: Option<WordsFolder>,
 }
 
 impl RawStt {
@@ -407,6 +410,8 @@ impl RawStt {
             entries,
             phrases: self.phrases,
             replacements: self.replacements,
+            app_names: BTreeMap::new(),
+            words_folder: self.words_folder,
             learn_from_corrections,
         })
     }

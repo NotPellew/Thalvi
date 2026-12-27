@@ -1,7 +1,7 @@
 // Test doubles shared by the page tests.
 
 import { vi } from "vitest";
-import { OVERLAY_PREVIEW_STATES, type AudioStatus, type PasteKeysState, type Backend, type BuildInfo, type ChatBuild, type ChatModelInfo, type CurrentApp, type Draft, type HistoryEntry, type KeyDefaults, type Learning, type LiveEntry, type OverlayPreviewState, type PendingModel, type SpeechEntry, type SwitchState, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
+import { OVERLAY_PREVIEW_STATES, type AudioStatus, type PasteKeysState, type Backend, type BuildInfo, type ChatBuild, type ChatModelInfo, type CurrentApp, type Draft, type HistoryEntry, type KeyDefaults, type Learning, type LiveEntry, type OverlayPreviewState, type PendingModel, type SeenLists, type SpeechEntry, type SwitchState, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
 import { applyPatch } from "./fake.ts";
 import type { SettingsPatch } from "./patch.ts";
 
@@ -147,6 +147,7 @@ export function stubBackend(settings: Settings = SETTINGS, initial: Status = { s
   const audioListeners: ((audio: AudioStatus) => void)[] = [];
   const rebuildingListeners: ((rebuilding: boolean) => void)[] = [];
   const elsewhereListeners: (() => void)[] = [];
+  const wordsListeners: (() => void)[] = [];
   const schemeListeners: ((dark: boolean) => void)[] = [];
   let dark = false;
   const speechListeners: ((progress: SpeechModelProgress) => void)[] = [];
@@ -188,12 +189,15 @@ export function stubBackend(settings: Settings = SETTINGS, initial: Status = { s
     }),
     previewOverlay: vi.fn<(state: OverlayPreviewState, scale: number) => Promise<ArrayBuffer>>((state) => Promise.resolve(previewBuffer(state))),
     settingsReady: vi.fn(() => Promise.resolve()),
-    saveSettings: vi.fn<(patch: SettingsPatch) => Promise<void>>((patch) => {
+    saveSettings: vi.fn<(patch: SettingsPatch, seen?: SeenLists) => Promise<void>>((patch) => {
       held = Object.assign({ writing: null, microphone: null }, applyPatch(held, patch));
       if (held.writing !== null && Object.keys(held.writing).length === 0) held.writing = null;
       applied.push(structuredClone(held));
       return Promise.resolve();
     }),
+    pickWordsFolder: vi.fn<() => Promise<string | null>>(() => Promise.resolve("/sync/thalvi")),
+    getWordsNotes: vi.fn<() => Promise<string[]>>(() => Promise.resolve([])),
+    onWordsChanged: vi.fn((listener: () => void) => { wordsListeners.push(listener); }),
     setListening: vi.fn<(on: boolean) => Promise<void>>(() => Promise.resolve()),
     dismissError: vi.fn<() => Promise<void>>(() => Promise.resolve()),
     copyReport: vi.fn<(message: string, causes: string[]) => Promise<void>>(() => Promise.resolve()),
@@ -302,6 +306,9 @@ export function stubBackend(settings: Settings = SETTINGS, initial: Status = { s
     },
     changedElsewhere: () => {
       for (const listener of elsewhereListeners) listener();
+    },
+    wordsChanged: () => {
+      for (const listener of wordsListeners) listener();
     },
     schemeChanged: (value: boolean) => {
       dark = value;

@@ -1,6 +1,6 @@
 // The settings window: sidebar, search, pages, and the one way a change is applied.
 
-import type { AudioStatus, Backend, Look, Settings, Status } from "./contract.ts";
+import type { AudioStatus, Backend, Look, SeenLists, Settings, Status } from "./contract.ts";
 import { errorText } from "./contract.ts";
 import { createControls } from "./controls.ts";
 import { banner, el } from "./dom.ts";
@@ -189,6 +189,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     look: () => undefined,
     refresh: () => undefined,
     words: () => undefined,
+    wordsNotes: () => undefined,
     update: () => undefined,
   };
   const controls = createControls((atOnce = false) => (!atOnce && DURING_CAPTURE.includes(status.state) ? APPLIED_LATER_TEXT : APPLIED_TEXT));
@@ -398,14 +399,21 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     return Object.keys(settingsPatch(withoutModelChoice(before), withoutModelChoice(after))).length === 0;
   }
 
-  /** Reads the word list after a suggestion was accepted, leaving every other held setting alone. */
+  function listsOf({ stt }: Settings): SeenLists {
+    return { phrases: stt.phrases ?? [], replacements: stt.replacements ?? [] };
+  }
+
+  /** Reads the word list and replacements again, leaving every other held setting alone. */
   function reloadWordList(): void {
-    void queue.then(async () => {
+    queue = queue.then(async () => {
       if (settings === null) return;
-      const loaded = await backend.getSettings();
-      if (loaded.stt.phrases === undefined) delete settings.stt.phrases;
-      else settings.stt.phrases = loaded.stt.phrases;
-      live.words();
+      const { phrases, replacements } = (await backend.getSettings()).stt;
+      const held = JSON.stringify(listsOf(settings));
+      if (phrases === undefined) delete settings.stt.phrases;
+      else settings.stt.phrases = phrases;
+      if (replacements === undefined) delete settings.stt.replacements;
+      else settings.stt.replacements = replacements;
+      if (JSON.stringify(listsOf(settings)) !== held) live.words();
     }).catch((error: unknown) => {
       loadFailure = errorText(error);
       feedback();
@@ -509,7 +517,9 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       const patch = settingsPatch(settings, next);
       if (Object.keys(patch).length === 0) return;
       try {
-        await backend.saveSettings(patch);
+        const seen = listsOf(settings);
+        if (JSON.stringify(listsOf(next)) === JSON.stringify(seen)) await backend.saveSettings(patch);
+        else await backend.saveSettings(patch, seen);
       } catch (error) {
         const reason = errorText(error);
         throw new Error(options.explain ? options.explain(reason) : reason);
@@ -601,6 +611,10 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
   backend.onThemeChanged((dark) => { void backend.setDark(dark); });
   backend.onSettingsChangedElsewhere(() => {
     load();
+  });
+  backend.onWordsChanged(() => {
+    reloadWordList();
+    live.wordsNotes();
   });
   backend.onStatus(showStatus);
   backend.getStatus().then(showStatus).catch((error: unknown) => {

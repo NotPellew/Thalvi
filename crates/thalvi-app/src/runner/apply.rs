@@ -150,6 +150,7 @@ fn retunes_only(old: &DesktopConfig, new: &DesktopConfig) -> bool {
         wake: new.wake.clone().with_enabled(old.wake.enabled()),
         stt: thalvi_desktop::config::SttConfig {
             learn_from_corrections: old.stt.learn_from_corrections,
+            words_folder: old.stt.words_folder.clone(),
             ..new.stt.clone()
         },
         desktop_control: old.desktop_control,

@@ -1,0 +1,25 @@
+{
+  "about": "One entry added on two computers stays once: the newer, or at equal times the greater ID. The other is deleted at its own time plus 1.",
+  "copies": [
+    {"version": 1, "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "records": [
+      {"id": "00000000000000000000000000000001", "created": 1798290000000, "changed": 1798290000000, "deleted": false, "kind": "word", "word": "Thalvi"},
+      {"id": "00000000000000000000000000000003", "created": 1798290000001, "changed": 1798290000001, "deleted": false, "kind": "replacement", "heard": "neon", "written": "Gemini 4 Neon", "app": "T3 Code"},
+      {"id": "00000000000000000000000000000005", "created": 1798290000002, "changed": 1798290000002, "deleted": false, "kind": "word", "word": "Kelvin"},
+      {"id": "00000000000000000000000000000007", "created": 1798290000003, "changed": 1798290000003, "deleted": false, "kind": "replacement", "heard": "neon", "written": "Neon light"}
+    ]},
+    {"version": 1, "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "records": [
+      {"id": "00000000000000000000000000000002", "created": 1798290000005, "changed": 1798290000005, "deleted": false, "kind": "word", "word": "Thalvi"},
+      {"id": "00000000000000000000000000000004", "created": 1798290000006, "changed": 1798290000006, "deleted": false, "kind": "replacement", "heard": "NEON", "written": "Neon", "app": "t3 code"},
+      {"id": "00000000000000000000000000000006", "created": 1798290000007, "changed": 1798290000002, "deleted": false, "kind": "word", "word": "Kelvin"}
+    ]}
+  ],
+  "merged": [
+    {"id": "00000000000000000000000000000001", "created": 1798290000000, "changed": 1798290000001, "deleted": true, "kind": "word", "word": "Thalvi"},
+    {"id": "00000000000000000000000000000003", "created": 1798290000001, "changed": 1798290000002, "deleted": true, "kind": "replacement", "heard": "neon", "written": "Gemini 4 Neon", "app": "T3 Code"},
+    {"id": "00000000000000000000000000000005", "created": 1798290000002, "changed": 1798290000003, "deleted": true, "kind": "word", "word": "Kelvin"},
+    {"id": "00000000000000000000000000000007", "created": 1798290000003, "changed": 1798290000003, "deleted": false, "kind": "replacement", "heard": "neon", "written": "Neon light"},
+    {"id": "00000000000000000000000000000002", "created": 1798290000005, "changed": 1798290000005, "deleted": false, "kind": "word", "word": "Thalvi"},
+    {"id": "00000000000000000000000000000004", "created": 1798290000006, "changed": 1798290000006, "deleted": false, "kind": "replacement", "heard": "NEON", "written": "Neon", "app": "t3 code"},
+    {"id": "00000000000000000000000000000006", "created": 1798290000007, "changed": 1798290000002, "deleted": false, "kind": "word", "word": "Kelvin"}
+  ]
+}

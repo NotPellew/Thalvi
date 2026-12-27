@@ -20,6 +20,7 @@ mod settings;
 mod startup;
 mod status;
 mod switch;
+mod sync;
 mod tray;
 mod update;
 mod updater;
