@@ -9,6 +9,8 @@ mod gnome;
 #[cfg(target_os = "linux")]
 mod hyprland;
 mod line;
+mod screen;
+pub use screen::follow_screen;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "windows")]

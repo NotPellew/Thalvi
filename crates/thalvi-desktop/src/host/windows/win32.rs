@@ -5,6 +5,8 @@
     reason = "platform: desktop window, clipboard and input operations rely on Win32 FFI; each block states its safety conditions"
 )]
 
+mod lock;
+
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::io;
