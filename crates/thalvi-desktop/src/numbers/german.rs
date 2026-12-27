@@ -12,8 +12,13 @@ pub(super) fn german_estimate(
     text: &str,
     tokens: &[Word],
     at: usize,
+    last: usize,
     protected: &BTreeSet<String>,
 ) -> bool {
+    let suffix = |word: &str| word == "prozent" || german_scale(word).is_some();
+    if last != at && !(last == at + 1 && suffix(&tokens[last].lower)) {
+        return false;
+    }
     let small = |index: usize| {
         tokens.get(index).is_some_and(|word| {
             !protected.contains(&word.lower)
@@ -40,21 +45,21 @@ pub(super) fn german_estimate(
     let runs_on = |from: usize, to: usize, word: &str| {
         german_continues(word) && whitespace_between(text, &tokens[from], &tokens[to])
     };
-    let list = ["und", "oder"];
+    let conjunctions = ["und", "oder"];
     let pair = |first: usize, second: usize| {
         linked(first, second, &["oder"])
             && first.checked_sub(1).is_none_or(|before| {
                 !runs_on(before, first, &tokens[before].lower)
-                    && !linked(before, first, &list)
+                    && !linked(before, first, &conjunctions)
                     && before
                         .checked_sub(1)
-                        .is_none_or(|outer| !linked(outer, first, &list))
+                        .is_none_or(|outer| !linked(outer, first, &conjunctions))
             })
             && tokens.get(second + 1).is_none_or(|after| {
-                after.lower == "prozent" || !runs_on(second, second + 1, &after.lower)
+                suffix(&after.lower) || !runs_on(second, second + 1, &after.lower)
             })
-            && !linked(second, second + 1, &list)
-            && !linked(second, second + 2, &list)
+            && !linked(second, second + 1, &conjunctions)
+            && !linked(second, second + 2, &conjunctions)
     };
     let earlier = |distance: usize| {
         at.checked_sub(distance)
@@ -263,7 +268,7 @@ pub(super) fn german_replacement(words: &[&str], form: Form) -> Option<(usize, S
     if let [number, "komma", rest @ ..] = words
         && let Some(value) = german_value(number)
     {
-        let (fraction, used) = digit_run(rest, german_unit)?;
+        let (fraction, used) = german_fraction(rest)?;
         let scaled = rest
             .get(used)
             .is_some_and(|next| german_scale(next).is_some());
@@ -282,6 +287,20 @@ pub(super) fn german_replacement(words: &[&str], form: Form) -> Option<(usize, S
         return Some(percentage);
     }
     german_value(first).map(|value| (1, grouped(value, '.')))
+}
+
+/// A run of digits preserves leading zeroes. A single number word can also give the
+/// fraction ("Komma fünfundzwanzig"), but an article starts a new phrase.
+fn german_fraction(words: &[&str]) -> Option<(String, usize)> {
+    let digit =
+        |word: &str| german_unit(word).filter(|_| word == "eins" || !german_keeps_word(word));
+    digit_run(words, digit).or_else(|| {
+        let first = words.first()?;
+        if german_scale(first).is_some() {
+            return None;
+        }
+        Some((german_version_part(first)?, 1))
+    })
 }
 
 fn german_percentage(words: &[&str]) -> Option<(usize, String)> {
@@ -311,7 +330,7 @@ fn german_scaled(words: &[&str]) -> Option<(usize, String)> {
         let Some(value) = german_value(word) else {
             break;
         };
-        if value < 1000 && german_starts_phrase(&words[used..]) {
+        if value == 0 || (value < 1000 && german_starts_phrase(&words[used..])) {
             break;
         }
         let scale = words
@@ -337,7 +356,7 @@ fn german_scaled(words: &[&str]) -> Option<(usize, String)> {
 fn german_starts_phrase(words: &[&str]) -> bool {
     match words {
         [_, "prozent" | "uhr", ..] => true,
-        [_, "komma", next, ..] => german_unit(next).is_some(),
+        [_, "komma", rest @ ..] => german_fraction(rest).is_some(),
         _ => german_version(words).is_some(),
     }
 }

@@ -209,6 +209,15 @@ const GERMAN_CASES: &[(&str, &str)] = &[
     ("eins Komma fünf", "1,5"),
     ("eins Komma fünf Millionen", "1,5 Millionen"),
     ("ein Komma fünf Millionen", "1,5 Millionen"),
+    ("zwei Komma fünfundzwanzig Millionen", "2,25 Millionen"),
+    ("zwei Komma null fünf Millionen", "2,05 Millionen"),
+    (
+        "zwei Millionen vier Komma fünfundzwanzig Prozent",
+        "2.000.000 4,25 Prozent",
+    ),
+    ("zwei Millionen null Fehler", "2.000.000 0 Fehler"),
+    ("zwei oder drei Millionen", "zwei oder drei Millionen"),
+    ("ein Komma eine Million", "ein Komma 1.000.000"),
     // An article before "Komma" is about the punctuation mark, not a decimal.
     ("Füge ein Komma ein.", "Füge ein Komma ein."),
     (
