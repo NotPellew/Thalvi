@@ -476,7 +476,7 @@ cmd_preflight() {
     command -v "$tool" >/dev/null || die "missing $tool"
   done
   python3 -c 'from PIL import Image' || die "image checks need Python Pillow"
-  if has_tools gnome-shell pipewire wireplumber ffmpeg xdpyinfo &&
+  if [ -x /usr/bin/Xwayland ] && has_tools gnome-shell pipewire wireplumber ffmpeg xdpyinfo &&
     /usr/bin/python3 -I -c 'import gi; gi.require_version("Gdk", "3.0")' 2>/dev/null; then
     return 0
   fi
