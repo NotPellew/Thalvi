@@ -1,8 +1,45 @@
 //! Whether a Linux session runs the login entry, and the advice Hyprland needs instead.
 
+use tauri::{AppHandle, Builder, Runtime};
+use tauri_plugin_autostart::ManagerExt;
+
 use thalvi_desktop::host::Session;
 
+use super::{APP_NAME, LOGIN_ARG};
 use crate::switch::Unavailable;
+
+/// Adds the plugin that writes the XDG autostart file.
+pub fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
+    builder.plugin(
+        tauri_plugin_autostart::Builder::new()
+            .app_name(APP_NAME)
+            .arg(LOGIN_ARG)
+            .build(),
+    )
+}
+
+pub fn is_enabled<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|error| error.to_string())
+}
+
+pub fn enable<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    app.autolaunch().enable().map_err(|error| error.to_string())
+}
+
+pub fn disable<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    app.autolaunch()
+        .disable()
+        .map_err(|error| error.to_string())
+}
+
+/// XDG autostart is per user here; Thalvi never wrote a system-wide file.
+pub fn remove_machine_entry() {}
+
+pub fn starts_for_every_user() -> bool {
+    false
+}
 
 /// The plugin's entry is an XDG autostart file, which the user's system startup list governs.
 pub fn turned_off_by_user() -> bool {

@@ -360,7 +360,11 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
           failedDownload = wanted;
           const onRow = field.node.contains(document.activeElement);
           state.render();
-          if (onRow) download.focus();
+          if (onRow && !download.hidden) {
+            download.focus();
+            // Leaving an open picker commits its highlighted choice before Download takes focus, which can hide Download.
+            if (document.activeElement !== download) picker.focus();
+          }
         },
       );
     }
@@ -692,13 +696,27 @@ function wordListTable({ settings, controls, apply }: PageContext): { node: HTML
 }
 
 /** Edits the corrections applied after recognition. */
-function replacementsTable({ settings, apply }: PageContext): HTMLElement {
+function replacementsTable({ settings, apply, appStylesUnavailable }: PageContext): HTMLElement {
   const list = el("div", { class: "table" });
   const problem = note();
   const heard = el("input", { type: "text", "aria-label": "Heard phrase", placeholder: "Heard", spellcheck: "false", autocomplete: "off" });
   const written = el("input", { type: "text", "aria-label": "Written replacement", placeholder: "Written", spellcheck: "false", autocomplete: "off" });
+  const app = el("select", { "aria-label": "App for this replacement" });
+  // The apps table can change the configured apps after this page was built; refill the choice
+  // from the current settings each time the select is opened, keeping the current choice.
+  const fillApps = (): void => {
+    const current = app.value;
+    app.replaceChildren(
+      el("option", { value: "" }, "Everywhere"),
+      ...Object.keys(settings.apps).map((name) => el("option", { value: name }, name)),
+    );
+    if (current in settings.apps) app.value = current;
+  };
+  app.addEventListener("focus", fillApps);
+  fillApps();
+  if (appStylesUnavailable !== null) app.disabled = true;
   const add = el("button", { type: "submit" }, "Add");
-  const form = el("form", { class: "trow add replacement" }, heard, el("span", { "aria-hidden": "true" }, "→"), written, add);
+  const form = el("form", { class: "trow add replacement" }, heard, el("span", { "aria-hidden": "true" }, "→"), written, app, add);
 
   async function change(edit: (rules: PhraseReplacement[]) => PhraseReplacement[]): Promise<boolean> {
     try {
@@ -719,7 +737,7 @@ function replacementsTable({ settings, apply }: PageContext): HTMLElement {
     list.replaceChildren(...(settings.stt.replacements ?? []).map((rule, index) => {
       const remove = button("×", () => {
         busy(remove, true);
-        void change((rules) => rules.filter((known) => known.heard !== rule.heard)).then((applied) => {
+        void change((rules) => rules.filter((known) => known.heard !== rule.heard || known.app !== rule.app)).then((applied) => {
           if (!applied) {
             busy(remove, false);
             return;
@@ -734,6 +752,7 @@ function replacementsTable({ settings, apply }: PageContext): HTMLElement {
         el("span", { class: "phrase" }, rule.heard),
         el("span", { "aria-hidden": "true" }, "→"),
         el("span", { class: "phrase" }, rule.written),
+        el("span", { class: "supporting" }, rule.app ?? "Everywhere"),
         remove,
       );
     }));
@@ -742,7 +761,8 @@ function replacementsTable({ settings, apply }: PageContext): HTMLElement {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (add.getAttribute("aria-disabled") === "true") return;
-    const rule = { heard: heard.value, written: written.value };
+    const rule: PhraseReplacement = { heard: heard.value, written: written.value };
+    if (app.value !== "") rule.app = app.value;
     busy(add, true);
     void change((rules) => [...rules, rule]).then((applied) => {
       busy(add, false);
@@ -750,12 +770,16 @@ function replacementsTable({ settings, apply }: PageContext): HTMLElement {
       render();
       if (heard.value === rule.heard && written.value === rule.written) {
         heard.value = written.value = "";
+        app.value = "";
       }
       if (document.activeElement === add) heard.focus();
     });
   });
   render();
-  return el("div", { class: "stack wide" }, list, form, problem);
+  const unavailableNote = appStylesUnavailable !== null
+    ? unavailable({ kind: "unavailable", reason: appStylesUnavailable, line: null })
+    : null;
+  return el("div", { class: "stack wide" }, ...(unavailableNote ? [unavailableNote] : []), list, form, problem);
 }
 
 /** The switch and the pending names, both driven by what learning holds in memory. */
@@ -924,7 +948,7 @@ function recordKey(
     }
   };
   for (const notice of others) say(notice, "");
-  prompt.textContent = "Press the new key. Escape cancels.";
+  say(prompt, "Press the new key. Escape cancels.");
   busy(start, true);
   start.focus();
   window.addEventListener("keydown", record, true);
@@ -981,7 +1005,7 @@ function keybindRow(
     mode.field.disabled = fixed;
   };
   const clear = (): void => {
-    applied.textContent = "";
+    say(applied, "");
     say(problem, "");
   };
   const change = (edit: (row: KeyBind) => KeyBind, explain?: (reason: string) => string): Promise<void> => {
@@ -991,7 +1015,7 @@ function keybindRow(
       if (row === undefined) return;
       next.keys[index] = edit(row);
     }, explain === undefined ? {} : { explain }).then(() => {
-      applied.textContent = APPLIED_TEXT;
+      say(applied, APPLIED_TEXT);
       describe(settings.keys[index] ?? bind);
     });
   };
@@ -1104,7 +1128,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
       applied,
       [problem],
       (name) => {
-        applied.textContent = "";
+        say(applied, "");
         apply((next) => {
           next.keys.push({ action: "dictate", mode: "hold", key: name });
         }, { explain: (reason) => keyNotice(reason, name) }).then(
@@ -1117,7 +1141,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
         );
       },
       () => {
-        applied.textContent = "";
+        say(applied, "");
       },
     );
   });
@@ -1170,7 +1194,7 @@ function desktopControl({ settings, controls, apply, holdKeyUnavailable }: PageC
         void apply((next) => {
           next.control_key = name;
         }, { explain: (reason) => keyNotice(reason, name) }).then(() => {
-          applied.textContent = APPLIED_TEXT;
+          say(applied, APPLIED_TEXT);
           describe();
         }, (error: unknown) => {
           say(problem, errorText(error));
@@ -2499,8 +2523,6 @@ function speech(context: PageContext): SpeechRows {
       else delete next.writing.openings;
     }).then(() => {
       if (rebuild) renderOpenings();
-    }, (error: unknown) => {
-      say(openingProblem, errorText(error));
     });
   }
 
@@ -2513,7 +2535,9 @@ function speech(context: PageContext): SpeechRows {
           setOpenings((known) => known.map((other) => (other.phrase === opening.phrase ? { ...other, prompt: value } : other)), false),
         { rows: 5, label: `Prompt for “${opening.phrase}”` });
         const remove = button("Remove", () => {
-          void setOpenings((known) => known.filter((other) => other.phrase !== opening.phrase));
+          void setOpenings((known) => known.filter((other) => other.phrase !== opening.phrase)).catch((error: unknown) => {
+            say(openingProblem, errorText(error));
+          });
         }, "destructive");
         remove.setAttribute("aria-label", `Remove “${opening.phrase}”`);
         return el("div", { class: "stack wide" }, el("div", { class: "trow" }, el("span", { class: "phrase" }, `“${opening.phrase}”`), remove), prompt.node);
@@ -2540,6 +2564,8 @@ function speech(context: PageContext): SpeechRows {
       if (!(settings.writing?.openings ?? []).some((known) => known.phrase === phrase)) return;
       input.value = "";
       input.focus();
+    }, (error: unknown) => {
+      say(openingProblem, errorText(error));
     });
   });
   const openingsField = el(
@@ -2571,7 +2597,7 @@ function speech(context: PageContext): SpeechRows {
     appStylesList.replaceChildren(...(settings.writing?.apps ?? []).map((style, index) => {
       if (context.appStylesUnavailable !== null) {
         const prompt = el("textarea", { rows: "4", readonly: "", "aria-label": `Prompt for app “${style.app}”` });
-        prompt.value = style.prompt;
+        prompt.defaultValue = style.prompt;
         return el("div", { class: "stack wide" }, el("div", { class: "trow server" }, el("span", { class: "phrase" }, style.app), el("span", { class: "supporting" }, `Title contains: ${style.title ?? "—"}`)), prompt);
       }
       const update = (change: (app: WritingAppStyle) => WritingAppStyle): Promise<void> =>
