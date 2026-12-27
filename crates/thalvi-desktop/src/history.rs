@@ -10,8 +10,10 @@ use tokio::sync::oneshot;
 use crate::capture::CaptureRoute;
 use crate::delivery::Finished;
 use crate::engine::CaptureOutcome;
-use crate::metrics::now_ms;
+use crate::metrics::{Dictation, now_ms};
 use crate::private;
+
+pub mod forget;
 
 /// The most entries a history may be asked to keep.
 pub const MAX_LIMIT: usize = 1000;
@@ -111,6 +113,10 @@ pub struct Entry {
     /// The user's cleanup of the pasted span, kept beside what was heard; absent when none arrived.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corrected: Option<String>,
+    /// The capture it came from, which names its recordings and its draft; absent in entries
+    /// written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dictation: Option<Dictation>,
 }
 
 /// A finished capture to record; the store adds the id and the time.
@@ -122,6 +128,7 @@ pub struct Capture {
     pub outcome: Outcome,
     /// How a dictation cleanup ended; `None` when none ran.
     pub cleanup: Option<String>,
+    pub dictation: Option<Dictation>,
 }
 
 impl Capture {
@@ -160,6 +167,7 @@ impl Capture {
             route: None,
             outcome,
             cleanup: None,
+            dictation: None,
         })
     }
 }
@@ -252,6 +260,7 @@ impl Store {
             outcome: capture.outcome,
             cleanup: capture.cleanup,
             corrected: None,
+            dictation: capture.dictation,
         });
         drop_oldest(&mut entries, config.limit());
         self.write(&entries)?;
@@ -462,6 +471,7 @@ mod tests {
             route: None,
             outcome: Outcome::Accepted,
             cleanup: None,
+            dictation: None,
         }
     }
 
@@ -512,11 +522,9 @@ mod tests {
         let slack = || Some("Slack".to_owned());
         let kept = |text: &str, target, outcome| {
             Some(Capture {
-                text: text.to_owned(),
                 target,
-                route: None,
                 outcome,
-                cleanup: None,
+                ..capture(text)
             })
         };
         for (name, outcome, delivery, expected) in [
@@ -629,6 +637,7 @@ mod tests {
                     route: Some(CaptureRoute::Control),
                     outcome: Outcome::Cancelled,
                     cleanup: None,
+                    dictation: None,
                 },
             )
             .unwrap();

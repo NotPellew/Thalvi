@@ -9,7 +9,8 @@ Spec: none — the package checks do not drive draft recovery, deletion and rest
 
 - `history-recover` edit, copy and reset the last text without sending it.
 - `history-retain` enforce the entry limit and keep earlier rows when saving stops.
-- `history-delete` confirm removal of one entry or the entire log.
+- `history-delete` confirm removal of one dictation with its draft and
+  recordings, from either place, or of the entire log.
 - `history-recordings` control metrics, diagnostic text and audio independently of history.
 
 ## How to get to it (user POV)
@@ -43,10 +44,13 @@ the run and inspect only this run's synthetic data.
    Activate **Copy text**, read the exact clipboard bytes, then **Reset to
    original**. The original draft returns. Saved history stays unchanged.
 6. On the newest row select **Delete**. Check **Keep** has focus. Confirm
-   **Yes, delete** and verify just that ID disappears. Select **Clear history**
+   **Yes, delete** and verify just that ID and its recordings folder (the
+   entry's `dictation`) disappear. Feed one more capture with **Keep a history**
+   and the recordings on, then **Delete** it under **Last dictation**: its row
+   and folder go too. Select **Clear history**
    and accept the default **Keep history** first. Reopen and choose **Yes,
    clear history**. Expect **Nothing has been kept yet.**, no history file,
-   and unchanged diagnostic files.
+   no folder of a deleted entry, and unchanged metrics.
 7. [Restart without replacing the config](settings.md). Check the empty list,
    **Nothing to recover yet**, limit 2 and all four switches off. Compare
    `.settings | {history,recordings}` from `ctl settings get` with
@@ -67,7 +71,7 @@ different drafts. Limit 200 ms. A copy error or stale text fails the check.
 
 ## Gotchas
 
-- Deleting history does not remove recordings or clear the in-memory draft.
-  Verify each separately. Never exercise deletion against a developer profile.
+- Deleting an entry written before entries named their `dictation` leaves its
+  recordings, and so does ageing out past the limit. Never exercise deletion against a developer profile.
 - A cancellation before any words are available is a poor recovery fixture.
   Wait for the complete sentence in the preview before cancelling.
