@@ -2,6 +2,7 @@
 
 use super::{
     Control,
+    lock::Stopped,
     requests::{Requests, drive},
     rig::{Rig, Session},
     run::{Flow, Runner},
@@ -21,6 +22,8 @@ use tokio::sync::{mpsc, oneshot};
 #[derive(Default)]
 struct State {
     enabled: bool,
+    /// The screen is locked, so no command starts.
+    locked: bool,
     active: Option<Active>,
 }
 
@@ -53,10 +56,23 @@ impl Toggle {
         }
     }
 
+    pub(super) fn set_locked(&self, locked: bool) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .locked = locked;
+        if locked {
+            self.stop();
+        }
+    }
+
     pub(crate) fn press(&self) -> Result<(), &'static str> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if !state.enabled {
             return Err("Desktop control is off or its shortcut is unavailable.");
+        }
+        if state.locked {
+            return Err("The screen is locked.");
         }
         if let Some(active) = state.active.as_mut() {
             if let Some(end) = active.end.take() {
@@ -169,7 +185,11 @@ async fn run_service<H: Host + 'static>(
 }
 
 impl<S: Rig> Runner<S> {
-    fn record_command(&self, text: Option<String>, outcome: Outcome) {
+    fn record_command(&mut self, text: Option<String>, outcome: Outcome) {
+        let dictation = self
+            .session
+            .as_mut()
+            .and_then(|session| session.engine.take_dictation());
         if let Some(text) = text.filter(|s| !s.trim().is_empty()) {
             self.history.record_in_background(
                 self.config.history,
@@ -179,6 +199,7 @@ impl<S: Rig> Runner<S> {
                     route: Some(CaptureRoute::Control),
                     outcome,
                     cleanup: None,
+                    dictation,
                 },
             );
         }
@@ -235,6 +256,15 @@ impl<S: Rig> Runner<S> {
         };
         if outcome.is_none() {
             feeder.cancel();
+        }
+        if !requests.ended
+            && frames.stopped()
+            && matches!(
+                outcome,
+                Some(CommandCapture::Cancelled(_) | CommandCapture::Failed(..))
+            )
+        {
+            self.stopped_by_lock = Some(Stopped::Words { kept: false });
         }
         let cancelled = requests.ended || permit.stopped();
         let (text, result) = match outcome {

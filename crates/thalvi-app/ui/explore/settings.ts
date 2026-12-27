@@ -465,11 +465,11 @@ const REGRESSIONS: { issue: number; title: string; query?: string; steps: Step[]
   },
   {
     issue: 534,
-    title: "Discard the last dictation",
+    title: "Delete the last dictation",
     steps: [
       { kind: "click", name: "History & privacy" },
       { kind: "key", key: "Tab" },
-      { kind: "click", name: "Discard last dictation" },
+      { kind: "click", name: "Delete the last dictation" },
       { kind: "type", text: "." },
     ],
   },

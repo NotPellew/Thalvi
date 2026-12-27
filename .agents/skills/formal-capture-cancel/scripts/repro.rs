@@ -24,7 +24,7 @@ use thalvi_desktop::host::{
     Reference, WebUrl, WindowApp,
 };
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
-use thalvi_desktop::metrics::Recorder;
+use thalvi_desktop::metrics::{Dictation, Recorder};
 use thalvi_desktop::recognizer::{
     FakeRecognizer, FakeSession, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
 };
@@ -84,7 +84,12 @@ impl Host for RecordingHost {
         self.called("copy_audio");
         Ok(AudioDelivery::Copied)
     }
-    fn link_reference(&self, _: &String, _: Reference) -> Result<Linking, HostError> {
+    fn link_reference(
+        &self,
+        _: &String,
+        _: Reference,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Linking, HostError> {
         self.called("link_reference");
         Ok(Linking::NotOffered)
     }
@@ -444,6 +449,7 @@ async fn closing_capture_local(cancel: bool) {
             drafts: &drafts,
             config: &config,
             recorder: &recorder,
+            dictation: None,
             learning: &learning,
             watch_enabled: &watch_enabled,
             watch_cancel: &mut watch_cancel,

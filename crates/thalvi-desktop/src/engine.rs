@@ -14,6 +14,7 @@ mod listen;
 mod live;
 mod outcome;
 mod release;
+mod screen;
 mod start;
 mod submit_preview;
 mod write;
@@ -35,7 +36,7 @@ use crate::cues::{Cue, CueEngine, CueError, CueTiming, Cues, Mic};
 use crate::entries::LiveKind;
 use crate::frame::{FRAME_SAMPLES, Frame, Queued};
 use crate::hold::{KeyState, Presses, Refusal};
-use crate::metrics::{RecordKinds, Recorder};
+use crate::metrics::{Dictation, RecordKinds, Recorder};
 use crate::models::CatalogSpeech;
 use crate::recognizer::{Recognizer, SpeechSource};
 use crate::replacements::Replacements;
@@ -49,6 +50,7 @@ use crate::writing::Writing;
 pub use audio_hold::{AudioClip, AudioHold, AudioHoldOutcome};
 use live::{Live, Started, Woke};
 pub use outcome::{CaptureError, CaptureOutcome, ListenError};
+pub use screen::{Screen, UntilLocked};
 pub use submit_preview::{PreviewError, SubmitPreview};
 
 /// How long the wake cue and a recognizer that is not loading a model have to be ready before the capture is abandoned.
@@ -126,6 +128,11 @@ pub trait FrameSource {
     /// A known failure, even while frames queued before it are still readable.
     fn failure(&mut self) -> Option<AudioError> {
         None
+    }
+
+    /// Resolves once the screen is locked; never for a source that does not follow it.
+    fn locked(&mut self) -> impl Future<Output = ()> {
+        pending()
     }
 
     /// Whether the frames now come from a file rather than a microphone.
@@ -378,6 +385,7 @@ struct FinalTextRules {
     style: Style,
     words: Vec<String>,
     language_hint: Option<Language>,
+    apps: std::collections::BTreeMap<String, crate::host::App>,
 }
 
 /// Wake listening and capture, owning everything they share.
@@ -443,6 +451,8 @@ pub struct Engine<R, W, C> {
     release_note: Option<String>,
     /// How the last cleanup ended (`cleaned` or `raw: <reason>`), and the words as recognized.
     cleanup_record: Option<(String, String)>,
+    /// The latest capture's name, until the caller takes it to keep beside the text.
+    dictation: Option<Dictation>,
 }
 
 async fn until(at: Option<Instant>) {
@@ -518,6 +528,7 @@ where
                     .map_or_else(Style::default, Writing::style),
                 words: config.stt.phrases.phrases().to_vec(),
                 language_hint: config.stt.entries.active_live().language(),
+                apps: config.apps.clone(),
             },
             language: config.stt.entries.active_live().language(),
             chat: parts.chat,
@@ -555,6 +566,7 @@ where
             cleanup_note: None,
             release_note: None,
             cleanup_record: None,
+            dictation: None,
         };
         (engine, handle)
     }
@@ -609,6 +621,11 @@ where
     /// How the cleanup of the capture that just ended went, and the words as recognized.
     pub fn take_cleanup(&mut self) -> Option<(String, String)> {
         self.cleanup_record.take()
+    }
+
+    /// The name of the capture that just ended, under which its recordings are kept.
+    pub fn take_dictation(&mut self) -> Option<Dictation> {
+        self.dictation.take()
     }
 
     /// The presses refused during the capture that just ran, since this was last called: each

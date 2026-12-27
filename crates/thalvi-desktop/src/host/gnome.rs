@@ -215,8 +215,7 @@ fn token_file() -> Option<PathBuf> {
 impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
     fn gio_open(&self, what: &str) -> Result<(), HostError> {
         self.run
-            .run("gio", &["open", what], None)
-            .map(|_| ())
+            .spawn_detached("gio", &["open", what])
             .map_err(|error| tool(&error))
     }
 
@@ -509,6 +508,7 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
         &self,
         _target: &Target,
         _reference: Reference,
+        _locked: &dyn Fn() -> bool,
     ) -> Result<Linking, HostError> {
         Err(HostError::Unsupported(NO_APP_KNOWN.to_owned()))
     }
@@ -825,8 +825,8 @@ mod tests {
         assert_eq!(
             host_ok.run.commands(),
             [
-                "gio open https://github.com/NotPellew/Thalvi",
-                "gio open /home/me/My Notes"
+                "detached gio open https://github.com/NotPellew/Thalvi",
+                "detached gio open /home/me/My Notes"
             ]
         );
     }

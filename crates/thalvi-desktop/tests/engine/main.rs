@@ -49,6 +49,7 @@ mod final_text;
 mod hold;
 mod keys;
 mod limits;
+mod lock;
 mod metrics;
 mod polling;
 mod recordings;
@@ -426,13 +427,16 @@ fn frames_of(calls: Vec<FakeCall>) -> Vec<Frame> {
 }
 
 /// Runs a wake then a capture on the engine, as a caller would.
-fn capture_task(engine: TestEngine, frames: FakeFrames) -> JoinHandle<CaptureOutcome> {
+fn capture_task(
+    engine: TestEngine,
+    frames: impl FrameSource + 'static,
+) -> JoinHandle<CaptureOutcome> {
     capture_in(engine, frames, WakeTrigger::Capture, None)
 }
 
 fn capture_in(
     mut engine: TestEngine,
-    mut frames: FakeFrames,
+    mut frames: impl FrameSource + 'static,
     trigger: WakeTrigger,
     window: Option<WindowApp>,
 ) -> JoinHandle<CaptureOutcome> {
@@ -592,7 +596,7 @@ fn wake_lines(dir: &std::path::Path, event: &str) -> Vec<serde_json::Value> {
 }
 
 /// Runs a hold then its capture on the engine, as a caller would.
-fn hold_task(engine: TestEngine, frames: FakeFrames) -> JoinHandle<CaptureOutcome> {
+fn hold_task(engine: TestEngine, frames: impl FrameSource + 'static) -> JoinHandle<CaptureOutcome> {
     capture_in(engine, frames, WakeTrigger::Key, None)
 }
 
@@ -890,7 +894,11 @@ impl Rig {
 }
 
 impl Ask {
-    fn start(self, engine: TestEngine, frames: FakeFrames) -> JoinHandle<CaptureOutcome> {
+    fn start(
+        self,
+        engine: TestEngine,
+        frames: impl FrameSource + 'static,
+    ) -> JoinHandle<CaptureOutcome> {
         match self {
             Self::Ending => capture_task(engine, frames),
             Self::Key => hold_task(engine, frames),
