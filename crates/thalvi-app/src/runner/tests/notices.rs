@@ -160,7 +160,8 @@ async fn control_key_and_hold_key_problems_clear_only_their_own() {
     Box::pin(runner.handle(Control::HoldKeyWorks)).await;
     assert_eq!(publisher.view().mode, Mode::Idle);
 
-    runner.command_problem = Some("F11 is taken.".to_owned());
+    Box::pin(runner.handle(Control::CommandKeyFailed("F11 is taken.".to_owned()))).await;
+    runner.open_microphone().await;
     runner.show_hold_problem();
     assert!(
         matches!(&publisher.view().mode, Mode::Failed(f) if f.headline == "Control key unavailable")
