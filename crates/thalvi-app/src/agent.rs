@@ -1557,10 +1557,16 @@ mod tests {
             .push(entry("cybrex2", "realtime", true, Some(SECRET)));
 
         assert!(before["settings"]["stt"].get("replacements").is_none());
-        let replacements = json!([{"heard": "get hub", "written": "GitHub"}]);
-        let set = rig.set(json!({"stt": {
-            "entries": entries, "phrases": ["Cybrex2"], "replacements": replacements
-        }}));
+        let replacements = json!([
+            {"heard": "get hub", "written": "GitHub"},
+            {"heard": "neon", "written": "Gemini 4 Neon", "app": "t3code"}
+        ]);
+        let set = rig.set(json!({
+            "apps": {"t3code": {"classes": ["t3code"]}},
+            "stt": {
+                "entries": entries, "phrases": ["Cybrex2"], "replacements": replacements
+            }
+        }));
         assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
 
         let after = rig.ask(&Request::SettingsGet);
@@ -1594,23 +1600,33 @@ mod tests {
         let unchanged = rig.set(json!({"look": "holo"}));
         assert_eq!(unchanged, json!({"ok": true, "changed": false}));
 
-        let invalid = json!({"stt": {"replacements": [
-            {"heard": "get hub", "written": "GitHub"},
-            {"heard": "GET HUB", "written": "github"}
-        ]}});
-        let message = "Each heard phrase must be unique, ignoring case.";
-        assert_eq!(
-            rig.ask(&Request::SettingsCheck {
-                settings: invalid.clone()
-            })["error"],
-            message
-        );
-        assert_eq!(rig.set(invalid)["error"], message);
-        assert_eq!(
-            rig.ask(&Request::SettingsGet)["settings"]["stt"]["replacements"],
-            replacements
-        );
-        assert_eq!(rig.fake.saves.store.load().unwrap(), rig.fake.config());
+        let config = rig.fake.config();
+        for (invalid, message) in [
+            (
+                json!({"stt": {"replacements": [
+                    {"heard": "get hub", "written": "GitHub"},
+                    {"heard": "GET HUB", "written": "github"}
+                ]}}),
+                "Each heard phrase must be unique, ignoring case, within one app.",
+            ),
+            (
+                json!({"apps": {"t3code": null}}),
+                r#"stt.replacements names the app "t3code", which is not in apps."#,
+            ),
+            (
+                json!({"stt": {"replacements": [{"heard": "a", "written": "b", "app": "gone"}]}}),
+                r#"stt.replacements names the app "gone", which is not in apps."#,
+            ),
+        ] {
+            let settings = invalid.clone();
+            let checked = rig.ask(&Request::SettingsCheck { settings });
+            assert_eq!(checked["error"], message);
+            assert_eq!(rig.set(invalid)["error"], message);
+            let shown = rig.ask(&Request::SettingsGet);
+            assert_eq!(shown["settings"]["stt"]["replacements"], replacements);
+            assert_eq!(rig.fake.config(), config);
+            assert_eq!(rig.fake.saves.store.load().unwrap(), config);
+        }
     }
 
     #[test]

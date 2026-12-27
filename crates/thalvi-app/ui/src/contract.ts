@@ -193,6 +193,8 @@ export interface ScriptSettings {
 export interface PhraseReplacement {
   heard: string;
   written: string;
+  /** The key of an `apps` entry this replacement is limited to; absent means every app. */
+  app?: string;
 }
 
 /** The desktop config file with every field filled. */
