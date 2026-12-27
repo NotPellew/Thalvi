@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::learn::{FieldLimit, FieldProbe};
 use crate::report::UserError;
 
-pub use line::{MAX_REQUEST, refusal};
+pub use line::refusal;
 
 /// The title of the status overlay window, by which a desktop recognises it.
 pub const OVERLAY_TITLE: &str = "Thalvi overlay";

@@ -5,7 +5,7 @@ use std::io::{BufReader, Read};
 use serde_json::json;
 
 /// The longest request the running app reads: room for 1,000 replacements of the greatest length.
-pub const MAX_REQUEST: usize = 1024 * 1024;
+pub const MAX_REQUEST: usize = 2 * 1024 * 1024;
 
 /// The longest reply a client reads.
 pub const MAX_REPLY: usize = 1024 * 1024;
