@@ -22,17 +22,12 @@ pub(super) struct Unreadable;
 
 /// Reads apps' menus.
 pub(super) trait Menus: Send + Sync {
-    /// The name of the selected item in the list named `list`, in the app that owns process `pid`,
-    /// within `timeout`.
+    /// The name of the selected item in the list named `list`, in the app that owns process `pid`.
+    /// Never returns while the app is frozen.
     ///
     /// # Errors
-    /// [`Unreadable`] when the accessibility bus or the app's tree can't be reached in time.
-    fn selected(
-        &self,
-        pid: u32,
-        list: &str,
-        timeout: Duration,
-    ) -> Result<Option<String>, Unreadable>;
+    /// [`Unreadable`] when the accessibility bus or the app's tree can't be reached.
+    fn selected(&self, pid: u32, list: &str) -> Result<Option<String>, Unreadable>;
     /// Waits between two reads.
     fn pause(&self, pause: Duration);
 }
@@ -62,15 +57,14 @@ type MatchRule = (
 );
 
 /// The desktop's AT-SPI bus, opened on the first read and again after a read fails.
-#[derive(Clone)]
 pub(super) struct AtSpi {
-    bus: Arc<Mutex<Option<Connection>>>,
+    bus: Mutex<Option<Connection>>,
 }
 
 impl AtSpi {
     pub(super) fn new() -> Self {
         Self {
-            bus: Arc::new(Mutex::new(None)),
+            bus: Mutex::new(None),
         }
     }
 
@@ -83,7 +77,7 @@ impl AtSpi {
         if let Some(connection) = cached {
             return Ok(connection);
         }
-        // Connect without the lock: a service that does not answer must not block `forget_bus`.
+        // Connect without the lock: a service that does not answer must not block later reads.
         let session = Connection::session().map_err(|_| Unreadable)?;
         let address: String = Proxy::new(&session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus")
             .and_then(|a11y| a11y.call("GetAddress", &()))
@@ -167,27 +161,7 @@ fn within<T: Send + 'static>(
 }
 
 impl Menus for AtSpi {
-    fn selected(
-        &self,
-        pid: u32,
-        list: &str,
-        timeout: Duration,
-    ) -> Result<Option<String>, Unreadable> {
-        let this = self.clone();
-        let list = list.to_owned();
-        within(timeout, move || this.read_selected(pid, &list)).unwrap_or_else(|| {
-            self.forget_bus();
-            Err(Unreadable)
-        })
-    }
-
-    fn pause(&self, pause: Duration) {
-        std::thread::sleep(pause);
-    }
-}
-
-impl AtSpi {
-    fn read_selected(&self, pid: u32, list: &str) -> Result<Option<String>, Unreadable> {
+    fn selected(&self, pid: u32, list: &str) -> Result<Option<String>, Unreadable> {
         let bus = self.bus()?;
         let Some(app) = app_of(&bus, pid) else {
             self.forget_bus();
@@ -215,6 +189,10 @@ impl AtSpi {
                 .then(|| name(&bus, item))?
         }))
     }
+
+    fn pause(&self, pause: Duration) {
+        std::thread::sleep(pause);
+    }
 }
 
 impl<R: CommandRunner> Hyprland<R> {
@@ -226,7 +204,10 @@ impl<R: CommandRunner> Hyprland<R> {
     ) -> Result<Linking, HostError> {
         let found = offered(
             reference,
-            |list, remaining| self.menus.selected(target.pid, list, remaining),
+            |list, remaining| {
+                let (menus, pid, list) = (Arc::clone(&self.menus), target.pid, list.to_owned());
+                within(remaining, move || menus.selected(pid, &list)).unwrap_or(Err(Unreadable))
+            },
             |pause| self.menus.pause(pause),
         )
         .map_err(|Unreadable| {
@@ -273,12 +254,7 @@ pub(super) struct FakeMenu(pub(super) Result<Option<(u32, &'static str)>, Unread
 
 #[cfg(test)]
 impl Menus for FakeMenu {
-    fn selected(
-        &self,
-        pid: u32,
-        list: &str,
-        _timeout: Duration,
-    ) -> Result<Option<String>, Unreadable> {
+    fn selected(&self, pid: u32, list: &str) -> Result<Option<String>, Unreadable> {
         Ok(self.0?.and_then(|(owner, item)| {
             (owner == pid && list == "Pull requests").then(|| item.to_owned())
         }))
@@ -293,22 +269,13 @@ pub(super) struct FrozenMenu(AtomicUsize);
 
 #[cfg(test)]
 impl Menus for FrozenMenu {
-    fn selected(
-        &self,
-        pid: u32,
-        list: &str,
-        timeout: Duration,
-    ) -> Result<Option<String>, Unreadable> {
+    fn selected(&self, pid: u32, list: &str) -> Result<Option<String>, Unreadable> {
         if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
-            within(timeout, || {
-                loop {
-                    std::thread::park();
-                }
-            })
-            .unwrap_or(Err(Unreadable))
-        } else {
-            Ok((pid == 7 && list == "Pull requests").then(|| "Open #1114 title".to_owned()))
+            loop {
+                std::thread::park();
+            }
         }
+        Ok((pid == 7 && list == "Pull requests").then(|| "Open #1114 title".to_owned()))
     }
 
     fn pause(&self, _pause: Duration) {}
@@ -344,7 +311,7 @@ mod tests {
                 active,
                 active,
             );
-            host.menus = Box::new(FakeMenu(
+            host.menus = Arc::new(FakeMenu(
                 shows.map(|owner| owner.map(|pid| (pid, "Open #1114 title"))),
             ));
             let reference = Reference {
@@ -389,7 +356,7 @@ mod tests {
     #[test]
     fn a_frozen_app_ends_the_paste_within_the_limit_and_the_next_paste_works() {
         let mut host = desktop(vec![row("0x1", 7, "t3", 0)], "0x1", "0x1");
-        host.menus = Box::new(FrozenMenu(AtomicUsize::new(0)));
+        host.menus = Arc::new(FrozenMenu(AtomicUsize::new(0)));
         let target = window("0x1", 7, "t3");
 
         let (host, picked) = paste_within(host, target.clone(), Duration::from_secs(4));

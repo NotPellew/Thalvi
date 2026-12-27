@@ -55,7 +55,7 @@ pub struct Hyprland<R = SystemRunner> {
     /// The clipboard restore waiting on the last paste that reached a window.
     pending: Mutex<Option<Pending>>,
     /// Reads apps' menus, to link a pull request only once its entry is selected.
-    menus: Box<dyn menu::Menus>,
+    menus: Arc<dyn menu::Menus>,
 }
 
 /// What a paste replaced on the clipboard, waiting to be put back.
@@ -80,7 +80,7 @@ impl Hyprland {
             run: SystemRunner,
             selection: Arc::new(Selection::wayland()),
             pending: Mutex::new(None),
-            menus: Box::new(menu::AtSpi::new()),
+            menus: Arc::new(menu::AtSpi::new()),
         }
     }
 
@@ -826,7 +826,7 @@ mod tests {
             run: FakeRunner::new(reply),
             selection: Arc::new(Selection::of(clipboard)),
             pending: Mutex::new(None),
-            menus: Box::new(menu::FakeMenu(Ok(None))),
+            menus: Arc::new(menu::FakeMenu(Ok(None))),
         }
     }
 
