@@ -24,7 +24,7 @@ use thalvi_desktop::host::{
     Reference, WebUrl, WindowApp,
 };
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
-use thalvi_desktop::metrics::Recorder;
+use thalvi_desktop::metrics::{Dictation, Recorder};
 use thalvi_desktop::recognizer::{
     FakeRecognizer, FakeSession, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
 };
@@ -453,6 +453,7 @@ async fn closing_capture_local(cancel: bool) {
             drafts: &drafts,
             config: &config,
             recorder: &recorder,
+            dictation: None,
             learning: &learning,
             watch_enabled: &watch_enabled,
             watch_cancel: &mut watch_cancel,

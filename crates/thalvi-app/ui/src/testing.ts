@@ -218,7 +218,7 @@ export function stubBackend(settings: Settings = SETTINGS, initial: Status = { s
     onLearningChanged: vi.fn((listener: (learning: Learning) => void) => { learningListeners.push(listener); }),
     editDraft: vi.fn<(text: string) => Promise<void>>(() => Promise.resolve()),
     copyText: vi.fn<(text: string) => Promise<void>>(() => Promise.resolve()),
-    discardDraft: vi.fn<() => Promise<void>>(() => Promise.resolve()),
+    deleteDraft: vi.fn<(id: number) => Promise<void>>(() => Promise.resolve()),
     onOpenPage: vi.fn((listener: (page: string) => void) => pageListeners.push(listener)),
     getHoldKeyUnavailable: vi.fn<() => Promise<string | null>>(() => Promise.resolve(null)),
     getAppStylesUnavailable: vi.fn<() => Promise<string | null>>(() => Promise.resolve(null)),

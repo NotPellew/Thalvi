@@ -58,7 +58,7 @@ async fn dictated(texts: &[&str], dir: &std::path::Path) -> (Arc<History>, Arc<D
         .await;
     for text in texts.iter().rev() {
         let outcome = heard(text);
-        drafts.offer(Draft::with_raw(&outcome, None, &bound, None).unwrap());
+        drafts.offer(Draft::with_raw(&outcome, None, &bound, None, None).unwrap());
         let capture = Capture::of(&outcome, None, None).unwrap();
         history
             .record(DesktopConfig::from_json_str("{}").unwrap().history, capture)

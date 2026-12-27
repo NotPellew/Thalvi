@@ -9,7 +9,7 @@ use crate::capture::CaptureRoute;
 use crate::delivery::{Bound, Finished};
 use crate::engine::CaptureOutcome;
 use crate::history::{Capture, Entry, Outcome};
-use crate::metrics::now_ms;
+use crate::metrics::{Dictation, now_ms};
 
 /// What the last delivery of the draft's text came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -40,7 +40,7 @@ pub struct DraftView {
     /// The window the dictation was meant for, when one was bound.
     pub target: Option<String>,
     pub outcome: DraftOutcome,
-    /// A newer dictation ended while this one had edits; discarding this one shows it.
+    /// A newer dictation ended while this one had edits; deleting this one shows it.
     pub newer_waiting: bool,
     /// The words as recognized, when a cleanup pasted something else; absent when they are `original`.
     pub raw: Option<String>,
@@ -72,6 +72,8 @@ pub struct Draft {
     /// The words as recognized, when they differ from what was pasted.
     raw: Option<String>,
     corrected: Option<String>,
+    /// The capture it came from, which names its history entry and its recordings.
+    dictation: Option<Dictation>,
     /// Whether the user edited this draft; a reverted edit frees it for a newer dictation.
     edited: bool,
 }
@@ -87,6 +89,7 @@ impl Draft {
         finished: Option<&Finished>,
         bound: &Bound<T>,
         raw: Option<String>,
+        dictation: Option<Dictation>,
     ) -> Option<Self> {
         if matches!(outcome, CaptureOutcome::Accepted(request) if matches!(request.route, CaptureRoute::Task | CaptureRoute::Control))
         {
@@ -112,6 +115,7 @@ impl Draft {
             outcome,
             raw,
             corrected: None,
+            dictation,
             edited: false,
         })
     }
@@ -167,7 +171,7 @@ impl Drafts {
     }
 
     /// Makes `draft` the last dictation, unless the current one was edited: then it waits until
-    /// the user discards the current one.
+    /// the user deletes the current one.
     pub fn offer(&self, mut draft: Draft) -> u64 {
         let mut slot = self.slot();
         slot.last_id += 1;
@@ -255,10 +259,30 @@ impl Drafts {
         rows.into_iter().flatten().take(RECENT).collect()
     }
 
-    /// Drops the draft; a newer dictation that waited takes its place.
-    pub fn discard(&self) {
+    /// The capture draft `id` came from.
+    pub(crate) fn dictation(&self, id: u64) -> Option<Dictation> {
+        let slot = self.slot();
+        let mut drafts = slot.current.iter().chain(&slot.newer);
+        drafts.find(|draft| draft.id == id)?.dictation.clone()
+    }
+
+    /// The draft `dictation` left, shown or waiting.
+    pub(crate) fn of(&self, dictation: &Dictation) -> Option<u64> {
+        let slot = self.slot();
+        let mut drafts = slot.current.iter().chain(&slot.newer);
+        drafts
+            .find(|draft| draft.dictation.as_ref() == Some(dictation))
+            .map(|draft| draft.id)
+    }
+
+    /// Drops draft `id`; a newer dictation that waited behind it takes its place.
+    pub(crate) fn discard(&self, id: u64) {
         let mut slot = self.slot();
-        slot.current = slot.newer.take();
+        if slot.current.as_ref().is_some_and(|draft| draft.id == id) {
+            slot.current = slot.newer.take();
+        } else {
+            slot.newer.take_if(|draft| draft.id == id);
+        }
     }
 }
 
@@ -306,7 +330,7 @@ mod tests {
         let raw = (outcome_text(outcome) == Some("Ship it on Friday."))
             .then(|| "I think we should ship it on Friday".to_owned());
         (
-            Draft::with_raw(outcome, finished.as_ref(), &bound, raw),
+            Draft::with_raw(outcome, finished.as_ref(), &bound, raw, None),
             delivery,
         )
     }
@@ -457,7 +481,7 @@ mod tests {
         assert_eq!(delivery.host().calls(), before);
 
         let (discarded, _) = offered(FakeHost::default(), &cancelled("hello")).await;
-        discarded.discard();
+        discarded.discard(1);
         assert_eq!(discarded.view(), None);
         assert_eq!(discarded.edit("x".to_owned()), Err(NoDraft));
     }
@@ -552,9 +576,15 @@ mod tests {
         drafts.offer(newer("third").await);
         drafts.offer(newer("fourth").await);
         assert_eq!(shown(&drafts), some("second fixed", true));
-        drafts.discard();
+        drafts.discard(2);
         assert_eq!(shown(&drafts), some("fourth", false));
-        drafts.discard();
+        drafts.discard(2);
+        assert_eq!(
+            shown(&drafts),
+            some("fourth", false),
+            "an earlier draft's id"
+        );
+        drafts.discard(4);
         assert_eq!(shown(&drafts), None);
 
         // Edits to a delivered dictation count too; reverting them frees the draft.

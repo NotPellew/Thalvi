@@ -36,7 +36,7 @@ use crate::cues::{Cue, CueEngine, CueError, CueTiming, Cues, Mic};
 use crate::entries::LiveKind;
 use crate::frame::{FRAME_SAMPLES, Frame, Queued};
 use crate::hold::{Cutoff, KeyState, Presses, Refusal};
-use crate::metrics::{RecordKinds, Recorder};
+use crate::metrics::{Dictation, RecordKinds, Recorder};
 use crate::models::CatalogSpeech;
 use crate::recognizer::{Recognizer, SpeechSource};
 use crate::replacements::Replacements;
@@ -452,6 +452,8 @@ pub struct Engine<R, W, C> {
     release_note: Option<String>,
     /// How the last cleanup ended (`cleaned` or `raw: <reason>`), and the words as recognized.
     cleanup_record: Option<(String, String)>,
+    /// The latest capture's name, until the caller takes it to keep beside the text.
+    dictation: Option<Dictation>,
 }
 
 async fn until(at: Option<Instant>) {
@@ -565,6 +567,7 @@ where
             cleanup_note: None,
             release_note: None,
             cleanup_record: None,
+            dictation: None,
         };
         (engine, handle)
     }
@@ -619,6 +622,11 @@ where
     /// How the cleanup of the capture that just ended went, and the words as recognized.
     pub fn take_cleanup(&mut self) -> Option<(String, String)> {
         self.cleanup_record.take()
+    }
+
+    /// The name of the capture that just ended, under which its recordings are kept.
+    pub fn take_dictation(&mut self) -> Option<Dictation> {
+        self.dictation.take()
     }
 
     /// The presses refused during the capture that just ran, since this was last called: each
