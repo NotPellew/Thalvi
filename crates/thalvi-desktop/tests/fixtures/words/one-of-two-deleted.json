@@ -1,0 +1,19 @@
+{
+  "about": "The entry was added on A and B, and C, which had only B's, deleted that one. A's is used, also by a computer that read B before C.",
+  "copies": [
+    {"version": 1, "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "records": [
+      {"id": "00000000000000000000000000000001", "created": 1798290000010, "changed": 1798290000010, "deleted": false, "kind": "word", "word": "Nimbus"}
+    ]},
+    {"version": 1, "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "records": [
+      {"id": "00000000000000000000000000000002", "created": 1798290000020, "changed": 1798290000020, "deleted": false, "kind": "word", "word": "Nimbus"}
+    ]},
+    {"version": 1, "device": "cccccccccccccccccccccccccccccccc", "records": [
+      {"id": "00000000000000000000000000000002", "created": 1798290000020, "changed": 1798290000030, "deleted": true, "kind": "word", "word": "Nimbus"}
+    ]}
+  ],
+  "merged": [
+    {"id": "00000000000000000000000000000001", "created": 1798290000010, "changed": 1798290000010, "deleted": false, "kind": "word", "word": "Nimbus"},
+    {"id": "00000000000000000000000000000002", "created": 1798290000020, "changed": 1798290000030, "deleted": true, "kind": "word", "word": "Nimbus"}
+  ],
+  "shown": {"phrases": ["Nimbus"], "replacements": []}
+}

@@ -1,5 +1,7 @@
 //! Syncs the word list and replacements with other computers through the folder the user chose.
 
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::time::Duration;
@@ -32,10 +34,13 @@ pub(crate) trait Local: Clone + Send + 'static {
     fn show(&self, notes: Vec<String>);
 }
 
+/// The files in the folder that can't be used, each with what Settings says about it.
+type Unusable = BTreeMap<String, String>;
+
 /// Runs the passes asked for, one after another. Each works on a thread of its own, because a
 /// folder on a network or a sleeping disk can hold one up for as long as it likes.
 pub(crate) async fn drive(mut asked: mpsc::UnboundedReceiver<Pass>, local: impl Local) {
-    let mut skipped = Vec::new();
+    let mut unusable = Unusable::new();
     let mut next = None;
     loop {
         let wanted = match next.take() {
@@ -46,30 +51,28 @@ pub(crate) async fn drive(mut asked: mpsc::UnboundedReceiver<Pass>, local: impl 
             },
         };
         let Some(folder) = local.folder() else {
-            skipped.clear();
+            unusable.clear();
             local.show(Vec::new());
             continue;
         };
         let (done, mut outcome) = oneshot::channel();
-        let (at, app) = (folder.clone(), local.clone());
+        let (at, known, app) = (folder.clone(), unusable.clone(), local.clone());
         std::thread::spawn(move || {
-            let _ = done.send(pass(&at, wanted, &app));
+            let _ = done.send(pass(&at, wanted, known, &app));
         });
         let mut limit = pin!(tokio::time::sleep(ANSWER_LIMIT));
         let mut waiting = true;
         loop {
             tokio::select! {
                 result = &mut outcome => {
-                    let problem = match result {
+                    local.show(match result {
                         Ok(Ok(files)) => {
-                            skipped = files.unwrap_or(skipped);
-                            None
+                            unusable = files;
+                            unusable.values().cloned().collect()
                         }
-                        Ok(Err(problem)) => Some(problem),
-                        Err(_) => Some("The sync folder could not be read.".to_owned()),
-                    };
-                    let notes = problem.map_or_else(|| skipped.clone(), |problem| vec![problem]);
-                    local.show(notes);
+                        Ok(Err(problem)) => vec![problem],
+                        Err(_) => vec!["The sync folder could not be read.".to_owned()],
+                    });
                     break;
                 }
                 () = &mut limit, if waiting => {
@@ -80,7 +83,7 @@ pub(crate) async fn drive(mut asked: mpsc::UnboundedReceiver<Pass>, local: impl 
                     let Some(request) = request else { return };
                     next = next.max(Some(request));
                     if local.folder().as_ref() != Some(&folder) {
-                        skipped.clear();
+                        unusable.clear();
                         break;
                     }
                 }
@@ -96,38 +99,56 @@ fn unreachable(folder: &Path, reason: &str) -> String {
     )
 }
 
-/// One pass over `folder`: the files a read skipped with the reasons, or why the folder can't be used.
-fn pass(folder: &Path, wanted: Pass, local: &impl Local) -> Result<Option<Vec<String>>, String> {
+/// One pass over `folder`: which of its files can't be used, when `known` were before it, or why
+/// the folder can't be.
+fn pass(
+    folder: &Path,
+    wanted: Pass,
+    known: Unusable,
+    local: &impl Local,
+) -> Result<Unusable, String> {
     let failed = |error: std::io::Error| unreachable(folder, &error.to_string());
-    let Some(own) = local.copy() else {
-        return Ok(None);
-    };
-    let skipped = if wanted == Pass::Read {
-        let (copies, skipped) = copies(folder, &own.file_name()).map_err(failed)?;
+    if local.copy().is_none() {
+        return Ok(known);
+    }
+    let mut unusable = known;
+    if wanted == Pass::Read {
+        let (copies, skipped) = copies(folder).map_err(failed)?;
         local.merge(folder, copies)?;
-        Some(skipped)
-    } else {
-        None
-    };
+        unusable = skipped;
+    }
     let Some(book) = local
         .copy()
         .filter(|_| local.folder().as_deref() == Some(folder))
     else {
-        return Ok(skipped);
+        return Ok(unusable);
     };
     let json = book.to_json().map_err(|error| error.to_string())?;
-    let path = folder.join(book.file_name());
-    if !std::fs::read(&path).is_ok_and(|kept| kept == json.as_bytes()) {
-        // A missing folder is an unplugged disk or a share that is not mounted, so it is not made.
-        write_atomically(&path, json.as_bytes()).map_err(failed)?;
+    let name = book.file_name();
+    let path = folder.join(&name);
+    unusable.remove(&name);
+    let in_the_way = match std::fs::read(&path) {
+        Ok(kept) if kept == json.as_bytes() => return Ok(unusable),
+        Ok(kept) => Book::parse(&kept).err().map(|error| error.to_string()),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => Some(error.to_string()),
+    };
+    if let Some(reason) = in_the_way {
+        // A newer Thalvi may have written it, and nobody else has what it holds.
+        let note = format!(
+            "This computer's file {name} in the sync folder can't be used: {reason}. Thalvi leaves it as it is, so other computers don't get this computer's changes. To share them again, move that file out of the folder."
+        );
+        unusable.insert(name, note);
+        return Ok(unusable);
     }
-    Ok(skipped)
+    // A missing folder is an unplugged disk or a share that is not mounted, so it is not made.
+    write_atomically(&path, json.as_bytes()).map_err(failed)?;
+    Ok(unusable)
 }
 
-/// The usable copies in `folder`, and why each other file of that name was skipped. The `own` file
-/// is written again after this, so nothing needs to be said about it.
-fn copies(folder: &Path, own: &str) -> std::io::Result<(Vec<Book>, Vec<String>)> {
-    let (mut copies, mut skipped) = (Vec::new(), Vec::new());
+/// The usable copies in `folder`, and why each other file of that name was skipped.
+fn copies(folder: &Path) -> std::io::Result<(Vec<Book>, Unusable)> {
+    let (mut copies, mut skipped) = (Vec::new(), Unusable::new());
     for file in std::fs::read_dir(folder)? {
         let name = file?.file_name();
         let Some(name) = name.to_str().filter(|name| Book::is_file_name(name)) else {
@@ -138,13 +159,14 @@ fn copies(folder: &Path, own: &str) -> std::io::Result<(Vec<Book>, Vec<String>)>
             .and_then(|json| Book::parse(&json).map_err(|error| error.to_string()));
         match read {
             Ok(book) => copies.push(book),
-            Err(_) if name == own => {}
-            Err(reason) => skipped.push(format!(
-                "Skipped {name} in the sync folder: {reason}. What it held before stays in use."
-            )),
+            Err(reason) => {
+                let note = format!(
+                    "Skipped {name} in the sync folder: {reason}. What it held before stays in use."
+                );
+                skipped.insert(name.to_owned(), note);
+            }
         }
     }
-    skipped.sort_unstable();
     Ok((copies, skipped))
 }
 

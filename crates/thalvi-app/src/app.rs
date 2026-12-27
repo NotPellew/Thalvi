@@ -127,11 +127,6 @@ impl SyncedConfig {
         Ok((value, true))
     }
 
-    /// This computer's records; `None` while the config file still holds the lists.
-    pub(crate) fn words(&self) -> Option<Book> {
-        self.store.words()
-    }
-
     /// Merges the copies found in `folder` into the records and applies the lists when they
     /// changed. A `folder` that is no longer the chosen one changes nothing.
     pub(crate) fn merge_words(
@@ -595,7 +590,7 @@ impl AppState {
                 .iter()
                 .cloned(),
         );
-        notes.extend(self.saves.words().and_then(|book| book.over_limit()));
+        notes.extend(self.saves.store.words().and_then(|book| book.over_limit()));
         notes
     }
 
@@ -1363,7 +1358,7 @@ impl Local for AppHandle {
     }
 
     fn copy(&self) -> Option<Book> {
-        self.state::<AppState>().saves.words()
+        self.state::<AppState>().saves.store.words()
     }
 
     fn merge(&self, folder: &Path, copies: Vec<Book>) -> Result<(), String> {

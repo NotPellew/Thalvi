@@ -13,5 +13,6 @@
   "merged": [
     {"id": "00000000000000000000000000000001", "created": 1798290000000, "changed": 1798290000010, "deleted": false, "kind": "replacement", "heard": "uber", "written": "Über"},
     {"id": "00000000000000000000000000000002", "created": 1798290000001, "changed": 1798290000010, "deleted": true, "kind": "word", "word": "Zoë"}
-  ]
+  ],
+  "shown": {"phrases": [], "replacements": [{"heard": "uber", "written": "Über"}]}
 }

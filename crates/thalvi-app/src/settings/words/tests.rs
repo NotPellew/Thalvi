@@ -46,6 +46,15 @@ impl Home {
         serde_json::from_str(&self.text(name)).unwrap()
     }
 
+    /// Makes every write of the config file fail: a folder is where its new content goes first.
+    fn keep_config_file(&self) {
+        std::fs::create_dir_all(self.0.join("desktop.json.tmp")).unwrap();
+    }
+
+    fn free_config_file(&self) {
+        std::fs::remove_dir(self.0.join("desktop.json.tmp")).unwrap();
+    }
+
     fn files(&self) -> Vec<String> {
         let mut files: Vec<String> = std::fs::read_dir(&self.0)
             .unwrap()
@@ -109,6 +118,15 @@ fn the_first_start_moves_the_lists_and_leaves_the_rest_of_the_config_file() {
     original["stt"]["phrases"] = json!(["Kubernetes"]);
     original["stt"]["replacements"] = json!([{"heard": "get hub", "written": "GitHub!"}]);
     std::fs::write(home.0.join("desktop.json"), original.to_string()).unwrap();
+    home.keep_config_file();
+    let started = home.store().start().unwrap();
+    assert!(started.words_problem.is_some());
+    assert_eq!(
+        home.text("words.json"),
+        moved,
+        "a move that fails keeps the records it found"
+    );
+    home.free_config_file();
     let (_, both) = home.started();
     assert_eq!(
         lists(&both),
@@ -129,14 +147,22 @@ fn a_move_that_fails_leaves_the_config_file_and_says_why() {
     let half = |path: &Path, json: &str| write_atomically(path, &json[..json.len() / 2]);
     let other = |path: &Path, json: &str| write_atomically(path, &json.replace("Thalvi", "Talvi"));
     let gone = |_: &Path, _: &str| Ok(());
-    let failures: [(&str, Write, &str); 4] = [
+    let failures: [(&str, Write, &str); 5] = [
         ("full", full, "the disk is full"),
         ("half", half, "did not read back"),
         ("other", other, "did not read back as it was written"),
         ("gone", gone, "(os error 2)"),
+        (
+            "kept",
+            write_atomically,
+            "desktop.json could not be changed",
+        ),
     ];
     for (name, write, reason) in failures {
         let home = Home::new(name, &filled());
+        if name == "kept" {
+            home.keep_config_file();
+        }
         let original = home.text("desktop.json");
         let store = home.store();
         let mut config = store.load().unwrap();
@@ -145,9 +171,14 @@ fn a_move_that_fails_leaves_the_config_file_and_says_why() {
         assert!(problem.contains(reason), "{problem}");
         assert_eq!(config, before, "the lists stay in use");
         assert_eq!(home.text("desktop.json"), original);
+        assert!(store.words().is_none(), "nothing is synced");
+        if name == "kept" {
+            home.free_config_file();
+        }
         assert_eq!(home.files(), ["desktop.json"]);
 
-        // Until a start moves them, a save keeps the lists where they are.
+        // Until a start moves them, a save keeps the lists where they are, and an entry deleted by
+        // then does not come back.
         let mut form = settings_json(&config).unwrap();
         form["stt"]["phrases"] = json!(["Thalvi"]);
         store.save(form, &config).unwrap();
@@ -208,6 +239,18 @@ fn a_save_writes_both_files_or_neither() {
     assert_eq!(home.text("words.json"), words);
     std::fs::remove_dir_all(&path).unwrap();
     std::fs::write(&path, desktop).unwrap();
+
+    let mut twice = form.clone();
+    twice["stt"]["replacements"] = json!([
+        {"heard": "neon", "written": "Gemini 4 Neon", "app": "T3 Code"},
+        {"heard": "Neon", "written": "Neon light", "app": "t3 code"},
+    ]);
+    let refused = store.save(twice, &config).unwrap_err();
+    assert_eq!(
+        refused,
+        "Each heard phrase must be unique, ignoring case, within one app."
+    );
+    assert_eq!(home.text("words.json"), words);
 
     let saved = store.save(form, &config).unwrap();
     assert_eq!(saved.stt.phrases.phrases(), ["Cybrex2", "Kubernetes"]);

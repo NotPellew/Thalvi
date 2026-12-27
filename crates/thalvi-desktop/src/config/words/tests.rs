@@ -44,11 +44,20 @@ fn orders(count: usize) -> Vec<Vec<usize>> {
         .collect()
 }
 
-/// The copies merged in `order`, as the first of them holds the result.
-fn merged(copies: &[Book], order: &[usize]) -> Book {
-    let mut first = copies[order[0]].clone();
-    first.merge(order[1..].iter().map(|&at| copies[at].clone()));
-    first
+/// The copies merged in `order`, as the first of them holds the result: all in one read, one after
+/// another, and with the others merged into each other before the first reads them.
+fn merged(copies: &[Book], order: &[usize]) -> [Book; 3] {
+    let copies: Vec<Book> = order.iter().map(|&at| copies[at].clone()).collect();
+    let (first, others) = copies.split_first().unwrap();
+    let mut results = [first.clone(), first.clone(), first.clone()];
+    results[0].merge(others.to_vec());
+    for other in others {
+        results[1].merge([other.clone()]);
+    }
+    let mut second = others[0].clone();
+    second.merge(others[1..].to_vec());
+    results[2].merge([second]);
+    results
 }
 
 #[test]
@@ -58,6 +67,7 @@ fn every_example_merges_to_its_result_in_any_order() {
         "newest-wins.json",
         "equal-times.json",
         "same-thing-twice.json",
+        "one-of-two-deleted.json",
         "deleted-stays-deleted.json",
         "over-the-limit.json",
     ] {
@@ -69,18 +79,29 @@ fn every_example_merges_to_its_result_in_any_order() {
             .map(book)
             .collect();
         for order in orders(copies.len()) {
-            let once = merged(&copies, &order);
-            assert_eq!(
-                records(&once),
-                example["merged"],
-                "{name} in order {order:?}"
-            );
-            let mut again = once.clone();
-            again.merge(copies.clone());
-            assert_eq!(
-                again, once,
-                "{name}: merging the same copies again changes nothing"
-            );
+            for once in merged(&copies, &order) {
+                assert_eq!(
+                    records(&once),
+                    example["merged"],
+                    "{name} in order {order:?}"
+                );
+                let mut shown = config(&json!({}));
+                once.show_in(&mut shown);
+                assert_eq!(
+                    json!({
+                        "phrases": shown.stt.phrases.phrases(),
+                        "replacements": shown.stt.replacements.rules(),
+                    }),
+                    example["shown"],
+                    "{name}"
+                );
+                let mut again = once.clone();
+                again.merge(copies.clone());
+                assert_eq!(
+                    again, once,
+                    "{name}: merging the same copies again changes nothing"
+                );
+            }
         }
     }
 }
@@ -414,9 +435,11 @@ proptest! {
         }
 
         let copies = computers.map(|computer| computer.book);
-        let one = merged(&copies, &[0, 1, 2]);
+        let [one, ..] = merged(&copies, &[0, 1, 2]);
         for order in orders(3) {
-            prop_assert_eq!(records(&merged(&copies, &order)), records(&one));
+            for other in merged(&copies, &order) {
+                prop_assert_eq!(records(&other), records(&one));
+            }
         }
         // An entry is live exactly when the newest version of one of its records is.
         let mut newest: BTreeMap<Id, &Record> = BTreeMap::new();

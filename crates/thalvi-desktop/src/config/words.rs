@@ -16,7 +16,7 @@ use crate::replacements::{
 /// The format version this Thalvi reads and writes.
 const VERSION: u64 = 1;
 
-/// Why a copy of the records was refused. Messages are shown to the user as written.
+/// Why a copy of the records, or an edit of them, was refused. Messages are shown to the user as written.
 #[derive(Debug, thiserror::Error)]
 pub enum BookError {
     #[error("it is incomplete or damaged ({0})")]
@@ -25,6 +25,9 @@ pub enum BookError {
     Version(u64),
     #[error("this system gave no random number for a new entry ({0})")]
     Random(#[from] getrandom::Error),
+    /// The app of the two may be spelled in different case.
+    #[error("{}", ReplacementError::Duplicate)]
+    Duplicate,
 }
 
 /// Why one record was refused.
@@ -96,7 +99,7 @@ enum AppName {
     Executable(String),
 }
 
-/// What an entry is about. Two live records about the same thing are one entry added twice.
+/// What an entry is about. Of two live records about the same thing, only the newest is used.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Thing {
     Word(String),
@@ -364,30 +367,14 @@ impl Book {
             .is_some_and(|device| Id::try_from(device.to_owned()).is_ok())
     }
 
-    /// Keeps the newest version of every record in `copies`, then one live record for each thing.
-    /// The order of `copies` makes no difference.
+    /// Keeps the newest version of every record in `copies`. Which copies are read together, and in
+    /// what order, makes no difference.
     pub fn merge(&mut self, copies: impl IntoIterator<Item = Self>) {
         for record in copies
             .into_iter()
             .flat_map(|copy| copy.records.into_values())
         {
             self.take(record);
-        }
-        let mut kept: BTreeMap<Thing, (u64, Id)> = BTreeMap::new();
-        let mut doubled = Vec::new();
-        for record in self.records.values().filter(|record| !record.deleted) {
-            let this = (record.changed, record.id);
-            let newest = kept.entry(record.entry.thing()).or_insert(this);
-            if *newest != this {
-                doubled.push(this.min(*newest).1);
-                *newest = this.max(*newest);
-            }
-        }
-        for id in doubled {
-            if let Some(record) = self.records.get_mut(&id) {
-                record.deleted = true;
-                record.changed = record.changed.saturating_add(1);
-            }
         }
     }
 
@@ -410,7 +397,8 @@ impl Book {
         self.add_app_names(&config.apps, now)
     }
 
-    /// Whether every entry of the lists in `config` is a live record.
+    /// Whether every entry of the lists in `config` is in use, which one of two for the same thing
+    /// is not.
     #[must_use]
     pub fn holds(&self, config: &DesktopConfig) -> bool {
         let live = self.live();
@@ -421,7 +409,8 @@ impl Book {
     /// time, and entries over a list's limit, which `before` could not show, stay.
     ///
     /// # Errors
-    /// Fails when the system gives no random number for a new record.
+    /// Fails when two replacements in `after` are for the same phrase and app, and when the system
+    /// gives no random number for a new record.
     pub fn edit(
         &mut self,
         before: &DesktopConfig,
@@ -443,6 +432,9 @@ impl Book {
         self.delete(&gone.chain(dropped).cloned().collect(), now);
 
         self.put(listed(after), now)?;
+        if !self.holds(after) {
+            return Err(BookError::Duplicate);
+        }
         // The user just gave the app these names, or just chose the app for a replacement.
         let chosen: BTreeSet<String> = listed(after)
             .filter(|entry| !shown.contains(&entry.thing()))
@@ -541,83 +533,82 @@ impl Book {
         Ok(())
     }
 
-    /// The live records, oldest first.
+    /// The records in use, oldest first: the newest live one for each thing. The others stay as
+    /// they are, because a deletion written for them would look like the user's.
     fn live(&self) -> Vec<&Record> {
-        let mut live: Vec<&Record> = self
-            .records
-            .values()
-            .filter(|record| !record.deleted)
-            .collect();
+        let mut newest: BTreeMap<Thing, &Record> = BTreeMap::new();
+        for record in self.records.values().filter(|record| !record.deleted) {
+            let known = newest.entry(record.entry.thing()).or_insert(record);
+            *known = std::cmp::max_by_key(*known, record, |record| (record.changed, record.id));
+        }
+        let mut live: Vec<&Record> = newest.into_values().collect();
         live.sort_by_key(|record| (record.created, record.id));
         live
     }
 
-    fn words(&self) -> impl Iterator<Item = String> {
-        self.live()
-            .into_iter()
-            .filter_map(|record| match &record.entry {
-                Entry::Word(word) => Some(word.clone()),
-                Entry::Replacement(_) | Entry::AppName { .. } => None,
-            })
-    }
-
-    fn replacements(&self) -> impl Iterator<Item = Replacement> {
-        self.live()
-            .into_iter()
-            .filter_map(|record| match &record.entry {
-                Entry::Replacement(rule) => Some(rule.clone()),
-                Entry::Word(_) | Entry::AppName { .. } => None,
-            })
-    }
-
     /// Puts the lists into `config`, each up to its limit, with the app names its own `apps` lack.
     pub fn show_in(&self, config: &mut DesktopConfig) {
-        config.stt.phrases = WordList::first(self.words());
-        config.stt.replacements = Replacements::first(self.replacements());
-        config.stt.app_names = self.app_names(&config.apps);
+        let live = self.live();
+        config.stt.phrases =
+            WordList::first(live.iter().filter_map(|record| match &record.entry {
+                Entry::Word(word) => Some(word.clone()),
+                Entry::Replacement(_) | Entry::AppName { .. } => None,
+            }));
+        config.stt.replacements =
+            Replacements::first(live.iter().filter_map(|record| match &record.entry {
+                Entry::Replacement(rule) => Some(rule.clone()),
+                Entry::Word(_) | Entry::AppName { .. } => None,
+            }));
+        config.stt.app_names = app_names(&live, &config.apps);
     }
 
     /// How many entries a list's limit keeps out of use, as Settings says it; `None` without any.
     #[must_use]
     pub fn over_limit(&self) -> Option<String> {
-        let words = self.words().count().saturating_sub(MAX_PHRASES);
-        let replacements = self.replacements().count().saturating_sub(MAX_REPLACEMENTS);
+        let live = self.live();
+        let over = |limit: usize, counts: fn(&Entry) -> bool| {
+            let used = live.iter().filter(|record| counts(&record.entry));
+            used.count().saturating_sub(limit)
+        };
+        let words = over(MAX_PHRASES, |entry| matches!(entry, Entry::Word(_)));
+        let replacements = over(MAX_REPLACEMENTS, |entry| {
+            matches!(entry, Entry::Replacement(_))
+        });
         (words + replacements > 0).then(|| {
             format!(
                 "Not in use, because each list uses its oldest {MAX_PHRASES} entries: {words} from the word list, {replacements} from the replacements. Remove others to use them."
             )
         })
     }
-
-    /// The recorded names that `apps` lack. An app only replacements know is there without names.
-    fn app_names(&self, apps: &BTreeMap<String, App>) -> BTreeMap<String, App> {
-        let own: BTreeSet<Thing> = Entry::names_of(apps).map(|name| name.thing()).collect();
-        let mut names: BTreeMap<String, (String, App)> = BTreeMap::new();
-        for record in self.live() {
-            let (app, name) = match &record.entry {
-                Entry::AppName { app, name } if !own.contains(&record.entry.thing()) => {
-                    (app, Some(name))
-                }
-                Entry::Replacement(Replacement { app: Some(app), .. })
-                    if !apps.keys().any(|known| same_app(known, app)) =>
-                {
-                    (app, None)
-                }
-                Entry::Word(_) | Entry::Replacement(_) | Entry::AppName { .. } => continue,
-            };
-            let (_, known) = names
-                .entry(app.to_lowercase())
-                .or_insert_with(|| (app.clone(), App::default()));
-            match name {
-                Some(AppName::Class(class)) => known.classes.push(class.clone()),
-                Some(AppName::Executable(file)) => known.executables.push(file.clone()),
-                None => {}
-            }
-        }
-        names.into_values().collect()
-    }
 }
 
+/// The names in `live` that `apps` lack. An app only replacements know is there without names.
+fn app_names(live: &[&Record], apps: &BTreeMap<String, App>) -> BTreeMap<String, App> {
+    let own: BTreeSet<Thing> = Entry::names_of(apps).map(|name| name.thing()).collect();
+    let mut names: BTreeMap<String, (String, App)> = BTreeMap::new();
+    for record in live {
+        let (app, name) = match &record.entry {
+            Entry::AppName { app, name } if !own.contains(&record.entry.thing()) => {
+                (app, Some(name))
+            }
+            Entry::Replacement(Replacement { app: Some(app), .. })
+                if !apps.keys().any(|known| same_app(known, app)) =>
+            {
+                (app, None)
+            }
+            Entry::Word(_) | Entry::Replacement(_) | Entry::AppName { .. } => continue,
+        };
+        let (_, known) = names
+            .entry(app.to_lowercase())
+            .or_insert_with(|| (app.clone(), App::default()));
+        match name {
+            Some(AppName::Class(class)) => known.classes.push(class.clone()),
+            Some(AppName::Executable(file)) => known.executables.push(file.clone()),
+            None => {}
+        }
+    }
+    names.into_values().collect()
+}
 const FILE_START: &str = "thalvi-words-";
 const FILE_END: &str = ".json";
 

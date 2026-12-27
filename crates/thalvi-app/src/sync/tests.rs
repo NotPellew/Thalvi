@@ -84,10 +84,16 @@ impl Computer {
         self.saves.config().stt.phrases.phrases().to_vec()
     }
 
+    /// What it says about the files after a pass, when it had nothing to say before.
+    fn pass(&self, wanted: Pass) -> Vec<String> {
+        pass(&self.folder().unwrap(), wanted, Unusable::new(), self)
+            .unwrap()
+            .into_values()
+            .collect()
+    }
+
     fn read(&self) -> Vec<String> {
-        pass(&self.folder().unwrap(), Pass::Read, self)
-            .unwrap()
-            .unwrap()
+        self.pass(Pass::Read)
     }
 
     /// Its file in the shared folder.
@@ -103,7 +109,7 @@ impl Local for Computer {
     }
 
     fn copy(&self) -> Option<Book> {
-        self.saves.words()
+        self.saves.store.words()
     }
 
     fn merge(&self, folder: &Path, copies: Vec<Book>) -> Result<(), String> {
@@ -127,7 +133,7 @@ fn two_computers_that_share_a_folder_use_and_drop_each_others_entries() {
         form["stt"]["replacements"] =
             json!([{"heard": "neon", "written": "Gemini", "app": "T3 Code"}]);
     });
-    pass(&place.shared(), Pass::Write, &one).unwrap();
+    one.pass(Pass::Write);
     assert_eq!(
         two.words(),
         Vec::<String>::new(),
@@ -139,7 +145,7 @@ fn two_computers_that_share_a_folder_use_and_drop_each_others_entries() {
 
     two.set_words(&["Cybrex2", "Kubernetes"]);
     one.set_words(&["Thalvi", "Cybrex2", "Neon"]);
-    pass(&place.shared(), Pass::Write, &two).unwrap();
+    two.pass(Pass::Write);
     // The other computer starts again instead of only reading.
     let (one, _shown) = Computer::start(&place, "one");
     one.read();
@@ -196,13 +202,21 @@ fn a_file_that_cannot_be_used_is_named_and_its_last_good_copy_stays() {
             "{skipped:?}"
         );
         assert_eq!(two.words(), ["Thalvi"]);
+        // Nor does the computer it belongs to replace it: a newer Thalvi there may have written it.
+        for wanted in [Pass::Read, Pass::Write] {
+            let own = one.pass(wanted);
+            assert_eq!(own.len(), 1, "{own:?}");
+            assert!(
+                own[0].contains("This computer's file")
+                    && own[0].contains(&name)
+                    && own[0].contains(reason),
+                "{own:?}"
+            );
+        }
         assert_eq!(std::fs::read_to_string(one.file(&place)).unwrap(), text);
     }
-    assert_eq!(
-        one.read(),
-        Vec::<String>::new(),
-        "a computer repairs its own file"
-    );
+    std::fs::remove_file(one.file(&place)).unwrap();
+    assert_eq!(one.pass(Pass::Write), Vec::<String>::new());
     assert_eq!(std::fs::read_to_string(one.file(&place)).unwrap(), good);
 }
 

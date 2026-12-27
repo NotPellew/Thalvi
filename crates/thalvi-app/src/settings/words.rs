@@ -63,7 +63,6 @@ impl Store {
             Some(book) => book.clone(),
             None => Book::new().map_err(|error| unusable(error.to_string()))?,
         };
-        book.merge([]);
         book.import(config, now())
             .map_err(|error| unusable(error.to_string()))?;
         if !book.holds(config) {
@@ -72,7 +71,7 @@ impl Store {
             ));
         }
         if saved.as_ref() != Some(&book) {
-            self.write_words(&book, write).map_err(unusable)?;
+            self.write_words(&book, &write).map_err(unusable)?;
         }
         let mut moved = Vec::new();
         if !config.stt.phrases.is_empty() {
@@ -81,17 +80,22 @@ impl Store {
         if !config.stt.replacements.is_empty() {
             moved.push("replacements");
         }
+        // Lists that stayed there would come back at the next start, also entries deleted since.
+        if !moved.is_empty()
+            && let Err(reason) = self.drop_lists(&moved)
+        {
+            match &saved {
+                Some(before) => self.write_words(before, &write),
+                None => std::fs::remove_file(&path).map_err(|error| error.to_string()),
+            }
+            .map_err(unusable)?;
+            return Err(unusable(format!(
+                "{} could not be changed: {reason}",
+                self.path.display()
+            )));
+        }
         book.show_in(config);
         *self.held() = Some(book);
-        if !moved.is_empty() {
-            self.drop_lists(&moved).map_err(|reason| {
-                format!(
-                    "The word list and replacements are now in {}, but {} still has a copy: {reason}.",
-                    path.display(),
-                    self.path.display()
-                )
-            })?;
-        }
         Ok(())
     }
 

@@ -15,5 +15,6 @@
     {"id": "00000000000000000000000000000001", "created": 1798290000000, "changed": 1798290000090, "deleted": true, "kind": "word", "word": "Kubernetes"},
     {"id": "00000000000000000000000000000002", "created": 1798290000001, "changed": 1798290000091, "deleted": true, "kind": "word", "word": "Postgres"},
     {"id": "00000000000000000000000000000003", "created": 1798290000095, "changed": 1798290000095, "deleted": false, "kind": "word", "word": "Postgres"}
-  ]
+  ],
+  "shown": {"phrases": ["Postgres"], "replacements": []}
 }

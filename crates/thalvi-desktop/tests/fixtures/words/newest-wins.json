@@ -13,5 +13,6 @@
   ],
   "merged": [
     {"id": "00000000000000000000000000000001", "created": 1798290000000, "changed": 1798290000030, "deleted": false, "kind": "replacement", "heard": "get hub", "written": "GitHub.com"}
-  ]
+  ],
+  "shown": {"phrases": [], "replacements": [{"heard": "get hub", "written": "GitHub.com"}]}
 }

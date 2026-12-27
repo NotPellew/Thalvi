@@ -239,8 +239,10 @@ fn only_an_idle_engine_stops_for_an_update_after_saving_whether_it_was_paused() 
 #[test]
 fn desktop_only_settings_and_the_wake_switch_do_not_rebuild_the_engine() {
     let old = DesktopConfig::from_json_str("{}").unwrap();
+    let sync = serde_json::json!({"stt": {"words_folder": std::env::temp_dir()}}).to_string();
     for (change, rebuilds) in [
         ("{}", false),
+        (&sync, false),
         // The runner reopens a newly chosen microphone itself.
         (r#"{"microphone": "USB Mic"}"#, false),
         (r#"{"recordings": {"text": true}}"#, false),
