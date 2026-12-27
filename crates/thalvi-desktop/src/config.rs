@@ -1670,7 +1670,7 @@ mod tests {
                     .is_none()
             );
         }
-        let full: Vec<_> = (0..100)
+        let full: Vec<_> = (0..1000)
             .map(|index| json!({"heard": format!("term {index}"), "written": "term"}))
             .collect();
         let config = parse(&json!({"stt": {"replacements": full}}).to_string()).unwrap();
@@ -1683,7 +1683,7 @@ mod tests {
     #[test]
     fn replacement_validation_names_the_failed_rule() {
         let entry = |heard: &str, written: &str| json!({"heard": heard, "written": written});
-        let too_many: Vec<_> = (0..101)
+        let too_many: Vec<_> = (0..1001)
             .map(|index| entry(&format!("term {index}"), "term"))
             .collect();
         let mut mismatches = Vec::new();
@@ -1714,7 +1714,7 @@ mod tests {
             ),
             (
                 json!(too_many),
-                "Replacements can hold at most 100 entries.",
+                "Replacements can hold at most 1000 entries.",
             ),
         ] {
             let actual = parse(&json!({"stt": {"replacements": entries}}).to_string())
