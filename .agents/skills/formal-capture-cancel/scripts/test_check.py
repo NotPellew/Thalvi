@@ -23,10 +23,7 @@ class RunnerSource(unittest.TestCase):
             scratch = Path(outside)
             root = scratch / 'repo'
             root.mkdir()
-            for relative in (
-                '.github/scripts/formal-source-hashes.py', '.github/scripts/changed-tests',
-                'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml',
-            ):
+            for relative in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml'):
                 target = root / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPO / relative, target)
