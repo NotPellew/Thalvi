@@ -11,7 +11,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::host::{App, WindowApp};
 use crate::{numbers, secondary::Language, spoken};
 
-pub(crate) const MAX_REPLACEMENTS: usize = 100;
+pub(crate) const MAX_REPLACEMENTS: usize = 1000;
 const MAX_REPLACEMENT_CHARS: usize = 60;
 /// The marks of a written name that may be missing in the dictation. Symbols such as "+" may not.
 const SENTENCE_MARKS: [char; 8] = ['.', '!', '?', ',', ':', ';', '\'', '’'];

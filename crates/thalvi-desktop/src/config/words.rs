@@ -401,8 +401,12 @@ impl Book {
     /// is not.
     #[must_use]
     pub fn holds(&self, config: &DesktopConfig) -> bool {
-        let live = self.live();
-        listed(config).all(|entry| live.iter().any(|record| record.entry == entry))
+        let live: BTreeMap<Thing, &Entry> = self
+            .live()
+            .into_iter()
+            .map(|record| (record.entry.thing(), &record.entry))
+            .collect();
+        listed(config).all(|entry| live.get(&entry.thing()) == Some(&&entry))
     }
 
     /// Takes over what a save changed from `before` to `after`: only entries that differ get a new
@@ -576,7 +580,7 @@ impl Book {
         });
         (words + replacements > 0).then(|| {
             format!(
-                "Not in use, because each list uses its oldest {MAX_PHRASES} entries: {words} from the word list, {replacements} from the replacements. Remove others to use them."
+                "Not in use: {words} from the word list, which uses its oldest {MAX_PHRASES}, and {replacements} from the replacements, which use their oldest {MAX_REPLACEMENTS}. Remove others to use them."
             )
         })
     }

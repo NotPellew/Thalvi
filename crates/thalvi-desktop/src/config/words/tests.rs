@@ -119,7 +119,10 @@ fn a_list_over_its_limit_uses_the_oldest_entries_and_keeps_the_rest() {
     };
     assert_eq!(words(&before), numbered(1, 100));
     let said = book.over_limit().unwrap();
-    assert!(said.contains("30 from the word list, 0 from"), "{said}");
+    assert_eq!(
+        said,
+        "Not in use: 30 from the word list, which uses its oldest 100, and 0 from the replacements, which use their oldest 1000. Remove others to use them."
+    );
 
     let mut after = before.clone();
     after.stt.phrases = WordList::new(numbered(2, 100)).unwrap();
