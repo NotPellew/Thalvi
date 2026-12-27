@@ -42,14 +42,15 @@ desktop_ui() {
   step npm run build --prefix crates/thalvi-app/ui
 }
 
-# TESTS (cargo package arguments, or `none`) narrows a gate to what a change affects.
+# TESTS (cargo package arguments, or `none`) narrows a gate to what a change affects. Arguments after the
+# packages go to cargo test.
 tests() {
   local packages=${TESTS:-$1}
   if [[ $packages == none ]]; then
     echo "SKIPPED cargo test: no tested crate changed"
   else
     # shellcheck disable=SC2086 # cargo package arguments
-    step cargo test $packages --locked
+    step cargo test $packages --locked "${@:2}"
   fi
 }
 
@@ -126,6 +127,11 @@ gate_desktop_windows() {
   step cargo fmt --all -- --check
   step cargo lint
   PATH="${CARGO_TARGET_DIR:-$PWD/target}/debug:$PATH" tests "-p thalvi-desktop -p thalvi-app"
+  # Last, because it leaves the session locked; never on a developer's PC.
+  if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+    PATH="${CARGO_TARGET_DIR:-$PWD/target}/debug:$PATH" tests "-p thalvi-desktop -p thalvi-app" \
+      a_real_lock_is_reported -- --ignored
+  fi
 }
 
 # Needs the desktop-windows gate's toolchains, with the Vulkan SDK that vulkan-sdk.ps1 installs, and the
