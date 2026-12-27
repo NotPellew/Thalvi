@@ -100,7 +100,7 @@ where
             // The biased branches are polled in order; spending budget lets the later ones and the timers run even if one stays ready.
             tokio::task::consume_budget().await;
             let watchdog = live.mic_watchdog();
-            let (tail, limit) = (live.tail(), live.limit(self.limits.max()));
+            let tail = live.tail();
             let preview_deadline = live.submit_preview.as_ref().and_then(LivePreview::deadline);
             let quiet_at = live.quiet_at(self.pauses);
             // A settled upload has no further transcript to answer; its ending, if any, waits on
@@ -130,7 +130,7 @@ where
                 () = until(watchdog) => Step::Silent,
                 () = until(tail) => Step::Tail,
                 () = tokio::time::sleep_until(live.last_words + self.limits.idle()), if !live.session.buffers_audio() => Step::Idle,
-                () = until(limit) => Step::TooLong,
+                () = tokio::time::sleep_until(live.started + self.limits.max()), if tail.is_none() => Step::TooLong,
             };
             if !matches!(step, Step::Cancel | Step::Key(_))
                 && let Some(error) = frames.failure().filter(interrupts_capture)

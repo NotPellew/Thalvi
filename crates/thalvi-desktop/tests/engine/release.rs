@@ -237,63 +237,35 @@ async fn a_released_buffered_hold_waits_as_long_as_its_recognizer_needs_for_the_
     let too_long = CaptureError::Recognizer(RecognizerError::said(
         "The speech server took too long to transcribe this capture. Nothing was delivered.",
     ));
+    let in_time = accepted(CaptureRoute::Paste, "slow but in time");
     let cases = [
-        (
-            30_000,
-            15_000,
-            accepted(CaptureRoute::Paste, "slow but in time"),
-        ),
-        (30_000, 30_001, failed(too_long.clone())),
-        (11_000, 11_001, failed(too_long)),
+        (2_100, 30_000, 15_000, in_time.clone()),
+        // Released five seconds before the capture limit, which does not cut the wait short.
+        (55_100, 30_000, 15_000, in_time),
+        (2_100, 30_000, 30_001, failed(too_long.clone())),
+        (2_100, 11_000, 11_001, failed(too_long)),
     ];
-    for (wait, arrives_after, outcome) in cases {
+    for (released, wait, arrives_after, outcome) in cases {
         LocalSet::new()
             .run_until(async {
-                let (mut rig, engine, frames) = Rig::new("{}");
+                let (mut rig, engine, frames) = Rig::new(r#"{"capture_limits": {"max": 60}}"#);
                 rig.server.buffer_audio();
                 rig.server.final_wait(ms(wait));
                 let task = hold_task(engine, frames);
                 rig.hold().await;
                 rig.feed_until(2_000, Kind::Voice).await;
-                rig.release(2_100).await;
-                rig.at(2_100 + arrives_after).await;
+                rig.feed_until(released - 100, Kind::Quiet).await;
+                rig.release(released).await;
+                rig.at(released + arrives_after).await;
                 rig.finals("slow but in time").await;
                 assert_eq!(
                     finished(task).await,
                     outcome,
-                    "wait {wait} ms, final after {arrives_after} ms"
+                    "released at {released} ms, wait {wait} ms, final after {arrives_after} ms"
                 );
             })
             .await;
     }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_buffered_upload_near_the_capture_limit_is_not_cut_off_by_the_limit() {
-    LocalSet::new()
-        .run_until(async {
-            // A 60 s capture limit; the hold is released at 55 s, five seconds before it.
-            let (mut rig, engine, frames) = Rig::new(r#"{"capture_limits": {"max": 60}}"#);
-            rig.server.buffer_audio();
-            // The final may take 30 s; the tail bounds the wait at 85.1 s.
-            rig.server.final_wait(ms(30_000));
-            let task = hold_task(engine, frames);
-            rig.hold().await;
-            rig.feed_until(2_000, Kind::Voice).await;
-            // Keep the microphone alive with quiet frames up to near the 60 s limit
-            // (which counts from CAPTURE_OPENS = 230 ms).
-            rig.feed_until(55_000, Kind::Quiet).await;
-            rig.release(55_100).await;
-            // The final arrives 15 s after the release, past the 60 s limit.
-            rig.at(55_100 + 15_000).await;
-            rig.finals("slow but in time").await;
-            assert_eq!(
-                finished(task).await,
-                accepted(CaptureRoute::Paste, "slow but in time"),
-                "the upload's own final wait bounds it, not the capture limit"
-            );
-        })
-        .await;
 }
 
 #[tokio::test(start_paused = true)]

@@ -25,8 +25,8 @@ use tokio::net::TcpListener;
 #[derive(Clone)]
 enum Reply {
     Answer(u16, &'static str, String),
-    /// Answers after `delay` on the fake clock.
-    Late(std::time::Duration, u16, &'static str, String),
+    /// Answers with JSON after a delay on the fake clock.
+    Late(std::time::Duration, &'static str),
     /// Takes the request and never answers.
     Silence,
 }
@@ -76,22 +76,19 @@ async fn answer(
         accept,
         body: body.to_vec(),
     });
-    match reply {
-        Reply::Answer(status, content_type, body) => Response::builder()
-            .status(StatusCode::from_u16(status).expect("status"))
-            .header(header::CONTENT_TYPE, content_type)
-            .body(Body::from(body))
-            .expect("response"),
-        Reply::Late(delay, status, content_type, body) => {
+    let (status, content_type, body) = match reply {
+        Reply::Answer(status, content_type, body) => (status, content_type, body),
+        Reply::Late(delay, body) => {
             tokio::time::sleep(delay).await;
-            Response::builder()
-                .status(StatusCode::from_u16(status).expect("status"))
-                .header(header::CONTENT_TYPE, content_type)
-                .body(Body::from(body))
-                .expect("response")
+            (200, JSON, body.to_owned())
         }
         Reply::Silence => std::future::pending().await,
-    }
+    };
+    Response::builder()
+        .status(StatusCode::from_u16(status).expect("status"))
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from(body))
+        .expect("response")
 }
 
 async fn serve(reply: Reply) -> (String, tokio::sync::mpsc::UnboundedReceiver<Asked>) {
@@ -557,36 +554,21 @@ async fn a_failed_upload_tells_the_user_what_to_check_and_every_call_records_its
 /// Each frame is 80 ms; the request timeout is 10 s plus the capture's length.
 #[tokio::test(start_paused = true)]
 async fn the_request_timeout_grows_with_the_capture() {
-    let chat_body = json!({"choices": [{"message": {"content": "Hello."}}]}).to_string();
+    let late = |body| Reply::Late(std::time::Duration::from_secs(15), body);
+    let upload = late(r#"{"text": "Hello."}"#);
+    let chat = late(r#"{"choices": [{"message": {"content": "Hello."}}]}"#);
     let rows = [
-        (
-            LiveRequest::Transcriptions,
-            100,
-            15,
-            r#"{"text": "Hello."}"#.to_owned(),
-            Some("Hello."),
-            15,
-        ),
-        (LiveRequest::Chat, 100, 15, chat_body, Some("Hello."), 15),
-        (LiveRequest::Transcriptions, 1, 0, String::new(), None, 10),
+        (LiveRequest::Transcriptions, 100, upload, Some("Hello."), 15),
+        (LiveRequest::Chat, 100, chat, Some("Hello."), 15),
+        (LiveRequest::Transcriptions, 1, Reply::Silence, None, 10),
     ];
-    for (request, frames, delay_secs, body, expected_text, expected_secs) in rows {
-        let reply = if delay_secs > 0 {
-            Reply::Late(std::time::Duration::from_secs(delay_secs), 200, JSON, body)
-        } else {
-            Reply::Silence
-        };
+    for (request, frames, reply, text, seconds) in rows {
         let (address, _) = serve(reply).await;
         let entry = live(&address, request, "", "");
         let started = tokio::time::Instant::now();
         let (heard, _) = dictate(entry, &[], frames, &scratch("timeout-grows")).await;
-        let elapsed = started.elapsed().as_secs();
-        let how = format!("{request:?} {frames} frames, {delay_secs}s delay");
-        assert_eq!(elapsed, expected_secs, "{how}: elapsed");
-        assert_eq!(
-            heard.outcome.as_deref().ok(),
-            expected_text,
-            "{how}: outcome"
-        );
+        let how = format!("{request:?}, {frames} frames");
+        assert_eq!(started.elapsed().as_secs(), seconds, "{how}");
+        assert_eq!(heard.outcome.as_deref().ok(), text, "{how}");
     }
 }
