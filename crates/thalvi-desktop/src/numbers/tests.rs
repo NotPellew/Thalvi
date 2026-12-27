@@ -208,6 +208,17 @@ const GERMAN_CASES: &[(&str, &str)] = &[
     // word with no number before it stays a word.
     ("eins Komma fünf", "1,5"),
     ("eins Komma fünf Millionen", "1,5 Millionen"),
+    ("ein Komma fünf Millionen", "1,5 Millionen"),
+    // An article before "Komma" is about the punctuation mark, not a decimal.
+    ("Füge ein Komma ein.", "Füge ein Komma ein."),
+    (
+        "Da fehlt ein Komma eine Zeile tiefer.",
+        "Da fehlt ein Komma eine Zeile tiefer.",
+    ),
+    (
+        "mit einem Komma zwei Millionen",
+        "mit einem Komma 2.000.000",
+    ),
     ("2 Millionen", "2 Millionen"),
     ("Millionen von Menschen", "Millionen von Menschen"),
     // A repeated scale word starts a new number, not a wrong sum.

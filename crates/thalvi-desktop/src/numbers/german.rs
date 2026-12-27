@@ -258,11 +258,18 @@ pub(super) fn german_replacement(words: &[&str], form: Form) -> Option<(usize, S
         return Some(version);
     }
     // A decimal is one number and keeps a scale word after it as a word: "eins Komma fünf
-    // Millionen" is "1,5 Millionen".
+    // Millionen" is "1,5 Millionen". An article is about the mark ("Füge ein Komma ein"), except
+    // "ein" with a scale word after the decimal.
     if let [number, "komma", rest @ ..] = words
         && let Some(value) = german_value(number)
     {
         let (fraction, used) = digit_run(rest, german_unit)?;
+        let scaled = rest
+            .get(used)
+            .is_some_and(|next| german_scale(next).is_some());
+        if german_keeps_word(number) && *number != "eins" && !(*number == "ein" && scaled) {
+            return None;
+        }
         return Some((2 + used, format!("{},{}", grouped(value, '.'), fraction)));
     }
     if let Some(scaled) = german_scaled(words) {
