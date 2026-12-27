@@ -219,7 +219,7 @@ mod tests {
         };
         assert_eq!(picker(), ["edited"]);
         kept.forget(|traces| traces.forget_entry(last));
-        assert!(picker().is_empty());
+        assert_eq!(picker(), Vec::<String>::new());
         assert_eq!(kept.drafts.to_paste(), None);
         assert_eq!(kept.left(), (vec![OLD.to_owned()], vec![OLD], None));
 
