@@ -32,6 +32,7 @@ async fn working_hold_keys_clear_the_shown_or_pending_failure_without_ending_a_c
         Shared {
             rig: NoticeRig,
             key: ends.key,
+            screen: ends.screen,
             quitting: ends.quitting,
             history: Arc::new(History::at("unused-history")),
             drafts: Arc::new(Drafts::default()),
