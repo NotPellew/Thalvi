@@ -32,6 +32,18 @@ pub(super) struct Requests {
 }
 
 impl Requests {
+    /// Takes along the notices not yet shown, so that a recovery meanwhile drops them.
+    pub(super) fn carrying(
+        hold_problem: &mut Option<String>,
+        unshown: &mut Option<Failure>,
+    ) -> Self {
+        Self {
+            hold_problem: hold_problem.take(),
+            unshown: unshown.take(),
+            ..Self::default()
+        }
+    }
+
     /// Notes every message already waiting; true when one of them ends the capture.
     pub(super) fn read_queued(&mut self, control: &mut mpsc::UnboundedReceiver<Control>) -> bool {
         let mut ends = false;

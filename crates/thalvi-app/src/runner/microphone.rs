@@ -144,9 +144,7 @@ impl<S: Rig> Runner<S> {
     pub(super) async fn open_microphone(&mut self) {
         let mut requests = Requests {
             listening_off: self.paused,
-            hold_problem: self.hold_problem.take(),
-            unshown: self.unshown.take(),
-            ..Requests::default()
+            ..Requests::carrying(&mut self.hold_problem, &mut self.unshown)
         };
         requests.read_queued(&mut self.control);
         self.paused = requests.listening_off;

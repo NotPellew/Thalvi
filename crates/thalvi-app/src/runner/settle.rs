@@ -52,7 +52,7 @@ impl<S: Rig> Runner<S> {
         }
         self.publisher
             .woke(bound.window(), self.delivery.copies_only());
-        let mut requests = Requests::default();
+        let mut requests;
         let mut silent = false;
         let (mut finished, route, ignored, note, undelivered, behind) = {
             let Self {
@@ -83,8 +83,7 @@ impl<S: Rig> Runner<S> {
             else {
                 return Flow::Continue;
             };
-            requests.hold_problem = hold_problem.take();
-            requests.unshown = unshown.take();
+            requests = Requests::carrying(hold_problem, unshown);
             let outcome = Box::pin(drive(
                 engine.capture(frames, window),
                 control,
@@ -212,11 +211,7 @@ impl<S: Rig> Runner<S> {
         };
         self.publisher.woke(None, true);
         self.publisher.mode(Mode::Idle);
-        let mut requests = Requests {
-            hold_problem: self.hold_problem.take(),
-            unshown: self.unshown.take(),
-            ..Requests::default()
-        };
+        let mut requests = Requests::carrying(&mut self.hold_problem, &mut self.unshown);
         let audio = self.config.audio.clone();
         let metrics = engine.recorder().metrics();
         let preview = self.config.overlay.show && self.config.overlay.draft;
