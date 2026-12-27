@@ -200,6 +200,10 @@ impl<S: Rig> Runner<S> {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one command's capture, action and the result it leaves are one sequence"
+    )]
     pub(super) async fn command(&mut self, command: Command) -> Flow {
         let Command {
             input,
