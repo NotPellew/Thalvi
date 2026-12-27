@@ -29,14 +29,15 @@ impl UserError for NotConfigured {
 pub fn decide(text: &str, scripts: &[Script]) -> Result<Task, NotConfigured> {
     let spoken = normalize(text);
     for script in scripts {
+        let phrase = normalize(&script.phrase);
         match &script.action {
-            ScriptAction::OpenUrl(url) if spoken == script.phrase => {
+            ScriptAction::OpenUrl(url) if spoken == phrase => {
                 return Ok(Task::OpenUrl {
                     url: url.clone(),
                     label: script.label.clone(),
                 });
             }
-            ScriptAction::FocusApp { app, .. } if spoken == script.phrase => {
+            ScriptAction::FocusApp { app, .. } if spoken == phrase => {
                 return Ok(Task::FocusApp {
                     app: app.clone(),
                     label: script.label.clone(),
@@ -66,7 +67,7 @@ pub fn execute(task: &Task, host: &impl Host) -> Result<String, HostError> {
 }
 
 /// Lowercase, whitespace collapsed, without sentence punctuation around it.
-fn normalize(text: &str) -> String {
+pub(crate) fn normalize(text: &str) -> String {
     text.to_lowercase()
         .trim_matches([' ', '.', ',', '!', '?', '\t', '\r', '\n'])
         .split_whitespace()
@@ -184,31 +185,46 @@ mod tests {
 
     #[test]
     fn configured_phrases_match_ignoring_case_spacing_and_sentence_punctuation() {
-        let config = config();
-        for spoken in [
+        for saved in [
             "open the project page",
-            "  Open the PROJECT   page. ",
-            "open the project page?!",
-            "open the project page,",
-            ", open the project page",
+            "Open  the PROJECT   page",
+            "  Open the project page. ",
+            "Open the project page?!",
+            "Open the project page,",
         ] {
+            let config = DesktopConfig::from_json_str(&serde_json::json!({
+                "apps": {"editor": {"classes": ["Code"], "input_keys": ["ctrl", "l"]}},
+                "scripts": [
+                    {"phrase": saved, "action": "open_url",
+                     "destination": "https://github.com/NotPellew/Thalvi", "label": "the project page"},
+                    {"phrase": "Switch  to Editor?", "action": "focus_app", "destination": "editor"}
+                ]
+            }).to_string()).unwrap();
+            for spoken in [
+                "open the project page",
+                "  Open the PROJECT   page. ",
+                "open the project page?!",
+                "open the project page,",
+                ", open the project page",
+            ] {
+                assert_eq!(
+                    decide(spoken, &config.scripts),
+                    Ok(open(
+                        "https://github.com/NotPellew/Thalvi",
+                        "the project page"
+                    )),
+                    "{saved:?} <- {spoken:?}"
+                );
+            }
+            let focus = decide("Switch to Editor.", &config.scripts).unwrap();
+            let Task::FocusApp { app, label } = focus else {
+                panic!("expected a focus task");
+            };
             assert_eq!(
-                decide(spoken, &config.scripts),
-                Ok(open(
-                    "https://github.com/NotPellew/Thalvi",
-                    "the project page"
-                )),
-                "{spoken}"
+                (app.classes, label.as_str()),
+                (vec!["Code".to_owned()], "Switch  to Editor?")
             );
         }
-        let focus = decide("Switch to Editor.", &config.scripts).unwrap();
-        let Task::FocusApp { app, label } = focus else {
-            panic!("expected a focus task");
-        };
-        assert_eq!(
-            (app.classes, label.as_str()),
-            (vec!["Code".to_owned()], "switch to editor")
-        );
     }
 
     #[test]

@@ -20,6 +20,7 @@ use crate::phrases::WordList;
 use crate::recognizer::SpeechSource;
 use crate::replacements::Replacements;
 use crate::style::Style;
+use crate::tasks::normalize;
 use crate::wake::WakeConfig;
 use crate::writing::Writing;
 
@@ -341,7 +342,10 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
                 return Err(unbound_app(&destination, &label, other_labels));
             }
         };
-        if scripts.iter().any(|known| known.phrase == script.phrase) {
+        if scripts
+            .iter()
+            .any(|known| normalize(&known.phrase) == normalize(&script.phrase))
+        {
             return Err("Script phrases must be distinct.".to_owned());
         }
         scripts.push(script);
@@ -400,7 +404,7 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
 /// A spoken phrase and the action it runs, as configured under `scripts`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Script {
-    /// Lowercase with single spaces; a spoken task matches it after the same normalizing.
+    /// Kept as typed; a spoken task matches it through `normalize`.
     pub phrase: String,
     pub action: ScriptAction,
     /// What notices call the action.
@@ -499,12 +503,7 @@ enum ScriptProblem {
 
 impl RawScript {
     fn validate(self, apps: &BTreeMap<String, App>) -> Result<Script, ScriptProblem> {
-        let phrase = nonempty(&self.phrase, "script phrase")
-            .map_err(ScriptProblem::Invalid)?
-            .to_lowercase()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let phrase = nonempty(&self.phrase, "script phrase").map_err(ScriptProblem::Invalid)?;
         let destination =
             nonempty(&self.destination, "script destination").map_err(ScriptProblem::Invalid)?;
         let label = self
@@ -1851,7 +1850,7 @@ mod tests {
                     "term": {"executables": ["wt.exe"]}
                 },
                 "scripts": [
-                    {"phrase": "  Switch   To T3 ", "action": "focus_app", "destination": " t3 ",
+                    {"phrase": "  Switch   To T3? ", "action": "focus_app", "destination": " t3 ",
                      "label": " T3 Code "},
                     {"phrase": "project", "action": "open_url",
                      "destination": " https://github.com/NotPellew/Thalvi "}
@@ -1872,7 +1871,7 @@ mod tests {
             config.scripts,
             [
                 Script {
-                    phrase: "switch to t3".to_owned(),
+                    phrase: "Switch   To T3?".to_owned(),
                     action: ScriptAction::FocusApp {
                         name: "t3".to_owned(),
                         app: t3
@@ -1889,8 +1888,9 @@ mod tests {
             ]
         );
         assert_eq!(parse("{}").unwrap().scripts, []);
-        let saved = serde_json::to_string(&config).unwrap();
-        assert_eq!(parse(&saved).unwrap().apps, config.apps);
+        let saved = serde_json::to_value(&config).unwrap();
+        assert_eq!(saved["scripts"][0]["phrase"], "Switch   To T3?");
+        assert_eq!(parse(&saved.to_string()).unwrap().scripts, config.scripts);
     }
 
     #[test]
@@ -2118,9 +2118,15 @@ mod tests {
             ),
             (
                 r#"{"scripts": [
-                    {"phrase": "Open  Site", "action": "open_url", "destination": "https://x.com"},
-                    {"phrase": "open site", "action": "open_url", "destination": "https://y.com"}
+                    {"phrase": "What's on today", "action": "open_url", "destination": "https://x.com"},
+                    {"phrase": "What's on today?", "action": "open_url", "destination": "https://y.com"}
                 ]}"#
+                .to_owned(),
+                "Script phrases must be distinct.",
+            ),
+            (
+                r#"{"scripts": [{"phrase": "Open  Site", "action": "open_url", "destination": "https://x.com"},
+                    {"phrase": "open site", "action": "open_url", "destination": "https://y.com"}]}"#
                 .to_owned(),
                 "Script phrases must be distinct.",
             ),
