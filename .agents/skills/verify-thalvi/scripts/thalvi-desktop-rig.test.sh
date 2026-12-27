@@ -445,25 +445,49 @@ test_down_unstopped() {
 }
 
 test_up_refused() {
-  local base=$scratch/refused home=$scratch/refusing-home stub=$scratch/refusing-stubs rc=0
+  local cmd=$1 base=$scratch/refused home=$scratch/refusing-home stub=$scratch/refusing-stubs rc=0
   mkdir -p "$home/.config/thalvi-rig" "$stub"
   echo 'run it in the test account' > "$home/.config/thalvi-rig/refuse"
   # An `up` that wrongly goes ahead must not start real compositors.
   printf '#!/bin/sh\nexit 1\n' > "$stub/bwrap"
   chmod +x "$stub/bwrap"
   HOME=$home THALVI_RIG_BASE=$base PATH="$stub:$PATH" THALVI_RIG_RENDER=hardware \
-    "$rig" up > /dev/null 2> "$scratch/refused.err" || rc=$?
+    "$rig" "$cmd" > /dev/null 2> "$scratch/refused.err" || rc=$?
   if [ "$rc" = 1 ] && grep -Fq 'run it in the test account' "$scratch/refused.err" && [ ! -e "$base" ]; then
-    pass 'up starts nothing in an account that refuses rig runs and says why'
+    pass "$cmd starts nothing in an account that refuses rig runs and says why"
   else
     cat "$scratch/refused.err" >&2
-    fail "up in a refusing account (exit $rc)"
+    fail "$cmd in a refusing account (exit $rc)"
+  fi
+}
+
+test_preflight() {
+  local bin=$scratch/tools base=$scratch/new-base tool
+  mkdir "$bin"
+  for tool in bash id readlink dirname; do ln -s "$(command -v "$tool")" "$bin/$tool"; done
+  for tool in bwrap dbus-daemon python3 kwin_wayland Hyprland hyprctl wayland-info grim wtype; do
+    ln -s /bin/true "$bin/$tool"
+  done
+  if PATH=$bin THALVI_RIG_BASE=$base THALVI_RIG_VGEM=/dev/null "$rig" preflight && [ ! -e "$base" ]; then
+    pass 'preflight accepts a Hyprland-only host and creates no run directory'
+  else
+    fail 'preflight on a Hyprland-only host'
+  fi
+  rm "$bin/bwrap"
+  if PATH=$bin THALVI_RIG_BASE=$base THALVI_RIG_VGEM=/dev/null "$rig" preflight 2>"$scratch/missing.err"; then
+    fail 'preflight accepted a missing sandbox tool'
+  elif grep -q bwrap "$scratch/missing.err"; then
+    pass 'preflight names the missing sandbox tool'
+  else
+    fail 'preflight did not explain the missing tool'
   fi
 }
 
 test_down_stale_pid
 test_down_unstopped
-test_up_refused
+test_up_refused up
+test_up_refused preflight
+test_preflight
 test_hyprland_startup 11000 60
 test_hyprland_startup never 3
 test_hyprland_startup 4000 3 1
