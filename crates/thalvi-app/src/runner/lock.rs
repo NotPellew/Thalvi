@@ -10,14 +10,16 @@ use super::rig::Rig;
 use super::run::{Flow, Runner};
 use super::settle::copy_recording;
 use super::{Control, EngineLink};
-use crate::status::{Failure, FailureKind, Mode};
+use crate::status::{Failure, FailureKind, LighterModel, Mode};
 
-/// What the lock stopped, to tell once the screen is unlocked.
+/// What the lock stopped or hid, to tell once the screen is unlocked.
 pub(super) enum Stopped {
     /// A dictation or a command; whether its words are the last dictation.
     Words { kept: bool },
     /// An audio recording, which reaches the clipboard only then.
     Recording(AudioClip),
+    /// A delivery that had begun, and how it ended behind the lock screen.
+    Delivery(Mode, Option<LighterModel>),
 }
 
 impl Stopped {
@@ -104,6 +106,18 @@ impl<S: Rig> Runner<S> {
         }
     }
 
+    /// Shows how a capture or a paste ended, or keeps it for the unlock.
+    pub(super) fn show_result(&mut self, mode: Mode, offer: Option<LighterModel>) {
+        if !self.screen.borrow().is_locked() {
+            self.publisher.mode_with(mode, offer);
+            return;
+        }
+        if self.stopped_by_lock.is_none() && !matches!(mode, Mode::Idle) {
+            self.stopped_by_lock = Some(Stopped::Delivery(mode, offer));
+        }
+        self.publisher.mode(Mode::Idle);
+    }
+
     /// Says what the lock stopped, now that the user is back.
     pub(super) async fn tell_stopped(&mut self) {
         let Some(stopped) = self.stopped_by_lock.take() else {
@@ -111,16 +125,30 @@ impl<S: Rig> Runner<S> {
         };
         let error = CaptureError::from(AudioError::ScreenLocked);
         let mode = match (stopped, self.session.as_ref()) {
+            // Listening was turned off since, which the status says instead.
+            (Stopped::Delivery(Mode::Done { .. }, _), _) if self.paused => return,
+            (Stopped::Delivery(mode, offer), _) => {
+                self.publisher.mode_with(mode, offer);
+                return;
+            }
             (Stopped::Recording(clip), Some(session)) => {
-                copy_recording(
+                match copy_recording(
                     &self.delivery,
                     session.engine.recorder(),
                     &mut self.audio_copies,
+                    &self.screen,
                     clip,
                     None,
                     Some(error),
                 )
                 .await
+                {
+                    Ok(mode) => mode,
+                    Err(clip) => {
+                        self.stopped_by_lock = Some(Stopped::Recording(clip));
+                        return;
+                    }
+                }
             }
             (stopped, _) => {
                 let kept = matches!(stopped, Stopped::Words { kept: true });
@@ -133,6 +161,6 @@ impl<S: Rig> Runner<S> {
                 Mode::Failed(failure)
             }
         };
-        self.publisher.mode(mode);
+        self.show_result(mode, None);
     }
 }
