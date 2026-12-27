@@ -1,12 +1,9 @@
 //! The keys of the open list of recent dictations, and when they are the list's and not the program's.
 
-use serde::{Deserialize, Serialize};
-
 use super::{HoldHook, KeyEvent, Verdict};
 
 /// A key that works the open list of recent dictations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListKey {
     Up,
     Down,
@@ -17,7 +14,7 @@ pub enum ListKey {
 impl ListKey {
     pub const ALL: [Self; 4] = [Self::Up, Self::Down, Self::Enter, Self::Escape];
 
-    /// The name the `list-key` command takes.
+    /// The name in a Hyprland picker event.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {

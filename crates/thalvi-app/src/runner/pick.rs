@@ -20,7 +20,7 @@ use super::requests::Requests;
 use super::rig::{Rig, Session};
 use super::run::{Flow, Runner};
 use super::settle::{delivered, told, while_delivering};
-use super::{Control, pressed, report_refusal, stop_watch};
+use super::{Control, report_refusal, stop_watch};
 use crate::status::{FailureKind, Mode, PickRow};
 
 /// How long the key is held before the list opens.
@@ -66,7 +66,20 @@ impl<S: Rig> Runner<S> {
             Picked::Newest => self.drafts.to_paste(),
             Picked::Listed(text) => Some(text),
             Picked::Nothing => {
-                let missed = pressed(&mut self.key);
+                let mut missed = 0;
+                // The submap resets at release. A new press can already be waiting while the
+                // desktop finishes closing the list. Leave that press for the engine.
+                let mut next = self.key.clone();
+                while let Some(press) = next.take() {
+                    if release.precedes(press.at) {
+                        break;
+                    }
+                    missed += 1 + next.take_lost();
+                    self.key.clone_from(&next);
+                }
+                if let Some(session) = self.session.as_mut() {
+                    session.engine.resume_listening(self.key.clone());
+                }
                 let flow = self.after_capture(requests, Mode::Idle, None);
                 if missed > 0 {
                     self.refuse_press(Refusal::Delivering, missed);
@@ -203,8 +216,13 @@ impl<S: Rig> Runner<S> {
                     }
                 },
                 () = bound.locked() => return Picked::Nothing,
-                // Letting go picks as Enter does.
-                () = self.key.released(release) => ListKey::Enter,
+                // A key can be queued between polling control and observing the release.
+                () = self.key.released(release) => {
+                    if !self.control.is_empty() {
+                        continue;
+                    }
+                    ListKey::Enter
+                },
                 () = &mut left => return Picked::Nothing,
                 () = sleep_until(closes) => return Picked::Nothing,
                 never = &mut unheard => match never {},

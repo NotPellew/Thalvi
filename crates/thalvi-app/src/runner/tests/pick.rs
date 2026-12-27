@@ -23,6 +23,8 @@ enum Step {
     /// Lets this many milliseconds pass.
     Wait(u64),
     Key(ListKey),
+    ReleaseWith(ListKey),
+    EscapeAndDictate,
     /// Another window comes to the front.
     Switch,
     Cancel,
@@ -106,6 +108,24 @@ async fn played(name: &str, texts: &[&str], history: bool, steps: &[Step]) -> Pl
             Step::Release => key.key(2, &bind, false),
             Step::Wait(ms) => tokio::time::sleep(Duration::from_millis(*ms)).await,
             Step::Key(key) => script.link.send(Control::ListKey(*key)),
+            Step::ReleaseWith(last) => {
+                script.link.send(Control::ListKey(*last));
+                key.key(2, &bind, false);
+            }
+            Step::EscapeAndDictate => {
+                script.link.send(Control::ListKey(ListKey::Escape));
+                key.key(2, &bind, false);
+                script.server.ready();
+                key.set(true);
+                status_until(
+                    &mut script.status,
+                    "dictation immediately after Escape",
+                    |status| matches!(status, Status::Capturing { .. }),
+                )
+                .await;
+                script.link.send(Control::Cancel);
+                key.set(false);
+            }
             Step::Switch => *script.front.0.lock().unwrap() = "Browser",
             Step::Cancel => script.link.send(Control::Cancel),
             Step::Pause => script.link.send(Control::SetListening(false)),
@@ -165,6 +185,24 @@ async fn check(gestures: &[Gesture<'_>]) {
 async fn each_gesture_of_the_paste_last_key_pastes_its_dictation_once_or_nothing() {
     use Step::{Cancel, Dictate, Pause, Press, Release, Resume, Switch, Wait};
     let cases: &[Gesture] = &[
+        (
+            "down at release",
+            &[Press, HOLD, Step::ReleaseWith(ListKey::Down)],
+            Some("two"),
+            1,
+        ),
+        (
+            "escape at release",
+            &[Press, HOLD, Step::ReleaseWith(ListKey::Escape)],
+            NONE,
+            1,
+        ),
+        (
+            "dictate immediately after escape",
+            &[Press, HOLD, Step::EscapeAndDictate],
+            NONE,
+            1,
+        ),
         ("tap", &[Press, Wait(150), Release], Some("one"), 0),
         ("hold", &[Press, HOLD, Release], Some("one"), 1),
         (

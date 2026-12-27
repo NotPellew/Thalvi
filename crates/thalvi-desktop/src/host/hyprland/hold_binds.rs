@@ -1,9 +1,11 @@
 //! Binds the hold and write keys in Hyprland at runtime, and puts them back after a config reload.
 
-use std::io::{self, BufRead, BufReader};
-use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+mod events;
+
+pub(super) use events::Events;
+use events::follow;
+use std::io;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Deserialize;
@@ -246,6 +248,8 @@ fn wanted(exe: &Path, keys: &[KeyBind]) -> Result<Vec<Bind>, HostError> {
         if bind.action == Action::PasteLast {
             let listed = Bind {
                 submap: LIST,
+                dispatcher: "event",
+                arg: format!("thalvi-release-{row}"),
                 ..release
             };
             binds.push(listed.clone());
@@ -259,7 +263,10 @@ fn wanted(exe: &Path, keys: &[KeyBind]) -> Result<Vec<Bind>, HostError> {
     if keys.iter().any(|bind| bind.action == Action::PasteLast) {
         binds.extend(ListKey::ALL.map(|key| Bind {
             submap: LIST,
-            ..Bind::exec(key.into(), false, format!("{exe} list-key {}", key.name()))
+            dispatcher: "event",
+            key: key.into(),
+            release: false,
+            arg: format!("thalvi-list-{}", key.name()),
         }));
     }
     Ok(binds)
@@ -637,64 +644,7 @@ impl<R: CommandRunner> Drop for HoldBinds<R> {
     }
 }
 
-/// Hyprland's event stream, one line per event.
-pub(super) struct Events {
-    reader: Box<dyn BufRead + Send>,
-    /// Ends a read that is waiting for the next event.
-    close: Box<dyn FnOnce() + Send>,
-}
-
-impl Events {
-    pub(super) fn connect(socket: &Path) -> io::Result<Self> {
-        Self::on(UnixStream::connect(socket)?)
-    }
-
-    fn on(stream: UnixStream) -> io::Result<Self> {
-        let closer = stream.try_clone()?;
-        Ok(Self {
-            reader: Box::new(BufReader::new(stream)),
-            close: Box::new(move || {
-                let _ = closer.shutdown(Shutdown::Both);
-            }),
-        })
-    }
-
-    /// The event socket of the running Hyprland.
-    pub(super) fn system() -> io::Result<Self> {
-        let var = |name: &str| {
-            std::env::var_os(name)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotFound, format!("{name} is not set"))
-                })
-        };
-        Self::connect(
-            &PathBuf::from(var("XDG_RUNTIME_DIR")?)
-                .join("hypr")
-                .join(var("HYPRLAND_INSTANCE_SIGNATURE")?)
-                .join(".socket2.sock"),
-        )
-    }
-}
-
-/// Calls `on_reload` for each `configreloaded` event until the stream ends or fails.
-fn follow(mut events: impl BufRead, mut on_reload: impl FnMut()) {
-    // Event lines carry window titles, which need not be UTF-8.
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        match events.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {
-                if line.starts_with(b"configreloaded>>") {
-                    on_reload();
-                }
-            }
-        }
-    }
-}
-
-/// Binds the keys in Hyprland to `exe`'s `key` and `list-key` commands, and keeps
+/// Binds the keys in Hyprland with `exe`'s `key` command and picker events, and keeps
 /// them bound through config reloads announced on `events`. Dropping the watch removes them.
 ///
 /// Problems that come later, with no call to return them from, go to `tell`.
@@ -709,13 +659,11 @@ pub(super) fn bind<R: CommandRunner + 'static>(
     events: io::Result<Events>,
     tell: impl Fn(HoldReport) + Send + Sync + 'static,
 ) -> Result<HoldSource, HostError> {
-    Ok(watch(
-        run,
-        installed,
-        wanted(exe, keys)?.into(),
-        events,
-        tell,
-    ))
+    let mut binds = wanted(exe, keys)?;
+    if events.is_err() {
+        binds.retain(|bind| bind.submap != LIST);
+    }
+    Ok(watch(run, installed, binds.into(), events, tell))
 }
 
 /// Binds the Control key in Hyprland to `exe`'s `control-toggle` command on its press alone, and
@@ -763,10 +711,23 @@ fn watch<R: CommandRunner + 'static>(
         }
         Err(error) => Some(error),
     };
-    let close_events = if let Ok(Events { reader, close }) = events {
+    let close_events = if let Ok(Events {
+        reader,
+        close,
+        picker,
+    }) = events
+    {
         let shared = Arc::clone(&shared);
         std::thread::spawn(move || {
-            follow(reader, || shared.rebind());
+            follow(
+                reader,
+                || shared.rebind(),
+                |event| {
+                    if let Some(picker) = &picker {
+                        shared.picker_event(picker, event);
+                    }
+                },
+            );
             if shared.is_live() {
                 (shared.tell)(HoldReport::Problem(RELOADS_NOT_FOLLOWED.to_owned()));
             }
@@ -789,7 +750,7 @@ fn watch<R: CommandRunner + 'static>(
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
-    use std::os::unix::net::UnixListener;
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -1093,7 +1054,23 @@ mod tests {
         let users = vec![within("resize", row("code:9", false, "submap", "reset"))];
         let hypr = Compositor::new(users.clone());
         let installed = Installed::default();
-        let (source, mut events, reports) = follow_start(&hypr, &installed, &[paste]);
+        let (mut events, ours) = UnixStream::pair().unwrap();
+        let (told, reports) = mpsc::channel();
+        let (sent, received) = mpsc::channel();
+        let changes = sent.clone();
+        let source = bind(
+            Arc::clone(&hypr.runner),
+            installed.clone(),
+            Path::new(EXE),
+            &[paste],
+            Events::on(ours).map(|events| {
+                events.with_picker(
+                    move |row, change| changes.send(Err((row, change))).unwrap(),
+                    move |key| sent.send(Ok(key)).unwrap(),
+                )
+            }),
+            move |report| told.send(report).unwrap(),
+        );
         let watch = source.and_then(watching).unwrap();
         let bound = || {
             let binds = hypr.binds.lock().unwrap();
@@ -1110,18 +1087,18 @@ mod tests {
             rows
         };
         let row = |submap: &str, key: &str, up, does: &str| {
-            let does = does.replace("thalvi", &format!("exec '{EXE}'"));
+            let does = does.replace("thalvi key", &format!("exec '{EXE}' key"));
             (submap.to_owned(), key.to_owned(), up, does)
         };
         let expected = [
             row("", "code:74", false, "thalvi key 0 down"),
             row("", "code:74", true, "thalvi key 0 up"),
             row("resize", "code:9", false, "submap reset"),
-            row("thalvi", "Escape", false, "thalvi list-key escape"),
-            row("thalvi", "code:111", false, "thalvi list-key up"),
-            row("thalvi", "code:116", false, "thalvi list-key down"),
-            row("thalvi", "code:36", false, "thalvi list-key enter"),
-            row("thalvi", "code:74", true, "thalvi key 0 up"),
+            row("thalvi", "Escape", false, "event thalvi-list-escape"),
+            row("thalvi", "code:111", false, "event thalvi-list-up"),
+            row("thalvi", "code:116", false, "event thalvi-list-down"),
+            row("thalvi", "code:36", false, "event thalvi-list-enter"),
+            row("thalvi", "code:74", true, "event thalvi-release-0"),
             row("thalvi", "code:74", true, "submap reset"),
         ];
         assert_eq!(bound(), expected);
@@ -1132,10 +1109,23 @@ mod tests {
                 .position(|bind| bind["submap"] == LIST && bind["arg"] == arg)
         };
         assert!(
-            position(&format!("'{EXE}' key 0 up")) < position("reset"),
+            position("thalvi-release-0") < position("reset"),
             "Hyprland looks at no bind after the one that leaves the submap"
         );
 
+        for key in ListKey::ALL {
+            writeln!(
+                events,
+                "custom>>thalvi-release-1\ncustom>>thalvi-list-{}\ncustom>>thalvi-release-0",
+                key.name()
+            )
+            .unwrap();
+            assert_eq!(received.recv_timeout(WAIT).unwrap(), Ok(key));
+            assert_eq!(
+                received.recv_timeout(WAIT).unwrap(),
+                Err((0, crate::hold::HoldChange::Up))
+            );
+        }
         hypr.binds.lock().unwrap().clone_from(&users);
         events.write_all(b"configreloaded>>\n").unwrap();
         assert_eq!(reports.recv_timeout(WAIT).unwrap(), HoldReport::Working);
@@ -2139,10 +2129,10 @@ mod tests {
             .unwrap();
 
         let (reloads, counted) = mpsc::channel();
-        let Events { reader, close } = events;
+        let Events { reader, close, .. } = events;
         let (ended, ending) = mpsc::channel();
         std::thread::spawn(move || {
-            follow(reader, || reloads.send(()).unwrap());
+            follow(reader, || reloads.send(()).unwrap(), |_| {});
             ended.send(()).unwrap();
         });
         assert_eq!(counted.recv_timeout(WAIT), Ok(()));

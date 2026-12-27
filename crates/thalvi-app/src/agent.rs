@@ -9,7 +9,7 @@ use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::entries::{self, LiveKind};
 use thalvi_desktop::feed::{Clip, FeedEnd};
-use thalvi_desktop::hold::{Action, KeyBind, KeyMode, ListKey};
+use thalvi_desktop::hold::{Action, KeyBind, KeyMode};
 use thalvi_desktop::metrics::{self, SUMMARY_WINDOW};
 use thalvi_desktop::models::{SpeechModelInfo, SpeechProgress, WakeModelInfo};
 use thalvi_desktop::transducer::SpeechChoice;
@@ -24,7 +24,7 @@ use crate::status::{Failure, FailureKind, Status};
 pub const EFFECT_WAIT: Duration = Duration::from_secs(3);
 
 /// The commands a refusal lists, so that it need not repeat the one that was sent.
-const COMMANDS: [&str; 25] = [
+const COMMANDS: [&str; 24] = [
     "status",
     "state",
     "pause",
@@ -42,7 +42,6 @@ const COMMANDS: [&str; 25] = [
     "settings-set",
     "metrics-summary",
     "key",
-    "list-key",
     "paste-last",
     "control-toggle",
     "feed",
@@ -100,8 +99,6 @@ pub enum Request {
     WriteEnd,
     /// Row `row` of Settings → Listening & keys → Keys went down or up, counting from 0.
     Key { row: usize, down: bool },
-    /// A key for the open list of recent dictations.
-    ListKey { key: ListKey },
     /// Paste the last dictation again into the window in front; the reply never holds its text.
     PasteLast,
     /// Starts or ends a command, or stops one already settling or running.
@@ -166,7 +163,6 @@ impl Request {
                 | Self::ModelDownload { .. }
                 | Self::SpeechCheck { .. }
                 | Self::Key { .. }
-                | Self::ListKey { .. }
                 | Self::Show { .. }
         );
         if !takes_details && details > 1 {
@@ -404,10 +400,6 @@ async fn handle(running: &impl Running, wait: Duration, request: Request) -> Str
         Request::WriteStart => hold_start(running, Action::Write, wait).await,
         Request::WriteEnd => hold_end(running, Action::Write, wait).await,
         Request::Key { row, down } => key_row(running, row, down, wait).await,
-        Request::ListKey { key } => {
-            running.control(Control::ListKey(key));
-            took_effect(running)
-        }
         Request::ControlToggle => match running.control_toggle() {
             Ok(()) => done(json!({"took_effect":true})),
             Err(reason) => refused(reason, json!({})),
@@ -3344,7 +3336,6 @@ mod tests {
             ),
         );
         let path = rig.fake.file("said.wav", &wav(16_000, 1_280));
-        let settings = json!({"look": "neon"});
         let requests = [
             Request::Status,
             Request::State,
@@ -3362,12 +3353,13 @@ mod tests {
             },
             Request::SettingsGet,
             Request::SettingsCheck {
-                settings: settings.clone(),
+                settings: json!({"look": "neon"}),
             },
-            Request::SettingsSet { settings },
+            Request::SettingsSet {
+                settings: json!({"look": "neon"}),
+            },
             Request::MetricsSummary,
             Request::Key { row: 0, down: true },
-            Request::ListKey { key: ListKey::Down },
             Request::PasteLast,
             Request::ControlToggle,
             Request::Feed { path },

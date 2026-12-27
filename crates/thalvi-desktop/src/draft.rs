@@ -247,9 +247,14 @@ impl Drafts {
             .collect();
         if let Some(draft) = self.slot().newest() {
             let since = history.partition_point(|entry| entry.timestamp_ms >= draft.timestamp_ms);
-            let own = history[..since]
-                .iter()
-                .rposition(|entry| entry.text == draft.original);
+            let own = match &draft.dictation {
+                Some(id) => history
+                    .iter()
+                    .position(|entry| entry.dictation.as_ref() == Some(id)),
+                None => history[..since]
+                    .iter()
+                    .rposition(|entry| entry.dictation.is_none() && entry.text == draft.original),
+            };
             let draft = draft.pasted().map(|text| row(text, draft.timestamp_ms));
             match own {
                 Some(own) => rows[own] = draft,

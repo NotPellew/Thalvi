@@ -140,8 +140,15 @@ mod tests {
             let bound = delivery.bind(&Recorder::disabled()).await;
             for name in [OLD, LAST] {
                 let dictation = Dictation::try_from(name.to_owned()).unwrap();
-                let outcome = CaptureOutcome::Cancelled {
-                    dictated: Some(name.to_owned()),
+                let outcome = if name == LAST {
+                    CaptureOutcome::Failed {
+                        error: crate::engine::CaptureError::MicStopped,
+                        recoverable_text: Some(name.to_owned()),
+                    }
+                } else {
+                    CaptureOutcome::Cancelled {
+                        dictated: Some(name.to_owned()),
+                    }
                 };
                 let mut capture = Capture::of(&outcome, None, None).unwrap();
                 capture.dictation = Some(dictation.clone());
@@ -202,7 +209,18 @@ mod tests {
 
         let kept = Kept::new("last-entry").await;
         let last = kept.history.list().unwrap()[0].id;
+        kept.drafts.edit("edited".to_owned()).unwrap();
+        let picker = || {
+            kept.drafts
+                .recent(&kept.history.list().unwrap())
+                .into_iter()
+                .map(|row| row.text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(picker(), ["edited"]);
         kept.forget(|traces| traces.forget_entry(last));
+        assert!(picker().is_empty());
+        assert_eq!(kept.drafts.to_paste(), None);
         assert_eq!(kept.left(), (vec![OLD.to_owned()], vec![OLD], None));
 
         let kept = Kept::new("old-entry").await;

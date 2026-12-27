@@ -99,9 +99,8 @@ impl Hyprland {
         hold_binds::check(keys)
     }
 
-    /// Binds `keys` in Hyprland to the `key` and `list-key` commands of the running program, which
-    /// report the presses and releases, so `_on_change` and `_on_list_key` are not called. The binds go when the
-    /// watch is dropped, and come back after a config reload. Later problems go to `on_problem`.
+    /// Uses the running program's `key` command outside the picker and ordered events inside it.
+    /// The binds go when the watch is dropped and come back after a reload.
     ///
     /// [`HoldSource::Refused`] when another bind holds a key or Hyprland refuses the binds; its
     /// watch binds them at the next config reload that allows it.
@@ -110,8 +109,8 @@ impl Hyprland {
     /// [`HostError::Unsupported`] when a key is not F1 to F12 alone or the program path cannot be bound.
     pub fn watch_hold_keys(
         keys: &[KeyBind],
-        _on_change: impl Fn(usize, HoldChange) + Send + 'static,
-        _on_list_key: impl Fn(ListKey) + Send + 'static,
+        on_change: impl Fn(usize, HoldChange) + Send + 'static,
+        on_list_key: impl Fn(ListKey) + Send + 'static,
         on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         /// Shared by every watch, since a key change has two at once.
@@ -128,7 +127,7 @@ impl Hyprland {
             INSTALLED.clone(),
             &exe,
             keys,
-            Events::system(),
+            Events::system().map(|events| events.with_picker(on_change, on_list_key)),
             on_problem,
         )
     }
