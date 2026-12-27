@@ -8,7 +8,7 @@ use thalvi_desktop::chosen::Preload;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::Delivery;
 use thalvi_desktop::draft::Drafts;
-use thalvi_desktop::engine::{ListenError, WakeTrigger};
+use thalvi_desktop::engine::{ListenError, Screen, UntilLocked, WakeTrigger};
 use thalvi_desktop::entries::LiveKind;
 use thalvi_desktop::history::Store as History;
 use thalvi_desktop::hold::{KeyState, Presses, Refusal};
@@ -19,6 +19,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use super::lock::Stopped;
 use super::publisher::{Publisher, load_showing};
 use super::rig::{Rig, Session, build_session};
 use super::{
@@ -50,6 +51,7 @@ pub(super) struct Shared<S: Rig> {
     pub(super) last_writing_window: Arc<Mutex<Option<WindowApp>>>,
     /// Whether the hold key is down.
     pub(super) key: watch::Receiver<KeyState>,
+    pub(super) screen: watch::Receiver<Screen>,
     pub(super) quitting: watch::Receiver<bool>,
     pub(super) history: Arc<History>,
     pub(super) drafts: Arc<Drafts>,
@@ -101,6 +103,9 @@ pub(super) struct Runner<S: Rig> {
     /// The hold key, for presses the engine is not listening for.
     pub(super) key: Presses,
     pub(super) key_state: watch::Receiver<KeyState>,
+    pub(super) screen: watch::Receiver<Screen>,
+    /// What the screen lock stopped and the user has not been told.
+    pub(super) stopped_by_lock: Option<Stopped>,
     quitting: watch::Receiver<bool>,
     pub(super) learning: Arc<Learning>,
     pub(super) watch_enabled: watch::Sender<bool>,
@@ -152,6 +157,8 @@ impl<S: Rig> Runner<S> {
             loading: None,
             key: Presses::new(shared.key.clone()),
             key_state: shared.key,
+            screen: shared.screen,
+            stopped_by_lock: None,
             quitting: shared.quitting,
             learning: shared.learning,
             watch_enabled: shared.watch_enabled,
@@ -275,11 +282,15 @@ impl<S: Rig> Runner<S> {
         if self.stopping {
             return Flow::Quit;
         }
+        if self.screen.borrow().is_locked() {
+            return self.while_locked().await;
+        }
         // Applying settings opens the microphone again, which would clear what is shown before it.
         if let Some(config) = self.pending.take() {
             self.apply(config).await;
             return Flow::Continue;
         }
+        self.tell_stopped().await;
         if std::mem::take(&mut self.missed_command) {
             self.refuse_unheard(1);
         }
@@ -317,6 +328,7 @@ impl<S: Rig> Runner<S> {
                 }
             };
         };
+        frames.resume();
         let woke = {
             let mut file_ended = self.feeding.subscribe();
             if feed_only {
@@ -346,31 +358,35 @@ impl<S: Rig> Runner<S> {
             Woke::Trigger(Ok(WakeTrigger::Capture | WakeTrigger::Key)) => {
                 Box::pin(self.capture()).await
             }
-            Woke::Trigger(Err(error)) => {
-                if self.feed_only() {
-                    self.end_unopened_feed();
-                    return Flow::Continue;
-                }
-                tracing::warn!(?error, "listening stopped");
-                let failure = if matches!(error, ListenError::Audio(AudioError::Stalled)) {
-                    match self.microphone_stalled().await {
-                        Ok(()) => return Flow::Continue,
-                        Err(failure) => failure,
-                    }
-                } else {
-                    Failure::of(&error)
-                };
-                self.close_microphone();
-                // A capture that failed with the microphone has said where its text went.
-                if !self.publisher.failed() {
-                    self.fail(failure);
-                }
-                let missed = pressed(&mut self.key);
-                self.refuse_unheard(missed);
-                self.reopen = Some(Reopen::after(0));
-                Flow::Continue
-            }
+            Woke::Trigger(Err(ListenError::Audio(AudioError::ScreenLocked))) => Flow::Continue,
+            Woke::Trigger(Err(error)) => self.stopped_listening(error).await,
         }
+    }
+
+    /// Replaces a microphone that failed while nothing was being captured, or says why it is gone.
+    pub(super) async fn stopped_listening(&mut self, error: ListenError) -> Flow {
+        if self.feed_only() {
+            self.end_unopened_feed();
+            return Flow::Continue;
+        }
+        tracing::warn!(?error, "listening stopped");
+        let failure = if matches!(error, ListenError::Audio(AudioError::Stalled)) {
+            match self.microphone_stalled().await {
+                Ok(()) => return Flow::Continue,
+                Err(failure) => failure,
+            }
+        } else {
+            Failure::of(&error)
+        };
+        self.close_microphone();
+        // A capture that failed with the microphone has said where its text went.
+        if !self.publisher.failed() {
+            self.fail(failure);
+        }
+        let missed = pressed(&mut self.key);
+        self.refuse_unheard(missed);
+        self.reopen = Some(Reopen::after(0));
+        Flow::Continue
     }
 
     /// Refuses `count` presses of the hold key that came while no engine was listening.
@@ -410,7 +426,8 @@ impl<S: Rig> Runner<S> {
                 // A missing microphone still takes the file. The device stays closed.
                 Some(session) if !self.paused => {
                     if session.frames.is_none() {
-                        session.frames = Some(session.feeder.without_microphone());
+                        let clip = session.feeder.without_microphone();
+                        session.frames = Some(UntilLocked::new(clip, &self.screen));
                     }
                     session.feeder.start(feed);
                 }
@@ -452,6 +469,11 @@ impl<S: Rig> Runner<S> {
                 let _ = reply.send(result);
             }
             Control::RestartIfIdle(restart) => {
+                // A restart would lose what the screen lock stopped.
+                if self.stopped_by_lock.is_some() {
+                    let _ = restart.reply.send(Stop::Busy);
+                    return Flow::Continue;
+                }
                 let busy = Busy {
                     held: self.key_state.borrow().is_down(),
                     feeding: *self.feeding.borrow(),
