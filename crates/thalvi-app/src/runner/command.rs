@@ -212,7 +212,6 @@ impl<S: Rig> Runner<S> {
             permit,
             lease,
         } = command;
-        let mut requests = Requests::default();
         let Some(Session {
             engine,
             handle,
@@ -225,7 +224,7 @@ impl<S: Rig> Runner<S> {
             return Flow::Continue;
         };
         super::stop_watch(&mut self.watch_cancel);
-        requests.hold_problem = self.hold_problem.take();
+        let mut requests = Requests::carrying(&mut self.hold_problem, &mut self.unshown);
         self.publisher.woke(None, false);
         self.publisher.mode(Mode::Idle);
         let outcome = if permit.stopped() {
