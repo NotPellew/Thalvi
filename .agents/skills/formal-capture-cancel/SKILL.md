@@ -30,9 +30,9 @@ Covers: crates/thalvi-app/src/runner.rs crates/thalvi-app/src/runner/command.rs 
 They include buffered live recognition,
 deferred reload after download, and waiting for an on-device load. Their mapped actions remain below. Microphone
 switching, and closing one that went silent, happen after capture; notices, metrics and endpoint payload changes
-add no delivery path. `Control::Overlay` returns false from `Requests::ends`
-and leaves `ended` alone, so the model omits it.
-`Control::ListKey`, a key of the open list of recent dictations, is the same during a capture.
+add no delivery path. `Control::Overlay` and `Control::OfferFailed` only keep a failure to show
+later: they return false from `Requests::ends` and leave `ended` alone, so the model omits them.
+`Control::ListKey`, a key of the open list of recent dictations, also leaves `ended` unchanged during a capture.
 That list and its paste (`runner/pick.rs`) belong to no capture, so they are outside this model;
 `runner/tests/pick.rs` checks that Cancel, pause and a screen lock close it without a paste.
 A queued `Control::Command` during another capture is received as `command`,

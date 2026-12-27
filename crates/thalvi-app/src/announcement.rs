@@ -56,11 +56,25 @@ fn announcement(previous: &Status, next: &Status) -> Option<String> {
         }
         Status::CleaningUp { .. } => Some("Cleaning up".to_owned()),
         Status::Done {
-            route: CaptureRoute::Control,
+            route: CaptureRoute::Task,
+            ..
+        } => Some("Task completed".to_owned()),
+        Status::Done {
+            target: Some(target),
             notice,
             ..
-        } => Some(notice.clone()),
-        Status::Done { route, target, .. } => Some(delivered(*route, target.as_deref())),
+        } => {
+            // The text reached the window; name it and keep any extra note (PR not linked,
+            // ignored key press) with pull-request numbers masked.
+            let extra = notice.strip_prefix("Delivered.").unwrap_or(notice).trim();
+            let extra = spoken(extra);
+            if extra.is_empty() {
+                Some(format!("Sent to {target}"))
+            } else {
+                Some(format!("Sent to {target}. {extra}"))
+            }
+        }
+        Status::Done { notice, .. } => Some(spoken(notice)),
         Status::Failed {
             notice,
             headline,
@@ -76,15 +90,15 @@ fn announcement(previous: &Status, next: &Status) -> Option<String> {
     }
 }
 
-/// Where a delivered capture's words went: the window by name, or the notice that says they are
-/// on the clipboard instead.
-fn delivered(route: CaptureRoute, target: Option<&str>) -> String {
-    match (route, target) {
-        (CaptureRoute::Task, _) => "Task completed".to_owned(),
-        (_, Some(target)) => format!("Sent to {target}"),
-        (CaptureRoute::Submit, None) => "Copied — press Ctrl+V then Enter".to_owned(),
-        (_, None) => "Copied — press Ctrl+V to paste".to_owned(),
-    }
+/// The notice a delivered capture speaks. A pull-request number the app could not link was
+/// parsed from the dictated text; mask any digits after a `#` so a screen reader never says
+/// dictated words.
+fn spoken(notice: &str) -> String {
+    let mut parts = notice.split('#');
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |said, part| {
+        said + "#\u{2026}" + part.trim_start_matches(|c: char| c.is_ascii_digit())
+    })
 }
 
 /// The settings page a recognizer failure's notice names, taken only from known page titles
@@ -285,11 +299,10 @@ pub(crate) mod tests {
         spoken.said()
     }
 
-    #[test]
-    fn the_status_sequence_announces_each_post_release_change_once_and_never_the_dictated_text() {
-        let spoken = Spoken::default();
-        let announcements = Announcements::new(Some(Arc::new(spoken.clone())));
-        let statuses = [
+    /// The statuses of a full run: captures delivered to a window, kept on the clipboard, or
+    /// failed, and the recognizer's own failures.
+    fn statuses() -> Vec<Status> {
+        vec![
             loading(),
             Status::Listening,
             starting(),
@@ -318,6 +331,16 @@ pub(crate) mod tests {
             cleaning_up(),
             working(),
             done(None, "Copied \u{2014} press Ctrl+V to paste"),
+            done(
+                None,
+                "Copied \u{2014} the desktop was in front. Press Ctrl+V to paste.",
+            ),
+            done(None, "Paste requested \u{00b7} Check the app"),
+            done(None, "Check the app before pasting again"),
+            done(
+                Some("Editor"),
+                "Delivered. PR #1114 wasn\u{2019}t linked: the app offered no matching pull request.",
+            ),
             starting(),
             capturing(),
             finishing(),
@@ -352,8 +375,14 @@ pub(crate) mod tests {
             Status::Paused,
             loading(),
             Status::Listening,
-        ];
-        let said = spoken_turnaround(&announcements, &spoken, &statuses);
+        ]
+    }
+
+    #[test]
+    fn the_status_sequence_announces_each_post_release_change_once_and_never_the_dictated_text() {
+        let spoken = Spoken::default();
+        let announcements = Announcements::new(Some(Arc::new(spoken.clone())));
+        let said = spoken_turnaround(&announcements, &spoken, &statuses());
         assert_eq!(
             said,
             [
@@ -365,6 +394,10 @@ pub(crate) mod tests {
                 "Finishing",
                 "Cleaning up",
                 "Copied \u{2014} press Ctrl+V to paste",
+                "Copied \u{2014} the desktop was in front. Press Ctrl+V to paste.",
+                "Paste requested \u{00b7} Check the app",
+                "Check the app before pasting again",
+                "Sent to Editor. PR #\u{2026} wasn\u{2019}t linked: the app offered no matching pull request.",
                 "Finishing",
                 "Clipboard failed \u{2014} text in Settings. Clipboard recovery failed: locked.",
                 "Finishing",

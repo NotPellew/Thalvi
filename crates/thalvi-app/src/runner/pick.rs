@@ -54,10 +54,7 @@ impl<S: Rig> Runner<S> {
             let bound = self.delivery.bind(session.engine.recorder()).await;
             bound.until_locked(&self.screen)
         };
-        let mut requests = Requests {
-            hold_problem: self.hold_problem.take(),
-            ..Requests::default()
-        };
+        let mut requests = Requests::carrying(&mut self.hold_problem, &mut self.unshown);
         let picked = self.pick(&bound, &release, opens, &mut requests).await;
         let text = match picked {
             _ if self.screen.borrow().is_locked() => {

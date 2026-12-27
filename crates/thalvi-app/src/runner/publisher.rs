@@ -188,7 +188,7 @@ impl Publisher {
                 .unwrap_or_else(PoisonError::into_inner)
                 .view
                 .mode,
-            Mode::Failed(failure) if failure.headline == "Status overlay unavailable"
+            Mode::Failed(failure) if failure.is_overlay()
         )
     }
 
@@ -271,6 +271,10 @@ impl Publisher {
             view.copies = copies;
             // The clipboard is no window to name; the label and the notice say what happens.
             view.target = window.filter(|_| !copies);
+            // Kept, the last capture's result would be announced again under the new window's name.
+            if matches!(view.mode, Mode::Done { .. }) {
+                view.mode = Mode::Idle;
+            }
         });
     }
 

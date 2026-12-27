@@ -223,6 +223,11 @@ impl Failure {
             kind: FailureKind::Other,
         }
     }
+
+    /// Whether the status overlay failed, which its recovery clears.
+    pub(crate) fn is_overlay(&self) -> bool {
+        self.headline == "Status overlay unavailable"
+    }
 }
 
 /// The latest failure the status showed. Only a newer failure replaces it, so it outlives the
@@ -274,10 +279,7 @@ impl LastError {
     /// Drops the overlay failure once the surface is showing again.
     pub fn clear_overlay(&self) {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if held
-            .as_ref()
-            .is_some_and(|failure| failure.headline == "Status overlay unavailable")
-        {
+        if held.as_ref().is_some_and(Failure::is_overlay) {
             *held = None;
         }
     }
@@ -331,7 +333,12 @@ pub enum Mode {
     /// An accepted capture is being delivered.
     Delivering(CaptureRoute),
     /// The last capture was delivered, until the next one starts.
-    Done { route: CaptureRoute, notice: String },
+    Done {
+        route: CaptureRoute,
+        notice: String,
+        /// Whether the text reached the bound window, so the status names it.
+        in_window: bool,
+    },
     /// The last capture or the microphone failed, until the next one starts or listening resumes.
     Failed(Failure),
 }
@@ -405,8 +412,15 @@ impl View {
                 target,
                 route: *route,
             },
-            (Mode::Done { route, notice }, EngineState::Listening) => Status::Done {
-                target,
+            (
+                Mode::Done {
+                    route,
+                    notice,
+                    in_window,
+                },
+                EngineState::Listening,
+            ) => Status::Done {
+                target: if *in_window { target } else { None },
                 route: *route,
                 notice: notice.clone(),
                 wake_words: self.wake_words,
@@ -563,6 +577,7 @@ mod tests {
                 Mode::Done {
                     route: CaptureRoute::Paste,
                     notice: "Pasted.".to_owned(),
+                    in_window: true,
                 },
                 EngineState::Listening,
                 false,
@@ -692,6 +707,7 @@ mod tests {
         let done = Mode::Done {
             route: CaptureRoute::Paste,
             notice: "Delivered.".to_owned(),
+            in_window: true,
         };
         let failed = Mode::Failed(Failure {
             kind: FailureKind::Other,
@@ -858,6 +874,7 @@ mod tests {
             Mode::Done {
                 route: CaptureRoute::Paste,
                 notice: String::new(),
+                in_window: false,
             },
         ] {
             assert_eq!(
@@ -911,6 +928,7 @@ mod tests {
                 Mode::Done {
                     route: CaptureRoute::Paste,
                     notice: "Pasted.".to_owned(),
+                    in_window: true,
                 },
                 EngineState::Listening,
                 starting.clone(),

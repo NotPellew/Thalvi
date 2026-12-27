@@ -77,6 +77,9 @@ pub struct Finished {
     pub delivered: bool,
     /// It is not known whether the paste reached the window, so the text may be in it; never with `delivered`.
     pub maybe_partial: bool,
+    /// Whether the text reached the bound window, so the announcement can name it. `false` when
+    /// the text is only on the clipboard, went to a task's destination, or is an audio recording.
+    pub in_window: bool,
     /// Says what happened and where the dictated text went.
     pub notice: String,
     /// `notice` as one short line for the overlay.
@@ -94,10 +97,11 @@ pub struct Finished {
 }
 
 impl Finished {
-    fn delivered(notice: String) -> Self {
+    fn delivered(notice: String, in_window: bool) -> Self {
         Self {
             delivered: true,
             maybe_partial: false,
+            in_window,
             notice,
             headline: "Delivered".to_owned(),
             causes: Vec::new(),
@@ -110,6 +114,7 @@ impl Finished {
         Self {
             delivered: false,
             maybe_partial: false,
+            in_window: false,
             notice,
             headline,
             causes: Vec::new(),
@@ -372,7 +377,7 @@ where
                 if let (Some(note), true) = (&unlinked, delivered.in_window()) {
                     return Finished {
                         headline: "Delivered — PR not linked".to_owned(),
-                        ..Finished::delivered(format!("Delivered. {note}"))
+                        ..Finished::delivered(format!("Delivered. {note}"), true)
                     };
                 }
                 let notice = match &delivered {
@@ -383,6 +388,7 @@ where
                         "Copied — the desktop was in front. Press Ctrl+V to paste."
                     }
                 };
+                let in_window = delivered.in_window();
                 let field = match (armed, delivered) {
                     (Some(Err(limit)), _) => Some(Err(limit)),
                     (Some(Ok(probe)), Delivered::InWindow | Delivered::InWindowAfterShell(_)) => {
@@ -392,7 +398,7 @@ where
                 };
                 Finished {
                     field,
-                    ..Finished::delivered(notice.to_owned())
+                    ..Finished::delivered(notice.to_owned(), in_window)
                 }
             }
             Err(error) => self.unpasted(recorder, bound, text, &error).await,
@@ -506,7 +512,7 @@ where
         {
             Ok(notice) => Finished {
                 task_target: Some(target),
-                ..Finished::delivered(notice)
+                ..Finished::delivered(notice, false)
             },
             Err(error) => Finished {
                 task_target: Some(target),

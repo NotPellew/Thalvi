@@ -22,7 +22,7 @@ impl<A: Win32> Windows<A> {
         let offered = super::super::offered(
             reference,
             locked,
-            |list| Ok::<_, Infallible>(self.api.selected_in_list(window, list)),
+            |list, _remaining| Ok::<_, Infallible>(self.api.selected_in_list(window, list)),
             |pause| self.api.sleep(pause),
         )
         .unwrap_or_else(|never| match never {});

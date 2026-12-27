@@ -144,13 +144,14 @@ impl<S: Rig> Runner<S> {
     pub(super) async fn open_microphone(&mut self) {
         let mut requests = Requests {
             listening_off: self.paused,
-            hold_problem: self.hold_problem.take(),
-            ..Requests::default()
+            ..Requests::carrying(&mut self.hold_problem, &mut self.unshown)
         };
         requests.read_queued(&mut self.control);
         self.paused = requests.listening_off;
         self.stopping |= requests.quit;
         self.hold_problem = requests.hold_problem;
+        self.unshown = requests.unshown;
+        self.missed_command |= requests.refused.is_some();
         if let Some(model) = requests.reload {
             self.reload_speech_model(model);
         }
