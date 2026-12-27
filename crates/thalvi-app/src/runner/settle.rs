@@ -7,10 +7,10 @@ use std::sync::{Arc, PoisonError};
 
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
-use thalvi_desktop::delivery::{Bound, Delivery, Finished};
+use thalvi_desktop::delivery::{AudioCopy, Bound, Delivery, Finished};
 use thalvi_desktop::draft::{Draft, Drafts};
 use thalvi_desktop::engine::{
-    AudioClip, AudioHold, AudioHoldOutcome, CaptureError, CaptureOutcome,
+    AudioClip, AudioHold, AudioHoldOutcome, CaptureError, CaptureOutcome, Screen,
 };
 use thalvi_desktop::entries::LiveKind;
 use thalvi_desktop::history::{Capture, Store as History};
@@ -40,7 +40,8 @@ impl<S: Rig> Runner<S> {
             let Some(session) = self.session.as_ref() else {
                 return Flow::Continue;
             };
-            self.delivery.bind(session.engine.recorder()).await
+            let bound = self.delivery.bind(session.engine.recorder()).await;
+            bound.until_locked(&self.screen)
         };
         let window = self.delivery.writing_target(&bound);
         if let Some(window) = &window {
@@ -254,15 +255,23 @@ impl<S: Rig> Runner<S> {
         let silent = matches!(stopped, Some(CaptureError::MicStopped));
         let mode = match (clip, stopped) {
             (Some(clip), stopped) if !requests.ended => {
-                copy_recording(
+                match copy_recording(
                     &self.delivery,
                     engine.recorder(),
                     &mut self.audio_copies,
+                    &self.screen,
                     clip,
                     target.filter(|_| stopped.is_none()),
                     stopped,
                 )
                 .await
+                {
+                    Ok(mode) => mode,
+                    Err(clip) => {
+                        self.stopped_by_lock = Some(Stopped::Recording(clip));
+                        Mode::Idle
+                    }
+                }
             }
             (None, Some(error)) => Mode::Failed(Failure {
                 kind: FailureKind::Delivery,
@@ -294,6 +303,7 @@ impl<S: Rig> Runner<S> {
         let recorder = session.engine.recorder();
         self.publisher.mode(Mode::Delivering(CaptureRoute::Paste));
         let bound = self.delivery.bind(recorder).await;
+        let bound = bound.until_locked(&self.screen);
         if self.screen.borrow().is_locked() {
             self.publisher.mode(Mode::Idle);
             return Flow::Continue;
@@ -315,7 +325,7 @@ impl<S: Rig> Runner<S> {
             Some(CaptureRoute::Paste),
             FailureKind::Delivery,
         );
-        self.publisher.mode(told(mode, &refused.into_inner()));
+        self.show_result(told(mode, &refused.into_inner()), None);
         Flow::Continue
     }
 
@@ -335,8 +345,7 @@ impl<S: Rig> Runner<S> {
         if let Some(model) = requests.reload {
             self.reload_speech_model(model);
         }
-        self.publisher
-            .mode_with(told(mode, requests.refused.as_slice()), offer);
+        self.show_result(told(mode, requests.refused.as_slice()), offer);
         if requests.listening_off {
             self.pause();
         }
@@ -556,22 +565,26 @@ pub(super) async fn copy_recording<H: Host + 'static>(
     delivery: &Delivery<H>,
     recorder: &Recorder,
     copies: &mut tokio::task::JoinSet<()>,
+    screen: &watch::Receiver<Screen>,
     clip: AudioClip,
     target: Option<H::Target>,
     stopped: Option<CaptureError>,
-) -> Mode {
+) -> Result<Mode, AudioClip> {
     let pasting = target.is_some();
-    match delivery.copy_audio(recorder, clip, target).await {
-        Ok((file, delivery)) => {
-            while copies.try_join_next().is_some() {}
-            copies.spawn(file.expire());
-            copied_recording(delivery, pasting, stopped)
-        }
-        Err(error) => Mode::Failed(Failure {
-            headline: "Could not copy audio".to_owned(),
-            ..Failure::of(&error)
-        }),
-    }
+    Ok(
+        match delivery.copy_audio(recorder, clip, target, screen).await {
+            Ok(AudioCopy::Deferred(clip)) => return Err(clip),
+            Ok(AudioCopy::Published(file, delivery)) => {
+                while copies.try_join_next().is_some() {}
+                copies.spawn(file.expire());
+                copied_recording(delivery, pasting, stopped)
+            }
+            Err(error) => Mode::Failed(Failure {
+                headline: "Could not copy audio".to_owned(),
+                ..Failure::of(&error)
+            }),
+        },
+    )
 }
 
 /// What the overlay says once a recording is on the clipboard; `stopped` is why it ended early.
