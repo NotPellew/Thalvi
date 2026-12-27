@@ -160,7 +160,8 @@ export function scriptIndex(before: readonly ScriptSettings[], index: number, af
 
 /** The index an app style built at `index` from `before` has in `after`, or null when it is gone or ambiguous. */
 export function appStyleIndex(before: readonly WritingAppStyle[], index: number, after: readonly WritingAppStyle[]): number | null {
-  return matchedEntry(before, index, after, sameAppStyle);
+  const at = matchedEntry(before, index, after, sameAppStyle);
+  return at !== null && after[at]?.app === before[index]?.app ? at : null;
 }
 
 /** An OS switch as read, or why it could not be. */
@@ -2639,21 +2640,17 @@ function speech(context: PageContext): SpeechRows {
       if (context.appStylesUnavailable !== null) {
         const prompt = el("textarea", { rows: "4", readonly: "", "aria-label": `Prompt for app “${style.app}”` });
         prompt.defaultValue = style.prompt;
-        return el("div", { class: "stack wide", "data-app-style": "" }, el("div", { class: "trow server" }, el("span", { class: "phrase" }, style.app), el("span", { class: "supporting" }, `Title contains: ${style.title ?? "—"}`)), prompt);
+        return el("div", { class: "stack wide", "data-entry": "" }, el("div", { class: "trow server" }, el("span", { class: "phrase" }, style.app), el("span", { class: "supporting" }, `Title contains: ${style.title ?? "—"}`)), prompt);
       }
-      const update = (change: (app: WritingAppStyle) => WritingAppStyle): Promise<void> => {
-        say(appStyleProblem, "");
-        return apply((next) => {
-          if (next.writing === null) throw new Error("Set the writing endpoint first: the address and the model.");
-          const apps = next.writing.apps ?? [];
-          const found = appStyleIndex(settings.writing?.apps ?? [], index, apps);
+      const update = (change: (app: WritingAppStyle) => WritingAppStyle): Promise<void> =>
+        setAppStyles((known) => {
+          const found = appStyleIndex(settings.writing?.apps ?? [], index, known);
           if (found === null) throw droppedTextError("app styles");
-          next.writing.apps = apps.map((other, at) => at === found ? change(other) : other);
-        }).catch((error: unknown) => {
+          return known.map((other, at) => at === found ? change(other) : other);
+        }, false).catch((error: unknown) => {
           say(appStyleProblem, errorText(error));
           throw error;
         });
-      };
       const app = controls.text(style.app, (value) => update((other) => ({ ...other, app: value.trim() })), { label: `App for “${style.app}”` });
       const title = controls.text(style.title ?? "", (value) => update((other) => {
         const next = { ...other };
@@ -2668,7 +2665,7 @@ function speech(context: PageContext): SpeechRows {
         });
       }, "destructive");
       remove.setAttribute("aria-label", `Remove app style for “${style.app}”`);
-      return el("div", { class: "stack wide", "data-app-style": "" }, el("div", { class: "trow kind-add" }, miniField("App", app), miniField("Title contains (optional)", title), remove), miniField("Prompt", prompt));
+      return el("div", { class: "stack wide", "data-entry": "" }, el("div", { class: "trow kind-add" }, miniField("App", app), miniField("Title contains (optional)", title), remove), miniField("Prompt", prompt));
     }));
     if (focused !== -1) focusAfterRemoval(removeButtons(appStylesList), focused, byName);
   }
@@ -3135,7 +3132,7 @@ function scriptsTable({ settings, controls, apply }: PageContext, appNames: HTML
           });
         return el(
           "div",
-          { class: "card", "data-script": "" },
+          { class: "card", "data-entry": "" },
           miniField("Phrase", controls.text(script.phrase, edit((found, value) => { found.phrase = value; }), { label: `Phrase of script ${String(index + 1)}` })),
           miniField("Action", controls.select(SCRIPT_ACTIONS, script.action, edit((found: ScriptSettings, value: ScriptActionKind) => { found.action = value; }), `Action of script ${String(index + 1)}`)),
           miniField("Destination", controls.text(script.destination, edit((found, value) => { found.destination = value; }), { list: appNames.id, label: `Destination of script ${String(index + 1)}` })),

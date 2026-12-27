@@ -1,9 +1,9 @@
 // The settings window: sidebar, search, pages, and the one way a change is applied.
 
-import type { AudioStatus, Backend, Look, ScriptSettings, Settings, Status, WritingAppStyle } from "./contract.ts";
+import type { AudioStatus, Backend, Look, Settings, Status } from "./contract.ts";
 import { errorText } from "./contract.ts";
 import { createControls } from "./controls.ts";
-import { banner, disclosureMemory, el } from "./dom.ts";
+import { banner, el } from "./dom.ts";
 import { applyLook } from "./look.ts";
 import { settingsPatch } from "./patch.ts";
 import {
@@ -23,22 +23,18 @@ import {
 
 export { APPLIED_LATER_TEXT, APPLIED_TEXT };
 
-/** What identifies a list entry (a script or an app style) across a reload, so typed text returns to the same entry. */
-type EntryIdentity =
-  | { kind: "script"; before: ScriptSettings[]; index: number; field: number }
-  | { kind: "appStyle"; before: WritingAppStyle[]; index: number; field: number };
-
 /** The focused field, so a refresh from outside keeps the focus, the caret and any typed, unsaved text. */
 interface Typing {
   page: string;
   row: string;
+  /** The field's number in the row, or in its entry card when `entry` is set. */
   index: number;
+  /** The script or app style's position in the row, or null when the field is not in one. */
+  entry: number | null;
   /** The typed, unsaved text; null when the field shows what is applied. */
   typed: string | null;
   start: number | null;
   end: number | null;
-  /** When the field belongs to a script or an app style, what identifies that entry after a reload. */
-  entry?: EntryIdentity;
 }
 
 type PageInputs = Pick<PageContext, "microphones" | "holdKeyUnavailable" | "appStylesUnavailable" | "keyDefaults" | "startAtLogin" | "menuEntry" | "pasteKeys">;
@@ -361,105 +357,47 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     feedback();
   }
 
-  /** The script cards under a node, in list order. */
-  function scriptCards(node: HTMLElement): HTMLElement[] {
-    return Array.from(node.querySelectorAll<HTMLElement>("[data-script]"));
-  }
-
-  /** The app style containers under a node, in list order. */
-  function appStyleContainers(node: HTMLElement): HTMLElement[] {
-    return Array.from(node.querySelectorAll<HTMLElement>("[data-app-style]"));
-  }
-
-  /**
-   * When the focused field belongs to a script card or an app style, what identifies that entry after a reload.
-   * Reads the entry's position in the list still on screen and the saved settings it was built from.
-   */
-  function entryIdentity(active: HTMLInputElement | HTMLTextAreaElement, row: HTMLElement, before: Settings): EntryIdentity | null {
-    const label = row.dataset["label"];
-    if (label === "scripts") {
-      const card = active.closest<HTMLElement>("[data-script]");
-      if (card === null || !row.contains(card)) return null;
-      const index = scriptCards(row).indexOf(card);
-      if (index < 0 || index >= before.scripts.length) return null;
-      const field = Array.from(card.querySelectorAll("input, textarea")).indexOf(active);
-      if (field < 0) return null;
-      return { kind: "script", before: structuredClone(before.scripts), index, field };
-    }
-    if (label === "app styles") {
-      const container = active.closest<HTMLElement>("[data-app-style]");
-      if (container === null || !row.contains(container)) return null;
-      const apps = before.writing?.apps ?? [];
-      const index = appStyleContainers(row).indexOf(container);
-      if (index < 0 || index >= apps.length) return null;
-      const field = Array.from(container.querySelectorAll("input, textarea")).indexOf(active);
-      if (field < 0) return null;
-      return { kind: "appStyle", before: structuredClone(apps), index, field };
-    }
-    return null;
-  }
-
-  function typingNow(before: Settings | null): Typing | null {
+  function typingNow(): Typing | null {
     const active = document.activeElement;
     if (!(active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) || !pagesNode.contains(active)) return null;
     const row = active.closest<HTMLElement>(".row");
     const page = active.closest<HTMLElement>("section[data-page]");
     if (!row || !page) return null;
-    const inputs = Array.from(row.querySelectorAll("input, textarea"));
-    const base = {
+    const card = active.closest<HTMLElement>("[data-entry]");
+    const inputs = Array.from((card ?? row).querySelectorAll("input, textarea"));
+    return {
       page: page.dataset["page"] ?? "",
       row: row.dataset["label"] ?? "",
       index: inputs.indexOf(active),
+      entry: card === null ? null : Array.from(row.querySelectorAll<HTMLElement>("[data-entry]")).indexOf(card),
       // A slider is not typed in, and writing a value back would leave its thumb and its number apart.
       typed: active.type === "range" || active.value === active.defaultValue ? null : active.value,
       start: active.selectionStart,
       end: active.selectionEnd,
     };
-    const entry = before === null ? null : entryIdentity(active, row, before);
-    return entry === null ? base : { ...base, entry };
   }
 
-  /**
-   * Finds the field in the rebuilt page that the entry identity points to, or null when the entry is gone or ambiguous.
-   * A script or app style is the same one by position when the list is otherwise unchanged, else by its saved values when exactly one matches.
-   */
-  function entryField(page: Page, entry: EntryIdentity, loaded: Settings): HTMLInputElement | HTMLTextAreaElement | null {
-    if (entry.kind === "script") {
-      const index = scriptIndex(entry.before, entry.index, loaded.scripts);
-      if (index === null) return null;
-      const card = scriptCards(page.node)[index];
-      if (card === undefined) return null;
-      return card.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")[entry.field] ?? null;
-    }
-    const index = appStyleIndex(entry.before, entry.index, loaded.writing?.apps ?? []);
-    if (index === null) return null;
-    const container = appStyleContainers(page.node)[index];
-    if (container === undefined) return null;
-    return container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")[entry.field] ?? null;
-  }
-
-  function typeAgain(typing: Typing, loaded: Settings): void {
+  function typeAgain(typing: Typing, previous: Settings, loaded: Settings): void {
     const page = pages.find((known) => known.id === typing.page);
     if (page === undefined) return;
     const row = Array.from(page.node.querySelectorAll<HTMLElement>(".row")).find((known) => known.dataset["label"] === typing.row);
     let field: HTMLInputElement | HTMLTextAreaElement | null | undefined;
-    if (typing.entry !== undefined) {
-      field = entryField(page, typing.entry, loaded);
-      if (field === null) {
+    if (typing.entry !== null) {
+      const at = typing.row === "scripts"
+        ? scriptIndex(previous.scripts, typing.entry, loaded.scripts)
+        : appStyleIndex(previous.writing?.apps ?? [], typing.entry, loaded.writing?.apps ?? []);
+      if (at === null) {
         if (typing.typed !== null) showDroppedText(row);
         return;
       }
+      field = row?.querySelectorAll<HTMLElement>("[data-entry]")[at]?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")[typing.index];
     } else {
       field = row?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")[typing.index];
     }
     if (!field) return;
     if (typing.typed !== null) field.value = typing.typed;
     const fold = field.closest<HTMLDetailsElement>("details");
-    if (fold !== null) {
-      fold.open = true;
-      const foldId = fold.dataset["fold"];
-      if (foldId !== undefined) disclosureMemory().add(foldId);
-    }
+    if (fold !== null) fold.open = true;
     field.focus();
     // A number field has no caret.
     if (typing.start !== null && typing.end !== null) field.setSelectionRange(typing.start, typing.end);
@@ -559,7 +497,8 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       return;
     }
     // Read as the pages are replaced: a save may have finished, or more been typed, while the settings were read.
-    const typing = typingNow(settings);
+    const previous = settings;
+    const typing = typingNow();
     settings = loaded;
     pageInputs = nextInputs;
     root.dataset["colorScheme"] = loaded.color_scheme;
@@ -569,7 +508,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     pages = buildPages({
       ...nextInputs, settings: loaded, backend, open, focusSearch: () => { search.focus({ preventScroll: true }); }, controls, audio, live, apply, reloadWordList, showLook,
     });
-    replacingPages = true;
+    replacingPages = typing !== null && typing.entry !== null;
     pagesNode.replaceChildren(...pages.map((page) => page.node));
     replacingPages = false;
     // Keep the fixed sidebar attached so its buttons never lose focus during a reload.
@@ -588,7 +527,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     showAudio(audio);
     feedback();
     applyView();
-    if (typing) typeAgain(typing, loaded);
+    if (typing && previous !== null) typeAgain(typing, previous, loaded);
     live.opened(current);
   }
 
