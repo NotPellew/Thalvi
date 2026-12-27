@@ -94,7 +94,7 @@ impl Delivered {
 /// Whether the desktop offers the opt-in switch that makes Thalvi press the paste keys itself
 /// (GNOME through the `RemoteDesktop` portal), and how that is going.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PasteKeys {
     /// This desktop pastes the keys itself or never asks, so no switch is offered.
     NotOffered,

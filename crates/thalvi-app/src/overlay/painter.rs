@@ -807,21 +807,44 @@ mod tests {
 
     #[test]
     fn the_cancel_button_shows_only_on_a_capture_the_desktop_lets_be_clicked() {
-        let route = CaptureRoute::Control;
         for status in [
             capturing(),
             Status::CleaningUp { target: None },
             Status::Finishing {
                 target: None,
-                route,
+                route: CaptureRoute::Control,
+            },
+            Status::Finishing {
+                target: None,
+                route: CaptureRoute::Paste,
+            },
+            Status::Finishing {
+                target: None,
+                route: CaptureRoute::Submit,
+            },
+            Status::Finishing {
+                target: None,
+                route: CaptureRoute::Write,
             },
             Status::Transcribing {
                 target: None,
-                route,
+                route: CaptureRoute::Control,
+            },
+            Status::Transcribing {
+                target: None,
+                route: CaptureRoute::Paste,
+            },
+            Status::Transcribing {
+                target: None,
+                route: CaptureRoute::Submit,
+            },
+            Status::Transcribing {
+                target: None,
+                route: CaptureRoute::Write,
             },
             Status::Working {
                 target: None,
-                route,
+                route: CaptureRoute::Control,
             },
         ] {
             for (look, dark) in looks() {
@@ -1092,6 +1115,45 @@ mod tests {
             for (straight, packed) in [(*r, *rr), (*g, *gg), (*b, *bb)] {
                 let restored = (u16::from(straight) * u16::from(*a) + 127) / 255;
                 assert_eq!(restored, u16::from(packed));
+            }
+        }
+    }
+
+    #[test]
+    fn the_download_percent_shows_in_every_look() {
+        use crate::status::load_notice;
+        use thalvi_desktop::device::{Download, Export, Step};
+        use thalvi_desktop::models::CatalogSpeech;
+
+        let Some(gpu) = CatalogSpeech::Unified160ms.gpu_assets() else {
+            panic!("Nemotron Unified has GPU files");
+        };
+        let downloads = [
+            Download {
+                export: Export::Cpu,
+                size: CatalogSpeech::ParakeetTdtV3.assets().size(),
+            },
+            Download {
+                export: Export::Gpu,
+                size: gpu.size(),
+            },
+        ];
+        for download in downloads {
+            for (look, dark) in looks() {
+                let mut painter = painter(1.0, look, dark);
+                let mut frame_at = |percent: u8| {
+                    let status = Status::Loading {
+                        notice: load_notice(Step::Downloading(download, percent)),
+                        downloading: true,
+                    };
+                    painter.draw(&view(&status, false), 0.0).bgra.clone()
+                };
+                let (one, hundred) = (frame_at(1), frame_at(100));
+                assert_ne!(
+                    one, hundred,
+                    "{look:?} dark {dark}: {download:?} at 1% and 100% drew the same frame; \
+                     the percentage is cut off"
+                );
             }
         }
     }

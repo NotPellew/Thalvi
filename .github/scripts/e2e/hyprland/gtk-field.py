@@ -10,11 +10,12 @@ start from a clean field. Usage: gtk-field.py LOG
 import json
 import signal
 import sys
+from pathlib import Path
 
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk
+from gi.repository import GLib, Gtk  # noqa: E402  # gi.require_version must run first
 
 
 class Field(Gtk.Application):
@@ -31,7 +32,7 @@ class Field(Gtk.Application):
 
         def record(buffer):
             text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-            with open(self.log, "a", encoding="utf-8") as f:
+            with Path(self.log).open("a", encoding="utf-8") as f:
                 f.write(json.dumps(text) + "\n")
 
         def clear():

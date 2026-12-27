@@ -36,7 +36,7 @@ export type Status =
   | { state: "thinking"; target: string | null } // the writing model is reasoning and has written no text yet; cancellable
   | { state: "startingChat"; target: string | null; again: boolean } // the chat model on this computer is starting before it writes; again: after it stopped
   | { state: "working"; target: string | null; route: Route } // Control remains cancellable during execution
-  | { state: "transcribing"; target: string | null; route: Route }
+  | { state: "transcribing"; target: string | null; route: Route } // a buffered live recognizer is catching up; cancellable
   | { state: "finishing"; target: string | null; route: Route } // a released hold whose recognizer is catching up; cancellable
   | { state: "cleaningUp"; target: string | null } // a dictation is being cleaned before it is pasted; cancellable
   | { state: "done"; target: string | null; route: Route; notice: string }
@@ -194,6 +194,8 @@ export interface ScriptSettings {
 export interface PhraseReplacement {
   heard: string;
   written: string;
+  /** The key of an `apps` entry this replacement is limited to; absent means every app. */
+  app?: string;
 }
 
 /** The desktop config file with every field filled. */
@@ -250,6 +252,8 @@ export interface HistoryEntry {
   target: string | null;
   route?: Route;
   outcome: HistoryOutcome;
+  /** How a dictation cleanup ended, `cleaned` or `raw: <reason>`; absent when none ran. */
+  cleanup?: string;
   /** The user's cleanup of the pasted span; absent when none was kept. */
   corrected?: string;
 }

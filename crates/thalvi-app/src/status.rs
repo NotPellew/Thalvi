@@ -151,14 +151,8 @@ impl Status {
                     route: CaptureRoute::Control,
                     ..
                 }
-                | Self::Finishing {
-                    route: CaptureRoute::Control,
-                    ..
-                }
-                | Self::Transcribing {
-                    route: CaptureRoute::Control,
-                    ..
-                }
+                | Self::Finishing { .. }
+                | Self::Transcribing { .. }
                 | Self::RecordingAudio { .. }
                 | Self::Pending { .. }
                 | Self::Writing { .. }
@@ -290,6 +284,7 @@ impl LastError {
 }
 
 /// What the notice says while the speech model loads: from disk, or which download it is waiting for and how far it is.
+/// Short enough that the overlay's one line shows the percent in every look.
 #[must_use]
 pub fn load_notice(step: Step) -> String {
     let (download, percent) = match step {
@@ -299,15 +294,13 @@ pub fn load_notice(step: Step) -> String {
     };
     let size = format_size(download.size);
     match (download.export, percent) {
-        (Export::Cpu, None) => format!("Loading the speech model. Downloading about {size}."),
-        (Export::Gpu, None) => {
-            format!("Loading the speech model. Downloading the model for the GPU, about {size}.")
-        }
+        (Export::Cpu, None) => format!("Downloading speech model, about {size}."),
+        (Export::Gpu, None) => format!("Downloading GPU model, about {size}."),
         (Export::Cpu, Some(percent)) => {
-            format!("Downloading the speech model, about {size} \u{2014} {percent}%")
+            format!("Speech model, {size} \u{2014} {percent}%")
         }
         (Export::Gpu, Some(percent)) => {
-            format!("Downloading the model for the GPU, about {size} \u{2014} {percent}%")
+            format!("GPU model, {size} \u{2014} {percent}%")
         }
     }
 }
@@ -810,32 +803,32 @@ mod tests {
             (Step::Reading, "Loading the speech model.", false),
             (
                 Step::Fetching(whisper),
-                "Loading the speech model. Downloading about 575 MB.",
+                "Downloading speech model, about 575 MB.",
                 true,
             ),
             (
                 Step::Fetching(cpu(CatalogSpeech::Nemotron160ms)),
-                "Loading the speech model. Downloading about 662 MB.",
+                "Downloading speech model, about 662 MB.",
                 true,
             ),
             (
                 Step::Downloading(cpu(CatalogSpeech::Unified160ms), 7),
-                "Downloading the speech model, about 647 MB \u{2014} 7%",
+                "Speech model, 647 MB \u{2014} 7%",
                 true,
             ),
             (
                 Step::Downloading(cpu(CatalogSpeech::ParakeetTdtV3), 40),
-                "Downloading the speech model, about 671 MB \u{2014} 40%",
+                "Speech model, 671 MB \u{2014} 40%",
                 true,
             ),
             (
                 Step::Fetching(gpu),
-                "Loading the speech model. Downloading the model for the GPU, about 1.3 GB.",
+                "Downloading GPU model, about 1.3 GB.",
                 true,
             ),
             (
                 Step::Downloading(gpu, 100),
-                "Downloading the model for the GPU, about 1.3 GB \u{2014} 100%",
+                "GPU model, 1.3 GB \u{2014} 100%",
                 true,
             ),
         ] {
@@ -1240,6 +1233,34 @@ mod tests {
                 causes: vec!["connection refused (os error 111)".to_owned()],
             }
         );
+    }
+
+    #[test]
+    fn finishing_and_transcribing_are_cancellable_for_every_route() {
+        for route in [
+            CaptureRoute::Paste,
+            CaptureRoute::Submit,
+            CaptureRoute::Write,
+            CaptureRoute::Task,
+            CaptureRoute::Control,
+        ] {
+            assert!(
+                Status::Finishing {
+                    target: None,
+                    route,
+                }
+                .cancellable(),
+                "Finishing {route:?}"
+            );
+            assert!(
+                Status::Transcribing {
+                    target: None,
+                    route,
+                }
+                .cancellable(),
+                "Transcribing {route:?}"
+            );
+        }
     }
 
     #[test]
