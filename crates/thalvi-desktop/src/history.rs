@@ -495,6 +495,7 @@ mod tests {
         Finished {
             delivered,
             maybe_partial: false,
+            in_window: false,
             notice: String::new(),
             headline: String::new(),
             causes: Vec::new(),
