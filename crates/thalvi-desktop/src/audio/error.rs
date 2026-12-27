@@ -31,6 +31,8 @@ pub enum AudioError {
     StreamFailed(cpal::Error),
     /// The microphone was paused or closed.
     Closed,
+    /// The screen was locked, and nothing is recorded behind it.
+    ScreenLocked,
 }
 
 impl fmt::Display for AudioError {
@@ -63,6 +65,9 @@ impl fmt::Display for AudioError {
                 "The microphone stopped working. Capture stopped without delivery."
             }
             Self::Closed => "The microphone is off.",
+            Self::ScreenLocked => {
+                "Your recording stopped because you locked your screen. Start again if you want to go on."
+            }
         })
     }
 }
@@ -80,6 +85,7 @@ impl UserError for AudioError {
             Self::Dropped => "Can't keep up with the microphone",
             Self::Stalled | Self::StreamFailed(_) => "Microphone stopped working",
             Self::Closed => "Microphone is off",
+            Self::ScreenLocked => "Stopped: you locked your screen",
         }
         .to_owned()
     }
@@ -110,6 +116,7 @@ impl AudioError {
             Self::Stalled => "stalled",
             Self::StreamFailed(_) => "stream_failed",
             Self::Closed => "closed",
+            Self::ScreenLocked => "screen_locked",
         }
     }
 
@@ -126,6 +133,9 @@ impl AudioError {
             Self::Dropped => "Thalvi could not keep up with the microphone audio. What you said so far is on the clipboard.",
             Self::Stalled | Self::StreamFailed(_) => {
                 "The microphone stopped working. What you said so far is on the clipboard."
+            }
+            Self::ScreenLocked => {
+                "Your recording stopped because you locked your screen. The words so far are in Last dictation. Start again if you want to go on."
             }
             _ => return None,
         }
