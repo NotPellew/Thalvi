@@ -1053,14 +1053,13 @@ mod tests {
         // Another submap of the user's leaves with Escape, spelled as Thalvi would.
         let users = vec![within("resize", row("code:9", false, "submap", "reset"))];
         let hypr = Compositor::new(users.clone());
-        let installed = Installed::default();
         let (mut events, ours) = UnixStream::pair().unwrap();
         let (told, reports) = mpsc::channel();
         let (sent, received) = mpsc::channel();
         let changes = sent.clone();
         let source = bind(
             Arc::clone(&hypr.runner),
-            installed.clone(),
+            Installed::default(),
             Path::new(EXE),
             &[paste],
             Events::on(ours).map(|events| {
