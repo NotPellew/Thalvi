@@ -2587,7 +2587,7 @@ function speech(context: PageContext): SpeechRows {
       if (context.appStylesUnavailable !== null) {
         const prompt = el("textarea", { rows: "4", readonly: "", "aria-label": `Prompt for app “${style.app}”` });
         prompt.defaultValue = style.prompt;
-        return el("div", { class: "stack wide" }, el("div", { class: "trow server" }, el("span", { class: "phrase" }, style.app), el("span", { class: "supporting" }, `Title contains: ${style.title ?? "—"}`)), prompt);
+        return el("div", { class: "stack wide", "data-app-style": "" }, el("div", { class: "trow server" }, el("span", { class: "phrase" }, style.app), el("span", { class: "supporting" }, `Title contains: ${style.title ?? "—"}`)), prompt);
       }
       const update = (change: (app: WritingAppStyle) => WritingAppStyle): Promise<void> =>
         setAppStyles((known) => known.map((other, at) => at === index ? change(other) : other), false).catch((error: unknown) => {
@@ -2608,7 +2608,7 @@ function speech(context: PageContext): SpeechRows {
         });
       }, "destructive");
       remove.setAttribute("aria-label", `Remove app style for “${style.app}”`);
-      return el("div", { class: "stack wide" }, el("div", { class: "trow kind-add" }, miniField("App", app), miniField("Title contains (optional)", title), remove), miniField("Prompt", prompt));
+      return el("div", { class: "stack wide", "data-app-style": "" }, el("div", { class: "trow kind-add" }, miniField("App", app), miniField("Title contains (optional)", title), remove), miniField("Prompt", prompt));
     }));
     if (focused !== -1) focusAfterRemoval(removeButtons(appStylesList), focused, byName);
   }
@@ -3073,7 +3073,7 @@ function scriptsTable({ settings, controls, apply }: PageContext, appNames: HTML
           });
         return el(
           "div",
-          { class: "card" },
+          { class: "card", "data-script": "" },
           miniField("Phrase", controls.text(script.phrase, edit((found, value) => { found.phrase = value; }), { label: `Phrase of script ${String(index + 1)}` })),
           miniField("Action", controls.select(SCRIPT_ACTIONS, script.action, (value) =>
             apply((next) => {
