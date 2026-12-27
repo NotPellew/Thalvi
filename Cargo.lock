@@ -5236,6 +5236,7 @@ dependencies = [
 name = "thalvi-app"
 version = "0.1.5"
 dependencies = [
+ "auto-launch",
  "cosmic-text",
  "dirs 7.0.0",
  "libc",
@@ -5255,6 +5256,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows",
  "windows-registry",
 ]
 
@@ -5315,6 +5317,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+ "wayland-scanner",
  "webrtc-vad",
  "windows",
  "windows-core",
