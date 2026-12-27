@@ -160,6 +160,10 @@ export function scriptIndex(before: readonly ScriptSettings[], index: number, af
 
 /** The index an app style built at `index` from `before` has in `after`, or null when it is gone or ambiguous. */
 export function appStyleIndex(before: readonly WritingAppStyle[], index: number, after: readonly WritingAppStyle[]): number | null {
+  const app = before[index]?.app;
+  const [match, ...others] = after.flatMap((style, at) => (style.app === app ? [at] : []));
+  if (match !== undefined && others.length === 0 && before.filter((style) => style.app === app).length === 1) return match;
+  // Several styles share the app, so the title or the position tells them apart.
   const at = matchedEntry(before, index, after, sameAppStyle);
   return at !== null && after[at]?.app === before[index]?.app ? at : null;
 }

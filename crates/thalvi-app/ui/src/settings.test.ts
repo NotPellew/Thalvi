@@ -932,6 +932,61 @@ describe("applying a change", () => {
     });
 
     it.each([
+      ["it and an earlier one get titles", [{ app: "a", title: "Mail", prompt: "Prompt A." }, { app: "b", title: "Docs", prompt: "Prompt B." }, { app: "c", prompt: "Prompt C." }]],
+      ["it gets a title and an earlier one is removed", [{ app: "b", title: "Docs", prompt: "Prompt B." }, { app: "c", prompt: "Prompt C." }]],
+    ])("keeps typed text in the only style for its app when %s elsewhere", async (_outside, apps) => {
+      const writing = { url: "http://127.0.0.1:8000/v1", model: "writer", apps: [{ app: "a", prompt: "Prompt A." }, { app: "b", prompt: "Prompt B." }, { app: "c", prompt: "Prompt C." }] };
+      const stub = await open({ ...SETTINGS, writing });
+      goTo("chat");
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone({ ...SETTINGS, writing: { ...writing, apps } })));
+      const prompt = (): HTMLTextAreaElement => root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt for app “b”"]') as HTMLTextAreaElement;
+      typeIn(prompt(), "b typed");
+      prompt().focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(document.activeElement).toBe(prompt());
+      prompt().blur();
+      await settle();
+      expect(sent(stub).writing?.apps).toEqual(apps.map((style) => (style.app === "b" ? { ...style, prompt: "b typed" } : style)));
+    });
+
+    it("keeps a new script's typed phrase out of a script added elsewhere", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo] });
+      goTo("commands");
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone({ ...SETTINGS, scripts: [scriptOne, scriptTwo, scriptThree] })));
+      const newPhrase = (): HTMLInputElement => root.querySelector<HTMLInputElement>('input[aria-label="New script phrase"]') as HTMLInputElement;
+      typeIn(newPhrase(), "new typed");
+      newPhrase().focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(newPhrase().value).toBe("new typed");
+      expect(document.activeElement).toBe(newPhrase());
+      expect(phraseOf(3).value).toBe(scriptThree.phrase);
+      newPhrase().blur();
+      await settle();
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    });
+
+    it("keeps a new app style's typed name out of a style added elsewhere", async () => {
+      const apps = [{ app: "a", prompt: "Prompt A." }, { app: "b", prompt: "Prompt B." }];
+      const writing = { url: "http://127.0.0.1:8000/v1", model: "writer", apps };
+      const stub = await open({ ...SETTINGS, writing });
+      goTo("chat");
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone({ ...SETTINGS, writing: { ...writing, apps: [...apps, { app: "c", prompt: "Prompt C." }] } })));
+      within(rowOf("App styles"), "Add by name").click();
+      const newApp = (): HTMLInputElement => root.querySelector<HTMLInputElement>('input[aria-label="New app"]') as HTMLInputElement;
+      typeIn(newApp(), "new typed");
+      newApp().focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(newApp().value).toBe("new typed");
+      expect(root.querySelector<HTMLInputElement>('input[aria-label="App for “c”"]')?.value).toBe("c");
+      (document.activeElement as HTMLElement).blur();
+      await settle();
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    });
+
+    it.each([
       ["the app styles stay the same", (changed: Settings) => { changed.color_scheme = "dark"; }],
       ["an earlier app style is removed", (changed: Settings) => {
         const writing = changed.writing;

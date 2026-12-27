@@ -27,7 +27,7 @@ export { APPLIED_LATER_TEXT, APPLIED_TEXT };
 interface Typing {
   page: string;
   row: string;
-  /** The field's number in the row, or in its entry card when `entry` is set. */
+  /** The field's number among those in the same entry card, or among the row's fields outside any card. */
   index: number;
   /** The script or app style's position in the row, or null when the field is not in one. */
   entry: number | null;
@@ -357,6 +357,11 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     feedback();
   }
 
+  /** The row's fields in one entry card, or those outside every card, so an entry added or removed elsewhere shifts neither. */
+  function fieldsIn(row: HTMLElement, card: HTMLElement | null): (HTMLInputElement | HTMLTextAreaElement)[] {
+    return Array.from(row.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")).filter((field) => field.closest("[data-entry]") === card);
+  }
+
   function typingNow(): Typing | null {
     const active = document.activeElement;
     if (!(active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) || !pagesNode.contains(active)) return null;
@@ -364,11 +369,10 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     const page = active.closest<HTMLElement>("section[data-page]");
     if (!row || !page) return null;
     const card = active.closest<HTMLElement>("[data-entry]");
-    const inputs = Array.from((card ?? row).querySelectorAll("input, textarea"));
     return {
       page: page.dataset["page"] ?? "",
       row: row.dataset["label"] ?? "",
-      index: inputs.indexOf(active),
+      index: fieldsIn(row, card).indexOf(active),
       entry: card === null ? null : Array.from(row.querySelectorAll<HTMLElement>("[data-entry]")).indexOf(card),
       // A slider is not typed in, and writing a value back would leave its thumb and its number apart.
       typed: active.type === "range" || active.value === active.defaultValue ? null : active.value,
@@ -379,9 +383,9 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
 
   function typeAgain(typing: Typing, previous: Settings, loaded: Settings): void {
     const page = pages.find((known) => known.id === typing.page);
-    if (page === undefined) return;
-    const row = Array.from(page.node.querySelectorAll<HTMLElement>(".row")).find((known) => known.dataset["label"] === typing.row);
-    let field: HTMLInputElement | HTMLTextAreaElement | null | undefined;
+    const row = Array.from(page?.node.querySelectorAll<HTMLElement>(".row") ?? []).find((known) => known.dataset["label"] === typing.row);
+    if (!row) return;
+    let card: HTMLElement | null = null;
     if (typing.entry !== null) {
       const at = typing.row === "scripts"
         ? scriptIndex(previous.scripts, typing.entry, loaded.scripts)
@@ -390,10 +394,9 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
         if (typing.typed !== null) showDroppedText(row);
         return;
       }
-      field = row?.querySelectorAll<HTMLElement>("[data-entry]")[at]?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")[typing.index];
-    } else {
-      field = row?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")[typing.index];
+      card = row.querySelectorAll<HTMLElement>("[data-entry]")[at] ?? null;
     }
+    const field = fieldsIn(row, card)[typing.index];
     if (!field) return;
     if (typing.typed !== null) field.value = typing.typed;
     const fold = field.closest<HTMLDetailsElement>("details");
