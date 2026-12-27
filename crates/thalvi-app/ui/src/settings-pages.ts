@@ -2362,13 +2362,17 @@ function speech(context: PageContext): SpeechRows {
   const chatProblem = note();
   const sourceNote = el("p", { class: "note ok", role: "status", hidden: true }, "The model on this computer is still in use. Save a server address and model to switch to it.");
   const source = controls.select([["manual", "On a server"], ["local", "On this computer"]], !serverDraft && writing?.local === true ? "local" : "manual", (value) => {
-    serverDraft = value === "manual" && !(settings.writing?.url && settings.writing.model);
-    const applied = serverDraft
-      ? Promise.resolve()
-      : apply((next) => {
-          next.writing = { ...next.writing, local: value === "local" };
-        });
-    return applied.then(syncChatSource);
+    if (value === "manual" && !(settings.writing?.url && settings.writing.model)) {
+      serverDraft = true;
+      syncChatSource();
+      return null;
+    }
+    return apply((next) => {
+      next.writing = { ...next.writing, local: value === "local" };
+    }).then(() => {
+      serverDraft = false;
+      syncChatSource();
+    });
   });
   let chosenBuild: ChatBuild = writing?.chat_build ?? "vulkan";
   const chatBuild = controls.select([["vulkan", "Vulkan GPU, with CPU fallback"], ["cpu", "CPU"]], chosenBuild, (value) => {

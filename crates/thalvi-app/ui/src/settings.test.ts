@@ -5360,6 +5360,16 @@ describe("local chat model", () => {
     const note = rowOf("Local or server").querySelector<HTMLElement>(".note.ok");
     expect(note?.hidden).toBe(false);
     expect(note?.textContent).toContain("still in use");
+    expect(rowOf("Local or server").querySelector(".applied")?.textContent).toBe("");
+
+    // Going back before saving a server changes nothing either.
+    choose(control("Local or server", "select"), "local");
+    await settle();
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    expect(rowOf("Local chat model").classList.contains("off")).toBe(false);
+    expect(note?.hidden).toBe(true);
+    choose(control("Local or server", "select"), "manual");
+    await settle();
 
     // Saving a server keeps every writing rule.
     type(control("Writing endpoint address", "input"), "http://127.0.0.1:8000/v1");

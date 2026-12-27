@@ -211,11 +211,11 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     return { node: input, field: input };
   }
 
-  /** A choice: applied as it is made, and put back when refused. */
+  /** A choice: applied as it is made, and put back when refused. `commit` returns null when the choice saves nothing yet. */
   function select<T extends string>(
     options: readonly (readonly [T, string])[],
     value: T,
-    commit: Commit<T>,
+    commit: (value: T) => Promise<void> | null,
     label?: string,
     atOnce = false,
   ): Field {
@@ -231,7 +231,14 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     input.addEventListener("change", () => {
       const chosen = options.find(([optionValue]) => optionValue === input.value);
       if (!chosen) return;
-      void attempt(shown, commit(chosen[0]).then(() => { kept = chosen[0]; }), () => {
+      const applying = commit(chosen[0]);
+      if (applying === null) {
+        kept = chosen[0];
+        shown.applied.textContent = "";
+        shown.problem.hidden = true;
+        return;
+      }
+      void attempt(shown, applying.then(() => { kept = chosen[0]; }), () => {
         input.value = kept;
       }, atOnce);
     });
