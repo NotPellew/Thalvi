@@ -64,8 +64,22 @@ pub fn execute(task: &Task, host: &impl Host) -> Result<String, HostError> {
     }
 }
 
+pub(crate) fn validate_phrase(phrase: &str, scripts: &[Script]) -> Result<(), String> {
+    let spoken = normalize(phrase);
+    if spoken.is_empty() {
+        return Err("A script phrase needs more than punctuation.".to_owned());
+    }
+    if scripts
+        .iter()
+        .any(|known| normalize(&known.phrase) == spoken)
+    {
+        return Err("Script phrases must be distinct.".to_owned());
+    }
+    Ok(())
+}
+
 /// Lowercase, whitespace collapsed, without sentence punctuation around it.
-pub(crate) fn normalize(text: &str) -> String {
+fn normalize(text: &str) -> String {
     text.to_lowercase()
         .trim_matches([' ', '.', ',', '!', '?', '\t', '\r', '\n'])
         .split_whitespace()

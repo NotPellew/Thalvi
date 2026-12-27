@@ -20,7 +20,7 @@ use crate::phrases::WordList;
 use crate::recognizer::SpeechSource;
 use crate::replacements::Replacements;
 use crate::style::Style;
-use crate::tasks::normalize;
+use crate::tasks::validate_phrase;
 use crate::wake::WakeConfig;
 use crate::writing::Writing;
 
@@ -342,12 +342,7 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
                 return Err(unbound_app(&destination, &label, other_labels));
             }
         };
-        if scripts
-            .iter()
-            .any(|known| normalize(&known.phrase) == normalize(&script.phrase))
-        {
-            return Err("Script phrases must be distinct.".to_owned());
-        }
+        validate_phrase(&script.phrase, &scripts)?;
         scripts.push(script);
     }
     let microphone = raw
@@ -2099,6 +2094,10 @@ mod tests {
             (
                 script(r#""phrase": " ", "action": "open_url", "destination": "https://x.com""#),
                 "script phrase must be nonempty text.",
+            ),
+            (
+                script(r#""phrase": " ?! ", "action": "open_url", "destination": "https://x.com""#),
+                "A script phrase needs more than punctuation.",
             ),
             (
                 script(
