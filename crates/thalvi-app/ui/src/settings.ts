@@ -13,11 +13,13 @@ import {
   type ApplyOptions,
   buildPages,
   DURING_CAPTURE,
+  DroppedTextError,
   type Page,
   type PageContext,
   type PasteKeysRead,
   scriptIndex,
   showDroppedText,
+  showsDroppedText,
   type SwitchRead,
 } from "./settings-pages.ts";
 
@@ -378,21 +380,32 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       index: fieldsIn(row, card).indexOf(active),
       entry: card === null ? null : Array.from(row.querySelectorAll<HTMLElement>("[data-entry]")).indexOf(card),
       // A slider is not typed in, and writing a value back would leave its thumb and its number apart.
-      typed: active.type === "range" || active.value === active.defaultValue ? null : active.value,
+      // Text being saved right now is not unsaved text either.
+      typed: active.type === "range" || active.value === active.defaultValue || active.value === controls.saving.get(active) ? null : active.value,
       start: active.selectionStart,
       end: active.selectionEnd,
     };
   }
 
-  function typeAgain(typing: Typing, previous: Settings, loaded: Settings): void {
+  function typeAgain(typing: Typing, previous: Settings, loaded: Settings, keepEntryPositions = false): void {
     const page = pages.find((known) => known.id === typing.page);
     const row = Array.from(page?.node.querySelectorAll<HTMLElement>(".row") ?? []).find((known) => known.dataset["label"] === typing.row);
     if (!row) return;
     let card: HTMLElement | null = null;
     if (typing.entry !== null) {
-      const at = typing.row === "scripts"
-        ? scriptIndex(previous.scripts, typing.entry, loaded.scripts)
-        : appStyleIndex(previous.writing?.apps ?? [], typing.entry, loaded.writing?.apps ?? []);
+      // This window's own save may have renamed the entry, so a same-length list keeps each card at its position.
+      let at: number | null;
+      if (typing.row === "scripts") {
+        at = keepEntryPositions && previous.scripts.length === loaded.scripts.length
+          ? typing.entry
+          : scriptIndex(previous.scripts, typing.entry, loaded.scripts);
+      } else {
+        const before = previous.writing?.apps ?? [];
+        const after = loaded.writing?.apps ?? [];
+        at = keepEntryPositions && before.length === after.length
+          ? typing.entry
+          : appStyleIndex(before, typing.entry, after);
+      }
       if (at === null) {
         if (typing.typed !== null) showDroppedText(row);
         return;
@@ -494,7 +507,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     await shown;
   }
 
-  function showSettings(loaded: Settings, nextInputs: PageInputs): void {
+  function showSettings(loaded: Settings, nextInputs: PageInputs, fromOwnSave = false): void {
     if (settings !== null && pageInputs !== null && modelSwitchedOnly(settings, loaded) && Object.keys(settingsPatch(pageInputs, nextInputs)).length === 0) {
       // Pages keep their controls and any open draft through a model-only reload.
       settings.stt.entries = loaded.stt.entries;
@@ -512,7 +525,19 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     live.opened = () => undefined;
     live.refresh = () => undefined;
     pages = buildPages({
-      ...nextInputs, settings: loaded, backend, open, focusSearch: () => { search.focus({ preventScroll: true }); }, controls, audio, live, apply, reloadWordList, showLook,
+      ...nextInputs,
+      settings: loaded,
+      backend,
+      open,
+      focusSearch: () => { search.focus({ preventScroll: true }); },
+      controls,
+      audio,
+      live,
+      apply: (change, options) => apply(loaded, change, options),
+      reloadWordList,
+      showLook: (look) => {
+        if (loaded === settings) showLook(look);
+      },
     });
     replacingPages = typing !== null && typing.entry !== null;
     pagesNode.replaceChildren(...pages.map((page) => page.node));
@@ -533,7 +558,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     showAudio(audio);
     feedback();
     applyView();
-    if (typing && previous !== null) typeAgain(typing, previous, loaded);
+    if (typing && previous !== null) typeAgain(typing, previous, loaded, fromOwnSave);
     live.opened(current);
   }
 
@@ -555,24 +580,51 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     take(next.writing, loaded.writing);
   }
 
+  /** The rows that currently show that their entry's typed text was dropped. */
+  function droppedTextRows(): string[] {
+    return Array.from(pagesNode.querySelectorAll<HTMLElement>(".row"))
+      .filter((row) => showsDroppedText(row))
+      .map((row) => row.dataset["label"] ?? "");
+  }
+
+  /** Shows the dropped-text notices again after a page build that replaced the rows they were on. */
+  function restoreDroppedText(labels: readonly string[]): void {
+    const rows = Array.from(pagesNode.querySelectorAll<HTMLElement>(".row"));
+    for (const label of labels) showDroppedText(rows.find((row) => row.dataset["label"] === label));
+  }
+
   /** Applies one change on top of what the desktop holds; rejects with the plain reason it was refused, and then nothing changed. */
-  function apply(change: (settings: Settings) => void, options: ApplyOptions = {}): Promise<void> {
+  function apply(built: Settings, change: (settings: Settings) => void, options: ApplyOptions = {}): Promise<void> {
     const run = async (): Promise<void> => {
-      if (settings === null) throw new Error("The settings are not loaded.");
-      const next = structuredClone(settings);
-      change(next);
-      const patch = settingsPatch(settings, next);
-      if (Object.keys(patch).length === 0) return;
+      if (settings === null || pageInputs === null) throw new Error("The settings are not loaded.");
       try {
-        await backend.saveSettings(patch);
+        const next = structuredClone(settings);
+        change(next);
+        const patch = settingsPatch(settings, next);
+        if (Object.keys(patch).length === 0) return;
+        try {
+          await backend.saveSettings(patch);
+        } catch (error) {
+          const reason = errorText(error);
+          throw new Error(options.explain ? options.explain(reason) : reason);
+        }
+        await readKeys(next);
+        if (built !== settings) {
+          const dropped = droppedTextRows();
+          showSettings(next, pageInputs, true);
+          restoreDroppedText(dropped);
+          return;
+        }
+        for (const key of Object.keys(settings)) Reflect.deleteProperty(settings, key);
+        Object.assign(settings, next);
+        if ("color_scheme" in patch) root.dataset["colorScheme"] = next.color_scheme;
       } catch (error) {
-        const reason = errorText(error);
-        throw new Error(options.explain ? options.explain(reason) : reason);
+        if (built !== settings && !(error instanceof DroppedTextError)) {
+          loadFailure = errorText(error);
+          feedback();
+        }
+        throw error;
       }
-      await readKeys(next);
-      for (const key of Object.keys(settings)) Reflect.deleteProperty(settings, key);
-      Object.assign(settings, next);
-      if ("color_scheme" in patch) root.dataset["colorScheme"] = next.color_scheme;
     };
     const result = queue.then(run);
     queue = result.catch(() => undefined);

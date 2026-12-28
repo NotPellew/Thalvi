@@ -44,6 +44,9 @@ function around(control: HTMLElement, { applied, problem }: Verdict): HTMLElemen
 
 /** `confirmation` is the text a control shows once its value is applied; `atOnce` is for a setting the running capture takes up too. `canSave` is false while the page is being replaced. */
 export function createControls(confirmation: (atOnce?: boolean) => string, canSave: () => boolean) {
+  /** The text each typed field is saving right now: the value a save is running for, so blur does not save twice and a reload knows it is not unsaved text. */
+  const saving = new WeakMap<HTMLElement, string>();
+
   /** Runs one attempt to apply; on a refusal shows the reason and calls `revert`. */
   async function attempt({ applied, problem }: Verdict, apply: Promise<void>, revert: () => void, atOnce = false): Promise<void> {
     applied.textContent = "";
@@ -60,16 +63,14 @@ export function createControls(confirmation: (atOnce?: boolean) => string, canSa
 
   /** Wires a typed field: saves on change and blur (WebKitGTK sends blur without change when the window hides), Escape restores the applied value. `commit` takes the typed string and resolves once the value is applied. */
   function typed(input: HTMLElement & { value: string }, shown: Verdict, appliedValue: () => string, commit: (wanted: string) => Promise<void>): void {
-    // The value a save is running for, so a change followed by blur does not save twice.
-    let saving: string | null = null;
     function save(): void {
-      if (!canSave() || input.value === appliedValue() || input.value === saving) return;
+      if (!canSave() || input.value === appliedValue() || input.value === saving.get(input)) return;
       const wanted = input.value;
-      saving = wanted;
+      saving.set(input, wanted);
       void attempt(shown, commit(wanted), () => {
         input.setAttribute("aria-invalid", "true");
       }).finally(() => {
-        if (saving === wanted) saving = null;
+        if (saving.get(input) === wanted) saving.delete(input);
       });
     }
     input.addEventListener("change", save);
@@ -288,7 +289,7 @@ export function createControls(confirmation: (atOnce?: boolean) => string, canSa
     return { node: input, field: input };
   }
 
-  return { text, number, slider, toggle, select, bareToggle, draftText, draftSelect, confirmation };
+  return { text, number, slider, toggle, select, bareToggle, draftText, draftSelect, confirmation, saving };
 }
 
 export type Controls = ReturnType<typeof createControls>;

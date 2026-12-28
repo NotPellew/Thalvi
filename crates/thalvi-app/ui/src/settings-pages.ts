@@ -113,6 +113,13 @@ export interface ApplyOptions {
 
 const DROPPED_TEXT = "This entry changed elsewhere, so the typed text was dropped.";
 
+/** A refusal that already shows on its row, because the entry's typed text was dropped. */
+export class DroppedTextError extends Error {
+  constructor() {
+    super(DROPPED_TEXT);
+  }
+}
+
 /** Shows on the row that its entry changed elsewhere and the typed text was dropped. */
 export function showDroppedText(row: HTMLElement | null | undefined): void {
   const notice = row?.querySelector<HTMLElement>(":scope > .ctl > .stack.wide > .note");
@@ -121,10 +128,16 @@ export function showDroppedText(row: HTMLElement | null | undefined): void {
   notice.hidden = false;
 }
 
-function droppedTextError(rowLabel: string): Error {
+/** True while the row shows that its entry changed elsewhere and the typed text was dropped. */
+export function showsDroppedText(row: HTMLElement | null | undefined): boolean {
+  const notice = row?.querySelector<HTMLElement>(":scope > .ctl > .stack.wide > .note");
+  return notice != null && !notice.hidden && notice.textContent === DROPPED_TEXT;
+}
+
+function droppedTextError(rowLabel: string): DroppedTextError {
   const row = Array.from(document.querySelectorAll<HTMLElement>(".row")).find((known) => known.dataset["label"] === rowLabel);
   showDroppedText(row);
-  return new Error(DROPPED_TEXT);
+  return new DroppedTextError();
 }
 
 function sameScript(a: ScriptSettings, b: ScriptSettings): boolean {
