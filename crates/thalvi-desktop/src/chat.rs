@@ -634,7 +634,7 @@ impl Chat {
         let endpoint = Endpoint {
             url: format!("http://127.0.0.1:{}/v1", server.port),
             model: self.files.model.file_name.to_owned(),
-            key: server.key.clone(),
+            key: server.key.clone().into(),
         };
         if server.ready {
             return Ok(Ready {

@@ -1871,6 +1871,7 @@ function speech(context: PageContext): SpeechRows {
     const timing = el("small", { class: "supporting" });
     const name = el("strong", { class: "phrase" });
     const where = el("small", { class: "supporting" });
+    const keyWarning = banner("warning");
     const edit = button("Edit", () => {
       const entry = entries().find((known) => known.id === id);
       if (entry) openEditor(edit, entry);
@@ -1878,7 +1879,7 @@ function speech(context: PageContext): SpeechRows {
     base.node.append(base.radio, base.name, el("span", { class: "detail" }, timing), base.notes);
     return {
       choice: base.node,
-      provider: el("div", { class: "trow server" }, name, el("span", { class: "tail" }, edit), where),
+      provider: el("div", { class: "trow server" }, name, el("span", { class: "tail" }, edit), where, keyWarning),
       edit,
       option,
       update: (entry) => {
@@ -1887,6 +1888,7 @@ function speech(context: PageContext): SpeechRows {
         name.textContent = entry.name;
         option.textContent = entry.name;
         where.textContent = serverWhere(entry);
+        say(keyWarning, entry.key_warning ?? "");
         edit.setAttribute("aria-label", `Edit ${entry.name}`);
         edit.setAttribute("aria-expanded", String(editingId === id));
       },
@@ -2280,7 +2282,7 @@ function speech(context: PageContext): SpeechRows {
       })), size);
     const key: { input?: HTMLInputElement } = {};
     let clearKey = false;
-    const keyRow = (hint = "Saved in the config. Never shown again."): HTMLElement => {
+    const keyRow = (hint = "Kept in the system keyring. Never shown again."): HTMLElement => {
       const saved = hasKey(working);
       const field = controls.draftText("", () => undefined, {
         type: "password",
@@ -2305,7 +2307,7 @@ function speech(context: PageContext): SpeechRows {
       case "realtime":
         rows.push(
           address("The server's ws:// or wss:// address. Thalvi's own recognizer uses port 8012.", "ws://127.0.0.1:8012"),
-          keyRow("Only if the server needs one. Saved, never shown."),
+          keyRow("Only if the server needs one. Kept in the system keyring, never shown."),
           modelRow("half", "The model the server should use. Thalvi's own recognizer accepts any name."),
         );
         break;
@@ -2339,8 +2341,9 @@ function speech(context: PageContext): SpeechRows {
         say(message, `Two recognizers are called "${entry.name}". Give each its own name.`);
         return;
       }
-      const sent: SpeechEntry & { has_key?: boolean } = structuredClone(entry);
+      const sent: SpeechEntry & { has_key?: boolean; key_warning?: string } = structuredClone(entry);
       delete sent.has_key;
+      delete sent.key_warning;
       backend.checkSpeechEntry(sent)
         .then(() =>
           apply((next) => {
@@ -2510,6 +2513,8 @@ function speech(context: PageContext): SpeechRows {
   }, "destructive");
   const writingPromptField = { node: el("div", { class: "stack wide" }, writingPrompt.node, restorePrompt), field: promptArea };
   const clearProblem = note();
+  const writingKeyWarning = banner("warning");
+  say(writingKeyWarning, writing?.key_warning ?? "");
   const clearWritingKey = button("Clear saved writing key", () => {
     const input = writingKey.field as HTMLInputElement;
     input.value = "";
@@ -2524,7 +2529,7 @@ function speech(context: PageContext): SpeechRows {
     });
   }, "destructive");
   clearWritingKey.hidden = writing?.has_key !== true;
-  const writingKeyField = { node: el("div", { class: "stack" }, writingKey.node, clearWritingKey, clearProblem), field: writingKey.field };
+  const writingKeyField = { node: el("div", { class: "stack" }, writingKey.node, clearWritingKey, writingKeyWarning, clearProblem), field: writingKey.field };
   const showPromptState = (): void => {
     const atDefault = promptArea.value.trim() === defaultPrompt.trim();
     // A focused button that becomes disabled drops focus to the body; hand it to the prompt.
@@ -2564,6 +2569,7 @@ function speech(context: PageContext): SpeechRows {
     }).then(() => {
       writingUrl.acknowledge(settings.writing?.url ?? "");
       writingModel.acknowledge(settings.writing?.model ?? "");
+      say(writingKeyWarning, settings.writing?.key_warning ?? "");
       if (settings.writing?.url) serverDraft = false;
       syncCleanup();
       syncChatSource();

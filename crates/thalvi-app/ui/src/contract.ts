@@ -100,6 +100,8 @@ export interface RealtimeEntry extends LiveBase {
   api_key?: string;
   /** Whether a key is saved; the key itself never reaches the window. */
   has_key?: boolean;
+  /** What is wrong with where the key is, such as plain text in the config. */
+  key_warning?: string;
 }
 
 /** The speech model on this computer. */
@@ -119,6 +121,7 @@ export interface OpenAiEntry extends LiveBase {
   language: string;
   api_key?: string;
   has_key?: boolean;
+  key_warning?: string;
 }
 
 /** A Writing prompt for dictations that begin with `phrase`, which the desktop stores normalized. */
@@ -157,6 +160,7 @@ export interface WritingSettings {
   chat_build?: ChatBuild;
   api_key?: string;
   has_key?: boolean;
+  key_warning?: string;
   /** Set only when it differs from `Settings.writing_default_prompt`; Settings shows the prompt in effect. */
   prompt?: string;
   /** Absent when there are none. */
