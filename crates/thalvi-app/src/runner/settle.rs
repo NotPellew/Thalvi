@@ -17,7 +17,7 @@ use thalvi_desktop::history::{Capture, Store as History};
 use thalvi_desktop::hold::{Presses, Refusal};
 use thalvi_desktop::host::{AudioDelivery, Host};
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
-use thalvi_desktop::metrics::Recorder;
+use thalvi_desktop::metrics::{Dictation, Recorder};
 use thalvi_desktop::recognizer::RecognizerError;
 use tokio::sync::{oneshot, watch};
 
@@ -52,7 +52,7 @@ impl<S: Rig> Runner<S> {
         }
         self.publisher
             .woke(bound.window(), self.delivery.copies_only());
-        let mut requests = Requests::default();
+        let mut requests;
         let mut silent = false;
         let (mut finished, route, ignored, note, undelivered, behind) = {
             let Self {
@@ -65,6 +65,7 @@ impl<S: Rig> Runner<S> {
                 key,
                 publisher,
                 hold_problem,
+                unshown,
                 learning,
                 watch_enabled,
                 watch_cancel,
@@ -82,7 +83,7 @@ impl<S: Rig> Runner<S> {
             else {
                 return Flow::Continue;
             };
-            requests.hold_problem = hold_problem.take();
+            requests = Requests::carrying(hold_problem, unshown);
             let outcome = Box::pin(drive(
                 engine.capture(frames, window),
                 control,
@@ -128,12 +129,14 @@ impl<S: Rig> Runner<S> {
                     }
                     let refused = RefCell::new(Vec::new());
                     let cleanup = engine.take_cleanup();
+                    let dictation = engine.take_dictation();
                     let finished = Settling {
                         delivery,
                         history,
                         drafts,
                         config,
                         recorder: engine.recorder(),
+                        dictation,
                         learning,
                         watch_enabled,
                         watch_cancel,
@@ -210,10 +213,7 @@ impl<S: Rig> Runner<S> {
         };
         self.publisher.woke(None, true);
         self.publisher.mode(Mode::Idle);
-        let mut requests = Requests {
-            hold_problem: self.hold_problem.take(),
-            ..Requests::default()
-        };
+        let mut requests = Requests::carrying(&mut self.hold_problem, &mut self.unshown);
         let audio = self.config.audio.clone();
         let metrics = engine.recorder().metrics();
         let preview = self.config.overlay.show && self.config.overlay.draft;
@@ -339,6 +339,7 @@ impl<S: Rig> Runner<S> {
             self.pending = Some(config);
         }
         self.hold_problem = requests.hold_problem;
+        self.unshown = requests.unshown;
         if requests.quit {
             return Flow::Quit;
         }
@@ -361,6 +362,8 @@ pub(super) struct Settling<'a, H: Host + 'static> {
     pub(super) drafts: &'a Arc<Drafts>,
     pub(super) config: &'a DesktopConfig,
     pub(super) recorder: &'a Recorder,
+    /// The capture's name, which ties its history entry, draft and recordings together.
+    pub(super) dictation: Option<Dictation>,
     pub(super) learning: &'a Arc<Learning>,
     pub(super) watch_enabled: &'a watch::Sender<bool>,
     pub(super) watch_cancel: &'a mut Option<oneshot::Sender<()>>,
@@ -492,13 +495,18 @@ impl<H: Host + 'static> Settling<'_, H> {
             if let Some((how, _)) = cleanup {
                 capture.cleanup = Some(how.clone());
             }
+            capture.dictation.clone_from(&self.dictation);
             self.history
                 .record_in_background(self.config.history, capture)
         });
         let draft = if !task
-            && let Some(draft) =
-                Draft::with_raw(kept, finished, bound, cleanup.map(|(_, raw)| raw.clone()))
-        {
+            && let Some(draft) = Draft::with_raw(
+                kept,
+                finished,
+                bound,
+                cleanup.map(|(_, raw)| raw.clone()),
+                self.dictation.clone(),
+            ) {
             Some(self.drafts.offer(draft))
         } else {
             None
@@ -525,9 +533,14 @@ pub(super) fn told(mode: Mode, ignored: &[Refusal]) -> Mode {
         .collect::<Vec<_>>()
         .join(" ");
     match mode {
-        Mode::Done { route, notice } => Mode::Done {
+        Mode::Done {
+            route,
+            notice,
+            in_window,
+        } => Mode::Done {
             route,
             notice: format!("{notice} {extra}"),
+            in_window,
         },
         Mode::Failed(failure) => Mode::Failed(Failure {
             notice: format!("{} {extra}", failure.notice),
@@ -545,9 +558,17 @@ pub(super) fn told(mode: Mode, ignored: &[Refusal]) -> Mode {
 /// Adds what the capture told the user to its final `mode`, which would otherwise hide it.
 pub(super) fn noted(mode: Mode, note: Option<String>) -> Mode {
     match (mode, note) {
-        (Mode::Done { route, notice }, Some(note)) => Mode::Done {
+        (
+            Mode::Done {
+                route,
+                notice,
+                in_window,
+            },
+            Some(note),
+        ) => Mode::Done {
             route,
             notice: format!("{note} {notice}"),
+            in_window,
         },
         (Mode::Failed(failure), Some(note)) => Mode::Failed(Failure {
             notice: format!("{note} {}", failure.notice),
@@ -605,6 +626,7 @@ fn copied_recording(delivery: AudioDelivery, pasting: bool, stopped: Option<Capt
             AudioDelivery::CheckDraft => "Check the app before pasting again",
         }
         .to_owned(),
+        in_window: false,
     }
 }
 
@@ -645,6 +667,7 @@ pub(super) fn delivered(
             Mode::Done {
                 route,
                 notice: finished.notice,
+                in_window: finished.in_window,
             }
         }
         (Some(finished), _) => {

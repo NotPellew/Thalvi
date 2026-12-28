@@ -166,10 +166,20 @@ async fn recordings_changed_between_listens_apply_to_the_next_one() {
 /// A capture that is delivered, as `Run::Dictation` with every kind on: the files it leaves.
 async fn files_of(name: &str, kinds: RecordKinds) -> Vec<String> {
     let dir = record_dir(name);
-    let (mut rig, engine, frames) = Rig::recording("{}", Recorder::in_dir(kinds, &dir).unwrap());
-    let task = capture_task(engine, frames);
+    let (mut rig, mut engine, mut frames) =
+        Rig::recording("{}", Recorder::in_dir(kinds, &dir).unwrap());
+    let task = tokio::task::spawn_local(async move {
+        engine.listen(&mut frames).await.unwrap();
+        engine.capture(&mut frames, None).await;
+        let dictation = engine.take_dictation();
+        engine.finish().await;
+        dictation.expect("a capture has a name")
+    });
     say_the_line(&mut rig).await;
-    finished(task).await;
+    let dictation = finished(task).await;
+    for folder in dictation_dirs(&dir) {
+        assert_eq!(folder, dir.join(dictation.to_string()), "{name}");
+    }
     files_under(&dir)
 }
 

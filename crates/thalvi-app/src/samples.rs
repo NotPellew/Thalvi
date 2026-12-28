@@ -7,6 +7,7 @@ use serde::Serialize;
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::history::{Entry, Outcome};
 use thalvi_desktop::host::PasteKeys;
+use thalvi_desktop::metrics::Dictation;
 
 /// Values that show every form a type can take in a message.
 trait Sample: Sized {
@@ -74,9 +75,15 @@ impl<T: Sample> Sample for Option<T> {
     }
 }
 
+impl Sample for Dictation {
+    fn samples() -> Vec<Self> {
+        vec![Self::try_from("2026-12-27/04-21-00".to_owned()).unwrap()]
+    }
+}
+
 sample!(CaptureRoute { Self::Paste, Self::Write, Self::Submit, Self::Task, Self::Control });
 sample!(Outcome { Self::Accepted, Self::Cancelled, Self::Failed });
-sample!(Entry { Self { id, timestamp_ms, text, target, route, outcome, cleanup, corrected } });
+sample!(Entry { Self { id, timestamp_ms, text, target, route, outcome, cleanup, corrected, dictation } });
 sample!(PasteKeys { Self::NotOffered, Self::Offered { problem } });
 
 /// The TypeScript that checks the samples of `T` against `name` in `contract.ts`.
