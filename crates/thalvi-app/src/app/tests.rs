@@ -84,7 +84,7 @@ fn overlapping_saves_leave_the_file_and_the_running_config_agreeing() {
 fn check_overlapping_saves(switch_last: bool) {
     let dir = std::env::temp_dir().join(format!("thalvi-app-race-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let store = Store::new(Some(dir.join("desktop.json"))).unwrap();
+    let store = crate::settings::fakes::store_at(dir.join("desktop.json"));
     let start = DesktopConfig::from_json_str(r#"{"start_at_login":false}"#).unwrap();
     store.save_switches(&start).unwrap();
     let saves = Arc::new(SyncedConfig::new(store, start));
@@ -213,7 +213,7 @@ fn only_a_download_of_the_saved_wake_head_reapplies_the_saved_config_under_the_s
         std::fs::create_dir_all(&dir).unwrap();
         let saved = DesktopConfig::from_json_str(json).unwrap();
         let synced = SyncedConfig::new(
-            Store::new(Some(dir.join("desktop.json"))).unwrap(),
+            crate::settings::fakes::store_at(dir.join("desktop.json")),
             saved.clone(),
         );
         let applied = Mutex::new(Vec::new());
@@ -290,7 +290,7 @@ fn a_settings_patch_is_merged_over_the_config_read_under_the_lock() {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("desktop.json");
         let start = DesktopConfig::from_json_str(r#"{"microphone": "Old Mic"}"#).unwrap();
-        let saves = SyncedConfig::new(Store::new(Some(path.clone())).unwrap(), start);
+        let saves = SyncedConfig::new(crate::settings::fakes::store_at(path.clone()), start);
 
         save_over(&saves, |current| {
             Ok(((), Some(crate::settings::merged(current, &agent)?)))
@@ -323,7 +323,10 @@ fn a_settings_patch_that_makes_the_config_invalid_is_refused_and_changes_nothing
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("desktop.json");
         let start = DesktopConfig::from_json_str("{}").unwrap();
-        let saves = SyncedConfig::new(Store::new(Some(path.clone())).unwrap(), start.clone());
+        let saves = SyncedConfig::new(
+            crate::settings::fakes::store_at(path.clone()),
+            start.clone(),
+        );
 
         let refused = save_over(&saves, crate::commands::settings_patch(&patch)).unwrap_err();
         let written = path.exists();
@@ -341,7 +344,7 @@ fn a_save_the_file_system_refuses_is_reported_and_changes_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("block"), b"not a directory").unwrap();
-    let store = Store::new(Some(dir.join("block").join("desktop.json"))).unwrap();
+    let store = crate::settings::fakes::store_at(dir.join("block").join("desktop.json"));
     let start = DesktopConfig::from_json_str("{}").unwrap();
     let saves = SyncedConfig::new(store, start.clone());
     let mut settings = crate::settings::settings_json(&start).unwrap();
@@ -385,7 +388,10 @@ fn a_change_refused_before_writing_leaves_the_file_and_the_running_config() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("desktop.json");
     let start = DesktopConfig::from_json_str("{}").unwrap();
-    let saves = SyncedConfig::new(Store::new(Some(path.clone())).unwrap(), start.clone());
+    let saves = SyncedConfig::new(
+        crate::settings::fakes::store_at(path.clone()),
+        start.clone(),
+    );
     let mut settings = crate::settings::settings_json(&start).unwrap();
     settings["keys"] = serde_json::json!([
         {"action": "dictate", "mode": "hold", "key": "F7"}

@@ -24,6 +24,7 @@ use thalvi_desktop::hold::Action;
 use thalvi_desktop::host::{
     Desktop, HoldSource, HoldWatch, Host, HostError, RequestServer, refusal,
 };
+use thalvi_desktop::keyring::{self, Keyring};
 use thalvi_desktop::learn::Learning;
 use thalvi_desktop::metrics::{Event, Recorder};
 use thalvi_desktop::models::{CatalogHead, ModelStore, SpeechDownloads};
@@ -43,7 +44,7 @@ use crate::overlay::{FailureSink, Overlay};
 use crate::runner::{AudioStatus, Control, EngineLink};
 use serde_json::Value;
 
-use crate::settings::{StartedSettings, Store};
+use crate::settings::{KeyNotice, StartedSettings, Store};
 use crate::startup::{self, Registration};
 use crate::status::{Failure, FailureKind, LastError, Status};
 use crate::tray::{self, CopyItem, Tray};
@@ -114,7 +115,9 @@ impl SyncedConfig {
             return Ok((value, false));
         };
         let config = Store::check(settings, &current)?;
-        take_effect(&current, &config, &|| self.store.write(&config))?;
+        self.store.replace(config, &current, |config, write| {
+            take_effect(&current, config, write)
+        })?;
         Ok((value, true))
     }
 
@@ -364,6 +367,7 @@ struct Started {
     first_start: bool,
     /// The dialog's title and body for what the file could not use, when anything could not.
     ignored: Option<(String, String)>,
+    keys: Vec<KeyNotice>,
     inbox: Inbox,
     /// What the last update came to, and how long the restart took.
     arrival: Option<(Arrival, Duration)>,
@@ -377,12 +381,13 @@ impl AppState {
         running: &Version,
         whisper_helpers: std::path::PathBuf,
     ) -> Result<Started, String> {
-        let store = Store::new(config)?;
+        let store = Store::new(config, Keyring::os(keyring::SERVICE))?;
         let StartedSettings {
             config,
             first_start,
             ignored,
             unknown: unknown_settings,
+            keys,
         } = store.start()?;
         let start = Start::read(&store, running);
         let (updates, inbox) = update::channel(start.snapshot);
@@ -468,6 +473,7 @@ impl AppState {
             state,
             first_start,
             ignored: ignored.map(|ignored| (ignored.title().to_owned(), ignored.notice())),
+            keys,
             inbox,
             arrival: start.arrival,
         })
@@ -935,6 +941,7 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
         state,
         first_start,
         ignored,
+        keys,
         inbox,
         arrival,
     } = AppState::start(config, &app.package_info().version, whisper_helpers)?;
@@ -944,12 +951,13 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
     let learning = Arc::clone(&state.learning);
     let handle = app.clone();
     app.manage(state);
-    if let Some((headline, notice)) = &ignored {
-        note_failure(
-            &app.state::<AppState>().last_error,
-            headline.clone(),
-            notice.clone(),
-        );
+    let failed_keys = keys.iter().filter(|notice| notice.failed);
+    let mut notices: Vec<(String, String)> = failed_keys
+        .map(|keys| (keys.title.to_owned(), keys.notice.clone()))
+        .collect();
+    notices.extend(ignored.clone());
+    for (headline, notice) in notices {
+        note_failure(&app.state::<AppState>().last_error, headline, notice);
     }
     tauri::async_runtime::spawn(async move {
         let mut changed = learning.changed();
@@ -962,7 +970,10 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
     if first_start {
         show_settings(app);
     }
-    if let Some((title, notice)) = ignored {
+    let key_dialogs = keys
+        .into_iter()
+        .map(|keys| (keys.title.to_owned(), keys.notice));
+    for (title, notice) in ignored.into_iter().chain(key_dialogs) {
         app.dialog()
             .message(notice)
             .title(title)
