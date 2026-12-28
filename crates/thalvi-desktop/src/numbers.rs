@@ -9,8 +9,8 @@ mod german;
 
 use german::{
     german_clock_word, german_continues, german_digits, german_estimate, german_follows_minute,
-    german_hundreds, german_hyphen_digits, german_replacement, german_unit, german_value,
-    german_version_part,
+    german_fraction, german_hundreds, german_hyphen_digits, german_part, german_replacement,
+    german_unit, german_value, german_version_part,
 };
 
 /// A text with its number words rewritten, and how many numbers were rewritten. The text is
@@ -368,6 +368,9 @@ fn kept_in_context(
     let next = word(Some(at + 1));
     let after = word(Some(at + 2));
     let current = tokens.get(at).map(|word| word.lower.as_str());
+    if after_unreadable_decimal(tongue, text, tokens, at, last, before) {
+        return true;
+    }
     match tongue {
         Tongue::English => {
             // A lone "one" stays a word unless "to" joins it to a number without a sentence break,
@@ -447,6 +450,49 @@ fn kept_in_context(
                 // and at the end of its phrase or before "Uhr".
                 || (matches!(previous, Some("nach" | "vor" | "gegen"))
                     && (minute_before || ends_phrase))
+        }
+        Tongue::Other => false,
+    }
+}
+
+/// Whether the phrase starting at `at` follows a decimal word after a spoken number and cannot be
+/// read as a fraction, so both sides of the decimal stay words.
+fn after_unreadable_decimal(
+    tongue: Tongue,
+    text: &str,
+    tokens: &[Word],
+    at: usize,
+    last: usize,
+    before: Option<&str>,
+) -> bool {
+    if at < 2
+        || !whitespace_between(text, &tokens[at - 2], &tokens[at - 1])
+        || !whitespace_between(text, &tokens[at - 1], &tokens[at])
+    {
+        return false;
+    }
+    let unreadable = |readable: fn(&[&str]) -> Option<(String, usize)>| {
+        let phrase: Vec<&str> = tokens[at..=last]
+            .iter()
+            .map(|word| word.lower.as_str())
+            .collect();
+        readable(&phrase).is_none()
+    };
+    match tongue {
+        Tongue::English => {
+            tokens[at - 1].lower == "point"
+                && before.is_some_and(|word| {
+                    word != "a"
+                        && (english_starts_number(word)
+                            || word == "hundred"
+                            || english_scale(word).is_some())
+                })
+                && unreadable(english_fraction)
+        }
+        Tongue::German => {
+            tokens[at - 1].lower == "komma"
+                && before.is_some_and(|word| german_part(word).is_some())
+                && unreadable(german_fraction)
         }
         Tongue::Other => false,
     }
@@ -595,10 +641,17 @@ fn english_under_1000(words: &[&str]) -> Option<(u64, usize)> {
         if words.len() == 2 {
             return Some((hundreds, 2));
         }
-        // An "and" without a number after it is not part of this one.
-        let rest = 2 + usize::from(words[2] == "and");
-        let (value, used) = english_under_100(&words[rest..])?;
-        return Some((hundreds + value, rest + used));
+        // An "and" belongs to this number only when a number below 100 follows it.
+        if words[2] == "and" {
+            return match english_under_100(&words[3..]) {
+                Some((value, used)) => Some((hundreds + value, 3 + used)),
+                None => Some((hundreds, 2)),
+            };
+        }
+        return match english_under_100(&words[2..]) {
+            Some((value, used)) => Some((hundreds + value, 2 + used)),
+            None => Some((hundreds, 2)),
+        };
     }
     english_under_100(words)
 }
@@ -619,6 +672,12 @@ fn english_value(words: &[&str]) -> Option<u64> {
                 total += value.checked_mul(scale)?;
                 last_scale = Some(scale);
                 at += 1;
+                if words.get(at) == Some(&"and") {
+                    if at + 1 >= words.len() {
+                        return None;
+                    }
+                    at += 1;
+                }
             }
             None if at == words.len() => return total.checked_add(value),
             None => return None,
@@ -636,6 +695,13 @@ fn english_prefix(words: &[&str]) -> Option<(u64, usize)> {
     let mut best = None;
     for end in 1..=words.len().min(GRAMMAR_WORDS) {
         if let Some(value) = english_value(&words[..end]) {
+            if words[..end].contains(&"and")
+                && words
+                    .get(end)
+                    .is_some_and(|next| *next == "hundred" || english_scale(next).is_some())
+            {
+                continue;
+            }
             best = Some((value, end));
         }
     }
@@ -696,7 +762,7 @@ fn english_replacement(words: &[&str], form: Form) -> Option<(usize, String)> {
         return Some((used + 1, format!("{written}%")));
     }
     if words.get(used) == Some(&"point") {
-        match digit_run(&words[used + 1..], english_unit) {
+        match english_fraction(&words[used + 1..]) {
             Some((fraction, digits)) => {
                 return Some((used + 1 + digits, format!("{written}.{fraction}")));
             }
@@ -749,13 +815,6 @@ pub(crate) fn spoken_number(words: &[&str]) -> Option<(String, usize)> {
             .map(|(used, digits)| (digits, used))
             .or_else(|| {
                 let (value, used) = english_prefix(words)?;
-                // "two thousand and three" is one number here; prose keeps it as two.
-                if english_scale(words[used - 1]).is_some()
-                    && let Some((&"and", rest)) = words[used..].split_first()
-                    && let Some((small, more)) = english_under_100(rest)
-                {
-                    return Some(((value + small).to_string(), used + 1 + more));
-                }
                 Some((value.to_string(), used))
             })
             .or_else(|| Some((german_version_part(first)?, 1)))
@@ -814,6 +873,19 @@ fn english_number_word(word: Option<&str>) -> bool {
             || english_scale(word).is_some()
             || matches!(word, "hundred" | "and" | "a" | "point")
     })
+}
+
+/// The digits after an English "point": single digits with "oh" as 0, or a number below 100
+/// written as its digits.
+fn english_fraction(words: &[&str]) -> Option<(String, usize)> {
+    if let Some((digits, used)) = digit_run(words, |word| match word {
+        "oh" => Some(0),
+        _ => english_unit(word),
+    }) {
+        return Some((digits, used));
+    }
+    let (value, used) = english_under_100(words)?;
+    Some((value.to_string(), used))
 }
 
 /// A run of single digits said as words: the digits, and how many words they used.
