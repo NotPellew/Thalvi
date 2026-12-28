@@ -83,6 +83,10 @@ impl Adapter for OpenAi {
         "OpenAiSession".to_owned()
     }
 
+    fn detected_language() -> Option<&'static str> {
+        Some("de")
+    }
+
     async fn open(&self, plan: Plan) -> Opened<OpenAiSession> {
         let counters = Arc::new(Counters::new(plan.hold == Hold::Answer, Some(1)));
         let server = Arc::new(Server {
