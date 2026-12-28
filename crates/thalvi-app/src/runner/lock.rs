@@ -102,7 +102,7 @@ impl<S: Rig> Runner<S> {
                 Some(control) => self.handle(control).await,
                 None => Flow::Quit,
             },
-            error = lost => self.stopped_listening(error.into()).await,
+            error = lost => self.stopped_listening(error.into(), false).await,
         }
     }
 

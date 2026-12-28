@@ -646,6 +646,13 @@ where
         self.cues.renew();
     }
 
+    /// The unhandled presses of a listener, also after it has stopped with an error. Unlike
+    /// [`stop_listening`](Self::stop_listening) this does not skip presses of a listener that has
+    /// not started.
+    pub fn unhandled_presses(&self) -> Presses {
+        self.key.clone()
+    }
+
     /// Ends listening and hands its unhandled presses to the caller. The next listener ignores
     /// an already-held key.
     pub fn stop_listening(&mut self) -> Presses {
