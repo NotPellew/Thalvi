@@ -24,4 +24,5 @@
 "crates/thalvi-desktop/src/metrics.rs" = 1402
 "crates/thalvi-desktop/src/models.rs" = 1365
 "crates/thalvi-desktop/src/transducer.rs" = 2996
-"crates/thalvi-desktop/src/whisper.rs" = 3707
+"crates/thalvi-desktop/src/whisper.rs" = 1207
+"crates/thalvi-desktop/src/whisper/tests.rs" = 2587

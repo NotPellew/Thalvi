@@ -212,7 +212,6 @@ impl<S: Rig> Runner<S> {
             permit,
             lease,
         } = command;
-        let mut requests = Requests::default();
         let Some(Session {
             engine,
             handle,
@@ -225,7 +224,7 @@ impl<S: Rig> Runner<S> {
             return Flow::Continue;
         };
         super::stop_watch(&mut self.watch_cancel);
-        requests.hold_problem = self.hold_problem.take();
+        let mut requests = Requests::carrying(&mut self.hold_problem, &mut self.unshown);
         self.publisher.woke(None, false);
         self.publisher.mode(Mode::Idle);
         let outcome = if permit.stopped() {
@@ -257,13 +256,7 @@ impl<S: Rig> Runner<S> {
         if outcome.is_none() {
             feeder.cancel();
         }
-        if !requests.ended
-            && frames.stopped()
-            && matches!(
-                outcome,
-                Some(CommandCapture::Cancelled(_) | CommandCapture::Failed(..))
-            )
-        {
+        if !requests.ended && frames.stopped() && cut_short(outcome.as_ref()) {
             self.stopped_by_lock = Some(Stopped::Words { kept: false });
         }
         let cancelled = requests.ended || permit.stopped();
@@ -301,10 +294,19 @@ impl<S: Rig> Runner<S> {
             Mode::Done {
                 route: CaptureRoute::Control,
                 notice,
+                in_window: false,
             },
             None,
         )
     }
+}
+
+/// Whether the command's capture began and ended without a final command.
+fn cut_short(outcome: Option<&CommandCapture>) -> bool {
+    matches!(
+        outcome,
+        Some(CommandCapture::Cancelled(_) | CommandCapture::Failed(..))
+    )
 }
 
 #[cfg(test)]
