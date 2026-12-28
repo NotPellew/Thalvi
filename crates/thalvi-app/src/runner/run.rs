@@ -444,16 +444,12 @@ impl<S: Rig> Runner<S> {
             Control::HoldKeyFailed(notice) => self.hold_problem = Some(notice),
             Control::HoldKeyWorks => {
                 self.hold_problem = None;
-                if self.publisher.failed_with("Hold key unavailable") {
-                    self.publisher.mode(self.resting_mode());
-                }
+                self.keys_recovered(true);
             }
             Control::CommandKeyFailed(notice) => self.command_problem = Some(notice),
             Control::CommandKeyWorks => {
                 self.command_problem = None;
-                if self.publisher.failed_with("Control key unavailable") {
-                    self.publisher.mode(self.resting_mode());
-                }
+                self.keys_recovered(false);
             }
             Control::Overlay(failure) => self.overlay(failure),
             Control::ReloadSpeechModel(model) => self.reload_speech_model(model),
@@ -520,14 +516,57 @@ impl<S: Rig> Runner<S> {
     /// Shows a refused hold key once nothing else is on the status: the failure stays until the
     /// next capture or resumed listening, like any other.
     pub(super) fn show_hold_problem(&mut self) {
-        if self.paused || self.publisher.failed() {
+        if self.paused {
             return;
         }
-        if let Some(notice) = self.hold_problem.take() {
-            self.fail(hold_failure(notice));
-        } else if let Some(notice) = self.command_problem.take() {
-            self.fail(command_failure(notice));
+        let shown = self.publisher.failure();
+        let (hold, command) = match &shown {
+            Some(failure) => match key_problem_notices(failure) {
+                Some(notices) => notices,
+                None => return,
+            },
+            None => (None, None),
+        };
+        let hold = self.hold_problem.take().or(hold);
+        let command = self.command_problem.take().or(command);
+        let failure = match (hold, command) {
+            (Some(hold), Some(command)) => keys_failure(hold, command),
+            (Some(notice), None) => hold_failure(notice),
+            (None, Some(notice)) => command_failure(notice),
+            (None, None) => return,
+        };
+        if shown.as_ref() != Some(&failure) {
+            self.fail(failure);
         }
+    }
+
+    /// Clears a key source's shown problem, keeping the other source's problem shown.
+    fn keys_recovered(&mut self, hold: bool) {
+        let Some(failure) = self.publisher.failure() else {
+            return;
+        };
+        let applies = match failure.headline.as_str() {
+            HOLD_UNAVAILABLE => hold,
+            COMMAND_UNAVAILABLE => !hold,
+            BOTH_UNAVAILABLE => {
+                let [hold_notice, command_notice] = failure.causes.as_slice() else {
+                    return;
+                };
+                if hold {
+                    self.command_problem
+                        .get_or_insert_with(|| command_notice.clone());
+                } else {
+                    self.hold_problem.get_or_insert_with(|| hold_notice.clone());
+                }
+                true
+            }
+            _ => false,
+        };
+        if !applies {
+            return;
+        }
+        self.publisher.mode(self.resting_mode());
+        self.show_hold_problem();
     }
 
     /// Shows the kept overlay or lighter-model failure once no other failure is on the status.
@@ -595,13 +634,17 @@ impl<S: Rig> Runner<S> {
     }
 }
 
+const HOLD_UNAVAILABLE: &str = "Hold key unavailable";
+const COMMAND_UNAVAILABLE: &str = "Control key unavailable";
+const BOTH_UNAVAILABLE: &str = "Hold keys and Control key unavailable";
+
 /// The failure that tells the user the hold key is not working.
 pub(super) fn hold_failure(notice: String) -> Failure {
     Failure {
         kind: FailureKind::Other,
         causes: vec![notice.clone()],
         notice,
-        headline: "Hold key unavailable".to_owned(),
+        headline: HOLD_UNAVAILABLE.to_owned(),
     }
 }
 
@@ -611,7 +654,28 @@ pub(super) fn command_failure(notice: String) -> Failure {
         kind: FailureKind::Other,
         causes: vec![notice.clone()],
         notice,
-        headline: "Control key unavailable".to_owned(),
+        headline: COMMAND_UNAVAILABLE.to_owned(),
+    }
+}
+
+/// The failure that tells the user both the hold keys and the Control key are not working.
+pub(super) fn keys_failure(hold: String, command: String) -> Failure {
+    let notice = format!("{hold} {command}");
+    Failure {
+        kind: FailureKind::Other,
+        causes: vec![hold, command],
+        notice,
+        headline: BOTH_UNAVAILABLE.to_owned(),
+    }
+}
+
+/// The hold and Control notices a key failure shows.
+fn key_problem_notices(failure: &Failure) -> Option<(Option<String>, Option<String>)> {
+    match (failure.headline.as_str(), failure.causes.as_slice()) {
+        (HOLD_UNAVAILABLE, [hold]) => Some((Some(hold.clone()), None)),
+        (COMMAND_UNAVAILABLE, [command]) => Some((None, Some(command.clone()))),
+        (BOTH_UNAVAILABLE, [hold, command]) => Some((Some(hold.clone()), Some(command.clone()))),
+        _ => None,
     }
 }
 
