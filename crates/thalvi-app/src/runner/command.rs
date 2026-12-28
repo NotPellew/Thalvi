@@ -224,7 +224,11 @@ impl<S: Rig> Runner<S> {
             return Flow::Continue;
         };
         super::stop_watch(&mut self.watch_cancel);
-        let mut requests = Requests::carrying(&mut self.hold_problem, &mut self.unshown);
+        let mut requests = Requests::carrying(
+            &mut self.hold_problem,
+            &mut self.command_problem,
+            &mut self.unshown,
+        );
         self.publisher.woke(None, false);
         self.publisher.mode(Mode::Idle);
         let outcome = if permit.stopped() {

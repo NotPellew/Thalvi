@@ -80,6 +80,8 @@ pub(super) struct Runner<S: Rig> {
     pub(super) pending: Option<DesktopConfig>,
     /// A refused hold key not yet shown.
     pub(super) hold_problem: Option<String>,
+    /// A refused Control key not yet shown.
+    pub(super) command_problem: Option<String>,
     /// The latest overlay or lighter-model failure not yet shown.
     pub(super) unshown: Option<Failure>,
     /// The Control key was pressed before the microphone opened and is not yet refused.
@@ -141,6 +143,7 @@ impl<S: Rig> Runner<S> {
             microphone_problem: None,
             pending: None,
             hold_problem: None,
+            command_problem: None,
             unshown: None,
             missed_command: false,
             last_writing_window: shared.last_writing_window,
@@ -354,7 +357,9 @@ impl<S: Rig> Runner<S> {
                 Flow::Continue
             }
             Woke::Trigger(Ok(WakeTrigger::Audio(hold))) => Box::pin(self.audio_hold(hold)).await,
-            Woke::Trigger(Ok(WakeTrigger::PasteLast)) => self.paste_last().await,
+            Woke::Trigger(Ok(WakeTrigger::PasteLast(release))) => {
+                Box::pin(self.paste_last(release)).await
+            }
             Woke::Trigger(Ok(WakeTrigger::Capture | WakeTrigger::Key)) => {
                 Box::pin(self.capture()).await
             }
@@ -422,6 +427,8 @@ impl<S: Rig> Runner<S> {
                     session.feeder.cancel();
                 }
             }
+            // The list closed before its key arrived.
+            Control::ListKey(_) => {}
             Control::Feed(feed) => match self.session.as_mut() {
                 // A missing microphone still takes the file. The device stays closed.
                 Some(session) if !self.paused => {
@@ -437,7 +444,14 @@ impl<S: Rig> Runner<S> {
             Control::HoldKeyFailed(notice) => self.hold_problem = Some(notice),
             Control::HoldKeyWorks => {
                 self.hold_problem = None;
-                if self.publisher.hold_failed() {
+                if self.publisher.failed_with("Hold key unavailable") {
+                    self.publisher.mode(self.resting_mode());
+                }
+            }
+            Control::CommandKeyFailed(notice) => self.command_problem = Some(notice),
+            Control::CommandKeyWorks => {
+                self.command_problem = None;
+                if self.publisher.failed_with("Control key unavailable") {
                     self.publisher.mode(self.resting_mode());
                 }
             }
@@ -488,7 +502,7 @@ impl<S: Rig> Runner<S> {
 
     /// Keeps an overlay failure to show while the engine itself is fine, and clears it on recovery.
     fn overlay(&mut self, failure: Option<Failure>) {
-        if failure.is_none() && self.publisher.overlay_failed() {
+        if failure.is_none() && self.publisher.failed_with("Status overlay unavailable") {
             self.publisher.mode(self.resting_mode());
         }
         note_overlay(&mut self.unshown, failure);
@@ -511,6 +525,8 @@ impl<S: Rig> Runner<S> {
         }
         if let Some(notice) = self.hold_problem.take() {
             self.fail(hold_failure(notice));
+        } else if let Some(notice) = self.command_problem.take() {
+            self.fail(command_failure(notice));
         }
     }
 
@@ -586,6 +602,16 @@ pub(super) fn hold_failure(notice: String) -> Failure {
         causes: vec![notice.clone()],
         notice,
         headline: "Hold key unavailable".to_owned(),
+    }
+}
+
+/// The failure that tells the user the Control key is not working.
+pub(super) fn command_failure(notice: String) -> Failure {
+    Failure {
+        kind: FailureKind::Other,
+        causes: vec![notice.clone()],
+        notice,
+        headline: "Control key unavailable".to_owned(),
     }
 }
 

@@ -2297,8 +2297,8 @@ describe("the Recognition page", () => {
   const KIND = ["Kind", "Where your speech is turned into text."];
   const NAME = ["Name", "How it is listed here and when something fails."];
   it.each([
-    ["realtime", "Realtime transcription (WebSocket)", "Words appear while you speak. Connect Thalvi's own recognizer, which runs on a computer with an NVIDIA GPU, or another server with the same WebSocket protocol for realtime transcription.", [KIND, NAME, ["Address", "The server's ws:// or wss:// address. Thalvi's own recognizer uses port 8012."], ["API key", "Only if the server needs one. Saved, never shown."], ["Model", "The model the server should use. Thalvi's own recognizer accepts any name."]]],
-    ["open_ai", "OpenAI transcriptions", "Sends each capture once you stop to an OpenAI-compatible endpoint.", [KIND, NAME, ["Address", "Where each capture is sent for transcription."], ["API key", "Saved in the config. Never shown again."], ["Model", "The model named in each request."], ["Request", "Transcriptions, or Chat with audio."], ["Language", "A two-letter code such as de. Empty detects it."]]],
+    ["realtime", "Realtime transcription (WebSocket)", "Words appear while you speak. Connect Thalvi's own recognizer, which runs on a computer with an NVIDIA GPU, or another server with the same WebSocket protocol for realtime transcription.", [KIND, NAME, ["Address", "The server's ws:// or wss:// address. Thalvi's own recognizer uses port 8012."], ["API key", "Only if the server needs one. Kept in the system keyring, never shown."], ["Model", "The model the server should use. Thalvi's own recognizer accepts any name."]]],
+    ["open_ai", "OpenAI transcriptions", "Sends each capture once you stop to an OpenAI-compatible endpoint.", [KIND, NAME, ["Address", "Where each capture is sent for transcription."], ["API key", "Kept in the system keyring. Never shown again."], ["Model", "The model named in each request."], ["Request", "Transcriptions, or Chat with audio."], ["Language", "A two-letter code such as de. Empty detects it."]]],
     ["on_device", "On this computer", "Runs a downloaded speech model on this computer, so your audio stays here. Choose its model on its row.", [NAME]],
   ] as const)("opens the add form for the %s form at the end of the list, with its default name, explanation and explained fields, then Cancel and Save", async (kind, name, about, fields) => {
     await open(serversOnly());
@@ -2415,6 +2415,30 @@ describe("the Recognition page", () => {
     await settle();
     expect(shownNames()).toEqual(["On this computer", "Realtime speech server", "Cybrex2", "LLM Gateway", "Local Whisper"]);
     expect(stub.applied()).toHaveLength(1);
+  });
+
+  it("warns beside a key kept in plain text, from the start and after a save, and sends a typed key once", async () => {
+    const warning = "This key is stored in plain text in desktop.json because no keyring (GNOME Keyring or KWallet) is running.";
+    const warned = { has_key: true, key_warning: warning };
+    const writing: WritingSettings = { url: "http://127.0.0.1:8000/v1", model: "m", ...warned };
+    const stub = await open({ ...several(), writing, stt: stt([{ ...SERVER }, { ...CYBREX }, { ...GATEWAY }]) });
+    const shown = (node: Element | null | undefined): string => Array.from(node?.querySelectorAll<HTMLElement>('.banner[data-tone="warning"]:not([hidden])') ?? []).map((banner) => banner.textContent).join();
+    goTo("providers");
+    expect(shown(control("Writing API key", "input").closest(".row"))).toBe(warning);
+    expect(shown(serverRow("Cybrex2"))).toBe("");
+
+    stub.backend.getSettings.mockImplementation(() => Promise.resolve({ ...several(), writing, stt: stt([{ ...SERVER }, { ...CYBREX, ...warned }, { ...GATEWAY }]) }));
+    edit("Cybrex2");
+    type(control("API key", "input"), "typed-secret");
+    await saveServer();
+    expect(sent(stub).stt.entries.find((entry) => entry.id === CYBREX.id)).toMatchObject({ api_key: "typed-secret" });
+    expect(shown(serverRow("Cybrex2"))).toBe(warning);
+
+    edit("Cybrex2");
+    type(control("Model", "input"), "other");
+    await saveServer();
+    expect(stub.backend.checkSpeechEntry).toHaveBeenLastCalledWith(expect.not.objectContaining({ key_warning: warning }));
+    expect(sent(stub).stt.entries.find((entry) => entry.id === CYBREX.id)).not.toHaveProperty("api_key");
   });
 
   it("clears a saved key on Save, keeping focus in the key field once Clear saved key hides", async () => {
@@ -3406,7 +3430,8 @@ describe("writing", () => {
     const grew = calls()
       .filter(([, count], index) => count !== before[index]?.[1])
       .map(([name]) => name);
-    expect(grew).toEqual(["saveSettings"]);
+    // The settings are read back for where the key is kept now.
+    expect(grew).toEqual(["getSettings", "saveSettings"]);
   });
 
   it("shows a saved endpoint and removes it once both its address and model are emptied", async () => {
@@ -4570,7 +4595,7 @@ describe("live controls", () => {
       expect(row.querySelector(".keys-bind")?.textContent).toBe("Alt+Z · Paste last dictation");
       expect(mode?.value).toBe("start");
       expect(mode?.disabled).toBe(true);
-      expect(row.textContent).toContain("Press to paste the last dictation where you are typing.");
+      expect(row.textContent).toContain("Tap to paste the last one. Hold to pick.");
       choose(control("Key 1", "select"), "write");
       await settle();
       expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({

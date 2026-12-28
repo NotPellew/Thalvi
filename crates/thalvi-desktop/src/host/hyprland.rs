@@ -21,7 +21,7 @@ use super::{
     WindowApp,
 };
 
-use crate::hold::{HoldChange, KeyBind, KeyName};
+use crate::hold::{HoldChange, KeyBind, KeyName, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
 use hold_binds::{Events, Installed};
 
@@ -99,9 +99,8 @@ impl Hyprland {
         hold_binds::check(keys)
     }
 
-    /// Binds `keys` in Hyprland to the `hold-*` and `write-*` commands of the running program,
-    /// which report the presses and releases, so `_on_change` is not called. The binds go when the
-    /// watch is dropped, and come back after a config reload. Later problems go to `on_problem`.
+    /// Uses the running program's `key` command outside the picker and ordered events inside it.
+    /// The binds go when the watch is dropped and come back after a reload.
     ///
     /// [`HoldSource::Refused`] when another bind holds a key or Hyprland refuses the binds; its
     /// watch binds them at the next config reload that allows it.
@@ -110,7 +109,8 @@ impl Hyprland {
     /// [`HostError::Unsupported`] when a key is not F1 to F12 alone or the program path cannot be bound.
     pub fn watch_hold_keys(
         keys: &[KeyBind],
-        _on_change: impl Fn(usize, HoldChange) + Send + 'static,
+        on_change: impl Fn(usize, HoldChange) + Send + 'static,
+        on_list_key: impl Fn(ListKey) + Send + 'static,
         on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         /// Shared by every watch, since a key change has two at once.
@@ -127,7 +127,7 @@ impl Hyprland {
             INSTALLED.clone(),
             &exe,
             keys,
-            Events::system(),
+            Events::system().map(|events| events.with_picker(on_change, on_list_key)),
             on_problem,
         )
     }
@@ -664,6 +664,20 @@ impl<R: CommandRunner> Host for Hyprland<R> {
             "Hyprland always presses the paste keys itself, so there is no switch to set."
                 .to_owned(),
         ))
+    }
+
+    fn list_keys(&self, on: bool) -> Result<(), HostError> {
+        let submap = if on { hold_binds::LIST } else { "reset" };
+        let reply = self
+            .run
+            .run("hyprctl", &["dispatch", "submap", submap], None)
+            .map_err(|error| tool(&error))?;
+        match reply.trim() {
+            "ok" => Ok(()),
+            refusal => Err(HostError::NothingTyped(format!(
+                "Hyprland would not switch the list keys: {refusal}"
+            ))),
+        }
     }
 
     fn paste_keys_switch(&self) -> super::PasteKeys {
@@ -1504,6 +1518,26 @@ mod tests {
                 Err(typing),
             );
             assert_eq!(host.focus_app(&app), Err(expected), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_list_keys_are_a_submap_that_hyprland_must_confirm() {
+        for (on, submap) in [(true, "thalvi"), (false, "reset")] {
+            let host = host(|_, _| Ok("ok\n".to_owned()));
+            assert_eq!(host.list_keys(on), Ok(()));
+            assert_eq!(
+                commands(&host),
+                [format!("hyprctl dispatch submap {submap}")]
+            );
+            let refused = Ok("Cannot set submap: submap doesn't exist\n".to_owned());
+            for reply in [refused, Err(CommandError::TimedOut("hyprctl".to_owned()))] {
+                let host = self::host(move |_, _| reply.clone());
+                assert!(matches!(
+                    host.list_keys(on),
+                    Err(HostError::NothingTyped(_))
+                ));
+            }
         }
     }
 

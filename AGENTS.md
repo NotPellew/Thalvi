@@ -5,7 +5,7 @@ Thalvi dictates and drives apps. Read matching `decisions/` first.
 <!-- agent-docs-routing-table -->
 | Area | Code | Decisions |
 | --- | --- | --- |
-| App and settings | crates/thalvi-app | [app.md](decisions/app.md) |
+| App and settings | crates/thalvi-app, crates/thalvi-desktop/src/keyring.rs | [app.md](decisions/app.md) |
 | Desktop control | crates/thalvi-desktop/src/tasks.rs, crates/thalvi-bench | [desktop-control.md](decisions/desktop-control.md) |
 | Delivery and actions | crates/thalvi-desktop/src/delivery*, crates/thalvi-desktop/src/tasks.rs | [delivery.md](decisions/delivery.md) |
 | Product and platforms | crates/thalvi-desktop/src/host*, crates/thalvi-app/ui | [product.md](decisions/product.md) |

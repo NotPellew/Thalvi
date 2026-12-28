@@ -206,6 +206,22 @@ where
         }
     }
 
+    /// Whether the window in front is still the one `bound` names, or still none.
+    pub async fn in_front(&self, bound: &Bound<H::Target>) -> bool {
+        let host = Arc::clone(&self.host);
+        let front = tokio::task::spawn_blocking(move || host.capture_target().ok()).await;
+        front.is_ok_and(|front| front.as_ref() == bound.result.as_ref().ok())
+    }
+
+    /// Gives the open list of recent dictations its keys, or gives them back to the focused app.
+    ///
+    /// # Errors
+    /// Why the desktop could not switch the keys.
+    pub async fn list_keys(&self, recorder: &Recorder, on: bool) -> Result<(), HostError> {
+        self.call(recorder, "list_keys", move |host| host.list_keys(on))
+            .await
+    }
+
     /// The bound app and its title, when this desktop can name them.
     #[must_use]
     pub fn writing_target(&self, bound: &Bound<H::Target>) -> Option<WindowApp> {
@@ -651,6 +667,51 @@ mod tests {
     async fn run(host: FakeHost, outcome: CaptureOutcome) -> (Option<String>, Vec<String>) {
         let (finished, calls) = finish(host, outcome).await;
         (finished.map(|finished| finished.notice), calls)
+    }
+
+    #[tokio::test]
+    async fn the_bound_window_is_in_front_until_another_or_none_is() {
+        let refused = HostError::Unsupported("No window.".to_owned());
+        let editor = || Ok(FakeWindow("the editor"));
+        let nothing = || FakeHost::default().failing("capture_target", refused.clone());
+        for (label, host, bound, expected) in [
+            ("same", FakeHost::default(), editor(), true),
+            (
+                "another",
+                FakeHost::default(),
+                Ok(FakeWindow("the browser")),
+                false,
+            ),
+            ("none now", nothing(), editor(), false),
+            ("some now", FakeHost::default(), Err(refused.clone()), false),
+            ("still none", nothing(), Err(refused.clone()), true),
+        ] {
+            let bound = Bound {
+                result: bound,
+                lock: Lock::default(),
+            };
+            let in_front = Delivery::new(host).in_front(&bound).await;
+            assert_eq!(in_front, expected, "{label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_list_keys_are_switched_by_the_host_which_can_refuse() {
+        let refused = HostError::Unsupported("No list keys.".to_owned());
+        for on in [true, false] {
+            for (host, expected) in [
+                (FakeHost::default(), Ok(())),
+                (
+                    FakeHost::default().failing("list_keys", refused.clone()),
+                    Err(refused.clone()),
+                ),
+            ] {
+                let delivery = Delivery::new(host.clone());
+                let switched = delivery.list_keys(&Recorder::disabled(), on).await;
+                assert_eq!(switched, expected);
+                assert_eq!(host.calls(), [format!("list_keys:{on}")]);
+            }
+        }
     }
 
     #[tokio::test]

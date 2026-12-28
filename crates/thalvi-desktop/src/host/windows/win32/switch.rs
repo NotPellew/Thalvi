@@ -49,6 +49,7 @@ unsafe extern "system" fn desktop_switched(
             for (row, change) in rules.hooks.let_go() {
                 (rules.on_change)(row, change);
             }
+            rules.list.let_go();
         }
     });
 }
@@ -80,7 +81,7 @@ mod tests {
     use super::super::Rules;
     use super::*;
     use crate::hold::{
-        Action, HoldChange, HoldHooks, KeyBind, KeyEvent, KeyMode, KeyName, Verdict,
+        Action, HoldChange, HoldHooks, KeyBind, KeyEvent, KeyMode, KeyName, ListHook, Verdict,
     };
 
     const LIMIT: Duration = Duration::from_secs(10);
@@ -95,6 +96,8 @@ mod tests {
                 hooks: HoldHooks::new(&keys),
                 rows: 1,
                 on_change: Box::new(move |row, change| told.send((row, change)).unwrap()),
+                list: ListHook::default(),
+                on_list_key: Box::new(|_| {}),
             });
         });
         changes

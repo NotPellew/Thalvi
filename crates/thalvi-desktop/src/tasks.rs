@@ -28,22 +28,21 @@ impl UserError for NotConfigured {
 /// [`NotConfigured`] when the text matches no script and is not a valid `open` request.
 pub fn decide(text: &str, scripts: &[Script]) -> Result<Task, NotConfigured> {
     let spoken = normalize(text);
-    for script in scripts {
-        match &script.action {
-            ScriptAction::OpenUrl(url) if spoken == script.phrase => {
-                return Ok(Task::OpenUrl {
-                    url: url.clone(),
-                    label: script.label.clone(),
-                });
-            }
-            ScriptAction::FocusApp { app, .. } if spoken == script.phrase => {
-                return Ok(Task::FocusApp {
-                    app: app.clone(),
-                    label: script.label.clone(),
-                });
-            }
-            ScriptAction::OpenUrl(_) | ScriptAction::FocusApp { .. } => {}
-        }
+    if let Some(script) = scripts
+        .iter()
+        .find(|script| normalize(&script.phrase) == spoken)
+    {
+        let label = script.label.clone();
+        return Ok(match &script.action {
+            ScriptAction::OpenUrl(url) => Task::OpenUrl {
+                url: url.clone(),
+                label,
+            },
+            ScriptAction::FocusApp { app, .. } => Task::FocusApp {
+                app: app.clone(),
+                label,
+            },
+        });
     }
     spoken_url(text).ok_or(NotConfigured)
 }
@@ -63,6 +62,20 @@ pub fn execute(task: &Task, host: &impl Host) -> Result<String, HostError> {
             Ok(format!("Focused {label}."))
         }
     }
+}
+
+pub(crate) fn validate_phrase(phrase: &str, scripts: &[Script]) -> Result<(), String> {
+    let spoken = normalize(phrase);
+    if spoken.is_empty() {
+        return Err("A script phrase needs more than punctuation.".to_owned());
+    }
+    if scripts
+        .iter()
+        .any(|known| normalize(&known.phrase) == spoken)
+    {
+        return Err("Script phrases must be distinct.".to_owned());
+    }
+    Ok(())
 }
 
 /// Lowercase, whitespace collapsed, without sentence punctuation around it.
@@ -184,31 +197,46 @@ mod tests {
 
     #[test]
     fn configured_phrases_match_ignoring_case_spacing_and_sentence_punctuation() {
-        let config = config();
-        for spoken in [
+        for saved in [
             "open the project page",
-            "  Open the PROJECT   page. ",
-            "open the project page?!",
-            "open the project page,",
-            ", open the project page",
+            "Open  the PROJECT   page",
+            "  Open the project page. ",
+            "Open the project page?!",
+            "Open the project page,",
         ] {
+            let config = DesktopConfig::from_json_str(&serde_json::json!({
+                "apps": {"editor": {"classes": ["Code"], "input_keys": ["ctrl", "l"]}},
+                "scripts": [
+                    {"phrase": saved, "action": "open_url",
+                     "destination": "https://github.com/NotPellew/Thalvi", "label": "the project page"},
+                    {"phrase": "Switch  to Editor?", "action": "focus_app", "destination": "editor"}
+                ]
+            }).to_string()).unwrap();
+            for spoken in [
+                "open the project page",
+                "  Open the PROJECT   page. ",
+                "open the project page?!",
+                "open the project page,",
+                ", open the project page",
+            ] {
+                assert_eq!(
+                    decide(spoken, &config.scripts),
+                    Ok(open(
+                        "https://github.com/NotPellew/Thalvi",
+                        "the project page"
+                    )),
+                    "{saved:?} <- {spoken:?}"
+                );
+            }
+            let focus = decide("Switch to Editor.", &config.scripts).unwrap();
+            let Task::FocusApp { app, label } = focus else {
+                panic!("expected a focus task");
+            };
             assert_eq!(
-                decide(spoken, &config.scripts),
-                Ok(open(
-                    "https://github.com/NotPellew/Thalvi",
-                    "the project page"
-                )),
-                "{spoken}"
+                (app.classes, label.as_str()),
+                (vec!["Code".to_owned()], "Switch  to Editor?")
             );
         }
-        let focus = decide("Switch to Editor.", &config.scripts).unwrap();
-        let Task::FocusApp { app, label } = focus else {
-            panic!("expected a focus task");
-        };
-        assert_eq!(
-            (app.classes, label.as_str()),
-            (vec!["Code".to_owned()], "switch to editor")
-        );
     }
 
     #[test]
