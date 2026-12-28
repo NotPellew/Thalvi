@@ -7,23 +7,24 @@ use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::Delivery;
 use thalvi_desktop::draft::Drafts;
 use thalvi_desktop::history::Store as History;
-use thalvi_desktop::host::HoldReport;
+use thalvi_desktop::host::{HoldReport, HoldWatch};
 use tokio::sync::mpsc;
 use tokio::task::LocalSet;
 
 use super::microphone::press_audio;
 use super::*;
+use crate::key_watch::replace_command;
 use crate::runner::requests::Requests;
 use crate::runner::run::hold_failure;
 use crate::status::{Failure, FailureKind, Mode, Status};
 
-#[tokio::test]
-async fn working_hold_keys_clear_the_shown_or_pending_failure_without_ending_a_capture() {
+/// A runner that is idle and has loaded no engine, with the app's link to it.
+fn notice_runner() -> (EngineLink, Arc<Publisher>, Runner<NoticeRig>) {
     let config = DesktopConfig::from_json_str("{}").unwrap();
     let (link, ends, _) = EngineLink::wire(&config, false);
     let publisher = ends.publisher;
     publisher.mode(Mode::Idle);
-    let mut runner = Runner::new(
+    let runner = Runner::new(
         config,
         Arc::new(Delivery::new(TestHost::default())),
         ends.control,
@@ -46,6 +47,12 @@ async fn working_hold_keys_clear_the_shown_or_pending_failure_without_ending_a_c
             paste_keys: ends.paste_keys,
         },
     );
+    (link, publisher, runner)
+}
+
+#[tokio::test]
+async fn working_hold_keys_clear_the_shown_or_pending_failure_without_ending_a_capture() {
+    let (link, publisher, mut runner) = notice_runner();
     for show in [true, false] {
         Box::pin(runner.handle(Control::HoldKeyFailed("Hyprland refused F9.".to_owned()))).await;
         if show {
@@ -110,6 +117,101 @@ async fn working_hold_keys_clear_the_shown_or_pending_failure_without_ending_a_c
         requests.hold_problem, None,
         "recovery clears a failure pending during capture"
     );
+}
+
+#[tokio::test]
+async fn control_key_and_hold_key_problems_clear_only_their_own() {
+    let (_link, publisher, mut runner) = notice_runner();
+
+    // The Control key is refused; the hold keys recover. The Control key's notice stays.
+    Box::pin(runner.handle(Control::CommandKeyFailed("F11 is taken.".to_owned()))).await;
+    Box::pin(runner.handle(Control::HoldKeyWorks)).await;
+    assert_eq!(
+        runner.command_problem.as_deref(),
+        Some("F11 is taken."),
+        "hold keys recovering does not clear the Control key's notice"
+    );
+    assert!(runner.hold_problem.is_none());
+
+    // The Control key recovers; its notice goes.
+    Box::pin(runner.handle(Control::CommandKeyWorks)).await;
+    assert!(runner.command_problem.is_none());
+
+    // The reverse: a hold key problem is not cleared by the Control key recovering.
+    Box::pin(runner.handle(Control::HoldKeyFailed("F9 is taken.".to_owned()))).await;
+    Box::pin(runner.handle(Control::CommandKeyWorks)).await;
+    assert_eq!(
+        runner.hold_problem.as_deref(),
+        Some("F9 is taken."),
+        "Control key recovering does not clear the hold keys' notice"
+    );
+    assert!(runner.command_problem.is_none());
+
+    // Each shown failure is cleared only by its own recovery.
+    runner.show_hold_problem();
+    assert!(
+        matches!(&publisher.view().mode, Mode::Failed(f) if f.headline == "Hold key unavailable")
+    );
+    Box::pin(runner.handle(Control::CommandKeyWorks)).await;
+    assert!(
+        matches!(&publisher.view().mode, Mode::Failed(f) if f.headline == "Hold key unavailable"),
+        "Control key recovery leaves the hold key failure shown"
+    );
+    Box::pin(runner.handle(Control::HoldKeyWorks)).await;
+    assert_eq!(publisher.view().mode, Mode::Idle);
+
+    Box::pin(runner.handle(Control::CommandKeyFailed("F11 is taken.".to_owned()))).await;
+    runner.open_microphone().await;
+    runner.show_hold_problem();
+    assert!(
+        matches!(&publisher.view().mode, Mode::Failed(f) if f.headline == "Control key unavailable")
+    );
+    Box::pin(runner.handle(Control::HoldKeyWorks)).await;
+    assert!(
+        matches!(&publisher.view().mode, Mode::Failed(f) if f.headline == "Control key unavailable"),
+        "hold key recovery leaves the Control key failure shown"
+    );
+    Box::pin(runner.handle(Control::CommandKeyWorks)).await;
+    assert_eq!(publisher.view().mode, Mode::Idle);
+}
+
+/// Reports a problem when it is dropped, as a watch does that cannot remove its bind.
+struct Stuck<F: Fn(HoldReport)>(F);
+
+impl<F: Fn(HoldReport)> Drop for Stuck<F> {
+    fn drop(&mut self) {
+        (self.0)(HoldReport::Problem("F11 stays bound.".to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn an_accepted_control_key_change_clears_the_old_keys_problem_but_not_a_new_one() {
+    let (link, publisher, mut runner) = notice_runner();
+    for shown in [true, false] {
+        for enabled in [true, false] {
+            let mut watch = Some(HoldWatch::new(()));
+            Box::pin(runner.handle(Control::CommandKeyFailed("F11 is taken.".to_owned()))).await;
+            if shown {
+                runner.show_hold_problem();
+                assert!(publisher.failed_with("Control key unavailable"));
+            }
+            let next = enabled.then(|| HoldWatch::new(()));
+            replace_command(&mut watch, next, &link, enabled);
+            let control = runner.control.try_recv().unwrap();
+            Box::pin(runner.handle(control)).await;
+            let case = format!("shown {shown}, desktop control {enabled}");
+            assert_eq!(watch.is_some(), enabled, "{case}");
+            assert_eq!(runner.command_problem, None, "{case}");
+            assert_eq!(publisher.view().mode, Mode::Idle, "{case}");
+        }
+    }
+
+    let mut watch = Some(HoldWatch::new(Stuck(link.command_problems())));
+    replace_command(&mut watch, None, &link, false);
+    while let Ok(control) = runner.control.try_recv() {
+        Box::pin(runner.handle(control)).await;
+    }
+    assert_eq!(runner.command_problem.as_deref(), Some("F11 stays bound."));
 }
 
 #[test]

@@ -330,6 +330,8 @@ struct Shared<R> {
     binds: Arc<[Bind]>,
     state: Mutex<State>,
     tell: Box<dyn Fn(HoldReport) + Send + Sync>,
+    /// What the binds report, for messages: "hold keys" or "Control key".
+    what: &'static str,
 }
 
 impl<R: CommandRunner> Shared<R> {
@@ -405,7 +407,8 @@ impl<R: CommandRunner> Shared<R> {
             )));
         }
         Err(HostError::NothingTyped(format!(
-            "Hyprland would not bind the hold keys: {}.",
+            "Hyprland would not bind the {}: {}.",
+            self.what,
             refusal.trim_end_matches('.')
         )))
     }
@@ -510,7 +513,8 @@ impl<R: CommandRunner> Shared<R> {
                 (self.tell)(HoldReport::Working);
             }
             Err(error) => (self.tell)(HoldReport::Problem(format!(
-                "{error} The hold keys do not work until that is fixed and Hyprland reloads its config again."
+                "{error} The {} will not work until that is fixed and Hyprland reloads its config again.",
+                self.what
             ))),
         }
     }
@@ -627,6 +631,7 @@ pub(super) fn bind<R: CommandRunner + 'static>(
         wanted(exe, keys)?.into(),
         events,
         tell,
+        "hold keys",
     ))
 }
 
@@ -651,7 +656,14 @@ pub(super) fn bind_control<R: CommandRunner + 'static>(
         release: false,
         command: format!("{} control-toggle", quoted(exe)?),
     };
-    Ok(watch(run, installed, vec![bind].into(), events, tell))
+    Ok(watch(
+        run,
+        installed,
+        vec![bind].into(),
+        events,
+        tell,
+        "Control key",
+    ))
 }
 
 /// Keeps `binds` in Hyprland and puts them back after a config reload announced on `events`;
@@ -663,6 +675,7 @@ fn watch<R: CommandRunner + 'static>(
     binds: Arc<[Bind]>,
     events: io::Result<Events>,
     tell: impl Fn(HoldReport) + Send + Sync + 'static,
+    what: &'static str,
 ) -> HoldSource {
     let shared = Arc::new(Shared {
         run,
@@ -670,6 +683,7 @@ fn watch<R: CommandRunner + 'static>(
         binds,
         state: Mutex::new(State::Waiting),
         tell: Box::new(tell),
+        what,
     });
     let refusal = match shared.install() {
         Ok(()) => {
@@ -1618,7 +1632,7 @@ mod tests {
         *hypr.binds.lock().unwrap() = vec![conflict];
         events.write_all(b"configreloaded>>\n").unwrap();
         assert_eq!(reports.recv_timeout(WAIT).unwrap(), HoldReport::Problem(
-            "Hyprland already binds F9 to Thalvi with binds this Thalvi did not add, so one press would start two holds. Remove the hold-start, hold-end, write-start, write-end and key lines from hyprland.conf, or quit the other Thalvi that holds them. The hold keys do not work until that is fixed and Hyprland reloads its config again.".to_owned()
+            "Hyprland already binds F9 to Thalvi with binds this Thalvi did not add, so one press would start two holds. Remove the hold-start, hold-end, write-start, write-end and key lines from hyprland.conf, or quit the other Thalvi that holds them. The hold keys will not work until that is fixed and Hyprland reloads its config again.".to_owned()
         ));
         assert_eq!(&hypr.commands()[before..], ["hyprctl -j binds"]);
         assert_eq!(hypr.bound().len(), 1);
