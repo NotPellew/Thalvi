@@ -1,5 +1,7 @@
 //! The screen lock: it stops a paste between two pieces.
 
+use std::future::pending;
+
 use tokio::sync::watch;
 
 use super::{Bound, Delivery, Finished};
@@ -44,6 +46,17 @@ impl<T> Bound<T> {
             lock: Lock::watch(screen),
             ..self
         }
+    }
+
+    /// Resolves once the screen was locked since the window was bound.
+    pub async fn locked(&self) {
+        if let Some((screen, bound)) = &self.lock.0 {
+            let locked = |screen: &Screen| screen.locked_since(*bound);
+            if screen.clone().wait_for(locked).await.is_ok() {
+                return;
+            }
+        }
+        pending::<()>().await;
     }
 }
 

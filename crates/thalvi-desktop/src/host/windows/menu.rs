@@ -2,7 +2,8 @@
 
 use std::convert::Infallible;
 
-use super::{Target, VK_TAB, Win32, Windows, nothing_typed, tap};
+use super::keys::{VK_TAB, tap};
+use super::{Target, Win32, Windows, nothing_typed};
 use crate::host::{HostError, Linking, Reference};
 
 impl<A: Win32> Windows<A> {

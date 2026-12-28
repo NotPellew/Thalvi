@@ -99,6 +99,7 @@ fn command_registration(source: Result<HoldSource, HostError>, keeping: bool) ->
 pub(crate) fn watch_hold_keys(config: &DesktopConfig, link: &EngineLink, keeping: bool) -> Held {
     let input = link.hold_input();
     let binds = config.keys.clone();
+    let control = link.control.clone();
     held(
         Desktop::watch_hold_keys(
             &config.keys,
@@ -106,6 +107,9 @@ pub(crate) fn watch_hold_keys(config: &DesktopConfig, link: &EngineLink, keeping
                 if let Some(bind) = binds.get(row) {
                     input.apply(row, bind, change);
                 }
+            },
+            move |key| {
+                let _ = control.send(Control::ListKey(key));
             },
             link.hold_problems(),
         ),

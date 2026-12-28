@@ -107,7 +107,7 @@ impl Requests {
                 self.unshown = Some(switch_failure(notice));
                 false
             }
-            Some(Control::DismissError) => false,
+            Some(Control::ListKey(_) | Control::DismissError) => false,
             Some(Control::RemoveChat(reply)) => {
                 let _ = reply.send(Err(
                     "Wait for the current dictation to finish before removing the chat model."

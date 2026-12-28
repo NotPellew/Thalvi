@@ -1,9 +1,10 @@
 //! Tests for the Windows desktop host.
 
+use super::keys::{VK_CONTROL, VK_RETURN, VK_TAB, VK_V, tap, virtual_key};
 use super::*;
 use crate::config::DesktopConfig;
 use crate::delivery::Delivery;
-use crate::host::{References, Shortcut};
+use crate::host::{Modifier, References, Shortcut};
 use crate::metrics::Recorder;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -61,6 +62,8 @@ struct State {
     classes: HashMap<Hwnd, String>,
     /// This window's pull request menu selects this item.
     menu: Option<(Hwnd, &'static str)>,
+    /// Whether the hook takes the open list's keys.
+    list_keys: bool,
 }
 
 struct Fake(Mutex<State>);
@@ -201,6 +204,9 @@ impl Win32 for Fake {
         }
         Self::write(&mut state, clips).map(|_| true)
     }
+    fn list_keys(&self, on: bool) {
+        self.0.lock().unwrap().list_keys = on;
+    }
     fn selected_in_list(&self, window: Hwnd, list: &str) -> Option<String> {
         let state = self.0.lock().unwrap();
         state
@@ -281,6 +287,15 @@ fn the_recent_app_skips_this_process_and_windows_with_no_process() {
     assert_eq!(desktop.recent_app(), Ok(None));
     desktop.api.with(|state| state.stack.clear());
     assert_eq!(desktop.recent_app(), Ok(None));
+}
+
+#[test]
+fn the_hook_takes_the_list_keys_only_while_the_list_is_open() {
+    let desktop = windows(Fake::desktop());
+    for on in [true, false] {
+        assert_eq!(desktop.list_keys(on), Ok(()));
+        assert_eq!(desktop.api.0.lock().unwrap().list_keys, on);
+    }
 }
 
 #[test]
@@ -430,6 +445,9 @@ fn unreadable_own_permissions_make_the_desktop_unsupported() {
         }
         fn open_url(&self, url: &str) -> bool {
             self.0.open_url(url)
+        }
+        fn list_keys(&self, on: bool) {
+            self.0.list_keys(on);
         }
         fn selected_in_list(&self, window: Hwnd, list: &str) -> Option<String> {
             self.0.selected_in_list(window, list)

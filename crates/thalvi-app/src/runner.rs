@@ -12,7 +12,7 @@ use thalvi_desktop::draft::Drafts;
 use thalvi_desktop::engine::Screen;
 use thalvi_desktop::feed::{Clip, Feed, FeedEnd};
 use thalvi_desktop::history::Store as History;
-use thalvi_desktop::hold::{HoldInput, KeyState, Presses, Refusal};
+use thalvi_desktop::hold::{HoldInput, KeyState, ListKey, Presses, Refusal};
 use thalvi_desktop::host::{
     Desktop, HoldReport, HostError, StatusAnnouncer, WindowApp, status_announcer,
 };
@@ -35,6 +35,7 @@ mod apply;
 mod command;
 mod lock;
 mod microphone;
+mod pick;
 mod publisher;
 mod requests;
 mod rig;
@@ -66,6 +67,8 @@ pub enum Control {
     ToggleListening,
     /// Cancels the capture in progress, and stops a file being fed.
     Cancel,
+    /// A key of the open list of recent dictations; nothing without one.
+    ListKey(ListKey),
     /// Plays a file's audio in place of the microphone's.
     Feed(Feed),
     /// Takes new settings in between captures.
@@ -143,7 +146,7 @@ pub(crate) struct StoreHandles {
 /// The app's side of the engine thread.
 pub struct EngineLink {
     pub(crate) command: command::Toggle,
-    control: mpsc::UnboundedSender<Control>,
+    pub(crate) control: mpsc::UnboundedSender<Control>,
     /// Set on quit, so an engine build stops at once while other controls wait in order.
     quitting: watch::Sender<bool>,
     publisher: Arc<Publisher>,

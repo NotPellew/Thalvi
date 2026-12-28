@@ -20,7 +20,7 @@ use thalvi_desktop::device::Adapters;
 use thalvi_desktop::draft::Drafts;
 use thalvi_desktop::feed::{Clip, FeedEnd};
 use thalvi_desktop::history;
-use thalvi_desktop::hold::Action;
+use thalvi_desktop::hold::{Action, KeyBind};
 use thalvi_desktop::host::{Desktop, HoldWatch, Host, RequestServer, refusal};
 use thalvi_desktop::keyring::{self, Keyring};
 use thalvi_desktop::learn::Learning;
@@ -1279,7 +1279,7 @@ impl Running for Live {
         input.set_action(kind, down);
     }
 
-    fn key(&self, row: usize, down: bool) -> Result<thalvi_desktop::hold::KeyMode, String> {
+    fn key(&self, row: usize, down: bool) -> Result<KeyBind, String> {
         let state = self.0.state::<AppState>();
         let config = state.config();
         let Some(bind) = config.keys.get(row) else {
@@ -1289,7 +1289,7 @@ impl Running for Live {
             ));
         };
         state.link.hold_input().key(row, bind, down);
-        Ok(bind.mode)
+        Ok(bind.clone())
     }
 
     fn show_settings(&self, page: Option<&str>) {

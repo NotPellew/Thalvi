@@ -12,6 +12,7 @@ use std::ffi::c_void;
 use std::io;
 use std::mem::size_of;
 use std::os::windows::io::AsRawHandle;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -63,7 +64,7 @@ use super::{
     Clip, ClipboardRefusal, CopiedAs, Data, Format, Hwnd, Identity, KeyEvent, Process,
     SNAPSHOT_LIMIT, Unsnapshottable, Win32, Windows, copied_as,
 };
-use crate::hold::{self, HoldChange, HoldHooks, KeyBind, KeyName, Verdict};
+use crate::hold::{self, HoldChange, HoldHooks, KeyBind, KeyName, ListHook, ListKey, Verdict};
 use crate::host::{HoldWatch, HostError, Modifier};
 
 impl Windows<Real> {
@@ -248,12 +249,18 @@ fn input(event: KeyEvent) -> INPUT {
 const MASK_KEY: u16 = 0xE8;
 
 type OnChange = Box<dyn Fn(usize, HoldChange) + Send>;
+type OnListKey = Box<dyn Fn(ListKey) + Send>;
+
+/// Whether the list of recent dictations is open, so the hook takes its keys.
+static LIST_OPEN: AtomicBool = AtomicBool::new(false);
 
 /// What the keyboard hook procedure works with; it runs on the thread that installed the hook.
 struct Rules {
     hooks: HoldHooks,
     rows: usize,
     on_change: OnChange,
+    list: ListHook,
+    on_list_key: OnListKey,
 }
 
 mod switch;
@@ -331,7 +338,16 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
                 for (row, change) in changes {
                     (rules.on_change)(row, change);
                 }
-                Some(verdict)
+                let open = LIST_OPEN.load(Ordering::SeqCst);
+                let (listed, key) = rules.list.on_event(event, open, physically_down);
+                if let Some(key) = key {
+                    (rules.on_list_key)(key);
+                }
+                Some(if listed == Verdict::Swallow {
+                    listed
+                } else {
+                    verdict
+                })
             });
             match decision {
                 Some(Verdict::Swallow) => return LRESULT(1),
@@ -364,10 +380,12 @@ impl Drop for MessageThread {
     }
 }
 
-/// Starts the keyboard hook for `keys` on a thread of its own, reporting each change to `on_change`.
+/// Starts the keyboard hook for `keys` on a thread of its own, reporting each change to `on_change`
+/// and each key of the open list to `on_list_key`.
 pub(super) fn watch_hold_keys(
     keys: Vec<KeyBind>,
     on_change: OnChange,
+    on_list_key: OnListKey,
 ) -> Result<HoldWatch, HostError> {
     let (ready_tx, ready) = std::sync::mpsc::channel();
     let join = std::thread::Builder::new()
@@ -379,6 +397,8 @@ pub(super) fn watch_hold_keys(
                     hooks: HoldHooks::new(&keys),
                     rows,
                     on_change,
+                    list: ListHook::default(),
+                    on_list_key,
                 });
             });
             // SAFETY: `keyboard_hook` has the signature the hook requires and, as a low-level
@@ -646,6 +666,10 @@ fn listed_formats() -> Vec<u32> {
 }
 
 impl Win32 for Real {
+    fn list_keys(&self, on: bool) {
+        LIST_OPEN.store(on, Ordering::SeqCst);
+    }
+
     fn foreground(&self) -> Option<Hwnd> {
         // SAFETY: GetForegroundWindow takes no arguments.
         let window = unsafe { GetForegroundWindow() };

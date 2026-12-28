@@ -293,47 +293,6 @@ impl<S: Rig> Runner<S> {
         self.after_capture(requests, mode, None)
     }
 
-    /// Pastes the last dictation again into the window in front, or says there is none.
-    pub(super) async fn paste_last(&mut self) -> Flow {
-        // The engine took the press that asked for this paste; a later one finds the user waiting.
-        self.key.skip();
-        stop_watch(&mut self.watch_cancel);
-        let Some(text) = self.drafts.to_paste() else {
-            self.refuse_press(Refusal::NothingToPaste, 1);
-            return Flow::Continue;
-        };
-        let Some(session) = self.session.as_ref() else {
-            return Flow::Continue;
-        };
-        let recorder = session.engine.recorder();
-        self.publisher.mode(Mode::Delivering(CaptureRoute::Paste));
-        let bound = self.delivery.bind(recorder).await;
-        let bound = bound.until_locked(&self.screen);
-        if self.screen.borrow().is_locked() {
-            self.publisher.mode(Mode::Idle);
-            return Flow::Continue;
-        }
-        self.publisher
-            .woke(bound.window(), self.delivery.copies_only());
-        let refused = RefCell::new(Vec::new());
-        let finished = while_delivering(
-            self.delivery.paste_again(recorder, &bound, &text),
-            &mut self.key,
-            |refusal, count| {
-                report_refusal(recorder, refusal, count);
-                refused.borrow_mut().push(refusal);
-            },
-        )
-        .await;
-        let mode = delivered(
-            Some(finished),
-            Some(CaptureRoute::Paste),
-            FailureKind::Delivery,
-        );
-        self.show_result(told(mode, &refused.into_inner()), None);
-        Flow::Continue
-    }
-
     pub(super) fn after_capture(
         &mut self,
         mut requests: Requests,
@@ -497,14 +456,6 @@ impl<H: Host + 'static> Settling<'_, H> {
             CaptureOutcome::Accepted(request) if matches!(request.route, CaptureRoute::Task | CaptureRoute::Control)
         );
         let window = (!task).then(|| bound.window()).flatten();
-        let entry = Capture::of(kept, finished, window).map(|mut capture| {
-            if let Some((how, _)) = cleanup {
-                capture.cleanup = Some(how.clone());
-            }
-            capture.dictation.clone_from(&self.dictation);
-            self.history
-                .record_in_background(self.config.history, capture)
-        });
         let draft = if !task
             && let Some(draft) = Draft::with_raw(
                 kept,
@@ -517,6 +468,14 @@ impl<H: Host + 'static> Settling<'_, H> {
         } else {
             None
         };
+        let entry = Capture::of(kept, finished, window).map(|mut capture| {
+            if let Some((how, _)) = cleanup {
+                capture.cleanup = Some(how.clone());
+            }
+            capture.dictation.clone_from(&self.dictation);
+            self.history
+                .record_in_background(self.config.history, capture)
+        });
         (entry, draft)
     }
 }
