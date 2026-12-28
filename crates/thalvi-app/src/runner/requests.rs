@@ -25,6 +25,8 @@ pub(super) struct Requests {
     pub(super) pending: Option<DesktopConfig>,
     /// A refused hold key, to show once the capture is over.
     pub(super) hold_problem: Option<String>,
+    /// A refused Control key, to show once the capture is over.
+    pub(super) command_problem: Option<String>,
     /// The latest overlay or lighter-model failure, to show once the capture is over.
     pub(super) unshown: Option<Failure>,
     /// A model whose download finished, to load once the capture is over.
@@ -35,10 +37,12 @@ impl Requests {
     /// Takes along the notices not yet shown, so that a recovery meanwhile drops them.
     pub(super) fn carrying(
         hold_problem: &mut Option<String>,
+        command_problem: &mut Option<String>,
         unshown: &mut Option<Failure>,
     ) -> Self {
         Self {
             hold_problem: hold_problem.take(),
+            command_problem: command_problem.take(),
             unshown: unshown.take(),
             ..Self::default()
         }
@@ -81,6 +85,14 @@ impl Requests {
             }
             Some(Control::HoldKeyWorks) => {
                 self.hold_problem = None;
+                false
+            }
+            Some(Control::CommandKeyFailed(notice)) => {
+                self.command_problem = Some(notice);
+                false
+            }
+            Some(Control::CommandKeyWorks) => {
+                self.command_problem = None;
                 false
             }
             Some(Control::Command(_)) => {
