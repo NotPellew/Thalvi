@@ -12,6 +12,7 @@ Spec: none — the packaged smoke checks open Settings but do not change Wake so
 - `settings-pages` lists **Listening & keys**, **Speech & spelling**, **Paste & actions**, **Providers**, **Writing & formatting**, **Spoken formatting**, **Overlay & sounds**, **History & privacy**, and **App updates** in that order. The narrow page picker keeps the same order.
 - `settings-autosave` a change saves at once and shows **Applied.**, or **Applied. From the next dictation.** during a capture.
 - `settings-persist` the saved value is in `desktop.json` and returns after a restart.
+- `settings-keys` a start moves plain API keys from `desktop.json` to the keyring and says so; without a keyring they stay and **Providers** warns beside each.
 
 ## How to get to it (user POV)
 
@@ -31,6 +32,12 @@ Preconditions:
 - **Read it back.** `$H ctl $R settings get` shows `settings.cues.wake: false`, and `$R/home/.config/thalvi/desktop.json` has `cues.wake: false`. Read only that key.
 - **Restart.** `$H ctl $R quit` (log ends `Stopped.`), `$H app-stop $R`, then `app-start` the same binary **without** `--config`, which would overwrite the file. Wait for `ctl status` to leave `unavailable`/`loading`.
 - **Proof.** `$H ctl $R show overlay`; the screenshot shows Wake sound off, and `settings get` still says `false`.
+
+**API keys** (`settings-keys`) need `gnome-keyring-daemon` and `secret-tool` (package `libsecret-tools`) on the host, and a made-up key in the `--config` file. The run has its own bus and home, so your own keyring is not touched.
+
+- **Start a keyring.** `$H sh $R bash -c 'printf rig | gnome-keyring-daemon --foreground --unlock --components=secrets' &`, before `app-start`.
+- **Proof.** The **API keys moved** dialog; the entry in `desktop.json` has `"key": "keyring"` and no `api_key`; `$H sh $R secret-tool lookup service thalvi account ID >/dev/null` exits 0 (`writing` is the writing model's account).
+- **Without one.** Stop that daemon and restart the app: **Providers** warns beside every key. A key saved now goes to the file, and the next start with a keyring moves it.
 
 ## Layout and timing
 

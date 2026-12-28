@@ -3,6 +3,7 @@
 mod announce;
 mod clipboard;
 mod field;
+mod keyring;
 mod keys;
 mod menu;
 mod overlay;
@@ -410,19 +411,6 @@ impl Windows {
     /// detected desktop, so a failure to detect one can be shown.
     pub fn show_error(title: &str, message: &str) {
         win32::message_box(title, message);
-    }
-
-    /// Where the status overlay's window goes.
-    ///
-    /// # Errors
-    /// Never on Windows; the signature matches the Linux desktops'.
-    #[expect(
-        clippy::unused_self,
-        clippy::unnecessary_wraps,
-        reason = "one signature for every desktop's host"
-    )]
-    pub fn overlay_plan(&self) -> Result<OverlayPlan, HostError> {
-        Ok(OverlayPlan)
     }
 
     /// Chooses the windowing backend the windows run on. Windows has no toolkit backend to choose.

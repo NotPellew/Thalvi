@@ -348,9 +348,13 @@ fn secrets(config: &DesktopConfig, change: Option<&Value>) -> Vec<String> {
             _ => {}
         }
     }
-    let mut found = Vec::new();
-    for value in serde_json::to_value(config).iter().chain(change) {
-        collect(value, &mut found);
+    let mut found: Vec<String> = config
+        .api_keys()
+        .map(|(_, key)| key.value().to_owned())
+        .filter(|key| !key.is_empty())
+        .collect();
+    if let Some(change) = change {
+        collect(change, &mut found);
     }
     found.sort_by_key(|key| std::cmp::Reverse(key.len()));
     found
@@ -1078,7 +1082,7 @@ mod tests {
 
     use super::*;
     use crate::app::SyncedConfig;
-    use crate::settings::Store;
+    use crate::settings::fakes::{speech_key, store_at, writing_key};
     use crate::status::FailureKind;
 
     const SECRET: &str = "SECRET-KEY-1";
@@ -1150,7 +1154,10 @@ mod tests {
             ));
             let _ = std::fs::remove_dir_all(&folder);
             std::fs::create_dir_all(&folder).unwrap();
-            let config = DesktopConfig::from_json_str(config).unwrap();
+            let store = store_at(folder.join("desktop.json"));
+            // Started from the file as the app does, so its API keys come from the keyring.
+            std::fs::write(folder.join("desktop.json"), config).unwrap();
+            let config = store.start().unwrap().config;
             let (keys, state) = HoldInput::new();
             let (status, updates) = watch::channel(Status::Listening);
             Arc::new(Self {
@@ -1163,10 +1170,7 @@ mod tests {
                     problem: None,
                 })
                 .0,
-                saves: SyncedConfig::new(
-                    Store::new(Some(folder.join("desktop.json"))).unwrap(),
-                    config,
-                ),
+                saves: SyncedConfig::new(store, config),
                 settings_save_first: Mutex::new(None),
                 failure: Mutex::new(None),
                 sent: Mutex::new(Vec::new()),
@@ -1593,11 +1597,7 @@ mod tests {
         assert_eq!(after["settings"]["stt"]["replacements"], replacements);
         let config = rig.fake.config();
         assert_eq!(config.stt.entries.active_live().id, "cybrex2");
-        assert_eq!(
-            config.stt.entries.key_of("cybrex2"),
-            SECRET,
-            "the key is kept"
-        );
+        assert_eq!(speech_key(&config, "cybrex2"), SECRET, "the key is kept");
         assert_eq!(
             rig.fake.saves.store.load().unwrap(),
             config,
@@ -1607,7 +1607,7 @@ mod tests {
         // A later change that leaves the entries alone keeps the key.
         let again = rig.set(json!({"look": "holo"}));
         assert_eq!(again["ok"], true);
-        assert_eq!(rig.fake.config().stt.entries.key_of("cybrex2"), SECRET);
+        assert_eq!(speech_key(&rig.fake.config(), "cybrex2"), SECRET);
         let unchanged = rig.set(json!({"look": "holo"}));
         assert_eq!(unchanged, json!({"ok": true, "changed": false}));
 
@@ -1678,8 +1678,8 @@ mod tests {
         let set = rig.set(json!({"writing": {"prompt": "Be brief."}}));
         assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
         let config = rig.fake.config();
-        let writing = config.writing.as_ref().unwrap();
-        assert_eq!((writing.prompt(), writing.key()), ("Be brief.", SECRET));
+        let prompt = config.writing.as_ref().unwrap().prompt();
+        assert_eq!((prompt, writing_key(&config)), ("Be brief.", SECRET));
         assert_eq!(config.look, Look::Neon, "unrelated settings are kept");
         let shown = get();
         assert_eq!(shown["settings"]["writing"]["prompt"], "Be brief.");
@@ -1786,7 +1786,11 @@ mod tests {
         let writing = rig.fake.config().writing.unwrap();
         assert!(!writing.numbers_as_digits());
         assert!(!writing.has_endpoint());
-        assert_eq!(writing.key(), "", "the removed endpoint's key goes with it");
+        assert_eq!(
+            writing.api_key(),
+            None,
+            "the removed endpoint's key goes with it"
+        );
         let shown = rig.ask(&Request::SettingsGet);
         assert!(!shown.to_string().contains("secret-value"), "{shown}");
         assert_eq!(shown["settings"]["writing"]["numbers_as_digits"], false);
@@ -1947,8 +1951,9 @@ mod tests {
             json!({"ok": false, "error": message, "valid": false})
         );
         assert_eq!(rig.fake.config(), before);
-        assert!(
-            !rig.fake.folder.join("desktop.json").exists(),
+        assert_eq!(
+            std::fs::read_to_string(rig.fake.folder.join("desktop.json")).unwrap(),
+            "{}",
             "nothing was written"
         );
 
@@ -2864,7 +2869,7 @@ mod tests {
             settings: json!({"stt": {"entries": [{"kind": SECRET, "id": "x", "name": "x"}]}}),
         });
         assert!(!checked.to_string().contains(SECRET), "{checked}");
-        assert_eq!(rig.fake.config().stt.entries.key_of("cybrex2"), SECRET);
+        assert_eq!(speech_key(&rig.fake.config(), "cybrex2"), SECRET);
         assert_eq!(rig.fake.quit.load(Ordering::SeqCst), 0);
     }
 
@@ -3249,6 +3254,9 @@ mod tests {
                 entry("cybrex2", "realtime", true, Some(SECRET))
             ),
         );
+        let config = rig.fake.config();
+        let stored = config.stt.entries.key_of("cybrex2").unwrap();
+        assert!(stored.in_keyring() && stored.value() == SECRET);
         let check = |entry| rig.ask(&Request::SpeechCheck { entry });
         assert_eq!(
             check(entry("new", "realtime", false, Some("ANOTHER-KEY"))),

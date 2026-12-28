@@ -439,8 +439,7 @@ fn kept_in_context(
                 .is_none_or(|next| next.lower == "uhr");
             // An hour that runs on into a decimal or percentage is that number, not an hour.
             let minute_before = at == last && german_follows_minute(text, tokens, at);
-            ((at == last || (last == at + 1 && tokens[last].lower == "prozent"))
-                && german_estimate(text, tokens, at, protected))
+            german_estimate(text, tokens, at, last, protected)
                 || matches!(previous, Some("halb"))
                 // The minute of a relative clock phrase: "fünf vor drei", "zehn nach acht".
                 || (matches!(next, Some("vor" | "nach")) && after.is_some_and(german_clock_word))

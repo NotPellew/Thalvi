@@ -2,6 +2,7 @@
 
 mod announce;
 mod hyprland;
+mod keyring;
 mod layer;
 mod lock;
 mod place;

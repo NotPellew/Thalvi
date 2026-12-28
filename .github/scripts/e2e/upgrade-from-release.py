@@ -146,8 +146,21 @@ def compare_settings(before, after):
     return differences(after, expected), retired
 
 
-def require_unchanged_config(before, after):
-    require(before.read_bytes() == after.read_bytes(), "The current package changed desktop.json on upgrade")
+def require_only_keys_moved(before, after):
+    """Whether the API keys moved to the credential store; nothing else in the file may change.
+
+    Windows always has a store. The Linux rig may have none, and then the file stays byte for byte.
+    """
+    if not WINDOWS and before.read_bytes() == after.read_bytes():
+        return False
+    expected = json.loads(before.read_text(encoding="utf-8"))
+    for holder in [*expected["stt"]["entries"], expected["writing"]]:
+        if holder.get("api_key"):
+            del holder["api_key"]
+            holder["key"] = "keyring"
+    require(json.loads(after.read_text(encoding="utf-8")) == expected,
+            "The current package changed more than the API keys in desktop.json on upgrade")
+    return True
 
 
 def subset(actual, expected):
@@ -268,13 +281,13 @@ def drive(old, current, out, tag=""):
         write_json(out / "current-settings.json", after)
         lost, retired = compare_settings(before, after)
         require(not lost, "The current package lost settings the release wrote: " + ", ".join(lost))
-        require_unchanged_config(out / "release-desktop.json", desktop.config)
+        keys_moved = require_only_keys_moved(out / "release-desktop.json", desktop.config)
         receipt = {
             "extra_keys_in_current": sorted(set(after) - set(before)),
             "cleanup": {},
             "retired_settings": retired,
             "settings_kept": not lost,
-            "file_unchanged": True,
+            "keys_moved": keys_moved,
         }
         # The current package must quit cleanly within the same budget before this reports success.
         receipt["current_exit_code"] = desktop.stop("current")

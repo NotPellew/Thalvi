@@ -7,7 +7,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{frame::Frame, recognizer::Upsampler};
+use crate::{frame::Frame, keyring::ApiKey, recognizer::Upsampler};
 
 /// What a request is given besides one second per second of audio.
 const BASE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -48,14 +48,18 @@ pub enum SecondarySttError {
 pub struct SecondaryStt {
     url: String,
     model: String,
-    api_key: String,
+    api_key: ApiKey,
 }
 
 impl SecondaryStt {
     /// # Errors
     /// Fails when `url` is not an `http` or `https` base URL without credentials, query or fragment,
     /// or `model` is blank.
-    pub fn new(url: &str, model: &str, api_key: String) -> Result<Self, SecondarySttError> {
+    pub fn new(
+        url: &str,
+        model: &str,
+        api_key: impl Into<ApiKey>,
+    ) -> Result<Self, SecondarySttError> {
         let url = base_url(url).ok_or(SecondarySttError::Url)?;
         let model = model.trim();
         if model.is_empty() {
@@ -64,7 +68,7 @@ impl SecondaryStt {
         Ok(Self {
             url,
             model: model.to_string(),
-            api_key,
+            api_key: api_key.into(),
         })
     }
 
@@ -74,10 +78,13 @@ impl SecondaryStt {
         &self.url
     }
 
-    /// The key sent to the endpoint; empty when it needs none.
     #[must_use]
-    pub fn api_key(&self) -> &str {
+    pub fn api_key(&self) -> &ApiKey {
         &self.api_key
+    }
+
+    pub(crate) fn api_key_mut(&mut self) -> &mut ApiKey {
+        &mut self.api_key
     }
 
     /// The model named in each request.
@@ -390,8 +397,9 @@ async fn transcribe_stream(
         )
         .header("Accept", "text/event-stream, application/json")
         .body(body);
-    if !settings.api_key.is_empty() {
-        request = request.bearer_auth(settings.api_key());
+    let key = settings.api_key.value();
+    if !key.is_empty() {
+        request = request.bearer_auth(key);
     }
     let upload = async {
         let response = request
@@ -521,8 +529,9 @@ async fn transcribe_chat(
         .post(format!("{}/chat/completions", settings.url))
         .header("Accept", "application/json")
         .json(&body);
-    if !settings.api_key.is_empty() {
-        request = request.bearer_auth(&settings.api_key);
+    let key = settings.api_key.value();
+    if !key.is_empty() {
+        request = request.bearer_auth(key);
     }
     let exchange = async {
         let response = request

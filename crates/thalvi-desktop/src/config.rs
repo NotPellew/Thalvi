@@ -892,7 +892,7 @@ fn repeated_ignored(
 }
 
 /// The first repeated field found in a value, at any depth.
-fn duplicate_field(raw: &str) -> Option<String> {
+pub fn duplicate_field(raw: &str) -> Option<String> {
     let trimmed = raw.trim_start();
     if !trimmed.starts_with('{') && !trimmed.starts_with('[') {
         return None;

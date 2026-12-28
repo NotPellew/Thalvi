@@ -46,7 +46,9 @@ async fn use_it(chat: &mut Chat) -> (Result<String, WritingError>, Vec<bool>) {
     let told = RefCell::new(Vec::new());
     let result = chat.ready(|again| told.borrow_mut().push(again)).await;
     (
-        result.map(|ready| ready.endpoint.key).map_err(|f| f.error),
+        result
+            .map(|ready| ready.endpoint.key.value().to_owned())
+            .map_err(|f| f.error),
         told.into_inner(),
     )
 }
