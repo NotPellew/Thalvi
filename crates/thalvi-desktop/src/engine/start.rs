@@ -172,6 +172,7 @@ where
             at: started,
             dictation: self.recorder.begin(),
         });
+        self.dictation = Some(woke.dictation.clone());
         if held.is_some() {
             self.recorder.metric(
                 Event::HoldStart,

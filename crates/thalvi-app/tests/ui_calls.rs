@@ -87,7 +87,10 @@ fn commands(source: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
 
 #[test]
 fn every_call_the_settings_window_makes_reaches_a_registered_command_with_its_arguments() {
-    let commands = commands(&source("src/commands.rs").unwrap()).unwrap();
+    let commands: BTreeMap<_, _> = ["src/commands.rs", "src/commands/history.rs"]
+        .into_iter()
+        .flat_map(|path| commands(&source(path).unwrap()).unwrap())
+        .collect();
     let app = source("src/app.rs").unwrap();
     let handler: BTreeSet<String> = top_level(
         until_closed(
@@ -98,7 +101,11 @@ fn every_call_the_settings_window_makes_reaches_a_registered_command_with_its_ar
         .unwrap(),
     )
     .into_iter()
-    .map(|path| path.trim_start_matches("commands::").to_owned())
+    .map(|path| {
+        path.trim_start_matches("commands::")
+            .trim_start_matches("history::")
+            .to_owned()
+    })
     .collect();
     assert_eq!(
         handler,

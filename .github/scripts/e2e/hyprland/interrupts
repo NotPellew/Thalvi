@@ -2,6 +2,8 @@
 # Pause, cancel and recognizer failures on Hyprland: case functions that .github/scripts/e2e-linux
 # runs through run_case once its app answers with wake words on, the loopback fakes listen and the
 # speech clips exist. Every case ends with a normal F9 dictation, which proves the session recovered.
+# pause and cancel_capture also check that the pointer, the active window and the clipboard are
+# left as they were (side-effects; #884, #889, #908).
 
 normal_entry() {
   printf '{"kind":"realtime","id":"fake","name":"Fake","active":true,"address":"ws://127.0.0.1:%s","model":"fake"}' "$fake_port"
@@ -111,14 +113,17 @@ unheard_while_paused() {
 }
 
 # pause: the microphone closes, so neither a hold nor a wake word starts a capture; the same wake
-# word, heard after resume, does start one.
+# word, heard after resume, does start one. The pointer, the active window and the clipboard are
+# left as they were.
 case_pause() {
   local before queued
   use_entry "$(normal_entry)"
   await 60 "the app to listen for its wake word" state_has '.state == "listening"'
   dictation pause-before
   before=$(captures)
+  set_clipboard "pause marker"
   : > "$run/out/typed.txt"
+  record_side_effects
   timeout 12 "$rig" ctl "$run" pause > "$out/pause.json"
   jq -e '.took_effect == true' "$out/pause.json" > /dev/null
   state_has '.state == "paused" and .paused == true and .overlay.state == "hidden"'
@@ -136,6 +141,7 @@ case_pause() {
   jq -e '.paused == true and .state != "capturing"' "$out/state-paused.json" > /dev/null
   typed_nothing pause
   [[ $(captures) == "$before" ]] || { echo "pause: a capture ran while paused" >&2; return 1; }
+  check_side_effects pause
   timeout 12 "$rig" ctl "$run" resume | jq -e '.took_effect == true' > /dev/null
   await 30 "the held wake word to play after resume" played "$queued"
   await 15 "the wake word to start a capture after resume" capturing
@@ -165,11 +171,14 @@ case_sound_restart() {
   dictation sound-restart-recovery
 }
 
-# cancel mid-capture: half the fixture, cancel, then the hold ends; nothing is typed.
+# cancel mid-capture: half the fixture, cancel, then the hold ends; nothing is typed, and the
+# pointer, the active window and the clipboard are left as they were.
 case_cancel_capture() {
   local sessions queued
   use_entry "$(normal_entry)"
+  set_clipboard "cancel marker"
   : > "$run/out/typed.txt"
+  record_side_effects
   sessions=$(grep -c 'session outcome' "$run/out/fake-asr.log" || true)
   "$rig" hypr "$run" dispatch exec "$(bind_command F9 false)" > /dev/null
   await 15 "F9 to start capture (cancel)" capturing
@@ -184,6 +193,7 @@ case_cancel_capture() {
   jq -se 'map(select(.event == "desktop_capture_flow"))[-1] | .outcome == "cancelled"' \
     "$run/home/.local/share/thalvi/recordings/metrics.jsonl" > /dev/null
   typed_nothing cancel-capture
+  check_side_effects cancel-capture
   dictation cancel-capture-recovery keep
 }
 

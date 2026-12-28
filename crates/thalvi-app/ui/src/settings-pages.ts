@@ -111,6 +111,63 @@ export interface ApplyOptions {
   explain?: (reason: string) => string;
 }
 
+const DROPPED_TEXT = "This entry changed elsewhere, so the typed text was dropped.";
+
+/** Shows on the row that its entry changed elsewhere and the typed text was dropped. */
+export function showDroppedText(row: HTMLElement | null | undefined): void {
+  const notice = row?.querySelector<HTMLElement>(":scope > .ctl > .stack.wide > .note");
+  if (notice == null) return;
+  notice.textContent = DROPPED_TEXT;
+  notice.hidden = false;
+}
+
+function droppedTextError(rowLabel: string): Error {
+  const row = Array.from(document.querySelectorAll<HTMLElement>(".row")).find((known) => known.dataset["label"] === rowLabel);
+  showDroppedText(row);
+  return new Error(DROPPED_TEXT);
+}
+
+function sameScript(a: ScriptSettings, b: ScriptSettings): boolean {
+  return a.phrase === b.phrase && a.action === b.action && a.destination === b.destination && (a.label ?? null) === (b.label ?? null);
+}
+
+function sameAppStyle(a: WritingAppStyle, b: WritingAppStyle): boolean {
+  return a.app === b.app && (a.title ?? null) === (b.title ?? null);
+}
+
+/** Finds the entry that was at `index` in `before` in `after`, or null when it changed or cannot be identified. */
+function matchedEntry<T>(before: readonly T[], index: number, after: readonly T[], same: (a: T, b: T) => boolean): number | null {
+  const typed = before[index];
+  if (typed === undefined) return null;
+  if (after.length === before.length && after.every((entry, at) => {
+    if (at === index) return true;
+    const earlier = before[at];
+    return earlier !== undefined && same(entry, earlier);
+  })) {
+    return index;
+  }
+  // The saved values must be unique in both lists, or the match is ambiguous.
+  const beforeCount = before.filter((entry) => same(entry, typed)).length;
+  const matches = after.map((entry, at) => (same(entry, typed) ? at : -1)).filter((at) => at >= 0);
+  if (beforeCount !== 1 || matches.length !== 1) return null;
+  return matches[0] ?? null;
+}
+
+/** The index a script built at `index` from `before` has in `after`, or null when it is gone or ambiguous. */
+export function scriptIndex(before: readonly ScriptSettings[], index: number, after: readonly ScriptSettings[]): number | null {
+  return matchedEntry(before, index, after, sameScript);
+}
+
+/** The index an app style built at `index` from `before` has in `after`, or null when it is gone or ambiguous. */
+export function appStyleIndex(before: readonly WritingAppStyle[], index: number, after: readonly WritingAppStyle[]): number | null {
+  const app = before[index]?.app;
+  const [match, ...others] = after.flatMap((style, at) => (style.app === app ? [at] : []));
+  if (match !== undefined && others.length === 0 && before.filter((style) => style.app === app).length === 1) return match;
+  // Several styles share the app, so the title or the position tells them apart.
+  const at = matchedEntry(before, index, after, sameAppStyle);
+  return at !== null && after[at]?.app === before[index]?.app ? at : null;
+}
+
 /** An OS switch as read, or why it could not be. */
 export type SwitchRead = SwitchState | { kind: "unreadable"; message: string };
 
@@ -197,6 +254,9 @@ export function row(label: string, hint: string | readonly string[] | null, cont
 
 /** Open disclosures, for the life of this window. Keyed by page, group and entry, not by the node a rebuild replaces. */
 const disclosed = disclosureMemory();
+
+/** While true, the user chose "On a server" but has not saved an address and model yet. */
+let serverDraft = false;
 
 /**
  * Secondary controls behind the existing native Details pattern.
@@ -2357,12 +2417,19 @@ function speech(context: PageContext): SpeechRows {
 
   const writing = settings.writing;
   const chatProblem = note();
-  const source = controls.select([["manual", "On a server"], ["local", "On this computer"]], writing?.local === true ? "local" : "manual", (value) => {
+  const sourceNote = el("p", { class: "note ok", role: "status", hidden: true }, "The model on this computer is still in use. Save a server address and model to switch to it.");
+  const source = controls.select([["manual", "On a server"], ["local", "On this computer"]], !serverDraft && writing?.local === true ? "local" : "manual", (value) => {
+    if (value === "manual" && !(settings.writing?.url && settings.writing.model)) {
+      serverDraft = true;
+      syncChatSource();
+      return null;
+    }
     return apply((next) => {
-      if (value === "local") next.writing = { ...next.writing, local: true };
-      else if (next.writing?.url && next.writing.model) next.writing.local = false;
-      else if (next.writing !== null) next.writing = localFormattingOnly(next.writing);
-    }).then(syncChatSource);
+      next.writing = { ...next.writing, local: value === "local" };
+    }).then(() => {
+      serverDraft = false;
+      syncChatSource();
+    });
   });
   let chosenBuild: ChatBuild = writing?.chat_build ?? "vulkan";
   const chatBuild = controls.select([["vulkan", "Vulkan GPU, with CPU fallback"], ["cpu", "CPU"]], chosenBuild, (value) => {
@@ -2423,12 +2490,13 @@ function speech(context: PageContext): SpeechRows {
   const localRows = [localRuntime, localModel];
   const manualRows: HTMLElement[] = [];
   function syncChatSource(): void {
-    const local = settings.writing?.local === true;
+    const local = !serverDraft && settings.writing?.local === true;
     for (const item of localRows) item.classList.toggle("off", !local);
     for (const item of manualRows) {
       item.classList.toggle("off", local);
       for (const row of item.querySelectorAll<HTMLElement>(".row")) row.classList.toggle("off", local);
     }
+    sourceNote.hidden = !serverDraft;
   }
   const writingUrl = controls.text(writing?.url ?? "", () => applyWriting(), { placeholder: "http://127.0.0.1:8000/v1" });
   const writingModel = controls.text(writing?.model ?? "", () => applyWriting());
@@ -2475,11 +2543,12 @@ function speech(context: PageContext): SpeechRows {
     const hasOpenings = (settings.writing?.openings ?? []).length > 0;
     const hasAppStyles = (settings.writing?.apps ?? []).length > 0;
     const local = settings.writing?.local === true;
-    const removeEndpoint = !local && url.trim() === "" && model.trim() === "";
-    if (removeEndpoint && (custom || hasOpenings || hasAppStyles || key !== "")) {
+    const noEndpoint = url.trim() === "" && model.trim() === "";
+    const removeEndpoint = !local && noEndpoint;
+    if ((removeEndpoint && (custom || hasOpenings || hasAppStyles || key !== "")) || (serverDraft && replaceKey && noEndpoint)) {
       return Promise.reject(new Error("Set the address and the model of the writing endpoint first."));
     }
-    if (!removeEndpoint && !local && (url.trim() === "" || model.trim() === "")) {
+    if ((serverDraft || !local) && (url.trim() === "") !== (model.trim() === "")) {
       return Promise.reject(new Error("The address and the model of the writing endpoint go together: fill in both."));
     }
     return apply((next) => {
@@ -2488,13 +2557,16 @@ function speech(context: PageContext): SpeechRows {
         return;
       }
       const endpoint: WritingSettings = { ...next.writing, ...(url.trim() !== "" || model.trim() !== "" ? { url, model } : {}), ...(replaceKey ? { api_key: key } : {}) };
+      if (serverDraft && url.trim() !== "" && model.trim() !== "") endpoint.local = false;
       if (custom) endpoint.prompt = promptArea.value;
       else delete endpoint.prompt;
       next.writing = endpoint;
     }).then(() => {
       writingUrl.acknowledge(settings.writing?.url ?? "");
       writingModel.acknowledge(settings.writing?.model ?? "");
+      if (settings.writing?.url) serverDraft = false;
       syncCleanup();
+      syncChatSource();
     });
   }
 
@@ -2587,10 +2659,14 @@ function speech(context: PageContext): SpeechRows {
       if (context.appStylesUnavailable !== null) {
         const prompt = el("textarea", { rows: "4", readonly: "", "aria-label": `Prompt for app “${style.app}”` });
         prompt.defaultValue = style.prompt;
-        return el("div", { class: "stack wide" }, el("div", { class: "trow server" }, el("span", { class: "phrase" }, style.app), el("span", { class: "supporting" }, `Title contains: ${style.title ?? "—"}`)), prompt);
+        return el("div", { class: "stack wide", "data-entry": "" }, el("div", { class: "trow server" }, el("span", { class: "phrase" }, style.app), el("span", { class: "supporting" }, `Title contains: ${style.title ?? "—"}`)), prompt);
       }
       const update = (change: (app: WritingAppStyle) => WritingAppStyle): Promise<void> =>
-        setAppStyles((known) => known.map((other, at) => at === index ? change(other) : other), false).catch((error: unknown) => {
+        setAppStyles((known) => {
+          const found = appStyleIndex(settings.writing?.apps ?? [], index, known);
+          if (found === null) throw droppedTextError("app styles");
+          return known.map((other, at) => at === found ? change(other) : other);
+        }, false).catch((error: unknown) => {
           say(appStyleProblem, errorText(error));
           throw error;
         });
@@ -2608,7 +2684,7 @@ function speech(context: PageContext): SpeechRows {
         });
       }, "destructive");
       remove.setAttribute("aria-label", `Remove app style for “${style.app}”`);
-      return el("div", { class: "stack wide" }, el("div", { class: "trow kind-add" }, miniField("App", app), miniField("Title contains (optional)", title), remove), miniField("Prompt", prompt));
+      return el("div", { class: "stack wide", "data-entry": "" }, el("div", { class: "trow kind-add" }, miniField("App", app), miniField("Title contains (optional)", title), remove), miniField("Prompt", prompt));
     }));
     if (focused !== -1) focusAfterRemoval(removeButtons(appStylesList), focused, byName);
   }
@@ -2762,7 +2838,7 @@ function speech(context: PageContext): SpeechRows {
       serverApplied,
     ],
     chat: {
-      source: [row("Local or server", ["Run writing on this computer", "or a hosted service."], source)],
+      source: [row("Local or server", ["Run writing on this computer", "or a hosted service."], source, sourceNote)],
       localRuntime: [localRuntime],
       localModel: [localModel],
       endpoint: manualRows,
@@ -3066,20 +3142,18 @@ function scriptsTable({ settings, controls, apply }: PageContext, appNames: HTML
         }, "destructive");
         remove.setAttribute("aria-label", `Remove script ${String(index + 1)}`);
         removes.push(remove);
-        const edit = (apply_: (script: ScriptSettings, value: string) => void) => (value: string): Promise<void> =>
+        const edit = <T>(apply_: (script: ScriptSettings, value: T) => void) => (value: T): Promise<void> =>
           apply((next) => {
-            const found = next.scripts[index];
+            const at = scriptIndex(settings.scripts, index, next.scripts);
+            if (at === null) throw droppedTextError("scripts");
+            const found = next.scripts[at];
             if (found) apply_(found, value);
           });
         return el(
           "div",
-          { class: "card" },
+          { class: "card", "data-entry": "" },
           miniField("Phrase", controls.text(script.phrase, edit((found, value) => { found.phrase = value; }), { label: `Phrase of script ${String(index + 1)}` })),
-          miniField("Action", controls.select(SCRIPT_ACTIONS, script.action, (value) =>
-            apply((next) => {
-              const found = next.scripts[index];
-              if (found) found.action = value;
-            }), `Action of script ${String(index + 1)}`)),
+          miniField("Action", controls.select(SCRIPT_ACTIONS, script.action, edit((found: ScriptSettings, value: ScriptActionKind) => { found.action = value; }), `Action of script ${String(index + 1)}`)),
           miniField("Destination", controls.text(script.destination, edit((found, value) => { found.destination = value; }), { list: appNames.id, label: `Destination of script ${String(index + 1)}` })),
           details(
             `commands/scripts/${String(index)}/label`,
@@ -3305,10 +3379,12 @@ function entryCard(entry: HistoryEntry, remove: () => void, copyText: (text: str
     );
   }, "quiet");
   copy.setAttribute("aria-label", `Copy the entry from ${time.textContent}`);
-  const [deleting, del] = confirmed("Delete", "Delete this entry? This cannot be undone.", "Yes, delete", "Keep", remove, `Delete the entry from ${time.textContent}`);
+  const [deleting, del] = confirmed("Delete", DELETE_QUESTION, "Yes, delete", "Keep", remove, `Delete the entry from ${time.textContent}`);
   const kept = entry.corrected === undefined ? [] : [el("p", { class: "corrected" }, `Heard: ${entry.text}`)];
   return [el("article", { class: "entry", "data-outcome": entry.outcome }, header, el("p", {}, body), ...kept, result, el("span", { class: "trow" }, copy, deleting)), del];
 }
+
+const DELETE_QUESTION = "Delete this dictation and its recording? This cannot be undone.";
 
 /** A button that asks before it acts: it is replaced by the question and a yes and a no. Returns the whole and the button. */
 function confirmed(label: string, question: string, yes: string, no: string, act: () => void, askLabel?: string): [HTMLElement, HTMLButtonElement] {
@@ -3336,13 +3412,13 @@ function startingText(draft: Draft): string {
   return draft.corrected !== null && draft.text === draft.original ? draft.corrected : draft.text;
 }
 
-/** The last dictation: editable, with Copy, Reset and Discard. Editing sends and copies nothing. */
-function lastDictation({ backend, live }: PageContext): { row: HTMLElement[]; refresh: () => void } {
+/** The last dictation: editable, with Copy, Reset and Delete. Editing sends and copies nothing. `deleted` runs once its history entry is gone too. */
+function lastDictation({ backend, live }: PageContext, deleted: () => void): { row: HTMLElement[]; refresh: () => void } {
   let current: Draft | null = null;
   const empty = el("p", { class: "note ok", tabindex: "-1" }, "Nothing to recover yet. The last dictation appears here, also when it failed or you cancelled it.");
   const outcome = el("p", { class: "note ok" });
   const newer = banner("warning");
-  newer.textContent = "A newer dictation is waiting. Discard this one to see it.";
+  newer.textContent = "A newer dictation is waiting. Delete this one to see it.";
   const text = el("textarea", { rows: "4", spellcheck: "false", "aria-label": "Last dictation text" });
   const heardLine = el("p", { class: "note ok", hidden: true });
   const done = el("p", { class: "note ok", role: "status", hidden: true });
@@ -3366,14 +3442,18 @@ function lastDictation({ backend, live }: PageContext): { row: HTMLElement[]; re
     text.focus();
     saveEdit();
   }, "quiet");
-  const [discard] = confirmed("Discard", "Discard the last dictation? This cannot be undone.", "Yes, discard", "Keep", () => {
+  const [remove] = confirmed("Delete", DELETE_QUESTION, "Yes, delete", "Keep", () => {
+    if (current === null) return;
     say(problem, "");
     say(done, "");
-    backend.discardDraft().then(refresh, (error: unknown) => {
+    backend.deleteDraft(current.id).then(() => {
+      refresh();
+      deleted();
+    }, (error: unknown) => {
       say(problem, errorText(error));
     });
-  });
-  const editor = el("div", { class: "stack wide", hidden: true }, newer, outcome, text, heardLine, el("span", { class: "trow" }, copy, reset, discard), done);
+  }, "Delete the last dictation");
+  const editor = el("div", { class: "stack wide", hidden: true }, newer, outcome, text, heardLine, el("span", { class: "trow" }, copy, reset, remove), done);
 
   function saveEdit(): void {
     latestRefresh += 1;
@@ -3441,7 +3521,7 @@ function lastDictation({ backend, live }: PageContext): { row: HTMLElement[]; re
 
 function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement[]; entries: HTMLElement[]; recent: HTMLElement[]; clear: HTMLElement[] } {
   const { settings, backend, controls, live, apply } = context;
-  const last = lastDictation(context);
+  const last = lastDictation(context, refresh);
   const list = el("div", { class: "entries" });
   const problem = note();
   const nothing = el("p", { class: "note ok", tabindex: "-1" }, "Nothing has been kept yet.");
@@ -3467,7 +3547,10 @@ function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement
   }
   function change(done: Promise<void>): void {
     say(problem, "");
-    done.then(refresh, (error: unknown) => {
+    done.then(() => {
+      refresh();
+      last.refresh();
+    }, (error: unknown) => {
       say(problem, errorText(error));
     });
   }
@@ -3499,11 +3582,11 @@ function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement
           }))),
     ],
     recent: [
-      row("Recent dictations", "Newest first. Deleting takes effect at once.", el("div", { class: "stack wide" }, problem, list)),
+      row("Recent dictations", "Newest first. Delete removes the recording too.", el("div", { class: "stack wide" }, problem, list)),
     ],
     clear: [
-      row("Clear history", "Deletes every saved entry and a damaged file.",
-        confirmed("Clear history", "Delete every entry? This cannot be undone.", "Yes, clear history", "Keep history", () => {
+      row("Clear history", "Deletes entries, recordings and a damaged file.",
+        confirmed("Clear history", "Delete every entry and its recording? This cannot be undone.", "Yes, clear history", "Keep history", () => {
           change(backend.clearHistory());
         })[0]),
     ],

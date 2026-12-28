@@ -55,7 +55,7 @@ pub struct Hyprland<R = SystemRunner> {
     /// The clipboard restore waiting on the last paste that reached a window.
     pending: Mutex<Option<Pending>>,
     /// Reads apps' menus, to link a pull request only once its entry is selected.
-    menus: Box<dyn menu::Menus>,
+    menus: Arc<dyn menu::Menus>,
 }
 
 /// What a paste replaced on the clipboard, waiting to be put back.
@@ -80,7 +80,7 @@ impl Hyprland {
             run: SystemRunner,
             selection: Arc::new(Selection::wayland()),
             pending: Mutex::new(None),
-            menus: Box::new(menu::AtSpi::new()),
+            menus: Arc::new(menu::AtSpi::new()),
         }
     }
 
@@ -758,15 +758,13 @@ impl<R: CommandRunner> Host for Hyprland<R> {
                 )
             })?;
         self.run
-            .run(browser, &["--new-tab", url.as_str()], None)
-            .map(|_| ())
+            .spawn_detached(browser, &["--new-tab", url.as_str()])
             .map_err(|error| tool(&error))
     }
 
     fn open_folder(&self, path: &Path) -> Result<(), HostError> {
         self.run
-            .run("xdg-open", &[&path.to_string_lossy()], None)
-            .map(|_| ())
+            .spawn_detached("xdg-open", &[&path.to_string_lossy()])
             .map_err(|error| tool(&error))
     }
 }
@@ -831,7 +829,7 @@ mod tests {
             run: FakeRunner::new(reply),
             selection: Arc::new(Selection::of(clipboard)),
             pending: Mutex::new(None),
-            menus: Box::new(menu::FakeMenu(Ok(None))),
+            menus: Arc::new(menu::FakeMenu(Ok(None))),
         }
     }
 
@@ -1516,7 +1514,8 @@ mod tests {
             ready.open_folder(Path::new("/home/me/.local/share/thalvi")),
             Ok(())
         );
-        assert_eq!(commands(&ready), ["xdg-open /home/me/.local/share/thalvi"]);
+        let want = "detached xdg-open /home/me/.local/share/thalvi";
+        assert_eq!(commands(&ready), [want]);
     }
 
     #[test]
@@ -1542,7 +1541,7 @@ mod tests {
                 commands(&host),
                 [
                     "xdg-settings get default-web-browser".to_owned(),
-                    format!("{command} --new-tab https://example.com/Case?q=Value"),
+                    format!("detached {command} --new-tab https://example.com/Case?q=Value"),
                 ],
                 "{default}"
             );
