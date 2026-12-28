@@ -10,6 +10,7 @@ GNOME_HELPER=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/thalvi-gnome-rig.py
 
 usage() {
   cat <<'EOF'
+preflight                  check desktop prerequisites without starting a session
 up [--size WxH] [--gnome] [--mic] [--offline] [--software] [--models NAME,...]
                            start the compositors (or headless GNOME Shell); prints RUN_DIR=<R> last. A --gnome run also
                            starts the real xdg-desktop-portal and xdg-desktop-portal-gnome when they are installed
@@ -449,11 +450,45 @@ link_models() {
   done
 }
 
-cmd_up() {
+check_account() {
   # A developer whose desktop an agent must not be able to end writes this file, saying where runs go instead.
   local home=${HOME:-$(getent passwd "$UID_NUM" | cut -d: -f6)}
   local refusal=$home/.config/thalvi-rig/refuse
-  [ ! -e "$refusal" ] || die "up: this account refuses rig runs ($refusal): $(cat "$refusal")"
+  [ ! -e "$refusal" ] || die "$1: this account refuses rig runs ($refusal): $(cat "$refusal")"
+}
+
+has_tools() {
+  local tool
+  for tool; do command -v "$tool" >/dev/null || return 1; done
+}
+
+cmd_preflight() {
+  case $OSTYPE in
+    msys*|cygwin*)
+      powershell.exe -NoProfile -NonInteractive -Command 'if ((Get-Process -Id $PID).SessionId -eq 0) { throw "Thalvi needs an interactive Windows test session" }'
+      return ;;
+  esac
+  check_account preflight
+  local dir=$BASE tool node
+  while [ ! -e "$dir" ]; do dir=$(dirname "$dir"); done
+  [ -d "$dir" ] && [ -w "$dir" ] && [ -x "$dir" ] || die "set THALVI_RIG_BASE to a writable directory ($dir is unavailable)"
+  for tool in bwrap dbus-daemon python3; do
+    command -v "$tool" >/dev/null || die "missing $tool"
+  done
+  python3 -c 'from PIL import Image' || die "image checks need Python Pillow"
+  if [ -x /usr/bin/Xwayland ] && has_tools gnome-shell pipewire wireplumber ffmpeg xdpyinfo &&
+    /usr/bin/python3 -I -c 'import gi; gi.require_version("Gdk", "3.0")' 2>/dev/null; then
+    return 0
+  fi
+  has_tools kwin_wayland Hyprland hyprctl wayland-info grim wtype ||
+    die "no complete GNOME or Hyprland setup (see verify-thalvi/desktop.md)"
+  node=${THALVI_RIG_VGEM:-}
+  if [ -z "$node" ]; then node=$(render_node); node=$(render_source "$node"); fi
+  [ -r "$node" ] && [ -w "$node" ] || die "cannot open $node"
+}
+
+cmd_up() {
+  check_account up
   local size=1920x1080 gnome=0 mic=0 offline=0 software=0 models=
   while [ $# -gt 0 ]; do
     case $1 in
@@ -800,6 +835,7 @@ cmd_sound_restart() {
 main() {
   local cmd=${1:-help}; shift || true
   case $cmd in
+    preflight) cmd_preflight ;;
     up) cmd_up "$@" ;;
     bind) [ $# -eq 3 ] || die "bind: usage: bind R SRC DST"; cmd_bind "$@" ;;
     app-start) cmd_app_start "$@" ;;
