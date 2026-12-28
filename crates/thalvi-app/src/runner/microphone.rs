@@ -50,7 +50,7 @@ impl<S: Rig> Session<S> {
 
     /// Selects `device` for every later open and, while the microphone is open, opens it beside the
     /// open one and swaps them once it works. A device that cannot be opened leaves the open one
-    /// running.
+    /// running; a crash while opening it loses both.
     async fn switch_microphone(
         &mut self,
         device: Option<String>,
@@ -252,8 +252,8 @@ impl<S: Rig> Runner<S> {
     }
 
     /// Opens the selected microphone beside the one open, or says why it could not and leaves the
-    /// open one running.
-    pub(super) async fn switch_microphone(&mut self) {
+    /// open one running. `false` when a crash lost both; the microphone then reopens on schedule.
+    pub(super) async fn switch_microphone(&mut self) -> bool {
         self.microphone_problem = None;
         if let Some(session) = self.session.as_mut()
             && let Err(failure) = session
@@ -264,8 +264,14 @@ impl<S: Rig> Runner<S> {
                 notice = failure.notice,
                 "the selected microphone could not be opened"
             );
+            if session.microphone.is_none() {
+                self.close_microphone();
+                self.microphone_failed(failure);
+                return false;
+            }
             self.microphone_problem = Some(failure.notice);
         }
         self.publish_audio();
+        true
     }
 }

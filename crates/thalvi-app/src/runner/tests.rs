@@ -21,7 +21,7 @@ use thalvi_desktop::metrics::{Event, Metrics, Recorder};
 use thalvi_desktop::wake::WakeEngine;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::rig::{Input, Loaded};
+use super::rig::{Input, Loaded, audio_thread_crashed};
 use super::*;
 use crate::status::{Failure, FailureKind, Status};
 use crate::update::Stop;
@@ -441,7 +441,7 @@ struct MicLab {
     pause_on_rebuild: Option<mpsc::UnboundedSender<Control>>,
     fail_rebuild: bool,
     cancel_on_audio_error: Option<mpsc::UnboundedSender<Control>>,
-    /// Holds the first open of the microphone until the test sends.
+    /// Holds the next open of the microphone until the test sends; dropping the sender crashes it.
     held_open: Rc<RefCell<Option<oneshot::Receiver<()>>>>,
 }
 
@@ -544,22 +544,26 @@ impl Input for LabMic {
     }
 
     async fn open(self) -> Result<(Self, Result<Self::Frames, Failure>), Failure> {
-        self.wait_while_held().await;
+        self.wait_while_held().await?;
         Ok(self.open_stream())
     }
 
     async fn replace(self) -> Result<(Self, Result<Self::Frames, Failure>), Failure> {
-        self.wait_while_held().await;
+        self.wait_while_held().await?;
         Ok(self.open_stream())
     }
 }
 
 impl LabMic {
-    async fn wait_while_held(&self) {
+    /// Waits in a task of its own, as the real microphone opens; a dropped sender panics it.
+    async fn wait_while_held(&self) -> Result<(), Failure> {
         let held = self.held_open.borrow_mut().take();
         if let Some(held) = held {
-            held.await.unwrap();
+            tokio::spawn(async move { held.await.unwrap() })
+                .await
+                .map_err(|error| audio_thread_crashed(&error))?;
         }
+        Ok(())
     }
 
     fn open_stream(mut self) -> (Self, Result<LabFrames, Failure>) {
