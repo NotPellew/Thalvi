@@ -3,12 +3,13 @@
 A successful paste should give back the previous clipboard unless the user
 copied something newer. Record audio pastes or copies a temporary file.
 
-Spec: none — package paste checks do not race a newer copy or inspect expired WAV files.
+Spec: none — package paste checks do not race a newer copy, run a history manager or inspect expired WAV files.
 
 ## Sub-features
 
 - `clipboard-restore` restore the previous text after a successful paste.
 - `clipboard-newer` leave a later copy alone.
+- `clipboard-history` keep a dictation out of clipboard history; a copy the user asks for stays in it.
 - `clipboard-audio` check the WAV contents, cancellation, expiry, quit and startup cleanup.
 
 ## How to get to it (user POV)
@@ -58,6 +59,25 @@ the new value was observed is a failure.
    Add a fresh `Thalvi-3210321032103210.wav`. Restart without replacing config.
    Only the two old Thalvi files should disappear. This checks startup cleanup,
    separate from the live timer.
+
+### Clipboard history (Hyprland)
+
+Needs `cliphist` and `wl-paste` 2.3.0 or later: an older `wl-paste` does not
+tell cliphist the offer is sensitive, so the dictation is stored. Copy both into
+`$R/home/bin/` (build 2.3.0 from the `v2.3.0` tag with
+`uvx meson setup BUILD . && ninja -C BUILD`). Never run them outside the run.
+
+6. Start the watcher with
+   `$H hypr "$R" dispatch exec '/home/rig/bin/wl-paste --watch /home/rig/bin/cliphist store'`,
+   copy `.github/scripts/e2e/hyprland/gtk-field.py` into `$R/home/`, start it
+   with `python3 /home/rig/gtk-field.py /tmp/out/gtk-field.jsonl`, copy
+   **before** with `wl-copy`, focus `title:gtk-field` and feed
+   `.github/scripts/e2e/fixtures/dictation-feed.wav`. After a new
+   `desktop_clipboard_restore`, the field reads **The blue umbrella** and
+   `$H sh "$R" /home/rig/bin/cliphist list` has **before** and not the dictation.
+7. `wl-copy after` appears in the list. Then `ctl show history`, focus Settings,
+   Tab to **Copy text** and press Return: the dictation now appears, and
+   `$H sh "$R" wl-paste -l` lists only `text/plain;charset=utf-8`.
 
 ## Layout and timing
 

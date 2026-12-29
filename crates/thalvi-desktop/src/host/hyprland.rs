@@ -17,7 +17,7 @@ use xkbcommon::xkb::{self, Keycode, Keysym};
 use self::clipboard::{Selection, Snapshot};
 use super::command::{CommandError, CommandRunner, SystemRunner, tool, wl_copy};
 use super::{
-    App, AppMatchLimit, AudioDelivery, Delivered, Host, HostError, InputCall, Linking,
+    App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, Host, HostError, InputCall, Linking,
     MAYBE_PASTED, Modifier, PasteText, Reference, Restored, Shortcut, WebUrl, WindowApp,
 };
 
@@ -488,7 +488,7 @@ impl<R: CommandRunner> Host for Hyprland<R> {
                     (before, started.elapsed())
                 }
             };
-            match self.selection.take(text.as_str()) {
+            match self.selection.take(text.as_str(), CopyKind::Dictation) {
                 Ok(offer) => replaced = Some((before, snapshot, offer)),
                 Err(clipboard::Why::NoProtocol) => {
                     wl_copy(&self.run, text.as_str()).map_err(nothing_typed)?;
@@ -535,7 +535,7 @@ impl<R: CommandRunner> Host for Hyprland<R> {
         let file = clipboard::Format::new("text/uri-list", format!("{url}\r\n").into_bytes());
         let offer = self
             .selection
-            .take_format(file)
+            .take_formats(vec![file])
             .map_err(clipboard_write_failed)?;
         let Some(target) = into else {
             return Ok(AudioDelivery::Copied);
@@ -564,13 +564,13 @@ impl<R: CommandRunner> Host for Hyprland<R> {
         self.pick_reference(target, reference, locked)
     }
 
-    fn copy(&self, text: &str) -> Result<(), HostError> {
+    fn copy(&self, text: &str, kind: CopyKind) -> Result<(), HostError> {
         if text.is_empty() {
             return Ok(());
         }
         // Thalvi's own offer replaces the pending one, so a restore due now sees it was replaced,
         // even when the bytes are the same.
-        match self.selection.take(text) {
+        match self.selection.take(text, kind) {
             Ok(_) => Ok(()),
             Err(clipboard::Why::NoProtocol) => wl_copy(&self.run, text),
             Err(why) => Err(clipboard_write_failed(why)),
@@ -1544,6 +1544,14 @@ mod tests {
         }
     }
 
+    /// What a dictation is offered as: its text, then the hint history managers skip it for.
+    fn dictated(text: &str) -> Vec<Format> {
+        vec![
+            Format::text(text),
+            Format::new("x-kde-passwordManagerHint", b"secret".to_vec()),
+        ]
+    }
+
     fn sorted(mut formats: Vec<Format>) -> Vec<Format> {
         formats.sort_by(|a, b| a.mime().cmp(b.mime()));
         formats
@@ -1573,8 +1581,8 @@ mod tests {
         );
         assert_eq!(
             clipboard.formats(),
-            vec![Format::text("hi")],
-            "the dictation replaces the selection"
+            dictated("hi"),
+            "the dictation replaces the selection, marked sensitive"
         );
         let bytes = mine.iter().map(|format| format.bytes().len()).sum();
         match host.restore_clipboard().unwrap() {
@@ -1675,8 +1683,8 @@ mod tests {
             3,
             "the dictation twice, then the original: {writes:?}"
         );
-        assert_eq!(writes[0], vec![Format::text("one")]);
-        assert_eq!(writes[1], vec![Format::text("two")]);
+        assert_eq!(writes[0], dictated("one"));
+        assert_eq!(writes[1], dictated("two"));
         assert_eq!(writes[2], mine);
     }
 
@@ -1688,7 +1696,7 @@ mod tests {
             let target = host.capture_target().unwrap();
             host.deliver(&target, &paste("hi"), false).unwrap();
             let newer = if same { "hi" } else { "newer" };
-            host.copy(newer).unwrap();
+            host.copy(newer, CopyKind::Requested).unwrap();
             assert_eq!(host.restore_clipboard(), Ok(Restored::Newer), "{newer}");
             assert_eq!(clipboard.formats(), vec![Format::text(newer)], "{newer}");
             assert_eq!(
@@ -1890,7 +1898,7 @@ mod tests {
         assert!(second.await.unwrap().delivered);
         let last = tokio::time::Instant::now();
         tokio::time::advance(Duration::from_millis(499)).await;
-        assert_eq!(clipboard.formats(), vec![Format::text(" two")]);
+        assert_eq!(clipboard.formats(), dictated(" two"));
         assert!(delivery.restored().await);
         assert_eq!(last.elapsed(), Duration::from_millis(500));
         assert_eq!(clipboard.formats(), mine);

@@ -18,8 +18,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{
-    App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError, Linking,
-    MAYBE_PASTED, PasteText, Reference, RequestServer, Restored, ShellCheck, WebUrl, WindowApp,
+    App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, HoldReport, HoldSource, Host,
+    HostError, Linking, MAYBE_PASTED, PasteText, Reference, RequestServer, Restored, ShellCheck,
+    WebUrl, WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -653,7 +654,7 @@ impl<A: Win32> Host for Windows<A> {
         let paste = !text.as_str().is_empty();
         if let Some(shell) = target.shell() {
             if paste {
-                self.copy(text.as_str())?;
+                self.copy(text.as_str(), CopyKind::Dictation)?;
             }
             return Ok(Delivered::CopiedFromShell(shell.clone()));
         }
@@ -701,7 +702,7 @@ impl<A: Win32> Host for Windows<A> {
         self.pick_reference(target, reference, locked)
     }
 
-    fn copy(&self, text: &str) -> Result<(), HostError> {
+    fn copy(&self, text: &str, _kind: CopyKind) -> Result<(), HostError> {
         self.set_copy(&dictation(text)).map(drop)
     }
 

@@ -15,7 +15,7 @@ use thalvi_desktop::delivery::Delivery;
 use thalvi_desktop::draft::Drafts;
 use thalvi_desktop::engine::{CpalCuePlayer, FrameSource};
 use thalvi_desktop::history::Store as History;
-use thalvi_desktop::host::{AudioDelivery, Host, StatusAnnouncer, WindowApp};
+use thalvi_desktop::host::{AudioDelivery, CopyKind, Host, StatusAnnouncer, WindowApp};
 use thalvi_desktop::learn::Learning;
 use thalvi_desktop::metrics::{Event, Metrics, Recorder};
 use thalvi_desktop::wake::WakeEngine;
@@ -338,7 +338,7 @@ impl Host for TestHost {
         })
     }
 
-    fn copy(&self, text: &str) -> Result<(), thalvi_desktop::host::HostError> {
+    fn copy(&self, text: &str, _kind: CopyKind) -> Result<(), thalvi_desktop::host::HostError> {
         self.called("copy");
         self.1.lock().unwrap().push(text.to_owned());
         Ok(())

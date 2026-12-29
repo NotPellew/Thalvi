@@ -9,8 +9,8 @@ use std::time::Duration;
 use std::collections::VecDeque;
 
 use crate::host::{
-    App, AppMatchLimit, AudioDelivery, Delivered, Host, HostError, InputCall, Linking, PasteKeys,
-    PasteText, Reference, Restored, WebUrl, WindowApp,
+    App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, Host, HostError, InputCall, Linking,
+    PasteKeys, PasteText, Reference, Restored, WebUrl, WindowApp,
 };
 use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
 
@@ -359,7 +359,7 @@ impl Host for FakeHost {
         })
     }
 
-    fn copy(&self, text: &str) -> Result<(), HostError> {
+    fn copy(&self, text: &str, _kind: CopyKind) -> Result<(), HostError> {
         self.record("copy", format!("copy:{text:?}"))
     }
 

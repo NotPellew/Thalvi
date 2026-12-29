@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use super::gnome::{Gnome, Target as GnomeTarget};
 use super::hyprland::{Hyprland, Window};
 use super::{
-    App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
-    InputCall, Linking, OverlayEvent, OverlayFrame, PasteKeys, PasteText, Reference, RequestServer,
-    Restored, WebUrl, WindowApp, channel,
+    App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, HoldReport, HoldSource, Host,
+    HostError, InputCall, Linking, OverlayEvent, OverlayFrame, PasteKeys, PasteText, Reference,
+    RequestServer, Restored, WebUrl, WindowApp, channel,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -456,10 +456,10 @@ impl Host for Desktop {
         }
     }
 
-    fn copy(&self, text: &str) -> Result<(), HostError> {
+    fn copy(&self, text: &str, kind: CopyKind) -> Result<(), HostError> {
         match self {
-            Self::Hyprland(host) => host.copy(text),
-            Self::Gnome(host) => host.copy(text),
+            Self::Hyprland(host) => host.copy(text, kind),
+            Self::Gnome(host) => host.copy(text, kind),
         }
     }
 

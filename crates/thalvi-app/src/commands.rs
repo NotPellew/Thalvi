@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter, State};
 use thalvi_desktop::audio;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::entries::{self, Realtime};
-use thalvi_desktop::host::{AppMatchLimit, Desktop, Host, WebUrl, WindowApp};
+use thalvi_desktop::host::{AppMatchLimit, CopyKind, Desktop, Host, WebUrl, WindowApp};
 use thalvi_desktop::keyring::ApiKey;
 use thalvi_desktop::learn::LearningView;
 use thalvi_desktop::metrics::{Event, Recorder};
@@ -259,7 +259,8 @@ pub async fn copy(
     let text = report.text(unknown_settings);
     let host = state.host();
     tauri::async_runtime::spawn_blocking(move || {
-        host.copy(&text).map_err(|error| error.to_string())
+        host.copy(&text, CopyKind::Requested)
+            .map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| format!("The report could not be copied: {error}"))?
@@ -1019,7 +1020,8 @@ pub async fn copy_login_line(app: AppHandle, state: State<'_, AppState>) -> Resu
     };
     let host = state.host();
     tauri::async_runtime::spawn_blocking(move || {
-        host.copy(&line).map_err(|error| error.to_string())
+        host.copy(&line, CopyKind::Requested)
+            .map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| format!("The line could not be copied: {error}"))?

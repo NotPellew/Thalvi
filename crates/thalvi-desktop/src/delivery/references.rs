@@ -7,8 +7,8 @@ use serde_json::json;
 use super::{Bound, Delivery};
 use crate::config::DesktopConfig;
 use crate::host::{
-    AppMatchLimit, Delivered, Host, HostError, Linking, NO_APP_KNOWN, PasteText, Reference,
-    References,
+    AppMatchLimit, CopyKind, Delivered, Host, HostError, Linking, NO_APP_KNOWN, PasteText,
+    Reference, References,
 };
 use crate::metrics::{Event, Recorder};
 
@@ -138,7 +138,7 @@ where
                 let lock = bound.lock.clone();
                 self.call(recorder, "copy", move |host| {
                     lock.check()?;
-                    host.copy(&whole)
+                    host.copy(&whole, CopyKind::Dictation)
                 })
                 .await?;
                 return Ok((delivered, None));
