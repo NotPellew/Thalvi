@@ -382,31 +382,16 @@ function Get-OwnProcessStart {
   return (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o')
 }
 
-function Test-ProcessIdentity([int]$ProcessId, [string]$Start) {
-  if ($ProcessId -le 0 -or [string]::IsNullOrEmpty($Start)) { return $false }
+function Normalize-ProcessStart($Start) {
+  if ($Start -is [datetime]) { return $Start.ToUniversalTime().ToString('o') }
+  return [string]$Start
+}
+
+function Test-ProcessIdentity([int]$ProcessId, $Start) {
+  $normalized = Normalize-ProcessStart $Start
+  if ($ProcessId -le 0 -or [string]::IsNullOrEmpty($normalized)) { return $false }
   $actual = Get-ProcessStart $ProcessId
-  return ($null -ne $actual -and $actual -eq $Start)
-}
-
-function Get-JournalValue($Journal, [string]$Name) {
-  if ($null -eq $Journal) { return $null }
-  if ($Journal -is [System.Collections.IDictionary]) {
-    if ($Journal.Contains($Name)) { return $Journal[$Name] }
-    return $null
-  }
-  $prop = $Journal.PSObject.Properties[$Name]
-  if ($null -eq $prop) { return $null }
-  return $prop.Value
-}
-
-function Set-JournalValue($Journal, [string]$Name, $Value) {
-  if ($Journal -is [System.Collections.IDictionary]) {
-    $Journal[$Name] = $Value
-    return
-  }
-  $prop = $Journal.PSObject.Properties[$Name]
-  if ($null -ne $prop) { $Journal.$Name = $Value }
-  else { $Journal | Add-Member -NotePropertyName $Name -NotePropertyValue $Value }
+  return ($null -ne $actual -and $actual -eq $normalized)
 }
 
 function Read-JsonFile([string]$Path) {
@@ -443,7 +428,7 @@ function Write-JsonFileAtomic([string]$Path, $Value) {
   $moved = $false
   for ($i = 0; $i -lt 50; $i++) {
     try {
-      [System.IO.File]::Replace($tmp, $Path, $null)
+      [System.IO.File]::Replace($tmp, $Path, [NullString]::Value)
       $moved = $true
       break
     } catch [System.IO.IOException] {
@@ -524,16 +509,16 @@ function New-JournalObject([string]$Stage) {
 }
 
 function Update-JournalFields($Journal, [hashtable]$Fields) {
-  foreach ($key in $Fields.Keys) { Set-JournalValue $Journal $key $Fields[$key] }
+  foreach ($key in $Fields.Keys) { $Journal.$key = $Fields[$key] }
   Write-JsonFileAtomic $script:JournalPath $Journal
 }
 
 function Test-JournalHolderAlive($Journal) {
   if ($null -eq $Journal) { return $false }
-  $pid = Get-JournalValue $Journal 'holderPid'
-  $start = Get-JournalValue $Journal 'holderStart'
-  if ($null -eq $pid -or [string]::IsNullOrEmpty([string]$start)) { return $false }
-  return (Test-ProcessIdentity ([int]$pid) ([string]$start))
+  $holderId = $Journal.holderPid
+  $start = $Journal.holderStart
+  if ($null -eq $holderId -or [string]::IsNullOrEmpty([string]$start)) { return $false }
+  return (Test-ProcessIdentity ([int]$holderId) $start)
 }
 
 function Enter-TryAppLock([string]$Stage) {
@@ -556,9 +541,9 @@ function Enter-TryAppLock([string]$Stage) {
         } elseif (Test-JournalHolderAlive $journal) {
           $action = 'wait'
         } else {
-          Set-JournalValue $journal 'holderPid' $PID
-          Set-JournalValue $journal 'holderStart' (Get-OwnProcessStart)
-          Set-JournalValue $journal 'stage' 'cleanup'
+          $journal.holderPid = $PID
+          $journal.holderStart = (Get-OwnProcessStart)
+          $journal.stage = 'cleanup'
           Write-JsonFileAtomic $journalPath $journal
           $action = 'cleanup'
         }
@@ -631,7 +616,7 @@ function Test-UiNeedsBuild {
   $dist = Join-Path $ui 'dist\settings.html'
   if (-not (Test-Path -LiteralPath $dist)) { return $true }
   $built = (Get-Item -LiteralPath $dist).LastWriteTimeUtc
-  foreach ($rel in @('src', 'settings.html', 'vite.config.ts', 'package-lock.json')) {
+  foreach ($rel in @('src', 'settings.html', 'vite.config.ts', 'package-lock.json', 'palette.json', 'tsconfig.json')) {
     $path = Join-Path $ui $rel
     if (-not (Test-Path -LiteralPath $path)) { continue }
     if (Test-Path -LiteralPath $path -PathType Leaf) {
@@ -645,7 +630,7 @@ function Test-UiNeedsBuild {
   return $false
 }
 
-function Get-CheckMissing([string]$Desktop) {
+function Get-CheckMissing {
   $missing = @()
   if (-not (Test-Path -LiteralPath $script:Marker -PathType Leaf)) {
     $missing += "the opt-in marker outside the repository (run: New-Item -ItemType File -Force `"$($script:Marker)`")"
@@ -684,13 +669,13 @@ function Get-CheckMissing([string]$Desktop) {
 }
 
 function Write-CheckMissing([string[]]$Missing, [string]$Desktop) {
-  [Console]::Error.WriteLine("try-app check: missing for $Desktop:")
+  [Console]::Error.WriteLine("try-app check: missing for ${Desktop}:")
   foreach ($item in $Missing) { [Console]::Error.WriteLine("  - $item") }
   [Console]::Error.WriteLine("next: install the missing items, then run $($script:Self) check")
 }
 
 function Assert-CheckReady([string]$Desktop) {
-  $missing = @(Get-CheckMissing $Desktop)
+  $missing = @(Get-CheckMissing)
   if ($missing.Count -gt 0) {
     Write-CheckMissing $missing $Desktop
     exit 1
@@ -699,11 +684,7 @@ function Assert-CheckReady([string]$Desktop) {
 
 function Invoke-Check {
   param([string]$Desktop = 'windows')
-  $missing = @(Get-CheckMissing $Desktop)
-  if ($missing.Count -gt 0) {
-    Write-CheckMissing $missing $Desktop
-    exit 1
-  }
+  Assert-CheckReady $Desktop
   Write-Output "check: ready ($Desktop)"
 }
 
@@ -886,36 +867,165 @@ function Restore-StartupRegistry($Saved) {
   Set-RegValue $script:ApprovedKey 'Thalvi' $Saved.approved
 }
 
+function ConvertTo-ClipboardSnapshot($Data) {
+  Ensure-Forms
+  Add-Type -AssemblyName System.Drawing
+  $empty = [pscustomobject]@{
+    formats = @()
+    empty = $true
+    text = $null
+    html = $null
+    rtf = $null
+    files = @()
+    imagePng = $null
+  }
+  if ($null -eq $Data) { return $empty }
+  $formats = @($Data.GetFormats())
+  if ($formats.Count -eq 0) { return $empty }
+  $allowed = @(
+    [System.Windows.Forms.DataFormats]::UnicodeText,
+    [System.Windows.Forms.DataFormats]::Text,
+    [System.Windows.Forms.DataFormats]::OemText,
+    [System.Windows.Forms.DataFormats]::Locale,
+    [System.Windows.Forms.DataFormats]::Html,
+    [System.Windows.Forms.DataFormats]::Rtf,
+    [System.Windows.Forms.DataFormats]::FileDrop,
+    [System.Windows.Forms.DataFormats]::FileName,
+    [System.Windows.Forms.DataFormats]::FileNameW,
+    [System.Windows.Forms.DataFormats]::StringFormat,
+    [System.Windows.Forms.DataFormats]::Bitmap,
+    [System.Windows.Forms.DataFormats]::Dib
+  )
+  $unsupported = @($formats | Where-Object { $allowed -notcontains $_ })
+  if ($unsupported.Count -gt 0) {
+    throw "the clipboard holds a format try-app cannot restore ($($unsupported -join ', ')); copy text, a picture or files, or clear the clipboard, then run try-app up"
+  }
+  $text = $null
+  if ($Data.GetDataPresent([System.Windows.Forms.DataFormats]::UnicodeText)) {
+    $text = [string]$Data.GetData([System.Windows.Forms.DataFormats]::UnicodeText)
+  } elseif ($Data.GetDataPresent([System.Windows.Forms.DataFormats]::Text)) {
+    $text = [string]$Data.GetData([System.Windows.Forms.DataFormats]::Text)
+  } elseif ($Data.GetDataPresent([System.Windows.Forms.DataFormats]::OemText)) {
+    $text = [string]$Data.GetData([System.Windows.Forms.DataFormats]::OemText)
+  } elseif ($Data.GetDataPresent([System.Windows.Forms.DataFormats]::StringFormat)) {
+    $value = $Data.GetData([System.Windows.Forms.DataFormats]::StringFormat)
+    if ($value -is [string]) { $text = [string]$value }
+  }
+  $html = $null
+  $rtf = $null
+  if ($Data.GetDataPresent([System.Windows.Forms.DataFormats]::Html)) {
+    $html = [string]$Data.GetData([System.Windows.Forms.DataFormats]::Html)
+  }
+  if ($Data.GetDataPresent([System.Windows.Forms.DataFormats]::Rtf)) {
+    $rtf = [string]$Data.GetData([System.Windows.Forms.DataFormats]::Rtf)
+  }
+  $files = @()
+  if ($Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) {
+    $files = @($Data.GetData([System.Windows.Forms.DataFormats]::FileDrop))
+  }
+  $imagePng = $null
+  $hasImageFormat = $Data.GetDataPresent([System.Windows.Forms.DataFormats]::Bitmap) -or
+    $Data.GetDataPresent([System.Windows.Forms.DataFormats]::Dib)
+  if ($hasImageFormat) {
+    $image = $null
+    if ($Data.GetDataPresent([System.Windows.Forms.DataFormats]::Bitmap)) {
+      try { $image = $Data.GetData([System.Windows.Forms.DataFormats]::Bitmap) } catch { $image = $null }
+    }
+    if ($null -eq $image -and $Data.GetDataPresent([System.Windows.Forms.DataFormats]::Bitmap)) {
+      try { $image = $Data.GetData([System.Windows.Forms.DataFormats]::Bitmap, $true) } catch { $image = $null }
+    }
+    if ($null -eq $image) {
+      try { $image = [System.Windows.Forms.Clipboard]::GetImage() } catch { $image = $null }
+    }
+    if ($null -eq $image -or -not ($image -is [System.Drawing.Image])) {
+      throw 'the clipboard holds a picture that could not be read; clear the clipboard, then run try-app up'
+    }
+    $stream = New-Object System.IO.MemoryStream
+    try {
+      $image.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
+      $imagePng = [Convert]::ToBase64String($stream.ToArray())
+    } finally { $stream.Dispose() }
+  }
+  $hasData = ($null -ne $text) -or ($null -ne $html) -or ($null -ne $rtf) -or
+    ($files.Count -gt 0) -or ($null -ne $imagePng)
+  if (-not $hasData) {
+    throw "the clipboard holds a format try-app cannot restore ($($formats -join ', ')); copy text, a picture or files, or clear the clipboard, then run try-app up"
+  }
+  return [pscustomobject]@{
+    formats = $formats
+    empty = $false
+    text = $text
+    html = $html
+    rtf = $rtf
+    files = @($files)
+    imagePng = $imagePng
+  }
+}
+
+function New-ClipboardDataObject($Snapshot) {
+  Ensure-Forms
+  Add-Type -AssemblyName System.Drawing
+  if ($null -eq $Snapshot) { return $null }
+  $text = $Snapshot.text
+  $html = $Snapshot.html
+  $rtf = $Snapshot.rtf
+  $imagePng = $Snapshot.imagePng
+  $files = @()
+  if ($null -ne $Snapshot.files) {
+    $files = @($Snapshot.files | Where-Object { $null -ne $_ })
+  }
+  $hasContent = ($null -ne $text) -or ($null -ne $html) -or ($null -ne $rtf) -or
+    ($files.Count -gt 0) -or (-not [string]::IsNullOrEmpty([string]$imagePng))
+  if (-not $hasContent) {
+    if ($Snapshot.empty -eq $true) { return $null }
+    throw 'the clipboard snapshot holds no restorable data'
+  }
+  $data = New-Object System.Windows.Forms.DataObject
+  if (-not [string]::IsNullOrEmpty([string]$imagePng)) {
+    $bytes = [Convert]::FromBase64String([string]$imagePng)
+    $stream = New-Object System.IO.MemoryStream
+    $stream.Write($bytes, 0, $bytes.Length)
+    $stream.Position = 0
+    $image = [System.Drawing.Image]::FromStream($stream)
+    $bitmap = New-Object -TypeName System.Drawing.Bitmap -ArgumentList $image
+    $image.Dispose()
+    $stream.Dispose()
+    $data.SetImage($bitmap)
+  }
+  if ($files.Count -gt 0) {
+    $collection = New-Object System.Collections.Specialized.StringCollection
+    foreach ($file in $files) { [void]$collection.Add([string]$file) }
+    $data.SetFileDropList($collection)
+  }
+  if ($null -ne $rtf) {
+    $data.SetData([System.Windows.Forms.DataFormats]::Rtf, [string]$rtf)
+  }
+  if ($null -ne $html) {
+    $data.SetData([System.Windows.Forms.DataFormats]::Html, [string]$html)
+  }
+  if ($null -ne $text) {
+    $data.SetData([System.Windows.Forms.DataFormats]::UnicodeText, [string]$text)
+  }
+  return $data
+}
+
 function Get-ClipboardSnapshot {
   Ensure-Forms
-  $data = [System.Windows.Forms.Clipboard]::GetDataObject()
-  if ($null -eq $data) {
-    return [pscustomobject]@{ formats = @(); text = $null; html = $null }
+  $data = $null
+  try {
+    $data = [System.Windows.Forms.Clipboard]::GetDataObject()
+  } catch {
+    throw "could not read the clipboard: $($_.Exception.Message)"
   }
-  $formats = @($data.GetFormats())
-  $text = $null
-  $html = $null
-  if ($data.GetDataPresent([System.Windows.Forms.DataFormats]::UnicodeText)) {
-    $text = [string]$data.GetData([System.Windows.Forms.DataFormats]::UnicodeText)
-  }
-  if ($data.GetDataPresent([System.Windows.Forms.DataFormats]::Html)) {
-    $html = [string]$data.GetData([System.Windows.Forms.DataFormats]::Html)
-  }
-  return [pscustomobject]@{ formats = $formats; text = $text; html = $html }
+  return ConvertTo-ClipboardSnapshot $data
 }
 
 function Set-ClipboardSnapshot($Snapshot) {
   Ensure-Forms
-  if ($null -eq $Snapshot -or ($null -eq $Snapshot.text -and $null -eq $Snapshot.html)) {
+  $data = New-ClipboardDataObject $Snapshot
+  if ($null -eq $data) {
     [System.Windows.Forms.Clipboard]::Clear()
     return
-  }
-  $data = New-Object System.Windows.Forms.DataObject
-  if ($null -ne $Snapshot.html) {
-    $data.SetData([System.Windows.Forms.DataFormats]::Html, [string]$Snapshot.html)
-  }
-  if ($null -ne $Snapshot.text) {
-    $data.SetData([System.Windows.Forms.DataFormats]::UnicodeText, [string]$Snapshot.text)
   }
   [System.Windows.Forms.Clipboard]::SetDataObject($data, $true, 10, 100)
 }
@@ -951,7 +1061,95 @@ function Get-SettingsWindow([int]$ProcessId) {
   return $null
 }
 
-function Get-Controls($Root) {
+function Get-SelectedUiaOption($Root) {
+  try {
+    $selectionPattern = $Root.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+    $selected = @($selectionPattern.Current.GetSelection())
+    if ($selected.Count -gt 0) {
+      $name = [string]$selected[0].Current.Name
+      if (-not [string]::IsNullOrWhiteSpace($name)) { return $name }
+    }
+  } catch {}
+  try {
+    $all = $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($item in $all) {
+      try {
+        $name = [string]$item.Current.Name
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        $selection = $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+        if ($selection.Current.IsSelected) { return $name }
+      } catch {}
+    }
+  } catch {}
+  return ''
+}
+
+function Get-DropDownValue($Element, [bool]$AllowOpen) {
+  try {
+    $valuePattern = $Element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $current = [string]$valuePattern.Current.Value
+    if (-not [string]::IsNullOrEmpty($current)) { return $current }
+  } catch {}
+  $selected = Get-SelectedUiaOption $Element
+  if (-not [string]::IsNullOrEmpty($selected)) { return $selected }
+  if (-not $AllowOpen) { return 'value not exposed' }
+  $expand = $null
+  try { $expand = $Element.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern) } catch { return 'value not exposed' }
+  if ($null -eq $expand) { return 'value not exposed' }
+  try {
+    if ($expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
+      $expand.Expand()
+      Start-Sleep -Milliseconds 150
+    }
+    $selected = Get-SelectedUiaOption $Element
+    try { $expand.Collapse() } catch {}
+    if (-not [string]::IsNullOrEmpty($selected)) { return $selected }
+  } catch {
+    try { $expand.Collapse() } catch {}
+  }
+  return 'value not exposed'
+}
+
+function Get-ComboOptions($Element) {
+  $expand = $null
+  try { $expand = $Element.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern) } catch {}
+  if ($null -eq $expand) { return [pscustomobject]@{ Options = @(); Expand = $null } }
+  try {
+    if ($expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
+      $expand.Expand()
+      Start-Sleep -Milliseconds 150
+    }
+  } catch {
+    return [pscustomobject]@{ Options = @(); Expand = $expand }
+  }
+  $options = @()
+  try {
+    $all = $Element.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($child in $all) {
+      try {
+        $name = [string]$child.Current.Name
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        $selection = $null
+        try { $selection = $child.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern) } catch {}
+        $type = $child.Current.ControlType.ProgrammaticName
+        if ($null -eq $selection -and $type -ne 'ControlType.ListItem' -and $type -ne 'ControlType.MenuItem') { continue }
+        $selected = $false
+        if ($null -ne $selection) {
+          try { $selected = [bool]$selection.Current.IsSelected } catch {}
+        }
+        $options += [pscustomobject]@{
+          Element = $child
+          Name = $name
+          Selected = $selected
+          Selection = $selection
+        }
+      } catch {}
+    }
+  } catch {}
+  return [pscustomobject]@{ Options = @($options); Expand = $expand }
+}
+
+function Get-Controls($Root, [switch]$ReadCombos) {
   Ensure-Uia
   $result = New-Object System.Collections.ArrayList
   $all = $null
@@ -998,7 +1196,7 @@ function Get-Controls($Root) {
         }
       } elseif ($kind -eq 'link') {
         try { $invoke = $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern) } catch {}
-      } else {
+      } elseif ($kind -ne 'drop-down') {
         try { $valuePattern = $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern) } catch {}
       }
       $value = ''
@@ -1015,9 +1213,7 @@ function Get-Controls($Root) {
           if ($found.Length -eq 0) { $value = '(empty)' } else { $value = $found -replace "`n", '\n' }
         } else { $value = '(empty)' }
       } elseif ($kind -eq 'drop-down') {
-        if ($null -ne $valuePattern -and -not [string]::IsNullOrEmpty([string]$valuePattern.Current.Value)) {
-          $value = [string]$valuePattern.Current.Value
-        } else { $value = 'value not exposed' }
+        $value = Get-DropDownValue $element ([bool]$ReadCombos)
       } elseif ($kind -eq 'slider') {
         if ($null -ne $valuePattern) { $value = [string]$valuePattern.Current.Value }
       }
@@ -1026,7 +1222,6 @@ function Get-Controls($Root) {
         Kind = $kind
         Name = $name
         Value = $value
-        Type = $type
         Toggle = $toggle
         Invoke = $invoke
         Selection = $selection
@@ -1092,12 +1287,12 @@ function Ensure-SettingsWindow($Journal) {
 
 function Get-JournalAppPid($Journal) {
   $entries = @()
-  $raw = Get-JournalValue $Journal 'appPids'
+  $raw = $Journal.appPids
   if ($null -ne $raw) { $entries = @($raw) }
   for ($i = $entries.Count - 1; $i -ge 0; $i--) {
     $entry = $entries[$i]
     if ($null -eq $entry) { continue }
-    if (Test-ProcessIdentity ([int]$entry.pid) ([string]$entry.start)) { return [int]$entry.pid }
+    if (Test-ProcessIdentity ([int]$entry.pid) $entry.start) { return [int]$entry.pid }
   }
   return 0
 }
@@ -1189,7 +1384,7 @@ function Invoke-Look {
   Ensure-SettingsWindow $journal | Out-Null
   $window = Get-SettingsWindow $appPid
   $controls = @()
-  if ($null -ne $window) { $controls = @(Get-Controls $window) }
+  if ($null -ne $window) { $controls = @(Get-Controls $window -ReadCombos) }
   if ($controls.Count -gt 0) {
     Write-Output 'controls:'
     foreach ($control in $controls) {
@@ -1216,24 +1411,13 @@ function Invoke-Press([string]$Name) {
   }
   try { $control = Get-MatchedControl $controls $Name } catch { Stop-TryApp $_.Exception.Message "$($script:Self) look" }
   $before = Get-ControlsSnapshotForPid $appPid
-  $acted = $false
-  if (($control.Kind -eq 'switch' -or $control.Kind -eq 'radio') -and $null -ne $control.Toggle) {
+  if ($null -ne $control.Toggle) {
     $control.Toggle.Toggle()
-    $acted = $true
-  } elseif ($control.Kind -eq 'radio' -and $null -ne $control.Selection) {
-    $control.Selection.Select()
-    $acted = $true
-  } elseif ($null -ne $control.Invoke) {
-    $control.Invoke.Invoke()
-    $acted = $true
-  } elseif ($null -ne $control.Toggle) {
-    $control.Toggle.Toggle()
-    $acted = $true
   } elseif ($null -ne $control.Selection) {
     $control.Selection.Select()
-    $acted = $true
-  }
-  if (-not $acted) {
+  } elseif ($null -ne $control.Invoke) {
+    $control.Invoke.Invoke()
+  } else {
     Stop-TryApp "`"$Name`" has no action to press" "$($script:Self) look"
   }
   [void](Wait-ControlsChanged $appPid $before 3000)
@@ -1260,37 +1444,54 @@ function Invoke-TypeControl([string]$Name, [string]$Text) {
   [TryAppWin32]::FocusWindow($hwnd) | Out-Null
   Start-Sleep -Milliseconds 150
   if ($control.Kind -eq 'drop-down') {
-    $before = Get-ControlsSnapshotForPid $appPid
-    $selected = $false
-    try {
-      $expand = $control.Element.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-      $expand.Expand()
-      Start-Sleep -Milliseconds 150
-      $condition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::NameProperty, $Text)
-      $items = $control.Element.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
-      foreach ($item in $items) {
-        try {
-          $selection = $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-          $selection.Select()
-          $selected = $true
-          break
-        } catch {}
-      }
-      try { $expand.Collapse() } catch {}
-    } catch {}
-    if (-not $selected) {
-      $control.Element.SetFocus()
-      Start-Sleep -Milliseconds 100
-      if ([TryAppWin32]::ForegroundProcessId() -ne $appPid) {
-        Stop-TryApp 'the Settings window did not take the foreground for typing' "$($script:Self) up"
-      }
-      [System.Windows.Forms.SendKeys]::SendWait((ConvertTo-SendKeys $Text))
-      Start-Sleep -Milliseconds 80
-      [System.Windows.Forms.SendKeys]::SendWait('{TAB}')
+    $comboState = Get-ComboOptions $control.Element
+    $options = @($comboState.Options)
+    if ($options.Count -eq 0) {
+      try { if ($null -ne $comboState.Expand) { $comboState.Expand.Collapse() } } catch {}
+      Stop-TryApp "could not read the options of drop-down `"$Name`"" "$($script:Self) look"
     }
-    [void](Wait-ControlsChanged $appPid $before 2500)
-    Write-Output "typed: $Name = $Text (value not exposed)"
+    $optionNames = @($options | ForEach-Object { $_.Name })
+    $wantedText = $Text.Trim().ToLowerInvariant()
+    $matches = @($options | Where-Object { $_.Name.Trim().ToLowerInvariant() -eq $wantedText })
+    if ($matches.Count -eq 0) {
+      try { if ($null -ne $comboState.Expand) { $comboState.Expand.Collapse() } } catch {}
+      Stop-TryApp "no option `"$Text`" in drop-down `"$Name`". Options: $($optionNames -join ', ')" "$($script:Self) look"
+    }
+    $target = $matches[0]
+    $selected = $false
+    if ($null -ne $target.Selection) {
+      try { $target.Selection.Select(); $selected = $true } catch { $selected = $false }
+    }
+    if (-not $selected) {
+      try {
+        $invoke = $target.Element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+        $invoke.Invoke()
+        $selected = $true
+      } catch { $selected = $false }
+    }
+    try { if ($null -ne $comboState.Expand) { $comboState.Expand.Collapse() } } catch {}
+    if (-not $selected) {
+      Stop-TryApp "could not select option `"$Text`" in drop-down `"$Name`"" "$($script:Self) look"
+    }
+    $confirmed = $false
+    $deadline = [DateTime]::UtcNow.AddSeconds(3)
+    while ([DateTime]::UtcNow -lt $deadline) {
+      $currentWindow = Get-SettingsWindow $appPid
+      if ($null -ne $currentWindow) {
+        $currentControls = @(Get-Controls $currentWindow -ReadCombos)
+        $wanted = $Name.Trim().ToLowerInvariant()
+        $currentMatch = @($currentControls | Where-Object { $_.Name.Trim().ToLowerInvariant() -eq $wanted })
+        if ($currentMatch.Count -eq 1 -and $currentMatch[0].Value -eq $Text) {
+          $confirmed = $true
+          break
+        }
+      }
+      Start-Sleep -Milliseconds 150
+    }
+    if (-not $confirmed) {
+      Stop-TryApp "the drop-down `"$Name`" did not become `"$Text`"" "$($script:Self) look"
+    }
+    Write-Output "typed: $Name = $Text"
     return
   }
   $control.Element.SetFocus()
@@ -1358,11 +1559,11 @@ function Stop-AllThalvi {
 
 function Stop-RecordedHelpers($Journal) {
   $helpers = @()
-  $raw = Get-JournalValue $Journal 'helperPids'
+  $raw = $Journal.helperPids
   if ($null -ne $raw) { $helpers = @($raw) }
   foreach ($entry in $helpers) {
     if ($null -eq $entry) { continue }
-    if (Test-ProcessIdentity ([int]$entry.pid) ([string]$entry.start)) {
+    if (Test-ProcessIdentity ([int]$entry.pid) $entry.start) {
       Stop-ProcessTree ([int]$entry.pid)
     }
   }
@@ -1378,7 +1579,7 @@ function Restore-DataDir($Journal) {
     if (Test-Path -LiteralPath $backupDir) {
       if (Test-Path -LiteralPath $dataDir) {
         if (-not $hasMarker) {
-          throw "refusing to replace $dataDir: it has no try-app marker and the saved folder is still at $backupDir"
+          throw "refusing to replace ${dataDir}: it has no try-app marker and the saved folder is still at $backupDir"
         }
         Remove-Item -LiteralPath $dataDir -Recurse -Force
       }
@@ -1399,32 +1600,32 @@ function Restore-DataDir($Journal) {
 }
 
 function Invoke-DownJournal($Journal, [string]$JournalPath) {
-  $runId = [string](Get-JournalValue $Journal 'runId')
-  $takeover = (Get-JournalValue $Journal 'takeover') -eq $true
+  $runId = [string]($Journal.runId)
+  $takeover = ($Journal.takeover) -eq $true
   if ($takeover) {
     Stop-RecordedHelpers $Journal
     $appPids = @()
-    $rawApp = Get-JournalValue $Journal 'appPids'
+    $rawApp = $Journal.appPids
     if ($null -ne $rawApp) { $appPids = @($rawApp) }
     foreach ($entry in $appPids) {
       if ($null -eq $entry) { continue }
-      if (Test-ProcessIdentity ([int]$entry.pid) ([string]$entry.start)) {
+      if (Test-ProcessIdentity ([int]$entry.pid) $entry.start) {
         Stop-ProcessTree ([int]$entry.pid)
       }
     }
     Stop-AllThalvi
-    if ((Get-JournalValue $Journal 'startupSaved') -eq $true) {
-      Restore-StartupRegistry (Get-JournalValue $Journal 'startup')
+    if (($Journal.startupSaved) -eq $true) {
+      Restore-StartupRegistry ($Journal.startup)
     }
     Restore-DataDir $Journal
-    if ((Get-JournalValue $Journal 'clipboardSaved') -eq $true) {
-      $clipboardFile = [string](Get-JournalValue $Journal 'clipboardFile')
+    if (($Journal.clipboardSaved) -eq $true) {
+      $clipboardFile = [string]($Journal.clipboardFile)
       if ($clipboardFile -and (Test-Path -LiteralPath $clipboardFile)) {
         $snapshot = Read-JsonFile $clipboardFile
         if ($null -ne $snapshot) { Set-ClipboardSnapshot $snapshot }
       }
     }
-    $resident = Get-JournalValue $Journal 'resident'
+    $resident = $Journal.resident
     if ($null -ne $resident -and $resident.ran -eq $true) {
       $residentPath = [string]$resident.path
       if (-not (Test-Path -LiteralPath $residentPath)) {
@@ -1478,15 +1679,15 @@ function Invoke-Down {
         throw "another worktree holds this machine: $($journal.worktree) (pid $($journal.holderPid), stage $($journal.stage)); run try-app down there"
       }
     }
-    Set-JournalValue $journal 'holderPid' $PID
-    Set-JournalValue $journal 'holderStart' (Get-OwnProcessStart)
-    Set-JournalValue $journal 'stage' 'down'
+    $journal.holderPid = $PID
+    $journal.holderStart = (Get-OwnProcessStart)
+    $journal.stage = 'down'
     Write-JsonFileAtomic $journalPath $journal
   } finally {
     Unlock-Journal $mutex
   }
   Invoke-DownJournal $journal $journalPath
-  if ((Get-JournalValue $journal 'takeover') -eq $true) {
+  if (($journal.takeover) -eq $true) {
     Write-Output 'down: restored the machine'
   } else {
     Write-Output 'down: nothing to stop'
@@ -1535,11 +1736,11 @@ try { [System.Windows.Forms.Application]::Run($form) } finally { $form.Dispose()
   $helperPid = [TryAppWin32]::StartHidden($psExe, @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', $helperScript, '-Readback', $readback), $scratchDir, $scratchLog)
   $helperStart = Get-ProcessStart $helperPid
   $helpers = @()
-  $rawHelpers = Get-JournalValue $journal 'helperPids'
+  $rawHelpers = $journal.helperPids
   if ($null -ne $rawHelpers) { $helpers = @($rawHelpers) }
   if ($null -ne $helperStart) {
     $helpers += [pscustomobject]@{ pid = $helperPid; start = $helperStart }
-    Set-JournalValue $journal 'helperPids' $helpers
+    $journal.helperPids = $helpers
     Write-JsonFileAtomic $script:JournalPath $journal
   }
   $hwnd = [IntPtr]::Zero
@@ -1619,7 +1820,6 @@ function Invoke-Up {
   try {
     $journal = Enter-TryAppLock 'build'
     Assert-CheckReady 'windows'
-    Update-JournalFields $journal @{ stage = 'build' }
     $exe = Ensure-Built
     Update-JournalFields $journal @{ stage = 'build-done'; appExe = $exe }
     $resident = [pscustomobject]@{ ran = $false; path = ''; paused = $false }
@@ -1731,10 +1931,10 @@ function Invoke-Up {
       throw "the app exited at once: $(Get-LogTail $appLog 8)"
     }
     $appPids = @([pscustomobject]@{ pid = $appPid; start = $appStart })
-    Set-JournalValue $journal 'appPids' $appPids
-    Set-JournalValue $journal 'holderPid' $appPid
-    Set-JournalValue $journal 'holderStart' $appStart
-    Set-JournalValue $journal 'stage' 'app-started'
+    $journal.appPids = $appPids
+    $journal.holderPid = $appPid
+    $journal.holderStart = $appStart
+    $journal.stage = 'app-started'
     Write-JsonFileAtomic $script:JournalPath $journal
     $state = $null
     $deadline = [DateTime]::UtcNow.AddSeconds(90)
@@ -1814,7 +2014,7 @@ function Invoke-Up {
     }
     $fresh = $null
     if (Test-Path -LiteralPath $script:JournalPath) { $fresh = Read-JsonFile $script:JournalPath }
-    if ($null -eq $fresh -or (Get-JournalValue $fresh 'takeover') -ne $true) {
+    if ($null -eq $fresh -or ($fresh.takeover) -ne $true) {
       if (Test-Path -LiteralPath $script:JournalPath) {
         $current = Read-JsonFile $script:JournalPath
         if ($null -eq $current -or [string]$current.runId -eq [string]$journal.runId) {

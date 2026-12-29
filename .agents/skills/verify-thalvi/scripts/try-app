@@ -84,7 +84,7 @@ ui_needs_build() {
   local ui="$root/crates/thalvi-app/ui"
   [ -f "$ui/dist/settings.html" ] || return 0
   [ -n "$(find "$ui/src" "$ui/settings.html" "$ui/vite.config.ts" "$ui/package-lock.json" \
-    -type f -newer "$ui/dist/settings.html" -print -quit 2>/dev/null)" ]
+    "$ui/palette.json" "$ui/tsconfig.json" -type f -newer "$ui/dist/settings.html" -print -quit 2>/dev/null)" ]
 }
 
 collect_missing() {
@@ -260,17 +260,14 @@ ensure_build() {
     }
   fi
   printf 'try-app: building the app...\n' >&2
+  local -a build_prefix=()
   if [ -x "$root/.github/scripts/try" ] && command -v dev-job >/dev/null 2>&1; then
-    (cd "$root" && .github/scripts/try --local -- cargo build -p thalvi-app --locked --target-dir target) >>"$log" 2>&1 || {
-      tail -n 15 "$log" >&2 || true
-      fail "the app build failed (log: $log)" "$SELF up"
-    }
-  else
-    (cd "$root" && cargo build -p thalvi-app --locked --target-dir target) >>"$log" 2>&1 || {
-      tail -n 15 "$log" >&2 || true
-      fail "the app build failed (log: $log)" "$SELF up"
-    }
+    build_prefix=(.github/scripts/try --local --)
   fi
+  (cd "$root" && "${build_prefix[@]}" cargo build -p thalvi-app --locked --target-dir target) >>"$log" 2>&1 || {
+    tail -n 15 "$log" >&2 || true
+    fail "the app build failed (log: $log)" "$SELF up"
+  }
   [ -x "$root/target/debug/thalvi-desktop" ] || fail "the build did not produce target/debug/thalvi-desktop" "$SELF up"
   [ -f "$root/target/debug/libwebgpu_dawn.so" ] || fail "the build did not produce target/debug/libwebgpu_dawn.so" "$SELF up"
   cp -f "$root/target/debug/thalvi-desktop" "$wt_base/bin/thalvi-desktop.tmp"
@@ -608,7 +605,7 @@ cmd_type() {
   focus_settings || fail "the Settings window did not take focus" "$SELF up"
   local err="$RUN/out/type.err" out message kind
   if out=$(run_atspi "$RUN" focus "$name" 2>"$err"); then
-    kind=${out%%$'\t'*}
+    kind=$out
   else
     message=$(cat "$err" 2>/dev/null || true)
     [ -n "$message" ] || message="could not find control \"$name\""
@@ -618,6 +615,16 @@ cmd_type() {
     "text field" | "number field" | "drop-down") ;;
     *) fail "control \"$name\" is a $kind, not a text field or drop-down" "$SELF press \"$name\"" ;;
   esac
+  if [ "$kind" = "drop-down" ]; then
+    if out=$(run_atspi "$RUN" choose "$name" "$text" 2>"$err"); then
+      printf 'typed: %s = %s\n' "$name" "$text"
+    else
+      message=$(cat "$err" 2>/dev/null || true)
+      [ -n "$message" ] || message="could not choose \"$text\" in \"$name\""
+      fail "$message" "$SELF look"
+    fi
+    return 0
+  fi
   if [ "$DESKTOP" = gnome ]; then
     "$rig" gnome "$RUN" down Control_L >/dev/null
     "$rig" gnome "$RUN" key a >/dev/null
@@ -629,17 +636,12 @@ cmd_type() {
   else
     "$rig" sh "$RUN" wtype -M ctrl a -m ctrl -s 80 "$text" -s 80 -k Tab >/dev/null
   fi
-  if [ "$kind" = "drop-down" ]; then
-    run_atspi "$RUN" settle 3 >/dev/null || true
-    printf 'typed: %s = %s (value not exposed)\n' "$name" "$text"
+  if out=$(run_atspi "$RUN" wait-value "$name" "$text" 6 2>"$err"); then
+    printf 'typed: %s = %s\n' "$name" "$text"
   else
-    if out=$(run_atspi "$RUN" wait-value "$name" "$text" 6 2>"$err"); then
-      printf 'typed: %s = %s\n' "$name" "$text"
-    else
-      message=$(cat "$err" 2>/dev/null || true)
-      [ -n "$message" ] || message="text in \"$name\" did not become \"$text\""
-      fail "$message" "$SELF look"
-    fi
+    message=$(cat "$err" 2>/dev/null || true)
+    [ -n "$message" ] || message="text in \"$name\" did not become \"$text\""
+    fail "$message" "$SELF look"
   fi
 }
 

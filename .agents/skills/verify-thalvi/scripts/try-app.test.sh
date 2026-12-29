@@ -93,12 +93,13 @@ class StateSet:
 
 
 class Accessible:
-    def __init__(self, role, name, states=None, text=None, children=None):
+    def __init__(self, role, name, states=None, text=None, children=None, group=None):
         self.role = role
         self.name = name
         self.states = list(states or [])
         self.text = text
         self.children = list(children or [])
+        self.group = group if group is not None else [self]
 
     def get_role_name(self):
         return self.role
@@ -127,7 +128,17 @@ class Accessible:
         return True
 
     def get_n_actions(self):
-        return 1
+        return len(self.action_names())
+
+    def action_names(self):
+        if self.role == "table cell":
+            return ["expand or contract", "edit", "activate"]
+        if self.role == "combo box":
+            return ["select"]
+        return ["press"]
+
+    def get_action_name(self, index):
+        return self.action_names()[index]
 
     def toggle_checked(self):
         if "checked" in self.states:
@@ -163,6 +174,17 @@ class Action:
         if accessible.role == "toggle button":
             accessible.toggle_checked()
             return True
+        if accessible.role == "table cell":
+            for sibling in accessible.group:
+                if "selected" in sibling.states:
+                    sibling.states.remove("selected")
+            accessible.states.append("selected")
+            import os
+            path = os.environ.get("FAKE_GI_SELECTED")
+            if path:
+                with open(path, "w") as handle:
+                    handle.write(accessible.name)
+            return True
         if accessible.role in ("button", "radio button", "combo box", "entry"):
             return True
         return False
@@ -191,6 +213,25 @@ class Atspi:
         Accessible("button", "Copy", ["showing"]),
     ]
     entries = Accessible("entry", "Entries to keep", ["editable", "showing"], text="200")
+    import os
+    _selected = "System"
+    _selected_path = os.environ.get("FAKE_GI_SELECTED")
+    if _selected_path:
+        try:
+            with open(_selected_path) as _handle:
+                _selected = _handle.read().strip() or "System"
+        except OSError:
+            pass
+    options = [
+        Accessible("table cell", "System", ["transient", "selectable"] + (["selected"] if _selected == "System" else [])),
+        Accessible("table cell", "Light", ["transient", "selectable"] + (["selected"] if _selected == "Light" else [])),
+        Accessible("table cell", "Dark", ["transient", "selectable"] + (["selected"] if _selected == "Dark" else [])),
+    ]
+    for option in options:
+        option.group = options
+    theme = Accessible("combo box", "Theme", ["showing"], children=[
+        Accessible("tree table", "", ["showing"], children=options),
+    ])
     frame = Accessible("frame", "Thalvi settings", ["showing"], children=[
         Accessible("entry", "Search settings", ["editable", "showing"], text=""),
         Accessible("button", "Overlay & sounds", ["showing"]),
@@ -198,7 +239,7 @@ class Atspi:
         copies[0],
         copies[1],
         entries,
-        Accessible("combo box", "Theme", ["showing"]),
+        theme,
     ])
     app = Accessible("application", "app-bin", children=[frame])
     desktop = Accessible("application", "desktop", children=[app])
@@ -221,7 +262,7 @@ test_atspi_matching() {
   out=$(PYTHONPATH="$fakegi" python3 "$real_helper" look 2>&1) && rc=0 || rc=$?
   if [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q 'switch      Wake sound  off' &&
     printf '%s\n' "$out" | grep -q 'text field  Entries to keep  200' &&
-    printf '%s\n' "$out" | grep -q 'drop-down   Theme  value not exposed'; then
+    printf '%s\n' "$out" | grep -q 'drop-down   Theme  System'; then
     pass 'AT-SPI look prints switch, value and drop-down controls'
   else
     printf '%s\n' "$out" >&2
@@ -258,6 +299,22 @@ test_atspi_matching() {
   fi
   expect_status 0 'AT-SPI wait-value accepts the field value' env PYTHONPATH="$fakegi" python3 "$real_helper" wait-value 'Entries to keep' 200 1
   expect_status 1 'AT-SPI wait-value rejects another value' env PYTHONPATH="$fakegi" python3 "$real_helper" wait-value 'Entries to keep' 50 1
+  out=$(PYTHONPATH="$fakegi" FAKE_GI_SELECTED="$scratch/fake-gi-selected" python3 "$real_helper" choose 'Theme' 'Dark' 2>&1) && rc=0 || rc=$?
+  after=$(PYTHONPATH="$fakegi" FAKE_GI_SELECTED="$scratch/fake-gi-selected" python3 "$real_helper" look 2>&1)
+  if [ "$rc" = 0 ] && printf '%s\n' "$after" | grep -q 'drop-down   Theme  Dark'; then
+    pass 'AT-SPI choose selects a drop-down option and look shows it'
+  else
+    printf '%s\n' "$out" "${after[@]}" >&2
+    fail "AT-SPI choose (exit $rc)"
+  fi
+  out=$(PYTHONPATH="$fakegi" python3 "$real_helper" choose 'Theme' 'Purple elephant' 2>&1) && rc=0 || rc=$?
+  if [ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'no option "Purple elephant"' &&
+    printf '%s' "$out" | grep -q 'Options: System, Light, Dark'; then
+    pass 'AT-SPI choose exits 1 and lists the options when there is no match'
+  else
+    printf '%s\n' "$out" >&2
+    fail "AT-SPI choose no match (exit $rc)"
+  fi
 }
 
 write_fake_repo() {

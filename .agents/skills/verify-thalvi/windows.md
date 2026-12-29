@@ -28,9 +28,9 @@ deletes only a folder carrying its marker), restores the `Run` and
 `StartupApproved\Run` values including absent ones, restores the clipboard from
 a user-only folder it then deletes, and restarts the resident app from its
 recorded path with `--login`, paused again if it was paused. It does not
-restore WebView2 data in `%LOCALAPPDATA%\dev.thalvi.desktop`. A `--config` file
-with `api_key` or `"key": "keyring"` is refused because it would use the real
-Credential Manager.
+restore WebView2 data in `%LOCALAPPDATA%\dev.thalvi.desktop`. Up refuses a
+clipboard holding a format it cannot restore, and a `--config` file with
+`api_key` or `"key": "keyring"` (it would use the real Credential Manager).
 
 Without the marker, use an active, unlocked desktop in the designated test
 account. SSH access or a headless agent in session 0 is not an interactive

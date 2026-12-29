@@ -99,9 +99,9 @@ function Get-LiveProcess {
 
 function Write-LiveJournal($Holder, [string]$Worktree) {
   $journal = New-JournalObject 'test'
-  Set-JournalValue $journal 'worktree' $Worktree
-  Set-JournalValue $journal 'holderPid' ([int]$Holder.Process.Id)
-  Set-JournalValue $journal 'holderStart' ([string]$Holder.Start)
+  $journal.worktree = $Worktree
+  $journal.holderPid = ([int]$Holder.Process.Id)
+  $journal.holderStart = ([string]$Holder.Start)
   Write-JsonFileAtomic $script:JournalPath $journal
   return $journal
 }
@@ -251,9 +251,9 @@ function Test-LockAndJournal {
 
   $deadPid = 2147483000
   $stale = New-JournalObject 'test'
-  Set-JournalValue $stale 'holderPid' $deadPid
-  Set-JournalValue $stale 'holderStart' '2000-01-01T00:00:00.0000000Z'
-  Set-JournalValue $stale 'takeover' $false
+  $stale.holderPid = $deadPid
+  $stale.holderStart = '2000-01-01T00:00:00.0000000Z'
+  $stale.takeover = $false
   Write-JsonFileAtomic $script:JournalPath $stale
   $started3 = Join-Path $scratch 'lock-started3'
   $acquired3 = Join-Path $scratch 'lock-acquired3'
@@ -292,13 +292,13 @@ function Test-RestoreNormal {
   New-Item -ItemType Directory -Force -Path $script:PrivateDir | Out-Null
   [System.IO.File]::WriteAllText((Join-Path $script:PrivateDir 'clipboard-test.json'), '{}')
   $journal = New-JournalObject 'app-started'
-  Set-JournalValue $journal 'takeover' $true
-  Set-JournalValue $journal 'originalPresent' $true
-  Set-JournalValue $journal 'backupDir' $backupDir
-  Set-JournalValue $journal 'startupSaved' $true
-  Set-JournalValue $journal 'startup' $savedStartup
-  Set-JournalValue $journal 'clipboardSaved' $false
-  Set-JournalValue $journal 'resident' ([pscustomobject]@{ ran = $true; path = $script:StubExe; paused = $true })
+  $journal.takeover = $true
+  $journal.originalPresent = $true
+  $journal.backupDir = $backupDir
+  $journal.startupSaved = $true
+  $journal.startup = $savedStartup
+  $journal.clipboardSaved = $false
+  $journal.resident = ([pscustomobject]@{ ran = $true; path = $script:StubExe; paused = $true })
   Write-JsonFileAtomic $script:JournalPath $journal
   $startedFile = Join-Path $script:StubDir 'started.txt'
   $pausedFile = Join-Path $script:StubDir 'paused.txt'
@@ -346,11 +346,11 @@ function Test-RestorePartial {
   New-Item -ItemType Directory -Force -Path $script:PrivateDir | Out-Null
   [System.IO.File]::WriteAllText((Join-Path $script:PrivateDir 'clipboard-test.json'), '{}')
   $journal = New-JournalObject 'moving-data'
-  Set-JournalValue $journal 'takeover' $true
-  Set-JournalValue $journal 'originalPresent' $true
-  Set-JournalValue $journal 'backupDir' $backupDir
-  Set-JournalValue $journal 'startupSaved' $false
-  Set-JournalValue $journal 'clipboardSaved' $false
+  $journal.takeover = $true
+  $journal.originalPresent = $true
+  $journal.backupDir = $backupDir
+  $journal.startupSaved = $false
+  $journal.clipboardSaved = $false
   Write-JsonFileAtomic $script:JournalPath $journal
   Invoke-Down
   Check ((Test-Path -LiteralPath (Join-Path $script:DataDir 'history.json')) -and
@@ -371,12 +371,12 @@ function Test-RestoreNoOriginal {
   [System.IO.File]::WriteAllText((Join-Path $script:DataDir '.try-app-test'), 'test')
   $backupDir = Join-Path $scratch 'data.try-app-saved-none'
   $journal = New-JournalObject 'test-data'
-  Set-JournalValue $journal 'takeover' $true
-  Set-JournalValue $journal 'originalPresent' $false
-  Set-JournalValue $journal 'backupDir' $backupDir
-  Set-JournalValue $journal 'startupSaved' $true
-  Set-JournalValue $journal 'startup' $savedStartup
-  Set-JournalValue $journal 'clipboardSaved' $false
+  $journal.takeover = $true
+  $journal.originalPresent = $false
+  $journal.backupDir = $backupDir
+  $journal.startupSaved = $true
+  $journal.startup = $savedStartup
+  $journal.clipboardSaved = $false
   Write-JsonFileAtomic $script:JournalPath $journal
   Invoke-Down
   $runAfter = Get-RegValue $script:RunKey 'Thalvi'
@@ -394,16 +394,58 @@ function Test-RestoreMarkerSafety {
   New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
   [System.IO.File]::WriteAllText((Join-Path $backupDir 'original.txt'), 'original')
   $journal = New-JournalObject 'test-data'
-  Set-JournalValue $journal 'takeover' $true
-  Set-JournalValue $journal 'originalPresent' $true
-  Set-JournalValue $journal 'backupDir' $backupDir
-  Set-JournalValue $journal 'startupSaved' $false
-  Set-JournalValue $journal 'clipboardSaved' $false
+  $journal.takeover = $true
+  $journal.originalPresent = $true
+  $journal.backupDir = $backupDir
+  $journal.startupSaved = $false
+  $journal.clipboardSaved = $false
   Write-JsonFileAtomic $script:JournalPath $journal
   $failed = $false
   try { Invoke-DownJournal $journal $script:JournalPath } catch { $failed = $_.Exception.Message -match 'no try-app marker' }
   Check ($failed -and (Test-Path -LiteralPath (Join-Path $script:DataDir 'precious.txt')) -and
     (Test-Path -LiteralPath $backupDir) -and (Test-Path -LiteralPath $script:JournalPath)) 'down refuses to delete a data folder without the marker'
+}
+
+function Test-ClipboardFormats {
+  Ensure-Forms
+  Add-Type -AssemblyName System.Drawing
+  $bitmap = New-Object System.Drawing.Bitmap 20, 10
+  $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+  $graphics.Clear([System.Drawing.Color]::FromArgb(255, 200, 30, 40))
+  $graphics.Dispose()
+  $data = New-Object System.Windows.Forms.DataObject
+  $data.SetImage($bitmap)
+  $data.SetData([System.Windows.Forms.DataFormats]::UnicodeText, 'clipboard text')
+  $data.SetData([System.Windows.Forms.DataFormats]::Html, '<b>clipboard text</b>')
+  $data.SetData([System.Windows.Forms.DataFormats]::Rtf, '{\rtf1 clipboard text}')
+  $collection = New-Object System.Collections.Specialized.StringCollection
+  [void]$collection.Add('C:\one.txt')
+  [void]$collection.Add('C:\two.txt')
+  $data.SetFileDropList($collection)
+  $snapshot = ConvertTo-ClipboardSnapshot $data
+  $json = ConvertTo-Json -InputObject $snapshot -Depth 8
+  $round = $json | ConvertFrom-Json
+  $restored = New-ClipboardDataObject $round
+  $image = $restored.GetImage()
+  $fileList = $restored.GetFileDropList()
+  $files = @()
+  if ($null -ne $fileList) { foreach ($file in $fileList) { $files += [string]$file } }
+  $ok = ($null -ne $image) -and ($image.Width -eq 20) -and ($image.Height -eq 10) -and
+    ([string]$restored.GetData([System.Windows.Forms.DataFormats]::UnicodeText) -eq 'clipboard text') -and
+    ([string]$restored.GetData([System.Windows.Forms.DataFormats]::Html) -eq '<b>clipboard text</b>') -and
+    ([string]$restored.GetData([System.Windows.Forms.DataFormats]::Rtf) -eq '{\rtf1 clipboard text}') -and
+    ($files.Count -eq 2) -and ($files[0] -eq 'C:\one.txt') -and ($files[1] -eq 'C:\two.txt')
+  if ($null -ne $image) { $image.Dispose() }
+  $bitmap.Dispose()
+  Check $ok 'clipboard snapshot restores image, text, HTML, RTF and files'
+  $data2 = New-Object System.Windows.Forms.DataObject
+  $data2.SetData('Thalvi Try App Unsupported Format', [byte[]](1, 2, 3))
+  $refused = $false
+  try { $null = ConvertTo-ClipboardSnapshot $data2 } catch { $refused = $_.Exception.Message -match 'cannot restore' }
+  Check $refused 'clipboard snapshot refuses a format it cannot restore'
+  $emptySnapshot = ConvertTo-ClipboardSnapshot $null
+  $emptyData = New-ClipboardDataObject $emptySnapshot
+  Check (($emptySnapshot.empty -eq $true) -and ($null -eq $emptyData)) 'empty clipboard snapshot clears rather than storing contents'
 }
 
 function Test-CutOffBeforeTakeover {
@@ -414,9 +456,9 @@ function Test-CutOffBeforeTakeover {
   New-Item -ItemType Directory -Force -Path $script:PrivateDir | Out-Null
   [System.IO.File]::WriteAllText((Join-Path $script:PrivateDir 'clipboard-test.json'), '{}')
   $stale = New-JournalObject 'build'
-  Set-JournalValue $stale 'holderPid' 2147483000
-  Set-JournalValue $stale 'holderStart' '2000-01-01T00:00:00.0000000Z'
-  Set-JournalValue $stale 'takeover' $false
+  $stale.holderPid = 2147483000
+  $stale.holderStart = '2000-01-01T00:00:00.0000000Z'
+  $stale.takeover = $false
   Write-JsonFileAtomic $script:JournalPath $stale
   Invoke-Down
   $startedFile = Join-Path $script:StubDir 'started.txt'
@@ -444,6 +486,7 @@ try {
   Test-RestorePartial
   Test-RestoreNoOriginal
   Test-RestoreMarkerSafety
+  Test-ClipboardFormats
   Test-CutOffBeforeTakeover
 } catch {
   Fail ("unexpected error: " + $_.Exception.Message)

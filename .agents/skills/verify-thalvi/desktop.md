@@ -47,7 +47,7 @@ Wayland sockets have a path limit.
 ```sh
 cd <worktree>   # at the commit to verify
 ui=crates/thalvi-app/ui
-[ -f $ui/dist/settings.html ] && [ -z "$(find $ui/src $ui/settings.html $ui/vite.config.ts $ui/package-lock.json -newer $ui/dist/settings.html)" ] ||
+[ -f $ui/dist/settings.html ] && [ -z "$(find $ui/src $ui/settings.html $ui/vite.config.ts $ui/package-lock.json $ui/palette.json $ui/tsconfig.json -newer $ui/dist/settings.html)" ] ||
   (cd $ui && { [ -d node_modules ] || npm ci; } && npm run build)
 T=target
 .github/scripts/try --local -- cargo build -p thalvi-app --locked --target-dir target &&

@@ -1,6 +1,9 @@
 #!/usr/bin/python3
 # AT-SPI controls of the Thalvi Settings window inside a verify rig sandbox; used by try-app.
 
+import os
+import socket
+import subprocess
 import sys
 import time
 
@@ -114,6 +117,173 @@ def text_value(acc):
     return None
 
 
+
+OPTION_ROLES = {"table cell", "menu item", "list item", "option", "tree item"}
+
+
+def option_nodes(app):
+    result = []
+    for node in walk(app):
+        if role(node) not in OPTION_ROLES:
+            continue
+        states = state_names(node)
+        parent = None
+        try:
+            parent = node.get_parent()
+        except Exception:
+            pass
+        parent_role = role(parent) if parent is not None else ""
+        if "transient" in states or parent_role in ("tree table", "menu", "list box"):
+            result.append(node)
+    return result
+
+
+def selected_option(nodes):
+    for node in nodes:
+        states = state_names(node)
+        if "selected" in states or "checked" in states:
+            return name(node)
+    return None
+
+
+def close_combo_popup():
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
+    input_socket = os.path.join(runtime, "rig-input.sock")
+    if os.path.exists(input_socket):
+        try:
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.connect(input_socket)
+                sock.sendall(b"key Escape\n")
+                sock.recv(8)
+            time.sleep(0.06)
+            return
+        except Exception:
+            pass
+    try:
+        subprocess.run(["wtype", "-k", "Escape"], timeout=5,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
+def wait_options(app, present, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        nodes = option_nodes(app)
+        if bool(nodes) == present:
+            return nodes
+        time.sleep(0.08)
+    return option_nodes(app)
+
+
+def combo_value(app, combo):
+    nodes = option_nodes(app)
+    opened = False
+    if not nodes:
+        try:
+            if not Atspi.Action.do_action(combo, 0):
+                return "value not exposed"
+        except Exception:
+            return "value not exposed"
+        opened = True
+        nodes = wait_options(app, True, 1.0)
+        if not nodes:
+            close_combo_popup()
+            wait_options(app, False, 1.0)
+            return "value not exposed"
+    value = selected_option(nodes)
+    if opened:
+        close_combo_popup()
+        wait_options(app, False, 1.0)
+    return value or "value not exposed"
+
+
+def choose_option(app, combo, control_name, option_text):
+    nodes = option_nodes(app)
+    opened = False
+    if not nodes:
+        try:
+            if not Atspi.Action.do_action(combo, 0):
+                print(f'could not open drop-down "{control_name}"', file=sys.stderr)
+                return 1
+        except Exception as error:
+            print(f'could not open drop-down "{control_name}": {error}', file=sys.stderr)
+            return 1
+        opened = True
+        nodes = wait_options(app, True, 1.0)
+    if not nodes:
+        if opened:
+            close_combo_popup()
+            wait_options(app, False, 1.0)
+        print(f'could not read the options of drop-down "{control_name}"', file=sys.stderr)
+        return 1
+    names = [name(node) for node in nodes]
+    wanted = option_text.strip().casefold()
+    matches = [node for node in nodes if name(node).casefold() == wanted]
+    if not matches:
+        if opened:
+            close_combo_popup()
+            wait_options(app, False, 1.0)
+        print(f'no option "{option_text}" in drop-down "{control_name}". Options: {", ".join(names)}', file=sys.stderr)
+        return 1
+    target = matches[0]
+    try:
+        actions = []
+        for index in range(target.get_n_actions()):
+            try:
+                actions.append((index, target.get_action_name(index)))
+            except Exception:
+                pass
+        chosen = None
+        for index, label in actions:
+            if (label or "").strip().lower() in ("activate", "click", "press", "select"):
+                chosen = index
+                break
+        if chosen is None and actions:
+            chosen = actions[0][0]
+        if chosen is not None:
+            Atspi.Action.do_action(target, chosen)
+        else:
+            parent = target.get_parent()
+            index = None
+            if parent is not None:
+                for child_index in range(parent.get_child_count()):
+                    child = parent.get_child_at_index(child_index)
+                    if child is not None and name(child) == name(target):
+                        index = child_index
+                        break
+            if parent is None or index is None or not Atspi.Selection.select_child(parent, index):
+                print(f'could not select option "{option_text}" in drop-down "{control_name}"', file=sys.stderr)
+                if opened:
+                    close_combo_popup()
+                return 1
+    except Exception as error:
+        print(f'selecting option "{option_text}" failed: {error}', file=sys.stderr)
+        if opened:
+            close_combo_popup()
+        return 1
+    deadline = time.monotonic() + 3.0
+    confirmed = False
+    while time.monotonic() < deadline:
+        time.sleep(0.12)
+        current = option_nodes(app)
+        if current:
+            if selected_option(current) == option_text:
+                confirmed = True
+                break
+        else:
+            value = combo_value(app, combo)
+            if value.casefold() == option_text.casefold():
+                confirmed = True
+                break
+    if option_nodes(app):
+        close_combo_popup()
+        wait_options(app, False, 1.0)
+    if not confirmed:
+        print(f'the drop-down "{control_name}" did not become "{option_text}"', file=sys.stderr)
+        return 1
+    return 0
+
 def describe(acc):
     kind_role = role(acc)
     if kind_role not in KINDS:
@@ -144,17 +314,16 @@ def describe(acc):
     return {"acc": acc, "kind": kind, "name": text, "value": value, "role": kind_role}
 
 
-def controls():
+def controls(read_combo=False):
     app = find_settings_app()
     if app is None:
         return []
     found = []
     for node in walk(app):
-        # Options inside a drop-down are not controls of the page.
-        if role(node) in ("menu", "menu item", "list item", "combo box") and role(node) != "combo box":
-            continue
         info = describe(node)
         if info is not None:
+            if read_combo and info["kind"] == "drop-down":
+                info["value"] = combo_value(app, node)
             found.append(info)
     return found
 
@@ -182,14 +351,6 @@ def names_of(entries):
 def find_named(entries, wanted):
     wanted = wanted.strip().casefold()
     return [entry for entry in entries if entry["name"].casefold() == wanted]
-
-
-def read_value(wanted):
-    entries = controls()
-    matches = find_named(entries, wanted)
-    if len(matches) == 1:
-        return matches[0]["value"]
-    return None
 
 
 def wait_stable(before, seconds):
@@ -222,7 +383,7 @@ def find_one(entries, wanted):
 
 
 def cmd_look():
-    entries = controls()
+    entries = controls(True)
     if not entries:
         return 1
     for entry in entries:
@@ -281,7 +442,7 @@ def cmd_focus(wanted):
     if not focused:
         print(f'could not focus "{wanted}"', file=sys.stderr)
         return 1
-    print(f'{match["kind"]}\t{match["role"]}')
+    print(match["kind"])
     return 0
 
 
@@ -306,9 +467,24 @@ def cmd_settle(seconds):
     return 0
 
 
+def cmd_choose(wanted, option_text):
+    app = find_settings_app()
+    if app is None:
+        print("the Settings window has no controls on the accessibility bus", file=sys.stderr)
+        return 1
+    entries = controls()
+    match = find_one(entries, wanted)
+    if match is None:
+        return 1
+    if match["kind"] != "drop-down":
+        print(f'"{wanted}" is a {match["kind"]}, not a drop-down', file=sys.stderr)
+        return 1
+    return choose_option(app, match["acc"], wanted, option_text)
+
+
 def main(argv):
     if len(argv) < 2:
-        print("usage: try-app-atspi.py look|press NAME|focus NAME|wait-value NAME TEXT SECONDS|settle SECONDS", file=sys.stderr)
+        print("usage: try-app-atspi.py look|press NAME|focus NAME|choose NAME OPTION|wait-value NAME TEXT SECONDS|settle SECONDS", file=sys.stderr)
         return 2
     try:
         command = argv[1]
@@ -318,6 +494,8 @@ def main(argv):
             return cmd_press(argv[2])
         if command == "focus" and len(argv) == 3:
             return cmd_focus(argv[2])
+        if command == "choose" and len(argv) == 4:
+            return cmd_choose(argv[2], argv[3])
         if command == "wait-value" and len(argv) == 5:
             return cmd_wait_value(argv[2], argv[3], argv[4])
         if command == "settle" and len(argv) == 3:
@@ -325,7 +503,7 @@ def main(argv):
     except Exception as error:
         print(f"accessibility control failed: {error}", file=sys.stderr)
         return 1
-    print("usage: try-app-atspi.py look|press NAME|focus NAME|wait-value NAME TEXT SECONDS|settle SECONDS", file=sys.stderr)
+    print("usage: try-app-atspi.py look|press NAME|focus NAME|choose NAME OPTION|wait-value NAME TEXT SECONDS|settle SECONDS", file=sys.stderr)
     return 2
 
 
