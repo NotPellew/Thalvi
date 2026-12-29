@@ -20,6 +20,9 @@ const RELOADS_NOT_FOLLOWED: &str = "Thalvi cannot follow Hyprland's config reloa
 /// The submap whose binds take the keys of the open list of recent dictations.
 pub(super) const LIST: &str = "thalvi";
 
+/// What the binds on Enter announce.
+const ENTER: &str = "thalvi-enter";
+
 /// A key as Hyprland knows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Key {
@@ -59,12 +62,15 @@ fn spellings(key: &Key) -> [String; 3] {
     [format!("code:{}", key.code), key.name.clone(), lower]
 }
 
-/// One bind Thalvi asks of Hyprland: a key without modifiers that runs `arg` in `dispatcher`.
+/// One bind Thalvi asks of Hyprland: a key that runs `arg` in `dispatcher`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Bind {
     key: Key,
     /// Fires when the key goes up instead of down.
     release: bool,
+    /// Leaves the key to the focused app and fires whichever modifiers are held; any other bind
+    /// takes the key and fires only without one.
+    passes: bool,
     /// The submap it works in; empty for the default one.
     submap: &'static str,
     dispatcher: &'static str,
@@ -77,15 +83,39 @@ impl Bind {
         Self {
             key,
             release,
+            passes: false,
             submap: "",
             dispatcher: "exec",
             arg: command,
         }
     }
 
+    /// The binds that report Enter, on the main keys and on the keypad.
+    fn enters() -> [Self; 2] {
+        [
+            ListKey::Enter.into(),
+            Key {
+                code: 104,
+                name: "KP_Enter".to_owned(),
+            },
+        ]
+        .map(|key| Self {
+            key,
+            release: false,
+            passes: true,
+            submap: "",
+            dispatcher: "event",
+            arg: ENTER.to_owned(),
+        })
+    }
+
     /// The commands that add this bind with its key spelled as `name`.
     fn keywords(&self, name: &str) -> Vec<String> {
-        let bind = if self.release { "bindrti" } else { "bind" };
+        let bind = match (self.release, self.passes) {
+            (true, _) => "bindrti",
+            (false, true) => "bindni",
+            (false, false) => "bind",
+        };
         let add = format!("keyword {bind} , {name}, {}, {}", self.dispatcher, self.arg);
         if self.submap.is_empty() {
             return vec![add];
@@ -228,7 +258,7 @@ fn key_alone(key: &KeyName) -> Result<(), HostError> {
 /// The binds each row needs: a Hold key and the paste-last key fire on their press and their
 /// release, and every other row only on the press. A paste-last row adds the list's submap, where
 /// Hyprland runs no other bind: its own release, which also leaves the submap in case Thalvi is
-/// gone, and the keys that work the list.
+/// gone, and the keys that work the list. Enter is reported beside them all.
 fn wanted(exe: &Path, keys: &[KeyBind]) -> Result<Vec<Bind>, HostError> {
     check(keys)?;
     let exe = quoted(exe)?;
@@ -266,10 +296,23 @@ fn wanted(exe: &Path, keys: &[KeyBind]) -> Result<Vec<Bind>, HostError> {
             dispatcher: "event",
             key: key.into(),
             release: false,
+            passes: false,
             arg: format!("thalvi-list-{}", key.name()),
         }));
     }
+    binds.extend(Bind::enters());
     Ok(binds)
+}
+
+/// Each key of `binds` once, in their order.
+fn keys_of<'a>(binds: impl IntoIterator<Item = &'a Bind>) -> Vec<&'a Key> {
+    let mut keys = Vec::new();
+    for bind in binds {
+        if !keys.contains(&&bind.key) {
+            keys.push(&bind.key);
+        }
+    }
+    keys
 }
 
 /// What Hyprland needs to hold every wanted bind.
@@ -286,8 +329,7 @@ struct Changes<'a> {
 /// of the user's shares the key. A bind identical to a wanted one is adopted, so it is neither added
 /// again nor in the way, and a leftover is replaced.
 fn missing<'a>(wanted: &[&'a Bind], rows: &[Row], owned: &[&Bind]) -> Result<Changes<'a>, String> {
-    let mut keys: Vec<&Key> = wanted.iter().map(|bind| &bind.key).collect();
-    keys.dedup();
+    let keys = keys_of(wanted.iter().copied());
     let (mut doubled, mut control_doubled, mut taken) = (Vec::new(), Vec::new(), Vec::new());
     let mut changes = Changes::default();
     for key in keys {
@@ -301,10 +343,11 @@ fn missing<'a>(wanted: &[&'a Bind], rows: &[Row], owned: &[&Bind]) -> Result<Cha
             .into_iter()
             .filter(|row| !wanted.iter().any(|bind| bind.is(row)))
             .collect();
-        // A bind of another submap never fires beside a wanted one.
+        // A bind of another submap never fires beside a wanted one, and one that passes its key on
+        // takes nothing from another Thalvi.
         let beside = |row: &&&Row| {
             let mut on_key = wanted.iter().filter(|bind| bind.key == *key);
-            on_key.any(|bind| bind.submap == row.submap)
+            on_key.any(|bind| !bind.passes && bind.submap == row.submap)
         };
         if foreign
             .iter()
@@ -538,8 +581,7 @@ impl<R: CommandRunner> Shared<R> {
     fn uninstall(&self) {
         let mut watches = self.installed.watches();
         watches.retain(|binds| !Arc::ptr_eq(binds, &self.binds));
-        let mut keys: Vec<_> = self.binds.iter().map(|bind| &bind.key).collect();
-        keys.dedup();
+        let keys = keys_of(self.binds.iter());
         let free: Vec<_> = keys
             .iter()
             .copied()
@@ -597,8 +639,7 @@ impl<R: CommandRunner> Shared<R> {
             self.install()
         } else {
             let watches = self.installed.watches();
-            let mut keys: Vec<_> = self.binds.iter().map(|bind| &bind.key).collect();
-            keys.dedup();
+            let keys = keys_of(self.binds.iter());
             let wanted: Vec<_> = keys.iter().flat_map(|key| latest(&watches, key)).collect();
             self.ensure(&wanted, &owned(&watches))
         };
@@ -664,8 +705,8 @@ pub(super) fn bind<R: CommandRunner + 'static>(
     tell: impl Fn(HoldReport) + Send + Sync + 'static,
 ) -> Result<HoldSource, HostError> {
     let mut binds = wanted(exe, keys)?;
-    if events.is_err() {
-        binds.retain(|bind| bind.submap != LIST);
+    if !events.as_ref().is_ok_and(|events| events.picker.is_some()) {
+        binds.retain(|bind| bind.dispatcher == "exec");
     }
     Ok(watch(
         run,
@@ -1077,6 +1118,7 @@ mod tests {
         let (told, reports) = mpsc::channel();
         let (sent, received) = mpsc::channel();
         let changes = sent.clone();
+        let (entered, enters) = mpsc::channel();
         let source = bind(
             Arc::clone(&hypr.runner),
             Installed::default(),
@@ -1086,6 +1128,7 @@ mod tests {
                 events.with_picker(
                     move |row, change| changes.send(Err((row, change))).unwrap(),
                     move |key| sent.send(Ok(key)).unwrap(),
+                    move || entered.send(()).unwrap(),
                 )
             }),
             move |report| told.send(report).unwrap(),
@@ -1110,6 +1153,8 @@ mod tests {
             (submap.to_owned(), key.to_owned(), up, does)
         };
         let expected = [
+            row("", "code:104", false, "event thalvi-enter"),
+            row("", "code:36", false, "event thalvi-enter"),
             row("", "code:74", false, "thalvi key 0 down"),
             row("", "code:74", true, "thalvi key 0 up"),
             row("resize", "code:9", false, "submap reset"),
@@ -1121,6 +1166,14 @@ mod tests {
             row("thalvi", "code:74", true, "submap reset"),
         ];
         assert_eq!(bound(), expected);
+        assert!(
+            hypr.commands()
+                .concat()
+                .contains("keyword bindni , code:36, event, thalvi-enter"),
+            "Enter still reaches the app, with Shift too"
+        );
+        writeln!(events, "custom>>thalvi-enter").unwrap();
+        assert_eq!(enters.recv_timeout(WAIT), Ok(()));
         let position = |arg: &str| {
             let binds = hypr.binds.lock().unwrap();
             binds

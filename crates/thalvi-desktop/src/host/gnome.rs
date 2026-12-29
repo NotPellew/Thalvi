@@ -112,6 +112,7 @@ impl Gnome {
         _keys: &[KeyBind],
         _on_change: impl Fn(usize, HoldChange) + Send + 'static,
         _on_list_key: impl Fn(ListKey) + Send + 'static,
+        _on_enter: impl Fn() + Send + 'static,
         _on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         Ok(HoldSource::Unavailable(
@@ -769,6 +770,7 @@ mod tests {
             )],
             |_, _| {},
             drop,
+            || {},
             drop,
         );
         assert!(matches!(source, Ok(HoldSource::Unavailable(reason)) if reason.contains("let go")));

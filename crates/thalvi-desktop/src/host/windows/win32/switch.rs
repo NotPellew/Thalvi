@@ -98,6 +98,7 @@ mod tests {
                 on_change: Box::new(move |row, change| told.send((row, change)).unwrap()),
                 list: ListHook::default(),
                 on_list_key: Box::new(|_| {}),
+                on_enter: Box::new(|| {}),
             });
         });
         changes

@@ -100,6 +100,7 @@ impl Hyprland {
     }
 
     /// Uses the running program's `key` command outside the picker and ordered events inside it.
+    /// `on_enter` hears each press of Enter, which the focused app gets too.
     /// The binds go when the watch is dropped and come back after a reload.
     ///
     /// [`HoldSource::Refused`] when another bind holds a key or Hyprland refuses the binds; its
@@ -111,6 +112,7 @@ impl Hyprland {
         keys: &[KeyBind],
         on_change: impl Fn(usize, HoldChange) + Send + 'static,
         on_list_key: impl Fn(ListKey) + Send + 'static,
+        on_enter: impl Fn() + Send + 'static,
         on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         /// Shared by every watch, since a key change has two at once.
@@ -127,7 +129,7 @@ impl Hyprland {
             INSTALLED.clone(),
             &exe,
             keys,
-            Events::system().map(|events| events.with_picker(on_change, on_list_key)),
+            Events::system().map(|events| events.with_picker(on_change, on_list_key, on_enter)),
             on_problem,
         )
     }

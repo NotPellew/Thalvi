@@ -1,6 +1,9 @@
 //! Watching the hold keys and the Control key: starting the watch, and what a refusal means.
 
+use std::sync::Arc;
+
 use thalvi_desktop::config::DesktopConfig;
+use thalvi_desktop::delivery::Delivery;
 use thalvi_desktop::host::{Desktop, HoldSource, HoldWatch, HostError};
 
 use crate::runner::{Control, EngineLink};
@@ -96,7 +99,13 @@ fn command_registration(source: Result<HoldSource, HostError>, keeping: bool) ->
 /// them, by a hook or binds of its own. Where the desktop offers no hold key, Settings says so and
 /// nothing looks like an error; where the desktop refuses, the refusal says so in plain words, and
 /// the rest of the app goes on. `keeping` says that the keys in use stay when the desktop refuses.
-pub(crate) fn watch_hold_keys(config: &DesktopConfig, link: &EngineLink, keeping: bool) -> Held {
+pub(crate) fn watch_hold_keys(
+    config: &DesktopConfig,
+    link: &EngineLink,
+    delivery: &Arc<Delivery<Desktop>>,
+    keeping: bool,
+) -> Held {
+    let delivery = Arc::clone(delivery);
     let input = link.hold_input();
     let binds = config.keys.clone();
     let control = link.control.clone();
@@ -110,6 +119,10 @@ pub(crate) fn watch_hold_keys(config: &DesktopConfig, link: &EngineLink, keeping
             },
             move |key| {
                 let _ = control.send(Control::ListKey(key));
+            },
+            move || {
+                let delivery = Arc::clone(&delivery);
+                tauri::async_runtime::spawn(async move { delivery.enter_pressed().await });
             },
             link.hold_problems(),
         ),

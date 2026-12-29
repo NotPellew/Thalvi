@@ -370,7 +370,8 @@ impl Windows {
     }
 
     /// Reports each press and release of `keys` to `on_change`, and of the open list's keys to
-    /// `on_list_key`, until the guard is dropped, and keeps them from the focused app. Both run
+    /// `on_list_key`, until the guard is dropped, and keeps them from the focused app. `on_enter`
+    /// hears each press of Enter that an app gets. All run
     /// inside the keyboard hook: they must not block.
     ///
     /// # Errors
@@ -379,10 +380,16 @@ impl Windows {
         keys: &[KeyBind],
         on_change: impl Fn(usize, HoldChange) + Send + 'static,
         on_list_key: impl Fn(ListKey) + Send + 'static,
+        on_enter: impl Fn() + Send + 'static,
         _on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
-        win32::watch_hold_keys(keys.to_vec(), Box::new(on_change), Box::new(on_list_key))
-            .map(HoldSource::Watching)
+        win32::watch_hold_keys(
+            keys.to_vec(),
+            Box::new(on_change),
+            Box::new(on_list_key),
+            Box::new(on_enter),
+        )
+        .map(HoldSource::Watching)
     }
 
     /// Reports each press of the Control key `key` to `on_press` until the returned watch is

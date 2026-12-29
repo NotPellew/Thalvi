@@ -422,7 +422,7 @@ impl AppState {
                 },
             },
         )?;
-        let mut held = watch_hold_keys(&config, &link, false);
+        let mut held = watch_hold_keys(&config, &link, &delivery, false);
         if let Some(notice) = held.refusal.take() {
             link.send(Control::HoldKeyFailed(notice));
         }
@@ -541,7 +541,7 @@ impl AppState {
         save_keys(
             &mut watch,
             keys_changed,
-            |keeping| watch_hold_keys(config, &self.link, keeping),
+            |keeping| watch_hold_keys(config, &self.link, &self.delivery, keeping),
             write,
         )?;
         drop(watch);
