@@ -12,6 +12,8 @@ pub extern service KeySys {
     fn key_next() -> i32 = "thalvi_key_next"
     /// How many milliseconds ago the last event happened; negative when nobody knows.
     fn key_age() -> i32 = "thalvi_key_age"
+    /// How many milliseconds ago Enter was last pressed in `window`, with or without Shift; negative when nobody saw it.
+    fn key_entered(window: u64) -> i32 = "thalvi_key_entered"
     fn key_stop() = "thalvi_key_stop"
 }
 

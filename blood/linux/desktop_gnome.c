@@ -352,6 +352,10 @@ int32_t gnome_key_age(void) {
     return -1;
 }
 
+int32_t gnome_key_entered(uint64_t) {
+    return -1;
+}
+
 void gnome_key_stop(void) {
     leave();
 }
