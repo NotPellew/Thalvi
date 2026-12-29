@@ -73,6 +73,12 @@ fn failure(speech: &SpeechSource, error: &SecondaryError) -> RecognizerError {
                 "{subject} returned HTTP {code}. Nothing was delivered. Check the address and API key under Settings → Providers."
             ),
         ),
+        SecondaryError::ServerError => (
+            TranscriptionFailure::ServerError,
+            format!(
+                "{subject} reported an error while transcribing. Nothing was delivered. Check the server's log."
+            ),
+        ),
         SecondaryError::BadResponse => (
             TranscriptionFailure::BadReply,
             format!(

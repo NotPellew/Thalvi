@@ -189,6 +189,8 @@ pub enum TranscriptionFailure {
     Timeout,
     /// The endpoint rejected the request with an HTTP error status.
     HttpStatus,
+    /// The endpoint reported an error inside its answer.
+    ServerError,
     /// The endpoint replied with a body that did not match its transcription API.
     BadReply,
 }
@@ -262,7 +264,9 @@ impl UserError for RecognizerError {
             Self::Transcription { failure, .. } => match failure {
                 TranscriptionFailure::Unreachable => "Can't reach speech server — Settings",
                 TranscriptionFailure::Timeout => "Speech server timed out — Settings",
-                TranscriptionFailure::HttpStatus => "Speech server error — Settings",
+                TranscriptionFailure::HttpStatus | TranscriptionFailure::ServerError => {
+                    "Speech server error — Settings"
+                }
                 TranscriptionFailure::BadReply => "Bad speech server reply — Settings",
             },
             Self::Behind { model, .. } => return format!("{model} is too slow"),

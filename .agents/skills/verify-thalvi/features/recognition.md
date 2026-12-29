@@ -4,7 +4,7 @@ The **Speech & spelling** page lists every recognizer once, On this computer fir
 a radio for the one in use; when the chosen server cannot be reached, a capture
 fails at once and says so in plain words with where to fix it.
 
-Spec: none — the packaged checks cover successful recognition. The refused connection and provider editor below remain manual.
+Spec: none — the packaged checks cover successful recognition. The refused connection, server-reported stream error and provider editor below remain manual.
 
 ## Sub-features
 
@@ -14,6 +14,7 @@ Spec: none — the packaged checks cover successful recognition. The refused con
 - `recognition-slow-warning` the model drop-down appends **likely too slow here** to each model that will likely not keep up on this computer, and the line under the row reads **Keeps up on this CPU** / **Keeps up on this GPU** or **Likely too slow on this CPU** before " · audio stays here"; picking a marked model shows an inline warning with **Use anyway** and **Keep current** before anything downloads — **Keep current** restores the drop-down and starts nothing, **Use anyway** starts the switch as in `recognition-model`.
 - `recognition-editor` On **Providers**, each server shows its host and model. **Add a speech server** starts with **Kind**; **Edit** opens **Editing “NAME”** with **Name**, **Address**, **API key**, **Model**, **Cancel** and **Save**; fields are drafts until **Save**.
 - `recognition-unreachable` a capture through an unreachable server fails with **FAILED — Can't reach speech server — Settings**.
+- `recognition-stream-error` a server that reports an error inside a successful streaming answer fails the capture with **FAILED — Speech server error — Settings** and pastes nothing.
 
 ## How to get to it (user POV)
 
@@ -34,6 +35,27 @@ Preconditions:
 - **Jump to setup.** On **Speech & spelling**, activate **Add a recognizer**. It opens **Providers** with focus in **Kind** in the add-server form. **Cancel** returns focus to **Add a speech server**. **Choose a recognizer** returns to the active radio without saving.
 - **Editor.** Open Providers, then Tab to **Edit** for Rig (on a 400×680 window; check the ring). `Return` opens **Editing “Rig”** with focus in **Name** within a frame. Its **Cancel** closes it without saving.
 - **Restore.** `ctl settings set` with the on-device entry active; `ctl state` shows it `loading`, then `ready`.
+
+### Server-reported stream error
+
+Start [the fixture](../scripts/stream-error-fixture.py) via Hyprland so it shares the sandbox's loopback, and set the active OpenAI-compatible entry to `http://127.0.0.1:18083/v1`:
+
+```sh
+cp .agents/skills/verify-thalvi/scripts/stream-error-fixture.py "$R/home/"
+$H hypr "$R" dispatch exec 'python3 /home/rig/stream-error-fixture.py > /tmp/out/fake.log 2>&1'
+$H ctl "$R" settings set '{"stt":{"entries":[{"kind":"open_ai","id":"u","name":"Upload","active":true,"address":"http://127.0.0.1:18083/v1","model":"first"}]}}'
+```
+
+Wait for `ready` in `$R/out/fake.log`. After each `settings set` that changes `model`, wait for a new `desktop_microphone_open` in `$MET`. Hold, wait for `desktop_transcription_ready`, feed [the dictation clip](dictation.md) (`$H say "$R" "$WAV"`), wait for `played NAME` in `$R/out/mic.log`, then release and wait for a new `desktop_capture_flow`.
+
+| model | Fixture sends | Expect |
+|---|---|---|
+| `first` | error object, `[DONE]` | **FAILED — Speech server error — Settings**, no paste |
+| `after` | delta, error object, `[DONE]` | same; the preview `The blue` never lands |
+| `typed` | delta, `type: "error"` event, `[DONE]` | same |
+| `unknown` | `type: "other"` event, delta, `[DONE]` | `The blue` pasted, calls `ok` |
+
+For each failure, `$MET` has `desktop_live_stt` `outcome: error` and `desktop_capture_flow` `outcome: failed`, `reason: recognizer`; `$R/out/typed.txt` does not grow, and `$H ctl "$R" copy-error` then `$H sh "$R" wl-paste -n` shows `The speech server "Upload" at http://127.0.0.1:18083/v1 reported an error while transcribing. Nothing was delivered. Check the server's log.` The fixture's error messages contain `SECRET-WORDS`, which must appear in neither the log nor the metrics.
 
 ### Warn before a slow model downloads
 

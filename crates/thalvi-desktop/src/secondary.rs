@@ -303,6 +303,8 @@ pub enum SecondaryError {
     Unreachable,
     #[error("The transcription server failed with status {0}.")]
     Status(u16),
+    #[error("The transcription server reported an error.")]
+    ServerError,
     #[error("The transcription server returned an unexpected answer.")]
     BadResponse,
 }
@@ -460,6 +462,11 @@ async fn read_transcription(
                 }
                 let value: Value =
                     serde_json::from_str(data).map_err(|_| SecondaryError::BadResponse)?;
+                if value.get("error").is_some()
+                    || value.get("type").and_then(Value::as_str) == Some("error")
+                {
+                    return Err(SecondaryError::ServerError);
+                }
                 if let Some(detected) = detected_language(&value) {
                     language = Some(detected);
                 }
