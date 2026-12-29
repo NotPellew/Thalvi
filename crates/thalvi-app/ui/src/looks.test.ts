@@ -335,12 +335,14 @@ describe("the settings stylesheets", () => {
   }, 60_000);
 
   it("uses every class its stylesheet defines", () => {
-    const sources = import.meta.glob<string>("./*.ts", { query: "?raw", import: "default", eager: true });
+    const sources = import.meta.glob<string>(["./*.ts", "!./*.test.ts", "!./testing.ts", "!./fake.ts", "!./contract*.ts"], {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
     const created = new Set<string>();
     const tokens = /\/\*[\s\S]*?\*\/|\/\/[^\n]*|"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|`((?:\\.|[^`\\])*)`/g;
-    for (const [path, source] of Object.entries(sources)) {
-      const name = path.slice(2);
-      if (name.endsWith(".test.ts") || name === "testing.ts" || name === "fake.ts" || name.startsWith("contract")) continue;
+    for (const source of Object.values(sources)) {
       for (const match of source.matchAll(tokens)) {
         const body = match[1] ?? match[2] ?? match[3];
         if (body === undefined) continue;
