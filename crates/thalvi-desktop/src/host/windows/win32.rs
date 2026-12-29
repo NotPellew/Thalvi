@@ -5,9 +5,14 @@
     reason = "platform: desktop window, clipboard and input operations rely on Win32 FFI; each block states its safety conditions"
 )]
 
+mod lock;
+
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::io;
 use std::mem::size_of;
+use std::os::windows::io::AsRawHandle;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -21,6 +26,10 @@ use ::windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenIntegrityLevel,
 };
+use ::windows::Win32::System::Console::{
+    ATTACH_PARENT_PROCESS, AttachConsole, CONSOLE_MODE, ENABLE_PROCESSED_INPUT,
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, SetConsoleMode,
+};
 use ::windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
     GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -32,11 +41,12 @@ use ::windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThreadId, GetProcessTimes, OpenProcess, OpenProcessToken,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+use ::windows::Win32::UI::Accessibility::UnhookWinEvent;
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VSC_TO_VK, MAPVK_VSC_TO_VK_EX,
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MapVirtualKeyW, RegisterHotKey,
-    SendInput, UnregisterHotKey, VIRTUAL_KEY,
+    SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_RETURN,
 };
 use ::windows::Win32::UI::Shell::ShellExecuteW;
 use ::windows::Win32::UI::WindowsAndMessaging::{
@@ -52,10 +62,43 @@ use ::windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 use super::{
     Clip, ClipboardRefusal, CopiedAs, Data, Format, Hwnd, Identity, KeyEvent, Process,
-    SNAPSHOT_LIMIT, Unsnapshottable, Win32, copied_as,
+    SNAPSHOT_LIMIT, Unsnapshottable, Win32, Windows, copied_as,
 };
-use crate::hold::{self, HoldChange, HoldHooks, KeyBind, KeyName, Verdict};
+use crate::hold::{self, HoldChange, HoldHooks, KeyBind, KeyName, ListHook, ListKey, Verdict};
 use crate::host::{HoldWatch, HostError, Modifier};
+
+impl Windows<Real> {
+    /// Connects a command to the terminal that started it, which Windows does not do for a GUI program
+    /// such as a release build. `false` when its output goes nowhere.
+    pub fn attach_terminal() -> bool {
+        // Attaching would replace a file or pipe that cmd gave as the output.
+        if !io::stdout().as_raw_handle().is_null() {
+            return true;
+        }
+        // SAFETY: takes a process ID and no pointer.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok()
+    }
+
+    /// Lets the terminal end this process on Ctrl+C and draw its escape sequences.
+    ///
+    /// Shells don't wait for a GUI program. Their prompt sets the terminal up for itself again, and
+    /// `PowerShell`'s reads Ctrl+C as a key, so a command that keeps running calls this repeatedly.
+    pub fn keep_terminal() {
+        add_console_mode(&io::stdin(), ENABLE_PROCESSED_INPUT);
+        add_console_mode(&io::stdout(), ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    }
+}
+
+/// Does nothing when `stream` is no console, such as redirected input.
+fn add_console_mode(stream: &impl AsRawHandle, wanted: CONSOLE_MODE) {
+    let console = HANDLE(stream.as_raw_handle());
+    let mut mode = CONSOLE_MODE::default();
+    // SAFETY: a standard handle stays open for the process's life, and `mode` outlives the call.
+    if unsafe { GetConsoleMode(console, &raw mut mode) }.is_ok() && !mode.contains(wanted) {
+        // SAFETY: as above.
+        let _ = unsafe { SetConsoleMode(console, mode | wanted) };
+    }
+}
 
 /// The live Windows desktop.
 pub struct Real;
@@ -206,13 +249,23 @@ fn input(event: KeyEvent) -> INPUT {
 const MASK_KEY: u16 = 0xE8;
 
 type OnChange = Box<dyn Fn(usize, HoldChange) + Send>;
+type OnListKey = Box<dyn Fn(ListKey) + Send>;
+type OnEnter = Box<dyn Fn() + Send>;
+
+/// Whether the list of recent dictations is open, so the hook takes its keys.
+static LIST_OPEN: AtomicBool = AtomicBool::new(false);
 
 /// What the keyboard hook procedure works with; it runs on the thread that installed the hook.
 struct Rules {
     hooks: HoldHooks,
     rows: usize,
     on_change: OnChange,
+    list: ListHook,
+    on_list_key: OnListKey,
+    on_enter: OnEnter,
 }
+
+mod switch;
 
 thread_local! {
     static RULES: RefCell<Option<Rules>> = const { RefCell::new(None) };
@@ -287,6 +340,19 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
                 for (row, change) in changes {
                     (rules.on_change)(row, change);
                 }
+                let open = LIST_OPEN.load(Ordering::SeqCst);
+                let (listed, key) = rules.list.on_event(event, open, physically_down);
+                if let Some(key) = key {
+                    (rules.on_list_key)(key);
+                }
+                let verdict = if listed == Verdict::Swallow {
+                    listed
+                } else {
+                    verdict
+                };
+                if down && event.vk == VK_RETURN.0 && verdict != Verdict::Swallow {
+                    (rules.on_enter)();
+                }
                 Some(verdict)
             });
             match decision {
@@ -320,10 +386,13 @@ impl Drop for MessageThread {
     }
 }
 
-/// Starts the keyboard hook for `keys` on a thread of its own, reporting each change to `on_change`.
+/// Starts the keyboard hook for `keys` on a thread of its own, reporting each change to `on_change`
+/// each key of the open list to `on_list_key`, and each Enter an app gets to `on_enter`.
 pub(super) fn watch_hold_keys(
     keys: Vec<KeyBind>,
     on_change: OnChange,
+    on_list_key: OnListKey,
+    on_enter: OnEnter,
 ) -> Result<HoldWatch, HostError> {
     let (ready_tx, ready) = std::sync::mpsc::channel();
     let join = std::thread::Builder::new()
@@ -335,6 +404,9 @@ pub(super) fn watch_hold_keys(
                     hooks: HoldHooks::new(&keys),
                     rows,
                     on_change,
+                    list: ListHook::default(),
+                    on_list_key,
+                    on_enter,
                 });
             });
             // SAFETY: `keyboard_hook` has the signature the hook requires and, as a low-level
@@ -348,12 +420,15 @@ pub(super) fn watch_hold_keys(
                     return;
                 }
             };
+            let switches = switch::watch_desktop_switches();
             // SAFETY: no arguments.
             let _ = ready_tx.send(Ok(unsafe { GetCurrentThreadId() }));
             let mut message = MSG::default();
-            // Windows calls the hook from inside this wait. GetMessageW returns 0 on WM_QUIT.
+            // Windows calls both hooks from inside this wait. GetMessageW returns 0 on WM_QUIT.
             // SAFETY: `message` is a valid MSG.
             while unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0 > 0 {}
+            // SAFETY: `switches` came from this thread's call above and is removed once.
+            let _ = unsafe { UnhookWinEvent(switches) };
             // SAFETY: `hook` came from the successful call above and is removed once.
             let _ = unsafe { UnhookWindowsHookEx(hook) };
             RULES.with(|rules| {
@@ -599,6 +674,10 @@ fn listed_formats() -> Vec<u32> {
 }
 
 impl Win32 for Real {
+    fn list_keys(&self, on: bool) {
+        LIST_OPEN.store(on, Ordering::SeqCst);
+    }
+
     fn foreground(&self) -> Option<Hwnd> {
         // SAFETY: GetForegroundWindow takes no arguments.
         let window = unsafe { GetForegroundWindow() };
@@ -687,7 +766,7 @@ impl Win32 for Real {
             return 0;
         };
         // SAFETY: `inputs` is a valid slice of INPUT structures and `size` is the size of one.
-        unsafe { SendInput(&inputs, size) as usize }
+        unsafe { SendInput(&inputs, size) as usize }.min(events.len())
     }
 
     fn clipboard_sequence(&self) -> u32 {

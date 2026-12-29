@@ -89,7 +89,7 @@ pub async fn realtime_boosts(realtime: &Realtime, metrics: &Metrics) -> Result<b
     let opened = thalvi_asr::Connection::open(thalvi_asr::Handshake {
         url: address,
         model: realtime.model(),
-        api_key: realtime.api_key(),
+        api_key: realtime.api_key().value(),
         phrases: &[],
     })
     .await;

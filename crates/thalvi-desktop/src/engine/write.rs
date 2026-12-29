@@ -87,7 +87,7 @@ where
         let Some(settings) = self.writing.clone() else {
             return CaptureOutcome::Accepted(request);
         };
-        let endpoint = match self.endpoint_by(&settings, Some(deadline)).await {
+        let (endpoint, client) = match self.endpoint_by(&settings, Some(deadline)).await {
             Ok(endpoint) => endpoint,
             Err(None) => return self.cleanup_cancelled(request.route, raw).await,
             Err(Some(error)) => return self.cleanup_fell_back(request, error, decided, None),
@@ -100,7 +100,7 @@ where
         let mut reply = match bounded(
             &mut self.cancel,
             deadline,
-            endpoint.ask(&self.http, writing::CLEANUP_PROMPT, &raw),
+            endpoint.ask(&client, writing::CLEANUP_PROMPT, &raw),
         )
         .await
         {
@@ -222,7 +222,7 @@ where
         let Some(settings) = self.writing.clone() else {
             return self.not_written(&words, Some(WritingError::NotSetUp), None);
         };
-        let endpoint = match self.endpoint(&settings).await {
+        let (endpoint, client) = match self.endpoint(&settings).await {
             Ok(endpoint) => endpoint,
             Err(stop) => return self.not_written(&words, stop, None),
         };
@@ -238,7 +238,7 @@ where
         let mut reply = match bounded(
             &mut self.cancel,
             deadline,
-            endpoint.ask(&self.http, prompt, &words),
+            endpoint.ask(&client, prompt, &words),
         )
         .await
         .finish()
@@ -289,7 +289,7 @@ where
     async fn endpoint<'a>(
         &mut self,
         writing: &'a Writing,
-    ) -> Result<std::borrow::Cow<'a, Endpoint>, Option<WritingError>> {
+    ) -> Result<(std::borrow::Cow<'a, Endpoint>, reqwest::Client), Option<WritingError>> {
         self.endpoint_by(writing, None).await
     }
 
@@ -299,9 +299,9 @@ where
         &mut self,
         writing: &'a Writing,
         deadline: Option<Instant>,
-    ) -> Result<std::borrow::Cow<'a, Endpoint>, Option<WritingError>> {
+    ) -> Result<(std::borrow::Cow<'a, Endpoint>, reqwest::Client), Option<WritingError>> {
         if let Destination::Manual(endpoint) = writing.destination() {
-            return Ok(std::borrow::Cow::Borrowed(endpoint));
+            return Ok((std::borrow::Cow::Borrowed(endpoint), self.http.clone()));
         }
         if matches!(writing.destination(), Destination::None) {
             return Err(Some(WritingError::NotSetUp));
@@ -331,7 +331,7 @@ where
                         json!({"build": chat.build().name()}),
                     );
                 }
-                Ok(std::borrow::Cow::Owned(ready.endpoint))
+                Ok((std::borrow::Cow::Owned(ready.endpoint), ready.client))
             }
             Err(failed) => {
                 self.recorder.metric(

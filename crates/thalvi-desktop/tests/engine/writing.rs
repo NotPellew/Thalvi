@@ -339,7 +339,7 @@ async fn nothing_is_written_unless_it_is_asked_for() {
 #[tokio::test(start_paused = true)]
 async fn a_writing_call_that_gives_no_text_pastes_nothing_keeps_the_words_and_says_where_to_set_it_up()
  {
-    use WritingError::{BadResponse, Empty, NotSetUp, Status, Unreachable};
+    use WritingError::{BadResponse, CutOff, Empty, NotSetUp, Status, Unreachable};
 
     LocalSet::new()
         .run_until(async {
@@ -369,6 +369,15 @@ async fn a_writing_call_that_gives_no_text_pastes_nothing_keeps_the_words_and_sa
                     "it sends what is not a chat reply",
                     Some((String::new(), Chat::Stream("data: nonsense\n\n"))),
                     BadResponse,
+                    true,
+                ),
+                (
+                    "the reply is cut off at the length limit",
+                    Some((
+                        String::new(),
+                        Chat::Stream("data: {\"choices\":[{\"delta\":{\"content\":\"Hi Anna\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n"),
+                    )),
+                    CutOff,
                     true,
                 ),
             ];

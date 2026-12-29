@@ -2,12 +2,15 @@
 
 mod announce;
 mod hyprland;
+mod keyring;
 mod layer;
+mod lock;
 mod place;
 mod xwayland;
 
 use std::fmt;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -18,7 +21,7 @@ use super::{
     InputCall, Linking, OverlayEvent, OverlayFrame, PasteKeys, PasteText, Reference, RequestServer,
     Restored, WebUrl, WindowApp, channel,
 };
-use crate::hold::{HoldChange, KeyBind, KeyName};
+use crate::hold::{HoldChange, KeyBind, KeyName, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
 pub use announce::status_announcer;
 
@@ -233,7 +236,8 @@ impl Desktop {
     }
 
     /// Reports the hold keys as the desktop allows: through binds Thalvi adds to Hyprland, not at
-    /// all on GNOME. Problems found after this returns go to `on_problem`.
+    /// all on GNOME. `on_enter` hears each press of Enter that reaches an app. Problems found after
+    /// this returns go to `on_problem`.
     ///
     /// # Errors
     /// [`HostError::Unsupported`] when this desktop cannot detect a key's release, or is none
@@ -241,11 +245,17 @@ impl Desktop {
     pub fn watch_hold_keys(
         keys: &[KeyBind],
         on_change: impl Fn(usize, HoldChange) + Send + 'static,
+        on_list_key: impl Fn(ListKey) + Send + 'static,
+        on_enter: impl Fn() + Send + 'static,
         on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         match Session::detect()? {
-            Session::Hyprland => Hyprland::watch_hold_keys(keys, on_change, on_problem),
-            Session::Gnome => Gnome::watch_hold_keys(keys, on_change, on_problem),
+            Session::Hyprland => {
+                Hyprland::watch_hold_keys(keys, on_change, on_list_key, on_enter, on_problem)
+            }
+            Session::Gnome => {
+                Gnome::watch_hold_keys(keys, on_change, on_list_key, on_enter, on_problem)
+            }
         }
     }
 
@@ -266,6 +276,17 @@ impl Desktop {
         }
     }
 
+    /// Calls `on_change` with whether the screen is locked at each lock and unlock, and at once
+    /// when it is locked already. Blocks until the desktop stops reporting it, or returns at once
+    /// where it never does.
+    pub fn watch_screen_lock(on_change: &Rc<dyn Fn(bool)>) -> HostError {
+        match Session::detect() {
+            Ok(Session::Hyprland) => lock::hyprland(&**on_change),
+            Ok(Session::Gnome) => lock::gnome(&**on_change),
+            Err(error) => error,
+        }
+    }
+
     /// The running app's reply to `request`, waiting up to `timeout` for each step; `None` when no
     /// app answers.
     ///
@@ -274,6 +295,14 @@ impl Desktop {
     pub fn send_request(request: &str, timeout: Duration) -> Result<Option<String>, HostError> {
         channel::ask(request, timeout)
     }
+
+    /// Whether a command's output goes anywhere. A Linux process always has its terminal.
+    pub fn attach_terminal() -> bool {
+        true
+    }
+
+    /// Keeps a terminal ending this process on Ctrl+C. A Linux shell waits for it and leaves that alone.
+    pub fn keep_terminal() {}
 
     /// Shows `message` in an error box titled `title` and waits until it is closed. Needs no
     /// detected desktop, so a failure to detect one can be shown. Does nothing without a display.
@@ -303,6 +332,11 @@ impl Desktop {
         }
         gtk::prelude::DialogExt::run(&dialog);
     }
+}
+
+/// Whether a process with `pid` is running now.
+pub fn pid_running(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
 }
 
 /// A target from the other desktop, which the app never hands to this one.
@@ -388,12 +422,19 @@ impl Host for Desktop {
         }
     }
 
-    fn link_reference(&self, target: &Target, reference: Reference) -> Result<Linking, HostError> {
+    fn link_reference(
+        &self,
+        target: &Target,
+        reference: Reference,
+        locked: &dyn Fn() -> bool,
+    ) -> Result<Linking, HostError> {
         match (self, target) {
             (Self::Hyprland(host), Target::Window(window)) => {
-                host.link_reference(window, reference)
+                host.link_reference(window, reference, locked)
             }
-            (Self::Gnome(host), Target::Gnome(gnome)) => host.link_reference(gnome, reference),
+            (Self::Gnome(host), Target::Gnome(gnome)) => {
+                host.link_reference(gnome, reference, locked)
+            }
             _ => Err(foreign()),
         }
     }
@@ -426,6 +467,13 @@ impl Host for Desktop {
         match self {
             Self::Hyprland(host) => host.paste_keys(on),
             Self::Gnome(host) => host.paste_keys(on),
+        }
+    }
+
+    fn list_keys(&self, on: bool) -> Result<(), HostError> {
+        match self {
+            Self::Hyprland(host) => host.list_keys(on),
+            Self::Gnome(host) => host.list_keys(on),
         }
     }
 

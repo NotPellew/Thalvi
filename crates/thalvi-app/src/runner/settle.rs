@@ -7,18 +7,21 @@ use std::sync::{Arc, PoisonError};
 
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
-use thalvi_desktop::delivery::{Bound, Delivery, Finished};
+use thalvi_desktop::delivery::{AudioCopy, Bound, Delivery, Finished};
 use thalvi_desktop::draft::{Draft, Drafts};
-use thalvi_desktop::engine::{AudioHold, CaptureError, CaptureOutcome};
+use thalvi_desktop::engine::{
+    AudioClip, AudioHold, AudioHoldOutcome, CaptureError, CaptureOutcome, Screen,
+};
 use thalvi_desktop::entries::LiveKind;
 use thalvi_desktop::history::{Capture, Store as History};
 use thalvi_desktop::hold::{Presses, Refusal};
 use thalvi_desktop::host::{AudioDelivery, Host};
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
-use thalvi_desktop::metrics::Recorder;
+use thalvi_desktop::metrics::{Dictation, Recorder};
 use thalvi_desktop::recognizer::RecognizerError;
 use tokio::sync::{oneshot, watch};
 
+use super::lock::{Stopped, withheld};
 use super::requests::{Requests, drive};
 use super::rig::{Rig, Session};
 use super::run::{Flow, Runner};
@@ -37,7 +40,8 @@ impl<S: Rig> Runner<S> {
             let Some(session) = self.session.as_ref() else {
                 return Flow::Continue;
             };
-            self.delivery.bind(session.engine.recorder()).await
+            let bound = self.delivery.bind(session.engine.recorder()).await;
+            bound.until_locked(&self.screen)
         };
         let window = self.delivery.writing_target(&bound);
         if let Some(window) = &window {
@@ -48,7 +52,7 @@ impl<S: Rig> Runner<S> {
         }
         self.publisher
             .woke(bound.window(), self.delivery.copies_only());
-        let mut requests = Requests::default();
+        let mut requests;
         let mut silent = false;
         let (mut finished, route, ignored, note, undelivered, behind) = {
             let Self {
@@ -61,9 +65,12 @@ impl<S: Rig> Runner<S> {
                 key,
                 publisher,
                 hold_problem,
+                command_problem,
+                unshown,
                 learning,
                 watch_enabled,
                 watch_cancel,
+                stopped_by_lock,
                 ..
             } = &mut *self;
             let Some(Session {
@@ -77,7 +84,7 @@ impl<S: Rig> Runner<S> {
             else {
                 return Flow::Continue;
             };
-            requests.hold_problem = hold_problem.take();
+            requests = Requests::carrying(hold_problem, command_problem, unshown);
             let outcome = Box::pin(drive(
                 engine.capture(frames, window),
                 control,
@@ -102,6 +109,11 @@ impl<S: Rig> Runner<S> {
                     (None, None, ignored, None, FailureKind::Delivery, false)
                 }
                 Some(outcome) => {
+                    let locked = !requests.ended && frames.stopped();
+                    let outcome = if locked { withheld(outcome) } else { outcome };
+                    if locked {
+                        *stopped_by_lock = Stopped::of(&outcome);
+                    }
                     silent = matches!(
                         &outcome,
                         CaptureOutcome::Failed {
@@ -118,12 +130,14 @@ impl<S: Rig> Runner<S> {
                     }
                     let refused = RefCell::new(Vec::new());
                     let cleanup = engine.take_cleanup();
+                    let dictation = engine.take_dictation();
                     let finished = Settling {
                         delivery,
                         history,
                         drafts,
                         config,
                         recorder: engine.recorder(),
+                        dictation,
                         learning,
                         watch_enabled,
                         watch_cancel,
@@ -131,7 +145,7 @@ impl<S: Rig> Runner<S> {
                     .settle(
                         &outcome,
                         cleanup.as_ref(),
-                        requests.ended,
+                        requests.ended || locked,
                         &bound,
                         key,
                         |refusal, count| {
@@ -200,10 +214,11 @@ impl<S: Rig> Runner<S> {
         };
         self.publisher.woke(None, true);
         self.publisher.mode(Mode::Idle);
-        let mut requests = Requests {
-            hold_problem: self.hold_problem.take(),
-            ..Requests::default()
-        };
+        let mut requests = Requests::carrying(
+            &mut self.hold_problem,
+            &mut self.command_problem,
+            &mut self.unshown,
+        );
         let audio = self.config.audio.clone();
         let metrics = engine.recorder().metrics();
         let preview = self.config.overlay.show && self.config.overlay.draft;
@@ -232,40 +247,38 @@ impl<S: Rig> Runner<S> {
             &mut requests,
         )
         .await;
-        let silent = matches!(&outcome, Some(Err(CaptureError::MicStopped)));
-        let mode = match outcome {
-            Some(Ok(Some(clip))) if !requests.ended => {
-                let pasting = target.is_some();
-                match self
-                    .delivery
-                    .copy_audio(engine.recorder(), clip, target)
-                    .await
+        let (clip, stopped) = match outcome {
+            Some(AudioHoldOutcome::Released(clip)) => (Some(clip), None),
+            Some(AudioHoldOutcome::Stopped { clip, error }) => (clip, Some(error)),
+            Some(AudioHoldOutcome::Cancelled) | None => (None, None),
+        };
+        if !requests.ended && frames.stopped() {
+            self.stopped_by_lock =
+                Some(clip.map_or(Stopped::Words { kept: false }, Stopped::Recording));
+            return self.after_capture(requests, Mode::Idle, None);
+        }
+        let silent = matches!(stopped, Some(CaptureError::MicStopped));
+        let mode = match (clip, stopped) {
+            (Some(clip), stopped) if !requests.ended => {
+                match copy_recording(
+                    &self.delivery,
+                    engine.recorder(),
+                    &mut self.audio_copies,
+                    &self.screen,
+                    clip,
+                    target.filter(|_| stopped.is_none()),
+                    stopped,
+                )
+                .await
                 {
-                    Ok((file, delivery)) => {
-                        while self.audio_copies.try_join_next().is_some() {}
-                        self.audio_copies.spawn(file.expire());
-                        Mode::Done {
-                            route: CaptureRoute::Paste,
-                            notice: match delivery {
-                                AudioDelivery::Copied if pasting => {
-                                    "Not pasted · Ctrl+V to attach within 5 min"
-                                }
-                                AudioDelivery::Copied => {
-                                    "Audio copied · Ctrl+V to attach within 5 min"
-                                }
-                                AudioDelivery::PasteRequested => "Paste requested · Check the app",
-                                AudioDelivery::CheckDraft => "Check the app before pasting again",
-                            }
-                            .to_owned(),
-                        }
+                    Ok(mode) => mode,
+                    Err(clip) => {
+                        self.stopped_by_lock = Some(Stopped::Recording(clip));
+                        Mode::Idle
                     }
-                    Err(error) => Mode::Failed(Failure {
-                        headline: "Could not copy audio".to_owned(),
-                        ..Failure::of(&error)
-                    }),
                 }
             }
-            Some(Err(error)) => Mode::Failed(Failure {
+            (None, Some(error)) => Mode::Failed(Failure {
                 kind: FailureKind::Delivery,
                 ..Failure::of(&error)
             }),
@@ -280,42 +293,6 @@ impl<S: Rig> Runner<S> {
         self.after_capture(requests, mode, None)
     }
 
-    /// Pastes the last dictation again into the window in front, or says there is none.
-    pub(super) async fn paste_last(&mut self) -> Flow {
-        // The engine took the press that asked for this paste; a later one finds the user waiting.
-        self.key.skip();
-        stop_watch(&mut self.watch_cancel);
-        let Some(text) = self.drafts.to_paste() else {
-            self.refuse_press(Refusal::NothingToPaste, 1);
-            return Flow::Continue;
-        };
-        let Some(session) = self.session.as_ref() else {
-            return Flow::Continue;
-        };
-        let recorder = session.engine.recorder();
-        self.publisher.mode(Mode::Delivering(CaptureRoute::Paste));
-        let bound = self.delivery.bind(recorder).await;
-        self.publisher
-            .woke(bound.window(), self.delivery.copies_only());
-        let refused = RefCell::new(Vec::new());
-        let finished = while_delivering(
-            self.delivery.paste_again(recorder, &bound, &text),
-            &mut self.key,
-            |refusal, count| {
-                report_refusal(recorder, refusal, count);
-                refused.borrow_mut().push(refusal);
-            },
-        )
-        .await;
-        let mode = delivered(
-            Some(finished),
-            Some(CaptureRoute::Paste),
-            FailureKind::Delivery,
-        );
-        self.publisher.mode(told(mode, &refused.into_inner()));
-        Flow::Continue
-    }
-
     pub(super) fn after_capture(
         &mut self,
         mut requests: Requests,
@@ -326,14 +303,15 @@ impl<S: Rig> Runner<S> {
             self.pending = Some(config);
         }
         self.hold_problem = requests.hold_problem;
+        self.command_problem = requests.command_problem;
+        self.unshown = requests.unshown;
         if requests.quit {
             return Flow::Quit;
         }
         if let Some(model) = requests.reload {
             self.reload_speech_model(model);
         }
-        self.publisher
-            .mode_with(told(mode, requests.refused.as_slice()), offer);
+        self.show_result(told(mode, requests.refused.as_slice()), offer);
         if requests.listening_off {
             self.pause();
         }
@@ -349,6 +327,8 @@ pub(super) struct Settling<'a, H: Host + 'static> {
     pub(super) drafts: &'a Arc<Drafts>,
     pub(super) config: &'a DesktopConfig,
     pub(super) recorder: &'a Recorder,
+    /// The capture's name, which ties its history entry, draft and recordings together.
+    pub(super) dictation: Option<Dictation>,
     pub(super) learning: &'a Arc<Learning>,
     pub(super) watch_enabled: &'a watch::Sender<bool>,
     pub(super) watch_cancel: &'a mut Option<oneshot::Sender<()>>,
@@ -372,13 +352,17 @@ impl<H: Host + 'static> Settling<'_, H> {
         } else {
             // The presses so far were the capture's; a later one finds the user waiting.
             key.skip();
-            while_delivering(
-                self.delivery
-                    .finish(outcome, bound, self.config, self.recorder),
-                key,
-                refuse,
-            )
-            .await
+            let delivery = self
+                .delivery
+                .finish(outcome, bound, self.config, self.recorder);
+            if outcome.heard_nothing() {
+                // Nothing is delivered: a press meanwhile starts the engine's next capture.
+                let finished = delivery.await;
+                key.skip();
+                finished
+            } else {
+                while_delivering(delivery, key, refuse).await
+            }
         };
         let (entry, draft) = self.keep(outcome, cleanup, ended, finished.as_ref(), bound);
         if let Some(field) = finished.as_mut().and_then(|finished| finished.field.take()) {
@@ -472,21 +456,26 @@ impl<H: Host + 'static> Settling<'_, H> {
             CaptureOutcome::Accepted(request) if matches!(request.route, CaptureRoute::Task | CaptureRoute::Control)
         );
         let window = (!task).then(|| bound.window()).flatten();
-        let entry = Capture::of(kept, finished, window).map(|mut capture| {
-            if let Some((how, _)) = cleanup {
-                capture.cleanup = Some(how.clone());
-            }
-            self.history
-                .record_in_background(self.config.history, capture)
-        });
         let draft = if !task
-            && let Some(draft) =
-                Draft::with_raw(kept, finished, bound, cleanup.map(|(_, raw)| raw.clone()))
-        {
+            && let Some(draft) = Draft::with_raw(
+                kept,
+                finished,
+                bound,
+                cleanup.map(|(_, raw)| raw.clone()),
+                self.dictation.clone(),
+            ) {
             Some(self.drafts.offer(draft))
         } else {
             None
         };
+        let entry = Capture::of(kept, finished, window).map(|mut capture| {
+            if let Some((how, _)) = cleanup {
+                capture.cleanup = Some(how.clone());
+            }
+            capture.dictation.clone_from(&self.dictation);
+            self.history
+                .record_in_background(self.config.history, capture)
+        });
         (entry, draft)
     }
 }
@@ -509,9 +498,14 @@ pub(super) fn told(mode: Mode, ignored: &[Refusal]) -> Mode {
         .collect::<Vec<_>>()
         .join(" ");
     match mode {
-        Mode::Done { route, notice } => Mode::Done {
+        Mode::Done {
+            route,
+            notice,
+            in_window,
+        } => Mode::Done {
             route,
             notice: format!("{notice} {extra}"),
+            in_window,
         },
         Mode::Failed(failure) => Mode::Failed(Failure {
             notice: format!("{} {extra}", failure.notice),
@@ -529,9 +523,17 @@ pub(super) fn told(mode: Mode, ignored: &[Refusal]) -> Mode {
 /// Adds what the capture told the user to its final `mode`, which would otherwise hide it.
 pub(super) fn noted(mode: Mode, note: Option<String>) -> Mode {
     match (mode, note) {
-        (Mode::Done { route, notice }, Some(note)) => Mode::Done {
+        (
+            Mode::Done {
+                route,
+                notice,
+                in_window,
+            },
+            Some(note),
+        ) => Mode::Done {
             route,
             notice: format!("{note} {notice}"),
+            in_window,
         },
         (Mode::Failed(failure), Some(note)) => Mode::Failed(Failure {
             notice: format!("{note} {}", failure.notice),
@@ -543,6 +545,55 @@ pub(super) fn noted(mode: Mode, note: Option<String>) -> Mode {
 
 /// What the notice says when the model in use cannot keep up and no lighter one is offered.
 const SERVER_RECOGNIZER_HINT: &str = "Pick a server recognizer in Settings → Speech & spelling.";
+
+/// Copies the recording `clip`, pastes it into `target` if there is one, and says how that went.
+pub(super) async fn copy_recording<H: Host + 'static>(
+    delivery: &Delivery<H>,
+    recorder: &Recorder,
+    copies: &mut tokio::task::JoinSet<()>,
+    screen: &watch::Receiver<Screen>,
+    clip: AudioClip,
+    target: Option<H::Target>,
+    stopped: Option<CaptureError>,
+) -> Result<Mode, AudioClip> {
+    let pasting = target.is_some();
+    Ok(
+        match delivery.copy_audio(recorder, clip, target, screen).await {
+            Ok(AudioCopy::Deferred(clip)) => return Err(clip),
+            Ok(AudioCopy::Published(file, delivery)) => {
+                while copies.try_join_next().is_some() {}
+                copies.spawn(file.expire());
+                copied_recording(delivery, pasting, stopped)
+            }
+            Err(error) => Mode::Failed(Failure {
+                headline: "Could not copy audio".to_owned(),
+                ..Failure::of(&error)
+            }),
+        },
+    )
+}
+
+/// What the overlay says once a recording is on the clipboard; `stopped` is why it ended early.
+fn copied_recording(delivery: AudioDelivery, pasting: bool, stopped: Option<CaptureError>) -> Mode {
+    if let Some(error) = stopped {
+        return Mode::Failed(Failure {
+            notice: format!("{error} The recording is on the clipboard."),
+            kind: FailureKind::Delivery,
+            ..Failure::of(&error)
+        });
+    }
+    Mode::Done {
+        route: CaptureRoute::Paste,
+        notice: match delivery {
+            AudioDelivery::Copied if pasting => "Not pasted · Ctrl+V to attach within 5 min",
+            AudioDelivery::Copied => "Audio copied · Ctrl+V to attach within 5 min",
+            AudioDelivery::PasteRequested => "Paste requested · Check the app",
+            AudioDelivery::CheckDraft => "Check the app before pasting again",
+        }
+        .to_owned(),
+        in_window: false,
+    }
+}
 
 /// The lighter catalog model the active on-device entry could switch to.
 fn lighter_model(config: &DesktopConfig) -> Option<LighterModel> {
@@ -581,6 +632,7 @@ pub(super) fn delivered(
             Mode::Done {
                 route,
                 notice: finished.notice,
+                in_window: finished.in_window,
             }
         }
         (Some(finished), _) => {

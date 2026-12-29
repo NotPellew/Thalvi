@@ -42,12 +42,14 @@ cd <worktree>   # at the commit to verify
 ui=crates/thalvi-app/ui
 [ -f $ui/dist/settings.html ] && [ -z "$(find $ui/src $ui/settings.html $ui/vite.config.ts $ui/package-lock.json -newer $ui/dist/settings.html)" ] ||
   (cd $ui && { [ -d node_modules ] || npm ci; } && npm run build)
-cargo build -p thalvi-app --locked
-T=${CARGO_TARGET_DIR:-target}
+T=target
+.github/scripts/try --local -- cargo build -p thalvi-app --locked --target-dir target &&
 mkdir -p /var/tmp/thalvi-rig/bin/<name> &&
 cp $T/debug/thalvi-desktop /var/tmp/thalvi-rig/bin/<name>/ &&
 cp -L $T/debug/libwebgpu_dawn.so /var/tmp/thalvi-rig/bin/<name>/
 ```
+
+Without `dev-job`, run the `cargo build` after `--` directly.
 
 The UI is rebuilt only when a source is newer than the last build: Tauri embeds
 `ui/dist`, so rebuilding unchanged files would recompile the app.
@@ -257,6 +259,22 @@ does not join the paste shortcut. Only virtual keyboards are measured; a physica
 is unproven (the issue cites a live sighting; `decisions/delivery.md` records the design concern
 that a held modifier would join Ctrl+V).
 
+## Lock the screen
+
+Only ever inside a run; never lock the developer's session.
+
+- Hyprland: write a `background {}` block to `$R/home/.config/hypr/hyprlock.conf` (without a
+  config hyprlock exits at once), then `$H hypr $R dispatch exec hyprlock`. `$H hypr $R locked -j`
+  says when it holds the screen, and `$H hypr $R dispatch exec 'pkill -USR1 hyprlock'` unlocks
+  without a password. The app's binds use key codes, so `wtype` cannot press them; use the bind's
+  command or a virtual keyboard with the seat's keymap, as `e2e/hyprland/vkhold.c` has.
+- GNOME: `$H gnome $R lock` and `unlock` ask the run's stand-in logind, and gnome-shell locks and
+  sets `LockedHint` itself. Start the app with
+  `--env DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/user/$(id -u)/rig-system-bus`, or it finds no logind.
+
+Expect: the capture ends at the lock, `hold-start` is refused, the notice appears only after the
+unlock and stays about 5 s, and the next press records.
+
 ## Speak, type and go offline (Hyprland)
 
 `$H up --mic --offline` adds what a dictation check needs. `--mic` gives the run the
@@ -360,11 +378,15 @@ a render node keeps using that render node.
 ## GNOME
 
 `$H up --gnome` starts a headless `gnome-shell` instead of kwin and Hyprland, in the
-same sandbox. Apps see `XDG_CURRENT_DESKTOP=GNOME`, `XDG_SESSION_TYPE=wayland`,
-Wayland `rig-gnome` and Xwayland (`DISPLAY` names the socket file, with the run's
-`XAUTHORITY`). That Xwayland offers no MIT-SHM, unlike a real session's: every sandbox has its own SysV
+same sandbox. The compositor's sandbox has its own network namespace, so Xwayland's
+abstract socket stays private and cannot collide with the host's `:0`; app sandboxes
+keep the host network for downloads unless the run is `--offline`. Apps see
+`XDG_CURRENT_DESKTOP=GNOME`, `XDG_SESSION_TYPE=wayland`, Wayland `rig-gnome` and
+Xwayland (`DISPLAY` names the socket file, with the run's `XAUTHORITY`). That Xwayland
+offers no MIT-SHM, unlike a real session's: every sandbox has its own SysV
 IPC, so a shared-memory attach would name another sandbox's segment and can kill the app (#1098). `proof`, `app-start`, `app-stop`, `ctl`, `sh`, `shot` and `down`
-work as above; `hypr` and `burst` do not exist.
+work as above; `hypr` and `burst` do not exist. Commands run with `hosted` run in the
+compositor's sandbox, so they have no internet access.
 
 | Need | Command |
 | --- | --- |
@@ -561,10 +583,12 @@ no `DISPLAY`, and an ALSA null device. A GNOME run has its own system bus,
 Xwayland and a private PipeWire instead (`rig-pipewire`, also in `up --mic` runs),
 and on a host with the portal packages its own `xdg-desktop-portal` and
 `xdg-desktop-portal-gnome` on the run's private session bus (the host's portal
-is never touched; `$R/out/portal.ready` marks a run that has them). The network
-namespace is shared on purpose unless the run is `--offline`, so downloads are real and local
-proxies work; it also means abstract unix sockets are shared with the host, which is why X11
-is off and the app is forced onto Wayland.
+is never touched; `$R/out/portal.ready` marks a run that has them). App sandboxes
+share the host network namespace on purpose unless the run is `--offline`, so downloads
+are real and local proxies work; a GNOME run's compositor sandbox always has its own
+network namespace, keeping its Xwayland abstract socket off the host while apps reach X
+through the run's socket file. Hyprland runs have X11 off and the app is forced onto
+Wayland.
 
 ## Evidence
 
@@ -589,7 +613,10 @@ check `kill -0` fails for each saved PID and confirm screenshots and logs still
 exist. Both stop by recorded PID (the holder shell of each sandbox). The one name
 match is a `--hosted` app, which `app-stop` ends with `pkill -x app-bin` inside
 the run's own compositor PID namespace. Stop proxies you started by their recorded
-PID. Never run `thalvi-desktop` outside the sandbox: even `--help` starts the
+PID. Stop a run with `down` only: a `pkill` or `killall` by name also matches the developer's own
+compositor and ends the desktop session. `down` and `app-stop` skip a recorded PID that is no longer the
+run's holder. A developer whose account must not start runs writes `~/.config/thalvi-rig/refuse`, saying
+where they go instead; `up` then fails with that text. Never run `thalvi-desktop` outside the sandbox: even `--help` starts the
 app against the real session.
 
 ## Why it is built this way
@@ -613,7 +640,8 @@ app against the real session.
 - ALSA's `file` and `null` plugins deliver audio at CPU speed and zero-fill a short
   read, so a FIFO does not pace them. The microphone is a PipeWire source on a pipe
   that a feeder writes in real time, and the ALSA default device is PipeWire's.
-- `DISPLAY=:0` tries the host's abstract X socket first; the run's cookie makes the
-  host refuse it (`proof` shows it), and the socket-file form avoids the attempt.
+- A GNOME run's compositor has its own network namespace, so its Xwayland abstract
+  socket is not visible to the host and the host's `:0` stays its own; `proof` compares
+  the two network namespaces. Apps reach X through the run's socket-file `DISPLAY`.
 - The private D-Bus runs without AppArmor mediation, which fails inside the
   sandbox and would stop the relaunch path (`ctl`) from working.

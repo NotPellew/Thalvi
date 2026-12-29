@@ -18,20 +18,22 @@ use thalvi_desktop::models::ListedSpeech;
 use thalvi_desktop::feed::Feed;
 use thalvi_desktop::frame::Frame;
 use thalvi_desktop::history::{Capture, Outcome, Store as History};
-use thalvi_desktop::hold::{HoldInput, KeyState, Presses, Refusal};
+use thalvi_desktop::hold::{HoldInput, KeyState, ListKey, Presses, Refusal};
 use thalvi_desktop::host::{
     App, AppMatchLimit, AudioDelivery, Delivered, Host, HostError, InputCall, Linking, PasteKeys, PasteText, Restored,
     Reference, WebUrl, WindowApp,
 };
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
-use thalvi_desktop::metrics::Recorder;
+use thalvi_desktop::metrics::{Dictation, Recorder};
 use thalvi_desktop::recognizer::{
     FakeRecognizer, FakeSession, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
-/// The app crate's overlay failure, which no replayed control carries.
+/// The app crate's overlay and lighter-model failures, which no replayed control carries.
 type Failure = ();
+fn note_overlay(_: &mut Option<Failure>, _: Option<Failure>) {}
+fn switch_failure(_: String) -> Failure {}
 
 mod command {
     //! The replay never starts a desktop command.
@@ -84,7 +86,12 @@ impl Host for RecordingHost {
         self.called("copy_audio");
         Ok(AudioDelivery::Copied)
     }
-    fn link_reference(&self, _: &String, _: Reference) -> Result<Linking, HostError> {
+    fn link_reference(
+        &self,
+        _: &String,
+        _: Reference,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Linking, HostError> {
         self.called("link_reference");
         Ok(Linking::NotOffered)
     }
@@ -92,6 +99,10 @@ impl Host for RecordingHost {
         self.called("copy");
         Ok(())
     }
+    fn list_keys(&self, _: bool) -> Result<(), HostError> {
+        unreachable!()
+    }
+
     fn paste_keys(&self, _: bool) -> Result<(), HostError> {
         Err(HostError::Unsupported("The replay opens no input session.".to_owned()))
     }
@@ -148,9 +159,7 @@ impl ReloadEngine {
         self.presses = presses;
     }
 
-    fn set_recordings(&mut self, _: thalvi_desktop::metrics::RecordKinds) {
-        panic!("this replay changes the live speech entry, not the recording switches");
-    }
+    fn set_recordings(&mut self, _: thalvi_desktop::metrics::RecordKinds) {}
 
     fn set_wake_words(&mut self, _: bool) {}
 
@@ -446,6 +455,7 @@ async fn closing_capture_local(cancel: bool) {
             drafts: &drafts,
             config: &config,
             recorder: &recorder,
+            dictation: None,
             learning: &learning,
             watch_enabled: &watch_enabled,
             watch_cancel: &mut watch_cancel,
@@ -512,7 +522,12 @@ async fn no_rebuild_apply_handoff_keeps_holds_and_reports_taps() {
             let (input, hold) = HoldInput::new();
             let mut runner = ReloadRunner {
                 config: config.clone(),
-                session: None,
+                session: Some(ReloadSession {
+                    engine: ReloadEngine {
+                        presses: Presses::new(hold.clone()),
+                    },
+                    frames: Some(()),
+                }),
                 paused: false,
                 stopping: false,
                 learning: None,

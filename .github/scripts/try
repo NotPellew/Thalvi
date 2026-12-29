@@ -1,0 +1,345 @@
+#!/usr/bin/env bash
+# Runs a command on the code as it is here, through dev-job or on a GitHub machine (.github/workflows/try.yml),
+# with the command's output on stdout and its exit code. Needs git, and gh for GitHub.
+set -euo pipefail
+
+# Bash reads a whole group before it runs it, so editing this file or switching branches can't break a waiting call.
+{
+usage() {
+  cat >&2 <<'USAGE'
+usage: try [--os linux|windows] [--local|--github] -- COMMAND...
+
+Without --os it means this system. Only short checks run here, through dev-job, while a build slot is free:
+  Linux:           cargo test with one -p and a test filter, cargo lint, cargo clippy, cargo check
+  Linux, Windows:  cargo fmt, npm test, npm run typecheck, npm run lint, npm run build
+Everything else runs on GitHub, also with a free slot. So does a cargo test with an option try does not know.
+GitHub gets the tracked files with your edits and the staged new files. That upload and the log are public.
+Its output comes without colors. Set variables in the command: try -- env NAME=value cargo test ...
+Files a command writes on GitHub are lost, so run cargo fmt, npm ci and npm run build directly for their files.
+For a Rust build you need here:
+  try --local -- cargo build --target-dir target ...    (dev-job deletes its own target folder)
+
+Exit codes of try itself, when the command gave none:
+  2    wrong usage
+  120  not started: untracked files, six active runs for 10 minutes, no upload or no dev-job
+  121  no GitHub machine within 10 minutes
+  122  the run was cancelled
+  123  the run failed outside the command
+  124  the run hit its 45-minute limit
+USAGE
+  exit 2
+}
+
+say() { printf 'try: %s\n' "$*" >&2; }
+
+fail() {
+  local code=$1
+  shift
+  say "$@"
+  exit "$code"
+}
+
+case $(uname -s) in
+  Linux) here=linux ;;
+  MINGW* | MSYS* | CYGWIN*) here=windows ;;
+  *) here=other ;;
+esac
+os=$here
+where=
+while (( $# > 0 )); do
+  case $1 in
+    --os) os=${2:-}; shift; [[ $os == linux || $os == windows ]] || usage ;;
+    --local | --github) [[ -z $where || $where == "${1#--}" ]] || usage; where=${1#--} ;;
+    --) shift; break ;;
+    *) usage ;;
+  esac
+  shift
+done
+[[ $# -gt 0 && $os != other ]] || usage
+
+# Options that are not listed, such as --workspace and --release, may mean a long build.
+is_filtered_test() {
+  local packages=0 filter=false
+  [[ $* != *'*'* ]] || return 1
+  while (( $# > 0 )) && [[ $1 != -- ]]; do
+    case $1 in
+      -p | --package) packages=$((packages + 1)); shift ;;
+      -p* | --package=*) packages=$((packages + 1)) ;;
+      --test | --bin | --features | -F | --jobs | -j) shift ;;
+      --test=* | --bin=* | --features=* | --lib | --bins | --tests | --locked | --offline | --frozen) ;;
+      --all-features | --no-default-features | --no-fail-fast | -q | --quiet | -v | --verbose) ;;
+      -*) return 1 ;;
+      ?*) filter=true ;;
+    esac
+    shift
+  done
+  while (( $# > 0 )); do
+    case $1 in
+      --skip | --test-threads | --color | --format | --logfile | --shuffle-seed | -Z) shift ;;
+      -*) ;;
+      ?*) filter=true ;;
+    esac
+    shift
+  done
+  [[ $packages == 1 && $filter == true ]]
+}
+
+is_short() {
+  local words=()
+  case "$1 ${2:-}" in
+    'cargo fmt') ;;
+    'cargo lint' | 'cargo clippy' | 'cargo check') [[ $here == linux ]] ;;
+    'cargo test') [[ $here == linux ]] && is_filtered_test "${@:3}" ;;
+    'npm '*)
+      shift
+      while (( $# > 0 )); do
+        case $1 in
+          --prefix | -C) shift ;;
+          -*) ;;
+          *) words+=("$1") ;;
+        esac
+        shift
+      done
+      [[ "${words[*]} " =~ ^(test|run\ (test|typecheck|lint|build))\  ]]
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+has_dev_job() { command -v dev-job > /dev/null 2>&1; }
+
+run_here() {
+  say "here, $1"
+  shift
+  # On Windows dev-job starts programs only and Git Bash rewrites arguments on the way, so Bash gets them encoded.
+  # shellcheck disable=SC2016 # the inner Bash expands it
+  if [[ $here == windows ]]; then
+    set -- bash -c 'eval "$(base64 -d <<< "$0")"' "$(printf '%s' "${*@Q}" | base64 -w 0)"
+  fi
+  exec dev-job run --name try -- "$@"
+}
+
+may_run_here=false
+free_slot=$'\n(build )?slot [0-9/]+: free'
+if [[ $where == local ]]; then
+  [[ $os == "$here" ]] || fail 2 "--local can't run a command for $os on $here"
+  has_dev_job || fail 120 "--local needs dev-job, which is not installed"
+  run_here 'as --local asks' "$@"
+elif [[ $where == github ]]; then
+  why='as --github asks'
+elif [[ $os != "$here" ]]; then
+  why="because this is not $os"
+elif ! is_short "$@"; then
+  why='because only short checks run here'
+elif ! has_dev_job; then
+  why='because dev-job is not installed here'
+elif [[ $'\n'$(dev-job slots) =~ $free_slot ]]; then
+  run_here 'a build slot is free' "$@"
+else
+  why='because no build slot is free here'
+  may_run_here=true
+fi
+
+command -v gh > /dev/null 2>&1 || fail 120 'gh is not installed, so nothing can run on GitHub'
+origin=$(git remote get-url origin)
+[[ $origin =~ github\.com[^:/]*[:/]([^/]+/[^/]+)$ ]] || fail 120 'the remote origin is not on GitHub'
+export GH_REPO=${BASH_REMATCH[1]%.git}
+runs='repos/{owner}/{repo}/actions/runs'
+workflow='repos/{owner}/{repo}/actions/workflows/try.yml'
+
+folder=$(git rev-parse --show-prefix)
+cd "$(git rev-parse --show-toplevel)"
+untracked=$(git ls-files --others --exclude-standard)
+if [[ -n $untracked ]]; then
+  say "nothing was uploaded, because these files are untracked and the upload is public; git add or ignore them:"
+  printf '%s\n' "$untracked" >&2
+  exit 120
+fi
+
+id=$(date -u +%Y%m%dT%H%M%S)-$(printf '%04x%04x' "$RANDOM" "$RANDOM")
+branch=try/$id
+work=$(mktemp -d)
+uploaded=false dispatched=false finished=false run=
+
+delete_branch() {
+  local left
+  if git push --quiet origin --delete "$branch" 2> "$work/delete" ||
+    { left=$(git ls-remote origin "refs/heads/$branch" 2>> "$work/delete") && [[ -z $left ]]; }; then
+    uploaded=false
+  else
+    say "could not delete the branch $branch: $(cat "$work/delete")"
+  fi
+}
+
+# GitHub lists a new run and lets it be cancelled only some seconds after it started it.
+# shellcheck disable=SC2329 # clean_up calls it
+cancel_run() {
+  local _
+  for _ in {1..12}; do
+    run=${run:-$(gh api "$runs?branch=$branch" --jq '.workflow_runs[0].id // empty' 2> "$work/error" || true)}
+    if [[ -n $run ]]; then
+      if gh api -X POST "$runs/$run/cancel" > /dev/null 2> "$work/error"; then
+        say "cancelled the run $run"
+        return
+      fi
+      if [[ $(< "$work/error") == *'that is completed'* ]]; then return; fi
+    fi
+    sleep 3
+  done
+  say "could not cancel the run of $branch, which may still be active: https://github.com/$GH_REPO/actions/workflows/try.yml"
+}
+
+# shellcheck disable=SC2329 # the EXIT trap calls it
+clean_up() {
+  trap '' INT TERM HUP
+  if [[ $uploaded == true ]]; then delete_branch; fi
+  if [[ $dispatched == true && $finished == false ]]; then cancel_run; fi
+  rm -rf "$work"
+}
+trap clean_up EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# One commit on top of main's, made in a copy of the index: unpushed commits and their messages stay here.
+base=$(git merge-base HEAD origin/main) || fail 120 'no common commit with origin/main; run git fetch origin'
+cp "$(git rev-parse --git-path index)" "$work/index"
+GIT_INDEX_FILE=$work/index git -c core.safecrlf=false add --update
+tree=$(GIT_INDEX_FILE=$work/index git write-tree)
+# A fixed name and time zone; Git makes a name from the machine's when none is set.
+commit=$(TZ=UTC GIT_AUTHOR_NAME=try GIT_AUTHOR_EMAIL=try@example.invalid \
+  GIT_COMMITTER_NAME=try GIT_COMMITTER_EMAIL=try@example.invalid \
+  git commit-tree "$tree" -p "$base" -m "chore: try $id")
+git cat-file -e "$commit:.github/workflows/try.yml" 2> /dev/null ||
+  fail 120 'this code has no .github/workflows/try.yml yet; merge origin/main first'
+if command -v gitleaks > /dev/null 2>&1; then
+  gitleaks git --redact --no-banner --verbose --log-level warn --log-opts="-1 $commit" . >&2 ||
+    fail 120 'nothing was uploaded, because gitleaks found a secret'
+else
+  say 'gitleaks is not installed, so the upload was not scanned for secrets'
+fi
+
+# A killed call leaves its branch behind; the id starts with its time.
+yesterday=$(date -u -d '1 day ago' +%Y%m%dT%H%M%S)
+stale=()
+while IFS=$'\t' read -r _ ref; do
+  old=${ref#refs/heads/try/}
+  if [[ $old =~ ^[0-9]{8}T[0-9]{6}-[0-9a-f]{8}$ && $old < $yesterday ]]; then stale+=("$ref"); fi
+done < <(git ls-remote origin 'refs/heads/try/*')
+if (( ${#stale[@]} > 0 )); then
+  git push --quiet origin --delete "${stale[@]}" || say "could not delete old branches: ${stale[*]}"
+fi
+
+# More would take machines from pull requests.
+limit=6
+active_runs() {
+  gh api "$workflow/runs?per_page=50" --jq '[.workflow_runs[] | select(.status != "completed")] | length'
+}
+active=$(active_runs) || fail 120 'could not read the active runs from GitHub'
+if (( active >= limit )); then
+  if [[ $may_run_here == true ]]; then
+    rm -rf "$work"
+    cd "./$folder"
+    run_here "in the queue for a build slot: $active runs are active on GitHub" "$@"
+  fi
+  say "$active runs are active on GitHub, and $limit is the limit; waiting up to 10 minutes for a place"
+fi
+waited=0
+# In the background, so that a signal ends the wait at once, and without the caller's output, which it would hold open.
+pause() {
+  sleep "$1" > /dev/null 2>&1 &
+  wait $!
+  waited=$((waited + $1))
+}
+misses=0
+while (( active >= limit )); do
+  (( waited < 600 )) || fail 120 'no run on GitHub ended within 10 minutes; try again later'
+  pause 15
+  # Calls that wait together see a free place together, so each looks again after a time of its own.
+  if active=$(active_runs) && { (( active >= limit )) || { pause $((RANDOM % 15 + 1)) && active=$(active_runs); }; }; then
+    misses=0
+  else
+    misses=$((misses + 1))
+    (( misses < 6 )) || fail 120 'GitHub stopped answering; nothing was uploaded'
+    active=$limit
+  fi
+done
+
+say "on GitHub ($os), $why"
+command=${*@Q}
+if [[ -n $folder ]]; then command="cd ${folder@Q} && $command"; fi
+SECONDS=0
+uploaded=true
+git push --quiet --no-follow-tags origin "$commit:refs/heads/$branch" 2> "$work/error" || fail 120 "the upload failed: $(cat "$work/error")"
+dispatched=true
+# The command goes through stdin, because Git Bash rewrites arguments that look like paths.
+run=$(printf '%s' "$command" | gh api "$workflow/dispatches" -f ref="$branch" -f "inputs[os]=$os" \
+  -f "inputs[id]=$id" -F 'inputs[command]=@-' -F return_run_details=true --jq .workflow_run_id 2> "$work/error") || {
+  # After a refusal there is no run to cancel; after a lost connection there may be one.
+  if [[ $(< "$work/error") == *'(HTTP 4'* ]]; then dispatched=false; fi
+  fail 120 "GitHub did not start the workflow: $(< "$work/error")"
+}
+url=https://github.com/$GH_REPO/actions/runs/$run
+say "$url"
+# The run keeps its commit without the branch.
+delete_branch
+
+shown='' misses=0
+while true; do
+  if state=$(gh api "$runs/$run/jobs" --jq '.jobs[0] // {} | [.id // "-", .status // "queued", .conclusion // "-",
+      ((.steps // [] | map(select(.status == "in_progress")) | .[0].name) // "-")] | @tsv'); then
+    misses=0
+  else
+    misses=$((misses + 1))
+    (( misses < 6 )) || fail 123 "GitHub stopped answering; the run was $url"
+    state=$'-\tunknown\t-\t-'
+  fi
+  IFS=$'\t' read -r job status conclusion step <<< "$state"
+  case $status in
+    completed) break ;;
+    in_progress) now=$step ;;
+    unknown) now=$shown ;;
+    *)
+      now='waiting for a machine'
+      (( SECONDS < 600 )) || fail 121 'GitHub had no machine within 10 minutes'
+      ;;
+  esac
+  if [[ $now != "$shown" && $now != - ]]; then say "$((SECONDS / 60))m$((SECONDS % 60))s $now"; shown=$now; fi
+  pause 8
+done
+finished=true
+took="$((SECONDS / 60))m$((SECONDS % 60))s"
+
+code=
+for _ in 1 2 3 4 5; do
+  # GitHub serves the log a moment after the job ends.
+  # Each line starts with the job, the step and a time. gh writes a color's escape character as it is or as ^[.
+  if gh run view --job "$job" --log 2> "$work/error" |
+    sed -E 's/^[^\t]*\t[^\t]*\t[0-9-]{10}T[0-9:.]+Z ?//; s/(\x1b|\^\[)\[[0-9;]*m//g; s/\r$//' > "$work/log"; then
+    code=$(sed -nE "s/^try $id ends with ([0-9]+)$/\1/p" "$work/log" | tail -n 1)
+    [[ -z $code && $conclusion == success ]] || break
+  fi
+  sleep 3
+done
+if [[ ! -s $work/log ]]; then say "could not read the log: $(cat "$work/error")"; fi
+awk -v begins="try $id begins" -v ends="try $id ends with " '
+  inside && index($0, ends) == 1 { exit }
+  inside { if (held) print line; line = $0; held = 1 }
+  $0 == begins { inside = 1 }
+  END { if (held && line != "") print line }
+' "$work/log"
+if [[ -n $code ]]; then
+  say "exit code $code after $took: $url"
+  exit "$code"
+fi
+
+notes=$(gh api "repos/{owner}/{repo}/check-runs/$job/annotations" --jq '.[].message' || true)
+if [[ $notes == *'exceeded the maximum execution time'* ]]; then
+  fail 124 "the run hit its 45-minute limit: $url"
+elif [[ $conclusion == cancelled ]]; then
+  fail 122 "the run was cancelled: $url"
+fi
+grep -Fxq "try $id begins" "$work/log" || tail -n 40 "$work/log" >&2
+if [[ -n $notes ]]; then printf '%s\n' "$notes" >&2; fi
+fail 123 "the run failed outside the command: $url"
+}

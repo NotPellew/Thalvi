@@ -1,21 +1,24 @@
 //! The hold-to-dictate key: its name in the config and the signal that it is down.
 
 mod action;
+mod list;
+mod lock;
+mod refusal;
 
 pub use action::Action;
 pub(crate) use action::validate_keys;
+pub use list::{ListHook, ListKey};
+pub use refusal::Refusal;
 
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
-use tokio::time::Instant;
+use tokio::{sync::watch, time::Instant};
 
 use crate::frame::Order;
 use crate::host::Modifier;
-use crate::metrics::{Event, Recorder};
 
 /// The keys a hold key may be, as W3C `KeyboardEvent.code` names with their Windows scan codes.
 const CODES: [(&str, u16); 50] = [
@@ -329,6 +332,12 @@ impl KeyBind {
     pub fn new(action: Action, mode: KeyMode, key: KeyName) -> Self {
         Self { action, mode, key }
     }
+
+    /// Whether the key's release means something, so the desktop must report it too.
+    #[must_use]
+    pub fn acts_on_release(&self) -> bool {
+        self.mode == KeyMode::Hold || self.action == Action::PasteLast
+    }
 }
 
 /// The presses the input has recorded and no cursor has taken yet, oldest first.
@@ -340,7 +349,7 @@ struct Impulse {
     mode: KeyMode,
     /// Where the key went down among the queued frames.
     at: Order,
-    /// The press's release, for a Hold key.
+    /// The press's release, for a Hold key and the paste-last key.
     release: Cutoff,
     since: Option<Order>,
 }
@@ -369,6 +378,8 @@ pub struct KeyState {
     altgr: std::collections::HashMap<usize, AltGrWait>,
     /// Counts the waits, so a late answer to one never settles another.
     waits: u64,
+    /// The screen is locked, so no press counts.
+    locked: bool,
 }
 
 impl KeyState {
@@ -376,6 +387,16 @@ impl KeyState {
     #[must_use]
     pub fn is_down(&self) -> bool {
         self.hold.is_some()
+    }
+
+    /// Lets the down Hold key go; false when none is down.
+    fn end_hold(&mut self) -> bool {
+        if self.hold.take().is_none() {
+            return false;
+        }
+        self.hold_row = None;
+        self.release.release();
+        true
     }
 
     /// Keeps `impulse` for the cursors; the oldest goes once the log is full.
@@ -425,6 +446,15 @@ const OVERTAKEN_PRESS: Duration = Duration::from_secs(1);
 #[derive(Clone, Debug, Default)]
 pub struct Cutoff(Arc<OnceLock<Order>>);
 
+impl PartialEq for Cutoff {
+    /// Whether both are the release of the same press.
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Cutoff {}
+
 impl Cutoff {
     fn release(&self) {
         self.0.get_or_init(Order::next);
@@ -436,6 +466,12 @@ impl Cutoff {
         let cutoff = Self::default();
         let _ = cutoff.0.set(order);
         cutoff
+    }
+
+    /// Whether the key was released.
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        self.0.get().is_some()
     }
 
     /// Whether the key was released before a frame queued at `order`.
@@ -536,6 +572,15 @@ impl Presses {
         taken
     }
 
+    /// Whether a Hold press not taken yet still has its key down.
+    #[must_use]
+    pub fn hold_waits(&self) -> bool {
+        self.state
+            .borrow()
+            .hold
+            .is_some_and(|press| press > self.seen)
+    }
+
     /// How many presses [`take`](Self::take) passed over since this was last asked.
     pub fn take_lost(&mut self) -> u64 {
         std::mem::take(&mut self.lost)
@@ -557,86 +602,12 @@ impl Presses {
             std::future::pending::<()>().await;
         }
     }
-}
 
-/// Why a press of the hold key started nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal {
-    Paused,
-    MicrophoneClosed,
-    Delivering,
-    /// A dictation by wake word was already running.
-    Capturing,
-    /// The key came up before anyone looked: the press was over before it could start anything.
-    TooQuick,
-    /// A Stop key was pressed while nothing was being dictated.
-    NothingToStop,
-    /// The paste-last key was pressed with no dictation to paste.
-    NothingToPaste,
-}
-
-impl Refusal {
-    /// How the metrics name it.
-    #[must_use]
-    pub fn reason(self) -> &'static str {
-        match self {
-            Self::Paused => "paused",
-            Self::MicrophoneClosed => "microphone_closed",
-            Self::Delivering => "delivering",
-            Self::Capturing => "capturing",
-            Self::TooQuick => "too_quick",
-            Self::NothingToStop => "nothing_to_stop",
-            Self::NothingToPaste => "nothing_to_paste",
+    /// Resolves when the press `release` belongs to is released; never when the input is gone.
+    pub async fn released(&mut self, release: &Cutoff) {
+        if self.state.wait_for(|_| release.passed()).await.is_err() {
+            std::future::pending::<()>().await;
         }
-    }
-
-    /// Says in plain words what happened.
-    #[must_use]
-    pub fn notice(self) -> &'static str {
-        match self {
-            Self::Paused => {
-                "Thalvi is paused, so pressing the key started nothing. Resume listening first."
-            }
-            Self::MicrophoneClosed => {
-                "The microphone is not open, so pressing the key started nothing."
-            }
-            Self::Delivering => {
-                "Thalvi is still delivering the last dictation, so pressing the key started nothing."
-            }
-            Self::Capturing => {
-                "A dictation is already running, so pressing the key started nothing."
-            }
-            Self::TooQuick => {
-                "The key was pressed and released too quickly, so pressing it started nothing."
-            }
-            Self::NothingToStop => {
-                "A stop key was pressed while nothing was being dictated, so nothing was pasted."
-            }
-            Self::NothingToPaste => "No dictation to paste yet.",
-        }
-    }
-
-    /// `notice` as one short line for the overlay.
-    #[must_use]
-    pub fn headline(self) -> &'static str {
-        match self {
-            Self::Paused => "Paused — key ignored",
-            Self::MicrophoneClosed => "Microphone closed — key ignored",
-            Self::Delivering => "Delivering — key ignored",
-            Self::Capturing => "Dictating — key ignored",
-            Self::TooQuick => "Key released too quickly",
-            Self::NothingToStop => "Nothing to stop — key ignored",
-            Self::NothingToPaste => "No dictation to paste yet",
-        }
-    }
-
-    /// Records `count` presses refused for this reason.
-    pub fn record(self, recorder: &Recorder, count: u64, mode: Option<KeyMode>) {
-        let mut fields = serde_json::json!({"reason": self.reason(), "count": count});
-        if let Some(mode) = mode {
-            fields["mode"] = serde_json::json!(mode);
-        }
-        recorder.metric(Event::HoldStart, "refused", None, fields);
     }
 }
 
@@ -690,8 +661,8 @@ impl HoldInput {
         self.set_action(Action::Write, down);
     }
 
-    /// A virtual Hold press or release, independent of configured rows; paste-last acts on the
-    /// press alone.
+    /// A virtual Hold press or release, independent of configured rows. Paste-last has no key to
+    /// hold here, so its press is a tap.
     pub fn set_action(&self, action: Action, down: bool) {
         let (row, mode) = match action {
             Action::Dictate => (VIRTUAL_DICTATE, KeyMode::Hold),
@@ -700,6 +671,9 @@ impl HoldInput {
             Action::PasteLast => (VIRTUAL_PASTE_LAST, KeyMode::Start),
         };
         self.change(row, action, mode, down, None);
+        if action == Action::PasteLast && down {
+            self.change(row, action, mode, false, None);
+        }
     }
 
     /// Row `row` of `binds` went down or up, as a compositor bind or the legacy agent command
@@ -832,18 +806,32 @@ impl HoldInput {
                 KeyPhase::Overtaken(Instant::now())
             },
         );
+        if down && state.locked {
+            return false;
+        }
         if mode != KeyMode::Hold {
+            // Only the paste-last key acts on its release; no other of these modes looks at it.
+            let pastes = action == Action::PasteLast;
             if !down {
-                return false;
+                let pressed = state.log.iter().rfind(|press| press.row == row);
+                let Some(press) = pressed.filter(|_| pastes) else {
+                    return false;
+                };
+                press.release.release();
+                return true;
             }
             state.presses += 1;
+            let release = Cutoff::default();
+            if pastes && overtaken {
+                release.release();
+            }
             state.push(Impulse {
                 number: state.presses,
                 row,
                 action,
                 mode,
                 at: Order::next(),
-                release: Cutoff::default(),
+                release,
                 since,
             });
             return true;
@@ -875,9 +863,7 @@ impl HoldInput {
             }
             state.push(impulse);
         } else {
-            state.release.release();
-            state.hold = None;
-            state.hold_row = None;
+            state.end_hold();
         }
         true
     }
@@ -974,6 +960,7 @@ enum Main {
 /// Decides, event by event, which keys are a keybind's key. Pure: the hook asks and acts.
 pub struct HoldHook {
     key: KeyName,
+    /// Hold for every key whose release is reported.
     mode: KeyMode,
     main: Main,
     /// Which sides of each modifier are down, as bits.
@@ -1249,6 +1236,7 @@ impl HoldHook {
 /// Decides, event by event, which keys are a keybind's key, one [`HoldHook`] per row. Pure.
 pub struct HoldHooks(Vec<(usize, HoldHook)>);
 
+mod away;
 impl HoldHooks {
     #[must_use]
     pub fn new(binds: &[KeyBind]) -> Self {
@@ -1258,7 +1246,12 @@ impl HoldHooks {
                 .iter()
                 .enumerate()
                 .map(|(row, bind)| {
-                    let hook = HoldHook::new(bind.key.clone(), bind.mode);
+                    let mode = if bind.acts_on_release() {
+                        KeyMode::Hold
+                    } else {
+                        bind.mode
+                    };
+                    let hook = HoldHook::new(bind.key.clone(), mode);
                     (
                         row,
                         if altgr && !hook.key.is_altgr() {
@@ -1833,6 +1826,24 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_last_key_reports_its_release_too() {
+        let bind = |action| KeyBind::new(action, KeyMode::Start, KeyName::f9());
+        for (action, released) in [
+            (Action::PasteLast, vec![(0, HoldChange::Up)]),
+            (Action::Dictate, vec![]),
+        ] {
+            let mut hooks = HoldHooks::new(&[bind(action)]);
+            let mut step = |down| hooks.on_event(event(F9, down), |_| false);
+            assert_eq!(
+                step(true),
+                (Verdict::Swallow, vec![(0, HoldChange::Down)]),
+                "{action:?}"
+            );
+            assert_eq!(step(false), (Verdict::Swallow, released), "{action:?}");
+        }
+    }
+
+    #[test]
     fn a_press_released_or_repeated_before_it_is_looked_at_is_counted_as_lost() {
         // (events since the last look, the press taken, presses lost)
         for (events, taken, lost) in [
@@ -2082,6 +2093,49 @@ mod tests {
         );
         input.key(0, &dictate, false);
         assert!(presses.is_over(press.number));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_paste_last_press_knows_its_own_release_even_when_refused_or_overtaken() {
+        let paste = KeyBind::new(Action::PasteLast, KeyMode::Start, KeyName::f9());
+        let dictate = KeyBind::new(Action::Dictate, KeyMode::Hold, KeyName::f10());
+        let (input, state) = HoldInput::new();
+        let mut presses = Presses::new(state);
+
+        input.key(0, &paste, true);
+        let held = presses.take().expect("the press");
+        assert!(presses.released(&held.release).now_or_never().is_none());
+        input.key(1, &dictate, true);
+        input.key(1, &dictate, false);
+        assert!(
+            !held.release.passed(),
+            "another key's release is not this one's"
+        );
+        input.key(0, &paste, false);
+        assert!(presses.released(&held.release).now_or_never().is_some());
+
+        presses.skip();
+        input.key(0, &paste, true);
+        presses.skip();
+        input.key(0, &paste, false);
+        assert!(
+            presses.take().is_none(),
+            "the release of a press that was refused asks for nothing"
+        );
+
+        tokio::time::advance(OVERTAKEN_PRESS).await;
+        input.key(0, &paste, false);
+        input.key(0, &paste, true);
+        let overtaken = presses.take().expect("a tap whose release came first");
+        assert!(overtaken.release.passed());
+
+        input.set_action(Action::PasteLast, true);
+        input.set_action(Action::PasteLast, false);
+        let command = presses.take().expect("the command's press");
+        assert!(command.release.passed(), "a command is a tap");
+        assert_eq!(command.release, command.release.clone());
+        assert_ne!(command.release, held.release, "each press has its own");
+        assert!(presses.take().is_none(), "one command is one press");
     }
 
     #[test]

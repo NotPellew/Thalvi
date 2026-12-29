@@ -368,6 +368,8 @@ describe("applying a change", () => {
     ["a number, when it loses focus", "commands", () => { typeIn(control("Quiet before paste", "input"), "1.5"); }, () => { leave(control("Quiet before paste", "input")); }, { ending_pause: { paste: 1.5 } }, (s) => s.ending_pause.paste, 1.5],
     ["a slider, when it is let go", "listening", () => { typeIn(control("Threshold (dictation)", "input"), "0.8"); }, () => { leave(control("Threshold (dictation)", "input")); }, { wake: { capture: { threshold: 0.8 } } }, (s) => s.wake.capture.threshold, 0.8],
     ["a typed field, when it loses focus", "commands", () => { typeIn(script1Label(), "new label"); }, () => { leave(script1Label()); }, { scripts: [{ action: "open_url", destination: "https://example.com", label: "new label", phrase: "open the docs" }] }, (s) => s.scripts[0]?.label, "new label"],
+    ["a text field, when the window hides with it focused", "commands", () => { const input = script1Label(); typeIn(input, "new label"); input.focus(); }, () => { script1Label().blur(); }, { scripts: [{ action: "open_url", destination: "https://example.com", label: "new label", phrase: "open the docs" }] }, (s) => s.scripts[0]?.label, "new label"],
+    ["a number field, when the window hides with it focused", "commands", () => { const input = control("Quiet before paste", "input"); typeIn(input, "1.5"); input.focus(); }, () => { control("Quiet before paste", "input").blur(); }, { ending_pause: { paste: 1.5 } }, (s) => s.ending_pause.paste, 1.5],
     ["a switch, as it is flipped", "overlay", nothing, () => { flip(control("Show the draft", "input")); }, { overlay: { draft: false } }, (s) => s.overlay.draft, false],
     ["a choice, as it is made", "app", nothing, () => { choose(control("Update channel", "select"), "development"); }, { update_channel: "development" }, (s) => s.update_channel, "development"],
     ["a microphone choice, as it is made", "listening", nothing, () => { choose(control("Microphone", "select"), "USB Microphone"); }, { microphone: "USB Microphone" }, (s) => s.microphone, "USB Microphone"],
@@ -638,6 +640,59 @@ describe("applying a change", () => {
       expect(control("Show the draft", "input").checked).toBe(false);
     });
 
+    // (field, page, the control, the outside change to its setting, what the control then shows)
+    const focusedOnly: [string, string, () => HTMLInputElement | HTMLTextAreaElement, (settings: Settings) => void, string][] = [
+      ["a number", "commands", () => control("Quiet before paste", "input"), (s) => { s.ending_pause.paste = 2.5; }, "2.5"],
+      ["a text field", "commands", () => root.querySelector<HTMLInputElement>('input[aria-label="Label of script 1"]') as HTMLInputElement, (s) => { (s.scripts[0] as Settings["scripts"][number]).label = "their label"; }, "their label"],
+      ["a slider", "listening", () => control("Threshold (dictation)", "input"), (s) => { s.wake.capture.threshold = 0.8; }, "0.8"],
+      ["a read-only prompt", "chat", () => root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt for app “firefox”"]') as HTMLTextAreaElement, (s) => { (s.writing?.apps?.[0] as { prompt: string }).prompt = "Their prompt."; }, "Their prompt."],
+    ];
+
+    it.each(focusedOnly)("shows the new value in %s that has focus but no typed text, and saves nothing on leaving", async (_kind, page, field, change, shown) => {
+      // App styles the desktop cannot match show their prompts read-only.
+      const applied: Settings = { ...SETTINGS, writing: { url: "http://127.0.0.1:8000/v1", model: "writer", apps: [{ app: "firefox", prompt: "One." }] } };
+      const stub = stubBackend(applied);
+      stub.backend.getAppStylesUnavailable.mockResolvedValue("GNOME doesn't say which app you're in.");
+      mountSettings(root, stub.backend);
+      await settle();
+      goTo(page);
+      const changed = structuredClone(applied);
+      change(changed);
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      field().focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(field().value).toBe(shown);
+      expect(document.activeElement).toBe(field());
+      // A slider's thumb and the number beside it agree.
+      if (field().type === "range") expect(field().closest(".slider")?.querySelector("output")?.textContent).toBe(Number(field().value).toFixed(2));
+      field().blur();
+      await settle();
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    });
+
+    it.each(["typed before the reload", "typed during the reload", "saved during the reload"] as const)("keeps only unsaved text: %s", async (when) => {
+      const stub = await open();
+      goTo("commands");
+      const field = (): HTMLInputElement => control("Quiet before paste", "input");
+      const read = deferred();
+      // The other program's change lands after anything saved here, so it is what the reload reads.
+      const changed = structuredClone(SETTINGS);
+      changed.ending_pause.paste = 2.5;
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      stub.backend.listMicrophones.mockImplementationOnce(() => read.promise.then(() => []));
+      field().focus();
+      if (when === "typed before the reload") typeIn(field(), "1.5");
+      stub.changedElsewhere();
+      await settle();
+      if (when !== "typed before the reload") typeIn(field(), "1.5");
+      if (when === "saved during the reload") field().dispatchEvent(new Event("change", { bubbles: true }));
+      await settle();
+      read.resolve();
+      await settle();
+      expect(field().value).toBe(when === "saved during the reload" ? "2.5" : "1.5");
+    });
+
     it("loads the new settings and stays on the current page", async () => {
       const stub = await open(several());
       const changed = several();
@@ -668,6 +723,646 @@ describe("applying a change", () => {
       await settle();
       expect(control("Start Thalvi when I log in", "input").checked).toBe(true);
       expect(document.activeElement).toBe(appButton);
+    });
+
+    const scriptOne = { phrase: "open the docs", action: "open_url", destination: "https://example.com", label: "docs" } as const;
+    const scriptTwo = { phrase: "open the news", action: "open_url", destination: "https://news.example", label: null } as const;
+    const scriptThree = { phrase: "open the mail", action: "open_url", destination: "https://mail.example", label: null } as const;
+    const phraseOf = (n: number): HTMLInputElement => root.querySelector<HTMLInputElement>(`input[aria-label="Phrase of script ${String(n)}"]`) as HTMLInputElement;
+    const scriptsNotice = (): string => rowOf("Scripts").querySelector(":scope > .ctl > .stack.wide > .note:not([hidden])")?.textContent ?? "";
+    const appStylesNotice = (): string => rowOf("App styles").querySelector(":scope > .ctl > .stack.wide > .note:not([hidden])")?.textContent ?? "";
+
+    /** Holds a reload's settings read until the test releases it. */
+    async function holdRead(stub: Awaited<ReturnType<typeof open>>, read: Settings): Promise<() => void> {
+      const gate = deferred();
+      stub.backend.getSettings.mockImplementationOnce(() => gate.promise.then(() => structuredClone(read)));
+      stub.changedElsewhere();
+      await settle();
+      return () => { gate.resolve(); };
+    }
+
+    const reloadCases: {
+      name: string;
+      page: string;
+      change: () => void;
+      read: () => void;
+      saved: () => void;
+    }[] = [
+      {
+        name: "a slider",
+        page: "listening",
+        change: () => {
+          type(control("Threshold (dictation)", "input"), "0.8");
+        },
+        read: () => {
+          const slider = control("Threshold (dictation)", "input");
+          expect(slider.value).toBe("0.5");
+          expect(slider.closest(".slider")?.querySelector("output")?.textContent).toBe("0.50");
+        },
+        saved: () => {
+          const slider = control("Threshold (dictation)", "input");
+          expect(slider.value).toBe("0.8");
+          expect(slider.closest(".slider")?.querySelector("output")?.textContent).toBe("0.80");
+        },
+      },
+      {
+        name: "a number field",
+        page: "commands",
+        change: () => {
+          const field = control("Quiet before paste", "input");
+          field.focus();
+          type(field, "1.5");
+        },
+        read: () => {
+          const field = control("Quiet before paste", "input");
+          expect(field.value).toBe("0.7");
+          expect(field.defaultValue).toBe("0.7");
+        },
+        saved: () => {
+          const field = control("Quiet before paste", "input");
+          expect(field.value).toBe("1.5");
+          expect(field.defaultValue).toBe("1.5");
+        },
+      },
+      {
+        name: "a switch",
+        page: "overlay",
+        change: () => { flip(control("Show the draft", "input")); },
+        read: () => { expect(control("Show the draft", "input").checked).toBe(true); },
+        saved: () => { expect(control("Show the draft", "input").checked).toBe(false); },
+      },
+      {
+        name: "a choice",
+        page: "app",
+        change: () => { choose(control("Update channel", "select"), "development"); },
+        read: () => { expect(control("Update channel", "select").value).toBe("stable"); },
+        saved: () => { expect(control("Update channel", "select").value).toBe("development"); },
+      },
+    ];
+
+    it.each(reloadCases)("shows the saved value in $name changed while the reload is still reading", async (current) => {
+      const stub = await open();
+      goTo(current.page);
+      const release = await holdRead(stub, SETTINGS);
+      current.change();
+      release();
+      await settle();
+      await settle();
+      current.saved();
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(reloadCases)("shows the read value and the reason when $name changed during the reload is refused", async (current) => {
+      const stub = await open();
+      goTo(current.page);
+      const release = await holdRead(stub, SETTINGS);
+      stub.backend.saveSettings.mockRejectedValueOnce(new Error("Disk full."));
+      current.change();
+      release();
+      await settle();
+      await settle();
+      current.read();
+      expect(root.querySelector(".banner.err:not([hidden])")?.textContent).toBe("Disk full.");
+    });
+
+    it("lets a later outside change win after a number field was saved while the reload was still reading", async () => {
+      const stub = await open();
+      goTo("commands");
+      const field = (): HTMLInputElement => control("Quiet before paste", "input");
+      const release = await holdRead(stub, SETTINGS);
+      field().focus();
+      type(field(), "1.5");
+      release();
+      await settle();
+      await settle();
+      expect(field().value).toBe("1.5");
+      expect(field().defaultValue).toBe("1.5");
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+      const outside = structuredClone(SETTINGS);
+      outside.ending_pause.paste = 3;
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(outside)));
+      stub.changedElsewhere();
+      await settle();
+      expect(field().value).toBe("3");
+      expect(field().defaultValue).toBe("3");
+      field().focus();
+      field().blur();
+      await settle();
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps text typed after a save started as unsaved text", async () => {
+      const stub = await open();
+      goTo("commands");
+      const field = (): HTMLInputElement => control("Quiet before paste", "input");
+      const release = await holdRead(stub, SETTINGS);
+      field().focus();
+      type(field(), "1.5");
+      typeIn(field(), "1.7");
+      release();
+      await settle();
+      await settle();
+      expect(field().value).toBe("1.7");
+      expect(field().defaultValue).toBe("1.5");
+      expect(document.activeElement).toBe(field());
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["Title contains", "title"],
+      ["App", "app"],
+    ] as const)("keeps text typed after saving an app rename during a reload in the %s field", async (_label, fieldKind) => {
+      const writing = { url: "http://127.0.0.1:8000/v1", model: "writer", apps: [{ app: "firefox", prompt: "Prompt." }] };
+      const applied = { ...SETTINGS, writing };
+      const stub = await open(applied);
+      goTo("chat");
+      const appField = (app: string): HTMLInputElement => root.querySelector<HTMLInputElement>(`input[aria-label="App for “${app}”"]`) as HTMLInputElement;
+      const titleField = (app: string): HTMLInputElement => root.querySelector<HTMLInputElement>(`input[aria-label="Title contains for “${app}”"]`) as HTMLInputElement;
+      const release = await holdRead(stub, applied);
+      type(appField("firefox"), "chromium");
+      const after = fieldKind === "title" ? titleField("firefox") : appField("firefox");
+      after.focus();
+      typeIn(after, "typed after");
+      release();
+      await settle();
+      await settle();
+      const field = fieldKind === "title" ? titleField("chromium") : appField("chromium");
+      expect(field.value).toBe("typed after");
+      expect(document.activeElement).toBe(field);
+      expect(appStylesNotice()).toBe("");
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows a saved number in the spelling the desktop kept", async () => {
+      const stub = await open();
+      goTo("commands");
+      const field = (): HTMLInputElement => control("Quiet before paste", "input");
+      const release = await holdRead(stub, SETTINGS);
+      field().focus();
+      type(field(), "1.50");
+      release();
+      await settle();
+      await settle();
+      expect(field().value).toBe("1.5");
+      expect(field().defaultValue).toBe("1.5");
+    });
+
+    it("shows a look saved while the reload was still reading", async () => {
+      const stub = await open();
+      goTo("overlay");
+      const changed = structuredClone(SETTINGS);
+      changed.look = "holo";
+      const release = await holdRead(stub, changed);
+      (root.querySelector('[data-choice="gunmetal"] input') as HTMLInputElement).click();
+      release();
+      await settle();
+      await settle();
+      expect(root.dataset["look"]).toBe("gunmetal");
+      expect((root.querySelector('[data-choice="gunmetal"] input') as HTMLInputElement).checked).toBe(true);
+    });
+
+    it("keeps the look read elsewhere when a look change during the reload is refused", async () => {
+      const stub = await open();
+      goTo("overlay");
+      const changed = structuredClone(SETTINGS);
+      changed.look = "holo";
+      const release = await holdRead(stub, changed);
+      stub.backend.saveSettings.mockRejectedValueOnce(new Error("That look is not available."));
+      (root.querySelector('[data-choice="gunmetal"] input') as HTMLInputElement).click();
+      release();
+      await settle();
+      await settle();
+      expect(root.dataset["look"]).toBe("holo");
+      expect((root.querySelector('[data-choice="holo"] input') as HTMLInputElement).checked).toBe(true);
+      expect(root.querySelector(".banner.err:not([hidden])")?.textContent).toBe("That look is not available.");
+    });
+
+    it("shows the dropped-text notice again after a save rebuilds the pages", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo, scriptThree] });
+      goTo("commands");
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [scriptOne, scriptThree];
+      const release = await holdRead(stub, changed);
+      flip(control("Show the draft", "input"));
+      typeIn(phraseOf(2), "two typed");
+      phraseOf(2).focus();
+      release();
+      await settle();
+      await settle();
+      expect(scriptsNotice()).toBe("This entry changed elsewhere, so the typed text was dropped.");
+      expect(control("Show the draft", "input").checked).toBe(false);
+      expect(sent(stub).overlay.draft).toBe(false);
+    });
+
+    /** Reloads while Chromium's change and blur events from removing the focused field fire during every page replacement. */
+    async function replaceFiring(change: () => void): Promise<void> {
+      const pagesNode = root.querySelector<HTMLElement>(".pages") as HTMLElement;
+      const replaceChildren = pagesNode.replaceChildren.bind(pagesNode);
+      pagesNode.replaceChildren = (...nodes: Node[]) => {
+        const old = document.activeElement;
+        old?.dispatchEvent(new Event("change", { bubbles: true }));
+        old?.dispatchEvent(new Event("blur"));
+        replaceChildren(...nodes);
+      };
+      try {
+        change();
+        await settle();
+        // A save fired by the first replacement can bring a second one.
+        await settle();
+      } finally {
+        Reflect.deleteProperty(pagesNode, "replaceChildren");
+      }
+    }
+
+    it("ignores change and blur from the old field when an earlier script is removed elsewhere", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo, scriptThree] });
+      goTo("commands");
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [scriptTwo, scriptThree];
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      const old = phraseOf(2);
+      typeIn(old, "two typed");
+      old.focus();
+      await replaceFiring(() => { stub.changedElsewhere(); });
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      expect(phraseOf(1).value).toBe("two typed");
+      expect(document.activeElement).toBe(phraseOf(1));
+      phraseOf(1).blur();
+      await settle();
+      expect(sent(stub).scripts).toEqual([
+        { ...scriptTwo, phrase: "two typed" },
+        scriptThree,
+      ]);
+    });
+
+    it("ignores change and blur from the old field when the script being typed in is removed elsewhere", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo, scriptThree] });
+      goTo("commands");
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [scriptOne, scriptThree];
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      const old = phraseOf(2);
+      typeIn(old, "two typed");
+      old.focus();
+      await replaceFiring(() => { stub.changedElsewhere(); });
+      expect(scriptsNotice()).toBe("This entry changed elsewhere, so the typed text was dropped.");
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      // Nothing is saved into any script when any field loses focus.
+      const first = phraseOf(1);
+      first.focus();
+      first.blur();
+      await settle();
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      expect(phraseOf(1).value).toBe(scriptOne.phrase);
+      expect(phraseOf(2).value).toBe(scriptThree.phrase);
+    });
+
+    it("shows no dropped-text notice when a script removed elsewhere had only focus and nothing typed", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo] });
+      goTo("commands");
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [scriptOne];
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      phraseOf(2).focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(scriptsNotice()).toBe("");
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      expect(phraseOf(1).value).toBe(scriptOne.phrase);
+    });
+
+    it("opens the script label fold when typed label text follows the script to a new position", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo, scriptThree] });
+      goTo("commands");
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [scriptTwo, scriptThree];
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      const labelOf = (n: number): HTMLInputElement => root.querySelector<HTMLInputElement>(`input[aria-label="Label of script ${String(n)}"]`) as HTMLInputElement;
+      const foldOf = (n: number): HTMLDetailsElement => root.querySelector<HTMLDetailsElement>(`details[data-fold="commands/scripts/${String(n - 1)}/label"]`) as HTMLDetailsElement;
+      foldOf(2).open = true;
+      foldOf(2).dispatchEvent(new Event("toggle"));
+      typeIn(labelOf(2), "my label");
+      labelOf(2).focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(labelOf(1).value).toBe("my label");
+      expect(foldOf(1).open).toBe(true);
+      expect(document.activeElement).toBe(labelOf(1));
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      labelOf(1).blur();
+      await settle();
+      expect(sent(stub).scripts).toEqual([{ ...scriptTwo, label: "my label" }, scriptThree]);
+    });
+
+    it("saves typed text into the script it was typed in when the field is left during a pending reload", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo, scriptThree] });
+      goTo("commands");
+      const read = deferred();
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [scriptTwo, scriptThree];
+      stub.backend.getSettings.mockImplementation(() => read.promise.then(() => structuredClone(changed)));
+      typeIn(phraseOf(2), "two typed");
+      phraseOf(2).focus();
+      stub.changedElsewhere();
+      await settle();
+      phraseOf(2).blur();
+      await settle();
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      read.resolve();
+      await settle();
+      expect(sent(stub).scripts).toEqual([{ ...scriptTwo, phrase: "two typed" }, scriptThree]);
+    });
+
+    it("drops typed text and shows a notice when the script being typed in is removed during a pending reload", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo, scriptThree] });
+      goTo("commands");
+      const read = deferred();
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [scriptOne, scriptThree];
+      stub.backend.getSettings.mockImplementation(() => read.promise.then(() => structuredClone(changed)));
+      typeIn(phraseOf(2), "two typed");
+      phraseOf(2).focus();
+      stub.changedElsewhere();
+      await settle();
+      phraseOf(2).blur();
+      await settle();
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      read.resolve();
+      await settle();
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      expect(scriptsNotice()).toBe("This entry changed elsewhere, so the typed text was dropped.");
+      expect(phraseOf(1).value).toBe(scriptOne.phrase);
+      expect(phraseOf(2).value).toBe(scriptThree.phrase);
+    });
+
+    it("keeps saving an opening prompt when its old field fires change and blur on removal elsewhere", async () => {
+      const first = { phrase: "write one", prompt: "Prompt one." };
+      const second = { phrase: "write two", prompt: "Prompt two." };
+      const writing = { url: "http://127.0.0.1:8000/v1", model: "writer", openings: [first, second] };
+      const stub = await open({ ...SETTINGS, writing: structuredClone(writing) });
+      goTo("chat");
+      const changed = structuredClone({ ...SETTINGS, writing: structuredClone({ ...writing, openings: [second] }) });
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      const old = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt for “write two”"]') as HTMLTextAreaElement;
+      typeIn(old, "typed text");
+      old.focus();
+      await replaceFiring(() => { stub.changedElsewhere(); });
+      expect(sent(stub).writing?.openings).toEqual([{ phrase: "write two", prompt: "typed text" }]);
+    });
+
+    it("saves a typed writing key once when its field fires change and blur on every page replacement", async () => {
+      const writing = { url: "http://127.0.0.1:8000/v1", model: "writer" };
+      const stub = await open({ ...SETTINGS, writing });
+      goTo("providers");
+      // The desktop never returns a key, only that there is one.
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone({ ...SETTINGS, writing: { ...writing, has_key: true } })));
+      typeIn(control("Writing API key", "input"), "made-up");
+      control("Writing API key", "input").focus();
+      await replaceFiring(() => { stub.changedElsewhere(); });
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+      expect(sent(stub).writing?.api_key).toBe("made-up");
+      expect(control("Writing API key", "input").value).toBe("made-up");
+      expect(document.activeElement).toBe(control("Writing API key", "input"));
+    });
+
+    it("keeps typed text in the same app style when an earlier app style is removed elsewhere", async () => {
+      const appA = { app: "a", prompt: "Prompt A." };
+      const appB = { app: "b", prompt: "Prompt B." };
+      const appC = { app: "c", prompt: "Prompt C." };
+      const writing = { url: "http://127.0.0.1:8000/v1", model: "writer", apps: [appA, appB, appC] };
+      const stub = await open({ ...SETTINGS, writing });
+      goTo("chat");
+      const promptOf = (app: string): HTMLTextAreaElement => root.querySelector<HTMLTextAreaElement>(`textarea[aria-label="Prompt for app “${app}”"]`) as HTMLTextAreaElement;
+      const changed = structuredClone({ ...SETTINGS, writing });
+      changed.writing = { ...writing, apps: [appB, appC] };
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      typeIn(promptOf("b"), "b typed");
+      promptOf("b").focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(promptOf("b").value).toBe("b typed");
+      expect(document.activeElement).toBe(promptOf("b"));
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      promptOf("b").blur();
+      await settle();
+      expect(sent(stub).writing?.apps).toEqual([
+        { app: "b", prompt: "b typed" },
+        { app: "c", prompt: "Prompt C." },
+      ]);
+    });
+
+    it("drops typed text and shows a notice when the app style being typed in is replaced by another app's style", async () => {
+      const appA = { app: "a", prompt: "Prompt A." };
+      const appB = { app: "b", prompt: "Prompt B." };
+      const appC = { app: "c", prompt: "Prompt C." };
+      const writing = { url: "http://127.0.0.1:8000/v1", model: "writer", apps: [appA, appB, appC] };
+      const stub = await open({ ...SETTINGS, writing });
+      goTo("chat");
+      const changed = structuredClone({ ...SETTINGS, writing });
+      changed.writing = { ...writing, apps: [appA, { app: "d", prompt: "Prompt D." }, appC] };
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      const promptOf = (app: string): HTMLTextAreaElement => root.querySelector<HTMLTextAreaElement>(`textarea[aria-label="Prompt for app “${app}”"]`) as HTMLTextAreaElement;
+      typeIn(promptOf("b"), "b typed");
+      promptOf("b").focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(appStylesNotice()).toBe("This entry changed elsewhere, so the typed text was dropped.");
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      expect(promptOf("d").value).toBe("Prompt D.");
+    });
+
+    it.each([
+      ["it and an earlier one get titles", [{ app: "a", title: "Mail", prompt: "Prompt A." }, { app: "b", title: "Docs", prompt: "Prompt B." }, { app: "c", prompt: "Prompt C." }]],
+      ["it gets a title and an earlier one is removed", [{ app: "b", title: "Docs", prompt: "Prompt B." }, { app: "c", prompt: "Prompt C." }]],
+    ])("keeps typed text in the only style for its app when %s elsewhere", async (_outside, apps) => {
+      const writing = { url: "http://127.0.0.1:8000/v1", model: "writer", apps: [{ app: "a", prompt: "Prompt A." }, { app: "b", prompt: "Prompt B." }, { app: "c", prompt: "Prompt C." }] };
+      const stub = await open({ ...SETTINGS, writing });
+      goTo("chat");
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone({ ...SETTINGS, writing: { ...writing, apps } })));
+      const prompt = (): HTMLTextAreaElement => root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt for app “b”"]') as HTMLTextAreaElement;
+      typeIn(prompt(), "b typed");
+      prompt().focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(document.activeElement).toBe(prompt());
+      prompt().blur();
+      await settle();
+      expect(sent(stub).writing?.apps).toEqual(apps.map((style) => (style.app === "b" ? { ...style, prompt: "b typed" } : style)));
+    });
+
+    it("keeps a new script's typed phrase out of a script added elsewhere", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo] });
+      goTo("commands");
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone({ ...SETTINGS, scripts: [scriptOne, scriptTwo, scriptThree] })));
+      const newPhrase = (): HTMLInputElement => root.querySelector<HTMLInputElement>('input[aria-label="New script phrase"]') as HTMLInputElement;
+      typeIn(newPhrase(), "new typed");
+      newPhrase().focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(newPhrase().value).toBe("new typed");
+      expect(document.activeElement).toBe(newPhrase());
+      expect(phraseOf(3).value).toBe(scriptThree.phrase);
+      newPhrase().blur();
+      await settle();
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    });
+
+    it("keeps a new app style's typed name out of a style added elsewhere", async () => {
+      const apps = [{ app: "a", prompt: "Prompt A." }, { app: "b", prompt: "Prompt B." }];
+      const writing = { url: "http://127.0.0.1:8000/v1", model: "writer", apps };
+      const stub = await open({ ...SETTINGS, writing });
+      goTo("chat");
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone({ ...SETTINGS, writing: { ...writing, apps: [...apps, { app: "c", prompt: "Prompt C." }] } })));
+      within(rowOf("App styles"), "Add by name").click();
+      const newApp = (): HTMLInputElement => root.querySelector<HTMLInputElement>('input[aria-label="New app"]') as HTMLInputElement;
+      typeIn(newApp(), "new typed");
+      newApp().focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(newApp().value).toBe("new typed");
+      expect(root.querySelector<HTMLInputElement>('input[aria-label="App for “c”"]')?.value).toBe("c");
+      (document.activeElement as HTMLElement).blur();
+      await settle();
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["the app styles stay the same", (changed: Settings) => { changed.color_scheme = "dark"; }],
+      ["an earlier app style is removed", (changed: Settings) => {
+        const writing = changed.writing;
+        if (writing !== null) changed.writing = { ...writing, apps: (writing.apps ?? []).slice(1) };
+      }],
+    ])("keeps typed text in the right app style when two styles share an app and %s elsewhere", async (outside, change) => {
+      const styles = [
+        { app: "other", prompt: "Prompt O." },
+        { app: "firefox", title: "Mail", prompt: "Prompt A." },
+        { app: "firefox", title: "Docs", prompt: "Prompt B." },
+      ];
+      const writing = { url: "http://127.0.0.1:8000/v1", model: "writer", apps: styles };
+      const stub = await open({ ...SETTINGS, writing: structuredClone(writing) });
+      goTo("chat");
+      const changed = structuredClone({ ...SETTINGS, writing: structuredClone(writing) });
+      change(changed);
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      const prompts = (): HTMLTextAreaElement[] =>
+        Array.from(root.querySelectorAll<HTMLTextAreaElement>('textarea[aria-label="Prompt for app “firefox”"]'));
+      typeIn(prompts()[1] as HTMLTextAreaElement, "Docs typed");
+      prompts()[1]?.focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(prompts().map((field) => field.value)).toEqual(["Prompt A.", "Docs typed"]);
+      expect(document.activeElement).toBe(prompts()[1]);
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      prompts()[1]?.blur();
+      await settle();
+      const expected = (outside === "the app styles stay the same" ? styles : styles.slice(1)).map((style) =>
+        style.title === "Docs" ? { ...style, prompt: "Docs typed" } : style);
+      expect(sent(stub).writing?.apps).toEqual(expected);
+    });
+
+    it("saves typed text into the app style it was typed for when the field is left during a pending reload", async () => {
+      const appA = { app: "a", prompt: "Prompt A." };
+      const appB = { app: "b", prompt: "Prompt B." };
+      const appC = { app: "c", prompt: "Prompt C." };
+      const writing = { url: "http://127.0.0.1:8000/v1", model: "writer", apps: [appA, appB, appC] };
+      const stub = await open({ ...SETTINGS, writing });
+      goTo("chat");
+      const read = deferred();
+      const changed = structuredClone({ ...SETTINGS, writing });
+      changed.writing = { ...writing, apps: [appB, appC] };
+      stub.backend.getSettings.mockImplementation(() => read.promise.then(() => structuredClone(changed)));
+      const prompt = (): HTMLTextAreaElement => root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt for app “b”"]') as HTMLTextAreaElement;
+      typeIn(prompt(), "b typed");
+      prompt().focus();
+      stub.changedElsewhere();
+      await settle();
+      prompt().blur();
+      await settle();
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      read.resolve();
+      await settle();
+      expect(sent(stub).writing?.apps).toEqual([{ app: "b", prompt: "b typed" }, { app: "c", prompt: "Prompt C." }]);
+    });
+
+    it("drops typed text and shows a notice when the app style being typed in is replaced by another app's style during a pending reload", async () => {
+      const appA = { app: "a", prompt: "Prompt A." };
+      const appB = { app: "b", prompt: "Prompt B." };
+      const appC = { app: "c", prompt: "Prompt C." };
+      const writing = { url: "http://127.0.0.1:8000/v1", model: "writer", apps: [appA, appB, appC] };
+      const stub = await open({ ...SETTINGS, writing });
+      goTo("chat");
+      const read = deferred();
+      const changed = structuredClone({ ...SETTINGS, writing });
+      changed.writing = { ...writing, apps: [appA, { app: "d", prompt: "Prompt D." }, appC] };
+      stub.backend.getSettings.mockImplementation(() => read.promise.then(() => structuredClone(changed)));
+      const promptOf = (app: string): HTMLTextAreaElement => root.querySelector<HTMLTextAreaElement>(`textarea[aria-label="Prompt for app “${app}”"]`) as HTMLTextAreaElement;
+      typeIn(promptOf("b"), "b typed");
+      promptOf("b").focus();
+      stub.changedElsewhere();
+      await settle();
+      promptOf("b").blur();
+      await settle();
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      read.resolve();
+      await settle();
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+      expect(appStylesNotice()).toBe("This entry changed elsewhere, so the typed text was dropped.");
+      expect(promptOf("d").value).toBe("Prompt D.");
+    });
+
+    it("keeps typed text in the same script when a script is added before it elsewhere", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo] });
+      goTo("commands");
+      const added = { phrase: "open the calendar", action: "open_url", destination: "https://cal.example", label: null } as const;
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [added, scriptOne, scriptTwo];
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      typeIn(phraseOf(2), "two typed");
+      phraseOf(2).focus();
+      stub.changedElsewhere();
+      await settle();
+      // The text follows the script it was typed in, now the third one.
+      expect(phraseOf(3).value).toBe("two typed");
+      expect(document.activeElement).toBe(phraseOf(3));
+      phraseOf(3).blur();
+      await settle();
+      expect(sent(stub).scripts).toEqual([added, scriptOne, { ...scriptTwo, phrase: "two typed" }]);
+    });
+
+    it("keeps typed text when the script being typed in is edited elsewhere in its place", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo, scriptThree] });
+      goTo("commands");
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [scriptOne, { ...scriptTwo, destination: "https://news.example/changed" }, scriptThree];
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      typeIn(phraseOf(2), "two typed");
+      phraseOf(2).focus();
+      stub.changedElsewhere();
+      await settle();
+      // Same length and every other script unchanged: the script at the same position.
+      expect(phraseOf(2).value).toBe("two typed");
+      expect(document.activeElement).toBe(phraseOf(2));
+      phraseOf(2).blur();
+      await settle();
+      expect(sent(stub).scripts).toEqual([
+        scriptOne,
+        { ...scriptTwo, phrase: "two typed", destination: "https://news.example/changed" },
+        scriptThree,
+      ]);
+    });
+
+    it("drops typed text and shows a notice when two identical scripts make the entry ambiguous", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptTwo, scriptTwo, scriptThree] });
+      goTo("commands");
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [scriptTwo, scriptThree];
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(changed)));
+      typeIn(phraseOf(2), "two typed");
+      phraseOf(2).focus();
+      stub.changedElsewhere();
+      await settle();
+      expect(scriptsNotice()).toBe("This entry changed elsewhere, so the typed text was dropped.");
+      expect(stub.backend.saveSettings).not.toHaveBeenCalled();
     });
   });
 });
@@ -1264,7 +1959,7 @@ describe("recognition replacements", () => {
       ...SETTINGS, stt: { ...stt([device()]), replacements: [{ heard: "get hub", written: "GitHub" }] },
     });
     goTo("recognition");
-    const refusal = "Each heard phrase must be unique, ignoring case.";
+    const refusal = "Each heard phrase must be unique, ignoring case, within one app.";
     stub.backend.saveSettings.mockRejectedValueOnce(refusal);
     type(field("Heard phrase"), "GET HUB");
     type(field("Written replacement"), "github again");
@@ -1277,6 +1972,70 @@ describe("recognition replacements", () => {
     expect(field("Written replacement").value).toBe("github again");
     expect(rowOf("Replacements").querySelectorAll('button[aria-label^="Remove replacement"]')).toHaveLength(1);
     expect(stub.applied()).toHaveLength(0);
+  });
+
+  it("adds a replacement limited to one app and shows the app on its row", async () => {
+    const stub = await open({
+      ...SETTINGS,
+      apps: { t3code: { classes: ["t3code"], executables: [], input_keys: [] } },
+      stt: { ...stt([device()]) },
+    });
+    goTo("recognition");
+    type(field("Heard phrase"), "neon");
+    type(field("Written replacement"), "Gemini 4 Neon");
+    const appSelect = rowOf("Replacements").querySelector<HTMLSelectElement>('select[aria-label="App for this replacement"]');
+    if (!appSelect) throw new Error("no app select");
+    appSelect.value = "t3code";
+    within(rowOf("Replacements"), "Add").click();
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
+      stt: { replacements: [{ heard: "neon", written: "Gemini 4 Neon", app: "t3code" }] },
+    });
+    expect(rowOf("Replacements").textContent).toContain("t3code");
+  });
+
+  it("removes one of two entries with the same heard in different apps", async () => {
+    const stub = await open({
+      ...SETTINGS,
+      apps: {
+        one: { classes: ["one"], executables: [], input_keys: [] },
+        two: { classes: ["two"], executables: [], input_keys: [] },
+      },
+      stt: { ...stt([device()]), replacements: [
+        { heard: "neon", written: "A", app: "one" },
+        { heard: "neon", written: "B", app: "two" },
+      ] },
+    });
+    goTo("recognition");
+    const removes = rowOf("Replacements").querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove replacement"]');
+    expect(removes).toHaveLength(2);
+    removes[0]?.click();
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
+      stt: { replacements: [{ heard: "neon", written: "B", app: "two" }] },
+    });
+  });
+
+  it("shows the unavailable reason, disables the app choice and still lists saved app entries", async () => {
+    const reason = "GNOME doesn't say which app you're in, so app styles don't apply here.";
+    const stub = stubBackend({
+      ...SETTINGS,
+      apps: { t3code: { classes: ["t3code"], executables: [], input_keys: [] } },
+      stt: { ...stt([device()]), replacements: [
+        { heard: "neon", written: "Gemini 4 Neon", app: "t3code" },
+        { heard: "get hub", written: "GitHub" },
+      ] },
+    });
+    stub.backend.getAppStylesUnavailable.mockResolvedValue(reason);
+    mountSettings(root, stub.backend);
+    await settle();
+    goTo("recognition");
+    const row = rowOf("Replacements");
+    expect(row.textContent).toContain(reason);
+    expect(row.textContent).toContain("t3code");
+    expect(row.textContent).toContain("Everywhere");
+    const appSelect = row.querySelector<HTMLSelectElement>('select[aria-label="App for this replacement"]');
+    expect(appSelect?.disabled).toBe(true);
   });
 });
 
@@ -1326,6 +2085,33 @@ describe("the word list", () => {
     await settle();
     await settle();
     expect(sent(stub).stt.phrases).toEqual(["Cybrex2", "Thalvi"]);
+  });
+
+  it.each(["saved", "still saving"] as const)("keeps a word added during a slow reload, %s when the reload ends", async (save) => {
+    const stub = await openWordList(["Alpha"]);
+    stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(stub.applied().at(-1) ?? { ...SETTINGS, stt: { ...stt([device()]), phrases: ["Alpha"] } })));
+    const listing = deferred();
+    stub.backend.listMicrophones.mockImplementationOnce(() => listing.promise.then(() => []));
+    const saving = deferred();
+    const accept = stub.backend.saveSettings.getMockImplementation();
+    if (save === "still saving") {
+      stub.backend.saveSettings.mockImplementationOnce(async (patch) => {
+        await saving.promise;
+        await accept?.(patch);
+      });
+    }
+
+    stub.changedElsewhere();
+    await settle();
+    await add("Beta");
+    listing.resolve();
+    await settle();
+    saving.resolve();
+    await settle();
+    expect(chips()).toEqual(["Alpha", "Beta"]);
+
+    await add("Gamma");
+    expect(sent(stub).stt.phrases).toEqual(["Alpha", "Beta", "Gamma"]);
   });
 
   it("shows saved terms and removes them", async () => {
@@ -1621,7 +2407,7 @@ describe("the Recognition page", () => {
     expect(choices().getAttribute("role")).toBe("radiogroup");
     expect(document.getElementById(choices().getAttribute("aria-labelledby") ?? "")?.textContent).toBe("Recognizer");
     for (const hint of recognition().querySelectorAll<HTMLElement>(".grp .what small")) expect(hint.textContent.length).toBeLessThanOrEqual(HINT_BUDGET);
-    expect(Array.from(recognition().querySelectorAll("select"), (select) => select.getAttribute("aria-label"))).toEqual(["Model for On this computer"]);
+    expect(Array.from(recognition().querySelectorAll("select"), (select) => select.getAttribute("aria-label"))).toEqual(["Model for On this computer", "App for this replacement"]);
     expect(recognition().textContent).not.toContain("Live streams.");
   });
 
@@ -1751,8 +2537,8 @@ describe("the Recognition page", () => {
   const KIND = ["Kind", "Where your speech is turned into text."];
   const NAME = ["Name", "How it is listed here and when something fails."];
   it.each([
-    ["realtime", "Realtime transcription (WebSocket)", "Words appear while you speak. Connect Thalvi's own recognizer, which runs on a computer with an NVIDIA GPU, or another server with the same WebSocket protocol for realtime transcription.", [KIND, NAME, ["Address", "The server's ws:// or wss:// address. Thalvi's own recognizer uses port 8012."], ["API key", "Only if the server needs one. Saved, never shown."], ["Model", "The model the server should use. Thalvi's own recognizer accepts any name."]]],
-    ["open_ai", "OpenAI transcriptions", "Sends each capture once you stop to an OpenAI-compatible endpoint.", [KIND, NAME, ["Address", "Where each capture is sent for transcription."], ["API key", "Saved in the config. Never shown again."], ["Model", "The model named in each request."], ["Request", "Transcriptions, or Chat with audio."], ["Language", "A two-letter code such as de. Empty detects it."]]],
+    ["realtime", "Realtime transcription (WebSocket)", "Words appear while you speak. Connect Thalvi's own recognizer, which runs on a computer with an NVIDIA GPU, or another server with the same WebSocket protocol for realtime transcription.", [KIND, NAME, ["Address", "The server's ws:// or wss:// address. Thalvi's own recognizer uses port 8012."], ["API key", "Only if the server needs one. Kept in the system keyring, never shown."], ["Model", "The model the server should use. Thalvi's own recognizer accepts any name."]]],
+    ["open_ai", "OpenAI transcriptions", "Sends each capture once you stop to an OpenAI-compatible endpoint.", [KIND, NAME, ["Address", "Where each capture is sent for transcription."], ["API key", "Kept in the system keyring. Never shown again."], ["Model", "The model named in each request."], ["Request", "Transcriptions, or Chat with audio."], ["Language", "A two-letter code such as de. Empty detects it."]]],
     ["on_device", "On this computer", "Runs a downloaded speech model on this computer, so your audio stays here. Choose its model on its row.", [NAME]],
   ] as const)("opens the add form for the %s form at the end of the list, with its default name, explanation and explained fields, then Cancel and Save", async (kind, name, about, fields) => {
     await open(serversOnly());
@@ -1869,6 +2655,30 @@ describe("the Recognition page", () => {
     await settle();
     expect(shownNames()).toEqual(["On this computer", "Realtime speech server", "Cybrex2", "LLM Gateway", "Local Whisper"]);
     expect(stub.applied()).toHaveLength(1);
+  });
+
+  it("warns beside a key kept in plain text, from the start and after a save, and sends a typed key once", async () => {
+    const warning = "This key is stored in plain text in desktop.json because no keyring (GNOME Keyring or KWallet) is running.";
+    const warned = { has_key: true, key_warning: warning };
+    const writing: WritingSettings = { url: "http://127.0.0.1:8000/v1", model: "m", ...warned };
+    const stub = await open({ ...several(), writing, stt: stt([{ ...SERVER }, { ...CYBREX }, { ...GATEWAY }]) });
+    const shown = (node: Element | null | undefined): string => Array.from(node?.querySelectorAll<HTMLElement>('.banner[data-tone="warning"]:not([hidden])') ?? []).map((banner) => banner.textContent).join();
+    goTo("providers");
+    expect(shown(control("Writing API key", "input").closest(".row"))).toBe(warning);
+    expect(shown(serverRow("Cybrex2"))).toBe("");
+
+    stub.backend.getSettings.mockImplementation(() => Promise.resolve({ ...several(), writing, stt: stt([{ ...SERVER }, { ...CYBREX, ...warned }, { ...GATEWAY }]) }));
+    edit("Cybrex2");
+    type(control("API key", "input"), "typed-secret");
+    await saveServer();
+    expect(sent(stub).stt.entries.find((entry) => entry.id === CYBREX.id)).toMatchObject({ api_key: "typed-secret" });
+    expect(shown(serverRow("Cybrex2"))).toBe(warning);
+
+    edit("Cybrex2");
+    type(control("Model", "input"), "other");
+    await saveServer();
+    expect(stub.backend.checkSpeechEntry).toHaveBeenLastCalledWith(expect.not.objectContaining({ key_warning: warning }));
+    expect(sent(stub).stt.entries.find((entry) => entry.id === CYBREX.id)).not.toHaveProperty("api_key");
   });
 
   it("clears a saved key on Save, keeping focus in the key field once Clear saved key hides", async () => {
@@ -2860,7 +3670,8 @@ describe("writing", () => {
     const grew = calls()
       .filter(([, count], index) => count !== before[index]?.[1])
       .map(([name]) => name);
-    expect(grew).toEqual(["saveSettings"]);
+    // The settings are read back for where the key is kept now.
+    expect(grew).toEqual(["getSettings", "saveSettings"]);
   });
 
   it("shows a saved endpoint and removes it once both its address and model are emptied", async () => {
@@ -3237,6 +4048,32 @@ describe("writing", () => {
       await settle();
       expect(notice()).toBe("writing.openings has a blank prompt for “write me an email”.");
       expect(promptOf("write me an email").value).toBe("  ");
+      const prompt = promptOf("write me an email");
+      expect(rows().textContent).not.toContain("Applied.");
+      prompt.dispatchEvent(new Event("blur"));
+      await settle();
+      expect(withEndpoint.backend.saveSettings).toHaveBeenCalledTimes(2);
+      prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      expect(prompt.value).toBe("Email.");
+      expect(notice()).toBe("");
+    });
+
+    it("keeps the prompt field in the page when a blur saves an edit", async () => {
+      const stub = await open({ ...SETTINGS, writing: { ...saved, openings: [{ phrase: "write me an email", prompt: "Email." }] } });
+      goTo("chat");
+      const prompt = promptOf("write me an email");
+      typeIn(prompt, "Greeting, body, sign-off.");
+      prompt.focus();
+      prompt.blur();
+      await settle();
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+      expect(promptOf("write me an email")).toBe(prompt);
+      expect(document.activeElement).not.toBe(prompt);
+      prompt.focus();
+      typeIn(prompt, "Greeting, body, sign-off. Done.");
+      prompt.blur();
+      await settle();
+      expect(sent(stub).writing?.openings).toEqual([{ phrase: "write me an email", prompt: "Greeting, body, sign-off. Done." }]);
     });
   });
 
@@ -3292,6 +4129,23 @@ describe("writing", () => {
       type(field(`${label}${label === "Prompt for app" ? "" : " for"} “firefox”`), value);
       await settle();
       expect(sent(stub).writing?.apps).toEqual([{ ...style, ...changed }, apps[1]]);
+    });
+
+    it("keeps the prompt field in the page when a blur saves an edit", async () => {
+      const stub = await open({ ...SETTINGS, writing: { ...saved, apps: [style] } });
+      goTo("chat");
+      const prompt = field("Prompt for app “firefox”") as HTMLTextAreaElement;
+      typeIn(prompt, "One-line commit message.");
+      prompt.focus();
+      prompt.blur();
+      await settle();
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+      expect(field("Prompt for app “firefox”")).toBe(prompt);
+      prompt.focus();
+      typeIn(prompt, "One-line commit message. Done.");
+      prompt.blur();
+      await settle();
+      expect(sent(stub).writing?.apps).toEqual([{ ...style, prompt: "One-line commit message. Done." }]);
     });
 
     it("removes only the chosen style and drops apps from settings when the last is gone", async () => {
@@ -3689,10 +4543,21 @@ describe("live controls", () => {
     expect(toggle.checked).toBe(false);
     expect(stub.backend.getStartAtLogin).toHaveBeenCalledTimes(1);
 
-    flip(toggle);
+    let saved = (): void => undefined;
+    stub.backend.setStartAtLogin.mockImplementationOnce(() => new Promise<void>((resolve) => { saved = resolve; }));
+    goTo("app");
+    toggle.focus();
+    toggle.click();
+    // While the save runs the switch keeps focus and ignores another press.
+    toggle.click();
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.getAttribute("aria-disabled")).toBe("true");
+    saved();
     await settle();
-    expect(stub.backend.setStartAtLogin).toHaveBeenLastCalledWith(true);
+    expect(stub.backend.setStartAtLogin.mock.calls).toEqual([[true]]);
     expect(toggle.checked).toBe(true);
+    expect(toggle.hasAttribute("aria-disabled")).toBe(false);
+    expect(document.activeElement).toBe(toggle);
     expect(stub.backend.saveSettings).not.toHaveBeenCalled();
 
     stub.backend.getStartAtLogin.mockResolvedValue({ kind: "available", on: true, problem: null });
@@ -3708,10 +4573,10 @@ describe("live controls", () => {
     const toggle = control("Start Thalvi when I log in", "input");
     stub.backend.setStartAtLogin.mockRejectedValue("Thalvi could not be set to start at login: permission denied");
     flip(toggle);
-    expect(toggle.disabled).toBe(true);
+    expect(toggle.getAttribute("aria-disabled")).toBe("true");
     await settle();
     expect(toggle.checked).toBe(false);
-    expect(toggle.disabled).toBe(false);
+    expect(toggle.hasAttribute("aria-disabled")).toBe(false);
     expect(rowOf("Start Thalvi when I log in").querySelector(".note")?.textContent).toBe(
       "Thalvi could not be set to start at login: permission denied",
     );
@@ -3818,6 +4683,7 @@ describe("live controls", () => {
       ]);
       expect(row.querySelector(".keys-bind")?.textContent).toBe("Ctrl+Shift+Y · Hold · Dictate");
       expect(row.querySelector(".keybind-applied")?.textContent).toBe(APPLIED_TEXT);
+      expect(row.querySelector<HTMLElement>(".keybind-applied")?.hidden).toBe(false);
       expect(row.querySelector(".keybind-note")?.textContent ?? "").toBe("");
     });
 
@@ -3905,6 +4771,7 @@ describe("live controls", () => {
       const recording = "Press the new key. Escape cancels.";
       add.click();
       expect(add.closest(".row")?.textContent).toContain(recording);
+      expect(add.closest(".row")?.querySelector<HTMLElement>(".keybind-applied")?.hidden).toBe(false);
       press("Escape");
       expect(add.closest(".row")?.textContent).not.toContain(recording);
       add.click();
@@ -3968,7 +4835,7 @@ describe("live controls", () => {
       expect(row.querySelector(".keys-bind")?.textContent).toBe("Alt+Z · Paste last dictation");
       expect(mode?.value).toBe("start");
       expect(mode?.disabled).toBe(true);
-      expect(row.textContent).toContain("Press to paste the last dictation where you are typing.");
+      expect(row.textContent).toContain("Tap to paste the last one. Hold to pick.");
       choose(control("Key 1", "select"), "write");
       await settle();
       expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({
@@ -4160,6 +5027,28 @@ describe("live controls", () => {
     const output = rowOf("Active microphone").querySelector("output");
     expect(output?.textContent).toBe(shown);
     expect(output?.dataset["state"]).toBe(state);
+  });
+
+  it.each(["the settings are read", "a save is pending"] as const)("keeps an audio change that arrives during a reload while %s", async (when) => {
+    const stub = await open();
+    goTo("listening");
+    const listing = deferred();
+    const held = deferred();
+    stub.backend.listMicrophones.mockImplementationOnce(() => listing.promise.then(() => ["USB Microphone", "Built-in"]));
+    if (when === "a save is pending") stub.backend.saveSettings.mockImplementationOnce(() => held.promise);
+    else stub.backend.getSettings.mockImplementationOnce(() => held.promise.then(() => structuredClone(SETTINGS)));
+
+    stub.changedElsewhere();
+    await settle();
+    if (when === "a save is pending") choose(control("Microphone", "select"), "USB Microphone");
+    listing.resolve();
+    await settle();
+    stub.audio({ selected: null, active: null, paused: true, problem: null });
+    held.resolve();
+    await settle();
+
+    expect(control("Listening", "input").checked).toBe(false);
+    expect(rowOf("Active microphone").querySelector("output")?.textContent).toBe("None — no microphone is open");
   });
 
   it("lays the microphone picker out like the wake model row", async () => {
@@ -4705,7 +5594,7 @@ describe("history", () => {
 
     within(group(), "Clear history").click();
     expect(group().querySelector(".trow")?.hasAttribute("hidden")).toBe(false);
-    expect(group().textContent).toContain("Delete every entry? This cannot be undone.");
+    expect(group().textContent).toContain("Delete every entry and its recording? This cannot be undone.");
     expect(within(group(), "Clear history").hidden).toBe(true);
     within(group(), "Keep history").click();
     await settle();
@@ -4825,7 +5714,7 @@ describe("last dictation", () => {
       await openDraft({ ...DRAFT, outcome });
       expect(area().value, outcome).toBe(DRAFT.text);
       expect(notes()[0], outcome).toBe(sentence);
-      expect(buttons(), outcome).toEqual(["Copy text", "Reset to original", "Discard"]);
+      expect(buttons(), outcome).toEqual(["Copy text", "Reset to original", "Delete"]);
     }
   });
 
@@ -4926,7 +5815,7 @@ describe("last dictation", () => {
     stub.emit({ state: "listening" });
     await settle();
     expect(area().value).toBe("A newer one, fixed.");
-    expect(notes()).toContain("A newer dictation is waiting. Discard this one to see it.");
+    expect(notes()).toContain("A newer dictation is waiting. Delete this one to see it.");
   });
 
   it("ignores a draft answer that a newer refresh and a later edit superseded", async () => {
@@ -4962,53 +5851,54 @@ describe("last dictation", () => {
     expect(stub.backend.editDraft).toHaveBeenLastCalledWith(DRAFT.original);
   });
 
-  it("discards the draft and shows the one that waited", async () => {
+  it("deletes the draft and shows the one that waited", async () => {
     const stub = await openDraft({ ...DRAFT, newerWaiting: true });
     stub.backend.getDraft.mockResolvedValueOnce({ ...DRAFT, id: 9, original: "Waiting.", text: "Waiting." });
-    confirmIn(section(), "Discard", "Yes, discard");
+    confirmIn(section(), "Delete", "Yes, delete");
     await settle();
-    expect(stub.backend.discardDraft).toHaveBeenCalledOnce();
+    expect(stub.backend.deleteDraft).toHaveBeenCalledExactlyOnceWith(DRAFT.id);
     expect(area().value).toBe("Waiting.");
-    expect(notes()).not.toContain("A newer dictation is waiting. Discard this one to see it.");
+    expect(notes()).not.toContain("A newer dictation is waiting. Delete this one to see it.");
 
     stub.backend.getDraft.mockResolvedValueOnce(null);
-    confirmIn(section(), "Discard", "Yes, discard");
+    confirmIn(section(), "Delete", "Yes, delete");
     await settle();
     expect(notes()[0]).toContain("Nothing to recover yet.");
   });
 
   it.each([
     ["nothing is left", null, null, "Nothing to recover yet. The last dictation appears here, also when it failed or you cancelled it."],
-    ["a newer draft waits", { ...DRAFT, id: 9, original: "Waiting.", text: "Waiting." }, null, "Discard"],
-    ["the discard is refused", null, "The draft could not be removed.", "Discard"],
-  ] as const)("after Discard when %s, focus is on the empty note, else on Discard", async (_case, next, refusal, expected) => {
+    ["a newer draft waits", { ...DRAFT, id: 9, original: "Waiting.", text: "Waiting." }, null, "Delete"],
+    ["the delete is refused", null, "The draft could not be removed.", "Delete"],
+  ] as const)("after deleting the draft when %s, focus is on the empty note, else on Delete", async (_case, next, refusal, expected) => {
     const stub = await openDraft({ ...DRAFT, newerWaiting: next !== null });
     goTo("history");
     await settle();
-    if (refusal) stub.backend.discardDraft.mockRejectedValueOnce(refusal);
+    if (refusal) stub.backend.deleteDraft.mockRejectedValueOnce(refusal);
     else stub.backend.getDraft.mockResolvedValueOnce(next);
-    confirmIn(section(), "Discard", "Yes, discard");
+    confirmIn(section(), "Delete", "Yes, delete");
     await settle();
     expect(document.activeElement?.textContent).toBe(expected);
   });
 
   it.each([
-    ["Delete", () => root.querySelector<HTMLElement>(".entry") ?? root, "Delete this entry? This cannot be undone.", "Yes, delete", /^Delete the entry from .*\d/, "Nothing has been kept yet."],
-    ["Discard", section, "Discard the last dictation? This cannot be undone.", "Yes, discard", /^Discard$/, "Nothing to recover yet. The last dictation appears here, also when it failed or you cancelled it."],
-  ] as const)("%s asks first: Keep changes nothing and returns to it, the yes acts once", async (action, scope, question, yes, name, after) => {
+    ["an entry", () => root.querySelector<HTMLElement>(".entry") ?? root, /^Delete the entry from .*\d/, "Nothing has been kept yet."],
+    ["the last dictation", section, /^Delete the last dictation$/, "Nothing to recover yet. The last dictation appears here, also when it failed or you cancelled it."],
+  ] as const)("deleting %s asks first: Keep changes nothing and returns to it, the yes acts once and empties both lists", async (what, scope, name, after) => {
+    const question = "Delete this dictation and its recording? This cannot be undone.";
     const stub = stubBackend();
     let entries: HistoryEntry[] = [{ id: 30, timestamp_ms: Date.UTC(2026, 10, 3, 9, 30), text: "Remind me to call.", target: "Slack", outcome: "accepted" }];
     let draft: Draft | null = DRAFT;
     stub.backend.getHistory.mockImplementation(() => Promise.resolve(structuredClone(entries)));
-    stub.backend.deleteHistoryEntry.mockImplementation(() => { entries = []; return Promise.resolve(); });
+    stub.backend.deleteHistoryEntry.mockImplementation(() => { entries = []; draft = null; return Promise.resolve(); });
     stub.backend.getDraft.mockImplementation(() => Promise.resolve(structuredClone(draft)));
-    stub.backend.discardDraft.mockImplementation(() => { draft = null; return Promise.resolve(); });
+    stub.backend.deleteDraft.mockImplementation(() => { entries = []; draft = null; return Promise.resolve(); });
     mountSettings(root, stub.backend);
     await settle();
     goTo("history");
     await settle();
-    const sent = action === "Delete" ? stub.backend.deleteHistoryEntry : stub.backend.discardDraft;
-    const ask = within(scope(), action);
+    const sent = what === "an entry" ? stub.backend.deleteHistoryEntry : stub.backend.deleteDraft;
+    const ask = within(scope(), "Delete");
     expect(ask.getAttribute("aria-label") ?? ask.textContent).toMatch(name);
     const asking = (): HTMLElement | null => scope().querySelector<HTMLElement>(`[role="group"][aria-label="${question}"]`);
 
@@ -5029,10 +5919,12 @@ describe("last dictation", () => {
     expect(document.activeElement).toBe(ask);
 
     ask.click();
-    within(scope(), yes).click();
+    within(scope(), "Yes, delete").click();
     await settle();
     expect(sent).toHaveBeenCalledOnce();
     expect(document.activeElement?.textContent).toBe(after);
+    expect(root.querySelector(".entries")?.textContent).toBe("Nothing has been kept yet.");
+    expect(notes()[0]).toContain("Nothing to recover yet.");
   });
 
   it("opens on the Recognition page, where a first start leaves it", async () => {
@@ -5113,6 +6005,82 @@ describe("local chat model", () => {
     expect(rowOf("Writing endpoint address").classList.contains("off")).toBe(false);
     expect(rowOf("Local chat model").classList.contains("off")).toBe(true);
     expect(control("Writing endpoint address", "input").value).toBe(writing.url);
+  });
+
+  it("keeps the prompt, openings, app styles and cleanup when switching to a server and saving one", async () => {
+    const writing: WritingSettings = {
+      local: true,
+      prompt: "Keep my words.",
+      openings: [{ phrase: "email me", prompt: "Write an email." }],
+      apps: [{ app: "slack", prompt: "Be casual." }],
+      clean_dictation: true,
+      chat_build: "vulkan",
+    };
+    const stub = await open({ ...SETTINGS, writing });
+    goTo("providers");
+
+    // Switching to "On a server" with no server saved changes nothing in the config.
+    choose(control("Local or server", "select"), "manual");
+    await settle();
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    expect(rowOf("Writing endpoint address").classList.contains("off")).toBe(false);
+    expect(rowOf("Local chat model").classList.contains("off")).toBe(true);
+    const note = rowOf("Local or server").querySelector<HTMLElement>(".note.ok");
+    expect(note?.hidden).toBe(false);
+    expect(note?.textContent).toContain("still in use");
+    expect(rowOf("Local or server").querySelector(".applied")?.textContent).toBe("");
+
+    // Going back before saving a server changes nothing either.
+    choose(control("Local or server", "select"), "local");
+    await settle();
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    expect(rowOf("Local chat model").classList.contains("off")).toBe(false);
+    expect(note?.hidden).toBe(true);
+    choose(control("Local or server", "select"), "manual");
+    await settle();
+
+    // Saving a server keeps every writing rule.
+    type(control("Writing endpoint address", "input"), "http://127.0.0.1:8000/v1");
+    type(control("Model on this server", "input"), "glimmer");
+    await settle();
+    expect(sent(stub).writing).toEqual({
+      ...writing,
+      local: false,
+      url: "http://127.0.0.1:8000/v1",
+      model: "glimmer",
+    });
+  });
+
+  it("refuses a key and a lone address while the server choice is unsaved", async () => {
+    const writing: WritingSettings = { local: true, prompt: "Keep my words." };
+    const stub = await open({ ...SETTINGS, writing });
+    goTo("providers");
+    const reason = (label: string): string => rowOf(label).querySelector<HTMLElement>(".note:not([hidden])")?.textContent ?? "";
+
+    choose(control("Local or server", "select"), "manual");
+    await settle();
+
+    // A key before the address and model is refused, not silently dropped.
+    type(control("Writing API key", "input"), "secret");
+    await settle();
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    expect(reason("Writing API key")).toBe("Set the address and the model of the writing endpoint first.");
+
+    // A lone address shows the plain sentence, not a raw config error.
+    type(control("Writing endpoint address", "input"), "http://127.0.0.1:8000/v1");
+    await settle();
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    expect(reason("Writing endpoint address")).toBe("The address and the model of the writing endpoint go together: fill in both.");
+
+    // Both together save and keep the prompt.
+    type(control("Model on this server", "input"), "glimmer");
+    await settle();
+    expect(sent(stub).writing).toEqual({
+      ...writing,
+      local: false,
+      url: "http://127.0.0.1:8000/v1",
+      model: "glimmer",
+    });
   });
 
   it("installs with checksum progress and asks before removing the file", async () => {
@@ -5550,6 +6518,7 @@ describe("desktop control", () => {
     expect(stub.backend.saveSettings.mock.calls.map(([patch]) => patch)).toEqual([{ control_key: "Ctrl+KeyG" }]);
     expect(row.querySelector("kbd")?.textContent).toBe("Ctrl+G");
     expect(row.querySelector(".keybind-applied")?.textContent).toBe(APPLIED_TEXT);
+    expect(row.querySelector<HTMLElement>(".keybind-applied")?.hidden).toBe(false);
     expect(row.querySelector(".keybind-note")?.textContent ?? "").toBe("");
   });
 

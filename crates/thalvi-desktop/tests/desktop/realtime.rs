@@ -397,7 +397,7 @@ async fn a_session_that_breaks_mid_stream_says_why_and_never_hangs() {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn asking_a_recognizer_about_its_word_list_says_what_it_found_and_records_the_check() {
     let announces = answers(vec![text(
         &json!({"sessionId": "s", "phraseBoosting": true}),
@@ -407,6 +407,8 @@ async fn asking_a_recognizer_about_its_word_list_says_what_it_found_and_records_
     let refuses = answers(vec![text(&json!({"type": "error", "message": "Bad key."}))]).await;
     let babbles = answers(vec![text(&json!({"hello": true}))]).await;
     let silent = answers(vec![]).await;
+    let never_upgrades = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let unanswered = format!("ws://{}", never_upgrades.local_addr().expect("address"));
     let (_unused, closed_port) = refusing();
 
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("realtime-word-list");
@@ -421,50 +423,52 @@ async fn asking_a_recognizer_about_its_word_list_says_what_it_found_and_records_
     )
     .expect("recorder");
     let rows = [
-        (&announces, Ok(true), None),
-        (&plain, Ok(false), None),
+        (&announces, Ok(true)),
+        (&plain, Ok(false)),
         (
             &refuses,
             Err(format!(
                 "The recognizer at {refuses} refused the session when Thalvi asked about a word list: Bad key."
             )),
-            None,
         ),
         (
             &babbles,
             Err(format!(
                 "The recognizer at {babbles} answered something Thalvi did not understand when asked about a word list."
             )),
-            None,
-        ),
-        (
-            &silent,
-            Err(format!(
-                "The recognizer at {silent} did not answer in time when Thalvi asked about a word list."
-            )),
-            Some(Duration::from_secs(11)),
         ),
         (
             &closed_port,
             Err(format!(
                 "Thalvi could not reach the recognizer at {closed_port} to ask about a word list."
             )),
-            None,
+        ),
+        (
+            &silent,
+            Err(format!(
+                "The recognizer at {silent} did not answer in time when Thalvi asked about a word list."
+            )),
+        ),
+        (
+            &unanswered,
+            Err(format!(
+                "The recognizer at {unanswered} did not answer in time when Thalvi asked about a word list."
+            )),
         ),
     ];
-    for (address, expected, advance) in rows {
+    for (address, expected) in rows {
         let realtime = Realtime::new(address, "nemotron", KEY.to_owned()).expect("entry");
         let metrics = recorder.metrics();
-        let got = match advance {
-            Some(time) => {
-                let (got, ()) = tokio::join!(
-                    realtime_boosts(&realtime, &metrics),
-                    tokio::time::advance(time)
-                );
-                got
-            }
-            None => realtime_boosts(&realtime, &metrics).await,
-        };
+        if address == &silent {
+            // Paused only from here: Windows refuses a closed port after about two seconds of real time.
+            tokio::time::pause();
+        }
+        let got = tokio::time::timeout(
+            Duration::from_secs(11),
+            realtime_boosts(&realtime, &metrics),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{address}: no result within 11 s"));
         assert_eq!(got, expected, "{address}");
     }
     recorder.finish().await;
@@ -487,8 +491,9 @@ async fn asking_a_recognizer_about_its_word_list_says_what_it_found_and_records_
             ("desktop_word_list", "ok", "check"),
             ("desktop_word_list", "error", "check"),
             ("desktop_word_list", "error", "check"),
-            ("desktop_word_list", "timeout", "check"),
             ("desktop_word_list", "error", "check"),
+            ("desktop_word_list", "timeout", "check"),
+            ("desktop_word_list", "timeout", "check"),
         ]
     );
     assert!(checks.iter().all(|line| line["duration_ms"].is_number()));

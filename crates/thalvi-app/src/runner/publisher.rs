@@ -167,20 +167,20 @@ impl Publisher {
         )
     }
 
-    /// Whether the status shows an overlay failure, which recovery may clear.
-    pub(super) fn overlay_failed(&self) -> bool {
+    /// Whether the engine is downloading its speech model now.
+    pub(super) fn downloading(&self) -> bool {
         matches!(
-            &self
-                .state
+            self.state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .view
-                .mode,
-            Mode::Failed(failure) if failure.headline == "Status overlay unavailable"
+                .loading,
+            Some(Step::Fetching(_) | Step::Downloading(..))
         )
     }
 
-    pub(super) fn hold_failed(&self) -> bool {
+    /// Whether the status shows the failure with this `headline`, which recovery may clear.
+    pub(super) fn failed_with(&self, headline: &str) -> bool {
         matches!(
             &self
                 .state
@@ -188,7 +188,7 @@ impl Publisher {
                 .unwrap_or_else(PoisonError::into_inner)
                 .view
                 .mode,
-            Mode::Failed(failure) if failure.headline == "Hold key unavailable"
+            Mode::Failed(failure) if failure.headline == headline
         )
     }
 
@@ -259,6 +259,10 @@ impl Publisher {
             view.copies = copies;
             // The clipboard is no window to name; the label and the notice say what happens.
             view.target = window.filter(|_| !copies);
+            // Kept, the last capture's result would be announced again under the new window's name.
+            if matches!(view.mode, Mode::Done { .. }) {
+                view.mode = Mode::Idle;
+            }
         });
     }
 
@@ -363,7 +367,10 @@ pub(super) async fn load_showing(local: &(impl Preload + ?Sized), publisher: &Pu
     publisher.update(|view| {
         view.loading = None;
         if let Some(failure) = failure
-            && !matches!(view.mode, Mode::Paused | Mode::Delivering(_))
+            && !matches!(
+                view.mode,
+                Mode::Paused | Mode::Picking { .. } | Mode::Delivering(_)
+            )
         {
             view.mode = Mode::Failed(failure);
             view.offer = None;

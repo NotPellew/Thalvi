@@ -29,6 +29,7 @@ mod_module_files = "deny"
 redundant_clone = "warn"
 
 [workspace.dependencies]
+auto-launch = "0.6"
 getrandom = "0.4.3"
 # Thalvi's status reaches Linux screen readers as one AT-SPI live region.
 accesskit = "0.25"
@@ -36,6 +37,7 @@ accesskit_unix = "0.24"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.23"
 jiff = "1.0.3"
+keyring-core = "1.1"
 libc = "0.2"
 cpal = "0.18"
 dirs = "7"
@@ -62,8 +64,11 @@ smithay-client-toolkit = { version = "0.21", default-features = false }
 wayland-client = "0.31"
 wayland-protocols = "0.32"
 wayland-protocols-wlr = "0.3"
+wayland-scanner = "0.31"
 x11rb = { version = "0.14", features = ["randr", "shape"] }
-zbus = "5.19"
+zbus = "5.19.1"
+# The 1.x store shares zbus 5 with the rest of the app; 2.x needs zbus 6.
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
 tokio = { version = "1", features = ["full"] }
 gtk = "0.18.2"
 tauri = { version = "2.12", features = ["tray-icon"] }
@@ -79,6 +84,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-segmentation = "1.13"
 webrtc-vad = "0.4"
 xkbcommon = { version = "0.9", default-features = false }
+windows-native-keyring-store = { version = "1.1", default-features = false }
 windows-registry = "0.6"
 # `#[implement]` from `windows` names this crate directly.
 windows-core = "0.62"
@@ -88,6 +94,7 @@ windows = { version = "0.62", features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Console",
     "Win32_System_DataExchange",
     "Win32_System_IO",
     "Win32_System_JobObjects",
@@ -95,7 +102,9 @@ windows = { version = "0.62", features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Pipes",
+    "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
+    "Win32_System_StationsAndDesktops",
     "Win32_System_Variant",
     "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",

@@ -8,6 +8,8 @@ use thalvi_desktop::models::ListedSpeech;
 use tokio::sync::mpsc;
 
 use super::Control;
+use super::run::{note_overlay, switch_failure};
+use crate::status::Failure;
 use crate::update::Stop;
 
 /// What the user asked for while a capture ran.
@@ -23,11 +25,29 @@ pub(super) struct Requests {
     pub(super) pending: Option<DesktopConfig>,
     /// A refused hold key, to show once the capture is over.
     pub(super) hold_problem: Option<String>,
+    /// A refused Control key, to show once the capture is over.
+    pub(super) command_problem: Option<String>,
+    /// The latest overlay or lighter-model failure, to show once the capture is over.
+    pub(super) unshown: Option<Failure>,
     /// A model whose download finished, to load once the capture is over.
     pub(super) reload: Option<ListedSpeech>,
 }
 
 impl Requests {
+    /// Takes along the notices not yet shown, so that a recovery meanwhile drops them.
+    pub(super) fn carrying(
+        hold_problem: &mut Option<String>,
+        command_problem: &mut Option<String>,
+        unshown: &mut Option<Failure>,
+    ) -> Self {
+        Self {
+            hold_problem: hold_problem.take(),
+            command_problem: command_problem.take(),
+            unshown: unshown.take(),
+            ..Self::default()
+        }
+    }
+
     /// Notes every message already waiting; true when one of them ends the capture.
     pub(super) fn read_queued(&mut self, control: &mut mpsc::UnboundedReceiver<Control>) -> bool {
         let mut ends = false;
@@ -67,11 +87,27 @@ impl Requests {
                 self.hold_problem = None;
                 false
             }
+            Some(Control::CommandKeyFailed(notice)) => {
+                self.command_problem = Some(notice);
+                false
+            }
+            Some(Control::CommandKeyWorks) => {
+                self.command_problem = None;
+                false
+            }
             Some(Control::Command(_)) => {
                 self.refused = Some(thalvi_desktop::hold::Refusal::Capturing);
                 false
             }
-            Some(Control::Overlay(_) | Control::DismissError | Control::OfferFailed(_)) => false,
+            Some(Control::Overlay(failure)) => {
+                note_overlay(&mut self.unshown, failure);
+                false
+            }
+            Some(Control::OfferFailed(notice)) => {
+                self.unshown = Some(switch_failure(notice));
+                false
+            }
+            Some(Control::ListKey(_) | Control::DismissError) => false,
             Some(Control::RemoveChat(reply)) => {
                 let _ = reply.send(Err(
                     "Wait for the current dictation to finish before removing the chat model."

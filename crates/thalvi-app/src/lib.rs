@@ -10,6 +10,7 @@ mod client;
 mod commands;
 mod control;
 mod exit;
+mod key_watch;
 mod launch;
 mod menu_entry;
 mod model_switch;
@@ -24,6 +25,9 @@ mod tray;
 mod update;
 mod updater;
 mod watch;
+
+#[cfg(test)]
+mod samples;
 
 pub use app::run;
 pub use overlay::{View, render_rgba};

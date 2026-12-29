@@ -130,7 +130,7 @@ where
                 () = until(watchdog) => Step::Silent,
                 () = until(tail) => Step::Tail,
                 () = tokio::time::sleep_until(live.last_words + self.limits.idle()), if !live.session.buffers_audio() => Step::Idle,
-                () = tokio::time::sleep_until(live.started + self.limits.max()) => Step::TooLong,
+                () = tokio::time::sleep_until(live.started + self.limits.max()), if tail.is_none() => Step::TooLong,
             };
             if !matches!(step, Step::Cancel | Step::Key(_))
                 && let Some(error) = frames.failure().filter(interrupts_capture)
