@@ -243,7 +243,7 @@ pub trait Process: Send + Sync + 'static {
     /// How it ended, once it has, with all it wrote readable.
     fn exit(&self) -> Option<Exit>;
 
-    /// The bytes of memory it resides in, when the system tells.
+    /// The bytes of memory it holds, when the system tells.
     fn memory_held(&self) -> Option<u64>;
 
     /// Ends it now and waits until it is gone.
