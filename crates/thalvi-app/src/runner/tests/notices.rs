@@ -517,6 +517,91 @@ async fn a_final_cut_short_by_the_speech_server_says_so_in_the_done_notice() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_cut_short_final_after_the_microphone_fails_marks_the_notice_and_history() {
+    use thalvi_desktop::audio::AudioError;
+    use thalvi_desktop::history::Outcome;
+    use thalvi_desktop::recognizer::RecognizerEvent;
+    use thalvi_desktop::wake::WakeEvent;
+
+    LocalSet::new()
+        .run_until(async {
+            let dir = std::env::temp_dir().join(format!(
+                "thalvi-notice-cut-short-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let history = Arc::new(History::at(dir.join("history.json")));
+            let config = DesktopConfig::from_json_str(
+                r#"{"ending_pause":{"paste":0},"history":{"enabled":true}}"#,
+            )
+            .unwrap();
+            let mut script = FedRun::configured(
+                false,
+                false,
+                FedOptions {
+                    config,
+                    history: Arc::clone(&history),
+                    ..Default::default()
+                },
+            );
+            yield_until("listening did not start", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            script.server.ready();
+            script.server.buffer_audio();
+            script.server.length_stop(true);
+            script.wake.fire(WakeEvent::Capture);
+            let voice = super::fed::spoken_clip().into_frames();
+            script.send_frame(&voice[0]);
+            status_until(
+                &mut script.status,
+                "the wake dictation did not start",
+                |status| matches!(status, Status::Capturing { .. }),
+            )
+            .await;
+            for frame in &voice[..3] {
+                script.send_frame(frame);
+            }
+            for _ in 0..4 {
+                tokio::task::yield_now().await;
+            }
+            script.fail_microphone(AudioError::DeviceLost);
+            for _ in 0..4 {
+                tokio::task::yield_now().await;
+            }
+            script
+                .server
+                .emit(Ok(RecognizerEvent::Final("Third line cut.".to_owned())));
+            let expected = "The microphone was disconnected. What you said so far is on the clipboard. Cut short: the recognizer repeated itself.";
+            status_until(
+                &mut script.status,
+                "the interrupted dictation did not show the cut-short failure",
+                |status| matches!(status, Status::Failed { notice, .. } if notice == expected),
+            )
+            .await;
+            let entries = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let entries = history.list().unwrap();
+                    if !entries.is_empty() {
+                        return entries;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the interrupted dictation was not kept in history");
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].text, "Third line cut.");
+            assert_eq!(entries[0].outcome, Outcome::Failed);
+            assert!(entries[0].length_stop);
+            script.stop().await;
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_press_right_after_a_tap_dictates_and_is_not_refused() {
     use thalvi_desktop::recognizer::RecognizerEvent;
 

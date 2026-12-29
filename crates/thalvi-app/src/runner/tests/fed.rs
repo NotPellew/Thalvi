@@ -13,7 +13,7 @@ use tokio::task::LocalSet;
 use super::*;
 use crate::status::Status;
 
-fn spoken_clip() -> Clip {
+pub(super) fn spoken_clip() -> Clip {
     use thalvi_desktop::frame::FRAME_SAMPLES;
     let mut frames = Vec::new();
     for n in 0..8 {
