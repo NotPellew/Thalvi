@@ -67,6 +67,12 @@ impl Sample for String {
     }
 }
 
+impl Sample for bool {
+    fn samples() -> Vec<Self> {
+        vec![false, true]
+    }
+}
+
 impl<T: Sample> Sample for Option<T> {
     fn samples() -> Vec<Self> {
         std::iter::once(None)
@@ -83,7 +89,7 @@ impl Sample for Dictation {
 
 sample!(CaptureRoute { Self::Paste, Self::Write, Self::Submit, Self::Task, Self::Control });
 sample!(Outcome { Self::Accepted, Self::Cancelled, Self::Failed });
-sample!(Entry { Self { id, timestamp_ms, text, target, route, outcome, cleanup, corrected, dictation } });
+sample!(Entry { Self { id, timestamp_ms, text, target, route, outcome, cleanup, corrected, length_stop, dictation } });
 sample!(PasteKeys { Self::NotOffered, Self::Offered { problem } });
 
 /// The TypeScript that checks the samples of `T` against `name` in `contract.ts`.

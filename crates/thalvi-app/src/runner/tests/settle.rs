@@ -31,6 +31,7 @@ fn request(route: CaptureRoute, text: &str) -> CaptureOutcome {
 async fn settled(
     outcome: &CaptureOutcome,
     ended: bool,
+    length_stop: bool,
     expected_entries: usize,
 ) -> (
     Option<Finished>,
@@ -63,6 +64,7 @@ async fn settled(
         config: &config,
         recorder: &recorder,
         dictation: Some(recorder.begin()),
+        length_stop,
         learning: &learning,
         watch_enabled: &watch_enabled,
         watch_cancel: &mut watch_cancel,
@@ -116,6 +118,7 @@ async fn settle_watching(
         config: &config,
         recorder: &Recorder::disabled(),
         dictation: None,
+        length_stop: false,
         learning: &learning,
         watch_enabled: &enabled,
         watch_cancel: &mut cancel,
@@ -557,6 +560,7 @@ async fn turning_learning_off_and_on_ends_a_blocked_watch_but_a_settings_change_
             config: &watch.runner.config,
             recorder: &watch.recorder,
             dictation: None,
+            length_stop: false,
             learning: &watch.learning,
             watch_enabled: &watch.runner.watch_enabled,
             watch_cancel: &mut watch.runner.watch_cancel,
@@ -715,7 +719,7 @@ async fn a_capture_with_text_is_kept_once_and_reaches_no_host_when_a_control_end
     ];
     for (case, (outcome, ended, calls, history, window, draft)) in cases.into_iter().enumerate() {
         let label = format!("case {case}: {outcome:?}, ended {ended}");
-        let (finished, seen, entries, view) = settled(&outcome, ended, 1).await;
+        let (finished, seen, entries, view) = settled(&outcome, ended, false, 1).await;
         assert_eq!(finished.is_some(), !ended, "{label}");
         assert_eq!(seen, calls, "{label}");
         assert_eq!(entries.len(), 1, "{label}");
@@ -730,6 +734,15 @@ async fn a_capture_with_text_is_kept_once_and_reaches_no_host_when_a_control_end
             assert_eq!(view.id, 1, "{label}: offered once");
             assert_eq!(view.original, "hello world", "{label}");
         }
+    }
+}
+
+#[tokio::test]
+async fn a_capture_the_speech_server_cut_short_is_kept_as_cut_short_in_history() {
+    for length_stop in [true, false] {
+        let outcome = request(CaptureRoute::Paste, "hello world");
+        let (_, _, entries, _) = settled(&outcome, false, length_stop, 1).await;
+        assert_eq!(entries[0].length_stop, length_stop);
     }
 }
 

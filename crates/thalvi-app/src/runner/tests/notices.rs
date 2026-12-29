@@ -456,6 +456,67 @@ async fn an_idle_tap_is_told_once_and_leaves_the_next_wake_capture_alone() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_final_cut_short_by_the_speech_server_says_so_in_the_done_notice() {
+    use thalvi_desktop::capture::CaptureRoute;
+    use thalvi_desktop::frame::FRAME_SAMPLES;
+    use thalvi_desktop::recognizer::RecognizerEvent;
+    use thalvi_desktop::wake::WakeEvent;
+
+    LocalSet::new()
+        .run_until(async {
+            for (cut_short, expected) in [
+                (
+                    true,
+                    "Delivered. Cut short: the recognizer repeated itself.",
+                ),
+                (false, "Delivered."),
+            ] {
+                let mut script = FedRun::start(false, false);
+                yield_until("listening did not start", || {
+                    matches!(&*script.status.borrow(), Status::Listening)
+                })
+                .await;
+                script.server.ready();
+                script.server.length_stop(cut_short);
+                script.wake.fire(WakeEvent::Capture);
+                let mut heard = [0_i16; FRAME_SAMPLES];
+                heard[1] = 1_500;
+                script.send_frame(&heard);
+                status_until(
+                    &mut script.status,
+                    "the wake dictation did not start",
+                    |status| matches!(status, Status::Capturing { .. }),
+                )
+                .await;
+                script
+                    .server
+                    .emit(Ok(RecognizerEvent::Final("Hello paste that".to_owned())));
+                pump_until("the dictation was not pasted", || {
+                    script.pasted() == ["Hello"]
+                })
+                .await;
+                status_until(
+                    &mut script.status,
+                    "the dictation result was not shown",
+                    |status| {
+                        matches!(
+                            status,
+                            Status::Done {
+                                route: CaptureRoute::Paste,
+                                notice,
+                                ..
+                            } if notice == expected
+                        )
+                    },
+                )
+                .await;
+                script.stop().await;
+            }
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_press_right_after_a_tap_dictates_and_is_not_refused() {
     use thalvi_desktop::recognizer::RecognizerEvent;
 

@@ -185,7 +185,7 @@ async fn run_service<H: Host + 'static>(
 }
 
 impl<S: Rig> Runner<S> {
-    fn record_command(&mut self, text: Option<String>, outcome: Outcome) {
+    fn record_command(&mut self, text: Option<String>, outcome: Outcome, length_stop: bool) {
         let dictation = self
             .session
             .as_mut()
@@ -200,6 +200,7 @@ impl<S: Rig> Runner<S> {
                     outcome,
                     cleanup: None,
                     dictation,
+                    length_stop,
                 },
             );
         }
@@ -291,8 +292,9 @@ impl<S: Rig> Runner<S> {
             }
         };
         drop(lease);
+        let length_stop = engine.take_length_stop();
         let (history, notice) = result.finish(cancelled || permit.stopped());
-        self.record_command(text, history);
+        self.record_command(text, history, length_stop);
         self.after_capture(
             requests,
             Mode::Done {

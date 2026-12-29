@@ -12,6 +12,7 @@ Spec: none — the package checks do not drive draft recovery, deletion and rest
 - `history-delete` confirm removal of one dictation with its draft and
   recordings, from either place, or of the entire log.
 - `history-recordings` control metrics, diagnostic text and audio independently of history.
+- `history-cut-short` a transcript a speech server cut short keeps a **Cut short** badge, while the overlay says so after the paste.
 
 ## How to get to it (user POV)
 
@@ -55,6 +56,14 @@ the run and inspect only this run's synthetic data.
    **Nothing to recover yet**, limit 2 and all four switches off. Compare
    `.settings | {history,recordings}` from `ctl settings get` with
    `{history,recordings}` from the run's `desktop.json` using `jq`.
+
+### A cut-short transcript
+
+A loopback `open_ai` transcriptions entry whose reply is rewritten between dictations:
+
+1. Answer the first upload with `{"text":"And then the next line.","lengthStop":true}` and dictate it with a hold capture. The victim receives the text; the overlay shows **Pasted into foot. Delivered. Cut short: the recognizer repeated itself.** (or the route's equivalent); `history.json` holds `"length_stop":true` on that entry.
+2. Rewrite the reply to `{"text":"Plain second line."}` and repeat. The victim receives the second text, the overlay shows **Pasted into foot. Delivered.** without the cut-short note, and the new history entry has no `length_stop` key.
+3. Open **Settings → History & privacy**: only the first row has the **Cut short** badge.
 
 ## Layout and timing
 

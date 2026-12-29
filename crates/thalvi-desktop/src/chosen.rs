@@ -304,6 +304,15 @@ impl<L: Launcher> RecognizerSession for ChosenSession<L> {
         }
     }
 
+    fn length_stop(&self) -> bool {
+        match self {
+            Self::Realtime(session) => session.length_stop(),
+            Self::OpenAi(session) => session.length_stop(),
+            Self::Local(session, _) => session.length_stop(),
+            Self::Whisper(session, _) => session.length_stop(),
+        }
+    }
+
     async fn send_frame(&mut self, frame: &Frame) -> Result<(), RecognizerError> {
         match self {
             Self::Realtime(session) => session.send_frame(frame).await,

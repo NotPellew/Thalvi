@@ -116,6 +116,7 @@ struct Heard {
     partials: Vec<String>,
     outcome: Result<String, RecognizerError>,
     language: Option<Language>,
+    length_stop: bool,
 }
 
 /// Dictates `frames` frames to `entry`, recording its metrics under `dir`, and returns the metric lines.
@@ -166,6 +167,7 @@ async fn dictate(
         }
     };
     let language = session.language();
+    let length_stop = session.length_stop();
     session.close().await;
     recorder.finish().await;
     let written = std::fs::read_to_string(dir.join("metrics.jsonl")).expect("metrics");
@@ -178,6 +180,7 @@ async fn dictate(
             partials,
             outcome,
             language,
+            length_stop,
         },
         lines,
     )
@@ -208,7 +211,7 @@ fn delta(text: &str) -> String {
 }
 
 /// What a successful row's final answer is, or the failure kind it must report.
-type UploadFinal = Result<(&'static str, Option<&'static str>), TranscriptionFailure>;
+type UploadFinal = Result<(&'static str, Option<&'static str>, bool), TranscriptionFailure>;
 
 /// (case, content type, what the server sends, the previews, the final answer or failure)
 type UploadRow = (
@@ -219,32 +222,70 @@ type UploadRow = (
     UploadFinal,
 );
 
-fn upload_rows() -> Vec<UploadRow> {
-    let done = format!(
-        "data: {}\n\n",
-        json!({"type": "transcript.text.done", "text": "Hello, world.", "language": "german"})
-    );
+fn plain_upload_rows() -> Vec<UploadRow> {
     vec![
         (
             "plain JSON",
             JSON,
             r#"{"text": "Hello, world.", "language": "english"}"#.to_owned(),
             vec![],
-            Ok(("Hello, world.", Some("en"))),
+            Ok(("Hello, world.", Some("en"), false)),
         ),
+        (
+            "plain JSON marked cut short",
+            JSON,
+            r#"{"text": "Hey, hey, hey.", "lengthStop": true}"#.to_owned(),
+            vec![],
+            Ok(("Hey, hey, hey.", None, true)),
+        ),
+        (
+            "plain JSON with lengthStop false",
+            JSON,
+            r#"{"text": "Hello, world.", "lengthStop": false}"#.to_owned(),
+            vec![],
+            Ok(("Hello, world.", None, false)),
+        ),
+        (
+            "plain JSON with lengthStop of another type",
+            JSON,
+            r#"{"text": "Hello, world.", "lengthStop": "yes"}"#.to_owned(),
+            vec![],
+            Ok(("Hello, world.", None, false)),
+        ),
+    ]
+}
+
+fn stream_upload_rows() -> Vec<UploadRow> {
+    let done = format!(
+        "data: {}\n\n",
+        json!({"type": "transcript.text.done", "text": "Hello, world.", "language": "german"})
+    );
+    vec![
         (
             "deltas then the finished text",
             STREAM,
             format!("{}{}{done}", delta("Hel"), delta("lo")),
             vec!["Hel", "Hello"],
-            Ok(("Hello, world.", Some("de"))),
+            Ok(("Hello, world.", Some("de"), false)),
+        ),
+        (
+            "deltas then a cut-short finished text",
+            STREAM,
+            format!(
+                "{}{}data: {}\n\n",
+                delta("Hel"),
+                delta("lo"),
+                json!({"type": "transcript.text.done", "text": "Hello, world.", "lengthStop": true})
+            ),
+            vec!["Hel", "Hello"],
+            Ok(("Hello, world.", None, true)),
         ),
         (
             "deltas then [DONE]",
             STREAM,
             format!("{}{}data: [DONE]\n\n", delta("Hel"), delta("lo")),
             vec!["Hel", "Hello"],
-            Ok(("Hello", None)),
+            Ok(("Hello", None, false)),
         ),
         (
             "events without a space after the colon, and an empty one",
@@ -260,7 +301,7 @@ data:[DONE]
 "#
             .to_owned(),
             vec!["Hel", "Hello"],
-            Ok(("Hello", None)),
+            Ok(("Hello", None, false)),
         ),
         (
             "untyped segments are joined with a space",
@@ -268,14 +309,14 @@ data:[DONE]
             "data: {\"text\": \"Hello\"}\n\ndata: {\"text\": \"world.\"}\n\ndata: [DONE]\n\n"
                 .to_owned(),
             vec!["Hello", "Hello world."],
-            Ok(("Hello world.", None)),
+            Ok(("Hello world.", None, false)),
         ),
         (
             "a stream that ends without [DONE]",
             STREAM,
             delta("Hel"),
             vec!["Hel"],
-            Ok(("Hel", None)),
+            Ok(("Hel", None, false)),
         ),
         (
             "comments and events of other types are ignored",
@@ -285,7 +326,7 @@ data:[DONE]
                 delta("Hel")
             ),
             vec!["Hel"],
-            Ok(("Hel", None)),
+            Ok(("Hel", None, false)),
         ),
         (
             "an error object before any text",
@@ -309,6 +350,12 @@ data:[DONE]
     ]
 }
 
+fn upload_rows() -> Vec<UploadRow> {
+    let mut rows = plain_upload_rows();
+    rows.extend(stream_upload_rows());
+    rows
+}
+
 #[tokio::test]
 async fn a_transcriptions_upload_carries_its_options_and_each_kind_of_reply_is_read() {
     for (how, content_type, body, partials, final_answer) in upload_rows() {
@@ -317,7 +364,7 @@ async fn a_transcriptions_upload_carries_its_options_and_each_kind_of_reply_is_r
         let (heard, lines) = dictate(entry, &["Qwen", "Cybrex2"], 1, &scratch("upload")).await;
         assert_eq!(heard.partials, partials, "{how}");
         match (final_answer, heard.outcome) {
-            (Ok((text, language)), outcome) => {
+            (Ok((text, language, length_stop)), outcome) => {
                 assert_eq!(outcome.expect("heard"), text, "{how}");
                 assert_eq!(
                     heard
@@ -327,6 +374,7 @@ async fn a_transcriptions_upload_carries_its_options_and_each_kind_of_reply_is_r
                     language,
                     "{how}"
                 );
+                assert_eq!(heard.length_stop, length_stop, "{how}");
             }
             (
                 Err(failure),

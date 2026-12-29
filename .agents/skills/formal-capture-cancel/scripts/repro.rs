@@ -456,6 +456,7 @@ async fn closing_capture_local(cancel: bool) {
             config: &config,
             recorder: &recorder,
             dictation: None,
+            length_stop: false,
             learning: &learning,
             watch_enabled: &watch_enabled,
             watch_cancel: &mut watch_cancel,

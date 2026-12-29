@@ -113,6 +113,9 @@ pub struct Entry {
     /// The user's cleanup of the pasted span, kept beside what was heard; absent when none arrived.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corrected: Option<String>,
+    /// Whether the speech server cut the transcript short at its length limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub length_stop: bool,
     /// The capture it came from, which names its recordings and its draft; absent in entries
     /// written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,6 +132,7 @@ pub struct Capture {
     /// How a dictation cleanup ended; `None` when none ran.
     pub cleanup: Option<String>,
     pub dictation: Option<Dictation>,
+    pub length_stop: bool,
 }
 
 impl Capture {
@@ -168,6 +172,7 @@ impl Capture {
             outcome,
             cleanup: None,
             dictation: None,
+            length_stop: false,
         })
     }
 }
@@ -260,6 +265,7 @@ impl Store {
             outcome: capture.outcome,
             cleanup: capture.cleanup,
             corrected: None,
+            length_stop: capture.length_stop,
             dictation: capture.dictation,
         });
         drop_oldest(&mut entries, config.limit());
@@ -472,6 +478,7 @@ mod tests {
             outcome: Outcome::Accepted,
             cleanup: None,
             dictation: None,
+            length_stop: false,
         }
     }
 
@@ -639,6 +646,7 @@ mod tests {
                     outcome: Outcome::Cancelled,
                     cleanup: None,
                     dictation: None,
+                    length_stop: false,
                 },
             )
             .unwrap();
@@ -686,6 +694,36 @@ mod tests {
         assert_eq!(again[0].cleanup.as_deref(), Some("cleaned"));
         let raw = serde_json::to_value(&again[0]).unwrap();
         assert_eq!(raw["cleanup"], "cleaned");
+
+        store
+            .record(
+                on,
+                Capture {
+                    length_stop: true,
+                    ..capture("cut short")
+                },
+            )
+            .unwrap();
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.file()).unwrap()).unwrap();
+        assert_eq!(file[3]["length_stop"], true);
+        assert!(file[2].get("length_stop").is_none());
+        assert!(Store::at(dir.file()).list().unwrap()[0].length_stop);
+    }
+
+    #[test]
+    fn a_history_file_without_the_length_stop_key_loads() {
+        let dir = TempDir::new("older");
+        std::fs::create_dir_all(dir.file().parent().unwrap()).unwrap();
+        std::fs::write(
+            dir.file(),
+            br#"[{"id":1,"timestamp_ms":1,"text":"old","target":null,"outcome":"accepted"}]"#,
+        )
+        .unwrap();
+        let entries = Store::at(dir.file()).list().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].text, "old");
+        assert!(!entries[0].length_stop);
     }
 
     #[test]

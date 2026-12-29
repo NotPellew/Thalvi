@@ -3384,6 +3384,7 @@ function entryCard(entry: HistoryEntry, remove: () => void, copyText: (text: str
   const target = entry.route === "control" ? "Control" : entry.target;
   if (target !== null) header.append(el("span", { class: "target" }, target));
   header.append(el("span", { class: "outcome" }, OUTCOMES[entry.outcome]));
+  if (entry.length_stop === true) header.append(el("span", { class: "badge cut-short" }, "Cut short"));
   const result = el("p", { class: "note", role: "status", hidden: true });
   const body = entry.corrected ?? entry.text;
   const copy = button("Copy", () => {

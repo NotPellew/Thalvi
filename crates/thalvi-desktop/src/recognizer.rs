@@ -382,6 +382,11 @@ pub trait RecognizerSession: Send {
         None
     }
 
+    /// Whether the latest final transcript was cut short at the server's length limit.
+    fn length_stop(&self) -> bool {
+        false
+    }
+
     /// Abandons the capture and releases the stream; best effort. The backend gets no further frame
     /// or request, and a request in flight is abandoned.
     fn cancel(self) -> impl Future<Output = ()> + Send;
@@ -517,6 +522,7 @@ pub struct FakeRecognizer {
     release_limit_ms: Arc<AtomicU64>,
     behind: Arc<AtomicBool>,
     language: Arc<Mutex<Option<Language>>>,
+    length_stop: Arc<AtomicBool>,
     load: Option<watch::Receiver<Step>>,
 }
 
@@ -535,6 +541,7 @@ pub struct FakeControl {
     release_limit_ms: Arc<AtomicU64>,
     behind: Arc<AtomicBool>,
     language: Arc<Mutex<Option<Language>>>,
+    length_stop: Arc<AtomicBool>,
     load: Option<watch::Sender<Step>>,
 }
 
@@ -550,6 +557,7 @@ pub struct FakeSession {
     release_limit_ms: Arc<AtomicU64>,
     behind: Arc<AtomicBool>,
     language: Arc<Mutex<Option<Language>>>,
+    length_stop: Arc<AtomicBool>,
 }
 
 impl FakeRecognizer {
@@ -588,6 +596,7 @@ impl FakeRecognizer {
         let ready = Arc::new(Mutex::new(Some(ready_rx)));
         let events = Arc::new(Mutex::new(Some(events_rx)));
         let language = Arc::new(Mutex::new(None));
+        let length_stop = Arc::new(AtomicBool::new(false));
         (
             Self {
                 ready: Arc::clone(&ready),
@@ -602,6 +611,7 @@ impl FakeRecognizer {
                 release_limit_ms: Arc::clone(&release_limit_ms),
                 behind: Arc::clone(&behind),
                 language: Arc::clone(&language),
+                length_stop: Arc::clone(&length_stop),
                 load: load_rx,
             },
             FakeControl {
@@ -618,6 +628,7 @@ impl FakeRecognizer {
                 release_limit_ms,
                 behind,
                 language,
+                length_stop,
                 load: load_tx,
             },
         )
@@ -651,6 +662,7 @@ impl Recognizer for FakeRecognizer {
             release_limit_ms: Arc::clone(&self.release_limit_ms),
             behind: Arc::clone(&self.behind),
             language: Arc::clone(&self.language),
+            length_stop: Arc::clone(&self.length_stop),
         })
     }
 
@@ -715,6 +727,11 @@ impl FakeControl {
     /// The language the session reports for the capture, as a recognizer that detects one does.
     pub fn heard_language(&self, language: Option<Language>) {
         *self.language.lock().unwrap_or_else(PoisonError::into_inner) = language;
+    }
+
+    /// Whether the session reports that the speech server cut its latest final short.
+    pub fn length_stop(&self, length_stop: bool) {
+        self.length_stop.store(length_stop, Ordering::Relaxed);
     }
 
     /// From now on frames are accepted but never finish sending, as when the server stops reading.
@@ -800,6 +817,10 @@ impl RecognizerSession for FakeSession {
 
     fn language(&self) -> Option<Language> {
         *self.language.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn length_stop(&self) -> bool {
+        self.length_stop.load(Ordering::Relaxed)
     }
 
     #[expect(

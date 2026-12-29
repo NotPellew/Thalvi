@@ -378,6 +378,13 @@ enum ListenState {
     Active,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum LengthStop {
+    #[default]
+    No,
+    Yes,
+}
+
 /// The local formatting rules for settled dictation text.
 struct FinalTextRules {
     replacements: Replacements,
@@ -409,6 +416,8 @@ pub struct Engine<R, W, C> {
     /// The language of the capture's words: the entry hint until the recognizer reports the
     /// language it detected.
     language: Option<Language>,
+    /// Whether the speech server cut a transcript short in the latest capture.
+    length_stop: LengthStop,
     chat: Option<crate::chat::Chat>,
     speech: SpeechSource,
     /// The live recognizer's bearing on an ending spoken in another language.
@@ -532,6 +541,7 @@ where
                 apps: config.apps.clone(),
             },
             language: config.stt.entries.active_live().language(),
+            length_stop: LengthStop::No,
             chat: parts.chat,
             speech: config.speech_source(),
             ending_listener: if matches!(
@@ -627,6 +637,11 @@ where
     /// The name of the capture that just ended, under which its recordings are kept.
     pub fn take_dictation(&mut self) -> Option<Dictation> {
         self.dictation.take()
+    }
+
+    /// Whether the speech server cut a transcript short in the capture that just ended.
+    pub fn take_length_stop(&mut self) -> bool {
+        std::mem::take(&mut self.length_stop) == LengthStop::Yes
     }
 
     /// The presses refused during the capture that just ran, since this was last called: each
