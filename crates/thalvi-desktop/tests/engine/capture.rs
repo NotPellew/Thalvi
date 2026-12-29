@@ -57,6 +57,35 @@ async fn the_microphone_level_follows_the_capture_frames_and_is_zero_outside_it(
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_capture_keeps_the_servers_cut_short_mark_until_the_caller_takes_it() {
+    LocalSet::new()
+        .run_until(async {
+            for (cut_short, expected) in [(true, true), (false, false)] {
+                let (mut rig, mut engine, mut frames) = Rig::new("{}");
+                rig.server.length_stop(cut_short);
+                let task = tokio::task::spawn_local(async move {
+                    engine.listen(&mut frames).await.unwrap();
+                    let outcome = engine.capture(&mut frames, None).await;
+                    let marked = engine.take_length_stop();
+                    let again = engine.take_length_stop();
+                    engine.finish().await;
+                    (outcome, marked, again)
+                });
+                say_the_line(&mut rig).await;
+                let (outcome, marked, again) = finished(task).await;
+                assert_eq!(
+                    outcome,
+                    accepted(CaptureRoute::Paste, "live words"),
+                    "cut_short={cut_short}"
+                );
+                assert_eq!(marked, expected, "cut_short={cut_short}");
+                assert!(!again, "cut_short={cut_short}: the mark is taken once");
+            }
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_buffered_wake_capture_uploads_only_after_enough_voice() {
     // Three 80 ms voiced frames are the 240 ms a whole-clip call needs; quiet speech needs
     // longer for the normal detector to count three frames.
