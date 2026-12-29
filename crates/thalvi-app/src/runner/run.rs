@@ -364,12 +364,18 @@ impl<S: Rig> Runner<S> {
                 Box::pin(self.capture()).await
             }
             Woke::Trigger(Err(ListenError::Audio(AudioError::ScreenLocked))) => Flow::Continue,
-            Woke::Trigger(Err(error)) => self.stopped_listening(error).await,
+            Woke::Trigger(Err(error)) => self.stopped_listening(error, true).await,
         }
     }
 
     /// Replaces a microphone that failed while nothing was being captured, or says why it is gone.
-    pub(super) async fn stopped_listening(&mut self, error: ListenError) -> Flow {
+    /// Counts the engine's unhandled presses unless `count_presses` is false, as behind a screen
+    /// lock where keys are blocked and earlier presses were already refused.
+    pub(super) async fn stopped_listening(
+        &mut self,
+        error: ListenError,
+        count_presses: bool,
+    ) -> Flow {
         if self.feed_only() {
             self.end_unopened_feed();
             return Flow::Continue;
@@ -383,12 +389,19 @@ impl<S: Rig> Runner<S> {
         } else {
             Failure::of(&error)
         };
+        let missed = if count_presses {
+            self.session.as_mut().map_or(0, |session| {
+                let mut presses = session.engine.unhandled_presses();
+                pressed(&mut presses)
+            })
+        } else {
+            0
+        };
         self.close_microphone();
         // A capture that failed with the microphone has said where its text went.
         if !self.publisher.failed() {
             self.fail(failure);
         }
-        let missed = pressed(&mut self.key);
         self.refuse_unheard(missed);
         self.reopen = Some(Reopen::after(0));
         Flow::Continue
