@@ -102,6 +102,8 @@ shellcheck|CI only|needs pipx to install shellcheck|.github/scripts/gates issue-
 speech|CI only|needs uv and the speech venv|.github/scripts/gates speech
 tauri-build|CI only|builds the desktop bundle|.github/scripts/gates package-linux
 thalvi-desktop-rig.test.sh|CI only|takes 54 s on Linux and fails on Windows|bash .agents/skills/verify-thalvi/scripts/thalvi-desktop-rig.test.sh
+try-app.test.sh|CI only|runs only on Linux, like the rig it stubs|bash .agents/skills/verify-thalvi/scripts/try-app.test.sh
+powershell.exe|CI only|runs the try-app Windows cases in Windows PowerShell 5.1|powershell.exe -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify-thalvi/scripts/try-app.test.ps1
 uv-pytest|CI only|needs the speech venv|.github/scripts/gates speech
 uv-ruff-check|CI only|needs the speech venv|.github/scripts/gates speech
 uv-ruff-format|CI only|needs the speech venv|.github/scripts/gates speech

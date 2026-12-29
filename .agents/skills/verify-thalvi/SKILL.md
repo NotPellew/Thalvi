@@ -1,18 +1,43 @@
 ---
 name: verify-thalvi
-description: Launch and drive Thalvi's real desktop app in an isolated Hyprland or GNOME sandbox, or a Windows test account, and capture evidence. Covers the overlay, native Settings, downloads, recognition, Submit, history, writing and clipboard delivery. Use to confirm user-visible desktop behavior beyond unit tests.
+description: Launch and drive Thalvi's real desktop app in an isolated Hyprland or GNOME sandbox, or on an opted-in Windows desktop, and capture evidence. Covers the overlay, native Settings, downloads, recognition, Submit, history, writing and clipboard delivery. Use to confirm user-visible desktop behavior beyond unit tests.
 ---
 
 # Verify Thalvi
 
-Preflight: bash .agents/skills/verify-thalvi/scripts/thalvi-desktop-rig preflight
+Preflight: bash .agents/skills/verify-thalvi/scripts/try-app check
 
-This checks the Linux rig prerequisites or the Windows session from Git Bash.
-Still run the relevant journey below to verify the change.
+Run the checked-out commit's real app with one script from the repository
+root (the same commands on Linux and from Git Bash on Windows):
 
-Thalvi is the desktop app (`crates/thalvi-app`, `crates/thalvi-desktop`). These
-guides run the real app the way the user would, with no paid service and no
-developer involved:
+```sh
+bash .agents/skills/verify-thalvi/scripts/try-app check   # can this machine do it? names each missing item and its fix
+bash .agents/skills/verify-thalvi/scripts/try-app up      # build the commit if stale, start it with test settings, open Settings
+bash .agents/skills/verify-thalvi/scripts/try-app look    # print state and the Settings controls (kind, name, value, on/off), save a picture
+bash .agents/skills/verify-thalvi/scripts/try-app press "Overlay & sounds"   # press a control by the exact name from look
+bash .agents/skills/verify-thalvi/scripts/try-app type "Entries to keep" 50  # replace a text field, or type a drop-down option's name
+bash .agents/skills/verify-thalvi/scripts/try-app feed hello.wav             # play a WAV into a scratch window and print the arrived text
+bash .agents/skills/verify-thalvi/scripts/try-app down    # stop the app and restore everything
+```
+
+`up` takes `--desktop hyprland|gnome` (Linux, default hyprland) and
+`--config FILE` (test settings). Linux starts with on-device `nemotron_160ms`,
+all cues off, metrics on and a microphone name that is not connected, so
+`state` is `failed` with `Microphone not connected` and `feed` still works.
+Windows runs in the logged-in session only on a PC opted in with a marker file
+outside the repository ([windows.md](windows.md)). Default test settings hold
+no key or server address and call no paid service.
+
+To change a setting and show it: `up`, `look`, `press` the page or control name
+from `look`, `press` the switch, then `look` again and quote its line showing
+`on` (or its new value). Finish with `down`. For example, turning on Wake sound:
+`up`; `press "Overlay & sounds"`; `press "Wake sound"`; `look` (its line is
+`switch      Wake sound  on`); `down`. When a name matches no control or
+several, `press` and `type` exit 1 and list the control names to choose from.
+
+Thalvi is the desktop app (`crates/thalvi-app`, `crates/thalvi-desktop`). The
+longer guides below stay for special cases and custom runs; they run the real
+app the way the user would, with no paid service and no developer involved:
 
 - [desktop.md](desktop.md): a chosen commit's debug build on a real Hyprland,
   nested and sandboxed, or on GNOME, for the overlay, Settings window,
@@ -29,8 +54,8 @@ developer involved:
   [Clipboard](features/clipboard.md) for restoration and temporary audio.
 
 `.agents/skills/verify-thalvi/scripts/settings-boxes PAGE 400x680,780x680,1280x900 OUT.json ROLE=NAME...`
-checks a Settings page's layout in Chromium (the real window exposes no DOM);
-[features/README.md](features/README.md) says how.
+checks a Settings page's layout in Chromium (the real window exposes no DOM;
+`look` reads its controls over AT-SPI or UI Automation); [features/README.md](features/README.md) says how.
 
 For writing, run `python3 /home/rig/writing-fixture.py` only inside the
 offline rig as [described here](features/writing.md). It serves canned replies

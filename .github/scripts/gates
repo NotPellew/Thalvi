@@ -106,6 +106,7 @@ gate_desktop_linux() {
   step python3 .github/scripts/test-hygiene
   step python3 .github/scripts/test-hygiene.test.py
   step bash .agents/skills/verify-thalvi/scripts/thalvi-desktop-rig.test.sh
+  step bash .agents/skills/verify-thalvi/scripts/try-app.test.sh
   step cargo lint
   tests --workspace
   RUSTDOCFLAGS="-D warnings" step cargo docs
@@ -127,6 +128,7 @@ gate_desktop_windows() {
   step cargo fmt --all -- --check
   step cargo lint
   PATH="${CARGO_TARGET_DIR:-$PWD/target}/debug:$PATH" tests "-p thalvi-desktop -p thalvi-app"
+  step powershell.exe -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify-thalvi/scripts/try-app.test.ps1
   # Last, because it leaves the session locked; never on a developer's PC.
   if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
     PATH="${CARGO_TARGET_DIR:-$PWD/target}/debug:$PATH" tests "-p thalvi-desktop -p thalvi-app" \

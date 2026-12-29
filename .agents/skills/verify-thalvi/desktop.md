@@ -18,7 +18,8 @@ H=.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
 ```
 
 Needs `bwrap`, `kwin_wayland`, `Hyprland`, `hyprctl`, `wayland-info`, `grim`, `wtype`, python3
-with Pillow (for image checks), and a non-NVIDIA render node (`/dev/dri`); a VM whose GPU has no
+with Pillow (for image checks), and a non-NVIDIA render node (`/dev/dri`); `try-app` also needs
+`foot`, `at-spi2-core`, `python3-gi` and `gir1.2-atspi-2.0`; a VM whose GPU has no
 3D works in software, and a host with no render node at all works through vgem with
 `THALVI_RIG_VGEM` (see A VM without GPU acceleration). Run
 `$H help` for the commands. A GNOME run (below) instead needs `gnome-shell`,
@@ -30,6 +31,12 @@ Then choose [Settings](#drive), [file input](#feed-a-file-instead-of-speaking),
 [synthetic microphone](#speak-type-and-go-offline-hyprland) or [GNOME](#gnome).
 The [feature map](features/README.md) gives the expected results.
 Finish with [Evidence](#evidence) and [Teardown](#teardown).
+
+For a quick run with test settings, `try-app` ([SKILL.md](SKILL.md)) builds the
+checked-out commit, starts it, opens Settings, reads and presses its controls,
+feeds a WAV and tears down. The rig commands below remain for custom runs.
+`up --controls` starts one shared accessibility bus (AT-SPI) for every sandbox
+of the run, which `try-app` uses to read and drive the real Settings controls.
 
 ## Build the commit
 
