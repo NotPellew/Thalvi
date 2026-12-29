@@ -875,7 +875,9 @@ fn english_fraction(words: &[&str]) -> Option<(String, usize)> {
     }
     let (value, used) = english_under_100(words)?;
     let next = words.get(used).copied();
-    if matches!(next, Some("hundred" | "thousand")) || next.is_some_and(english_starts_number) {
+    if matches!(next, Some("hundred" | "thousand"))
+        || next.is_some_and(|word| word != "a" && english_starts_number(word))
+    {
         return None;
     }
     Some((value.to_string(), used))

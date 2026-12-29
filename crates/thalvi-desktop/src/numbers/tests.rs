@@ -27,6 +27,7 @@ const ENGLISH_CASES: &[(&str, &str)] = &[
     ("meet at three oh five", "meet at 3:05"),
     ("version two point five", "version 2.5"),
     ("three point fourteen", "3.14"),
+    ("three point fourteen a gallon", "3.14 a gallon"),
     ("two point ten", "2.10"),
     ("two point oh five", "2.05"),
     ("three point twenty-five", "3.25"),

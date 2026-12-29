@@ -358,10 +358,7 @@ fn german_scaled(words: &[&str]) -> Option<(usize, String)> {
 fn german_starts_phrase(words: &[&str]) -> bool {
     match words {
         [_, "prozent" | "uhr", ..] => true,
-        [_, "komma", rest @ ..] => {
-            german_fraction(rest).is_some()
-                || rest.first().is_some_and(|word| german_part(word).is_some())
-        }
+        [_, "komma", next, ..] => german_version_part(next).is_some(),
         _ => german_version(words).is_some(),
     }
 }
