@@ -23,7 +23,7 @@ mkdir -p "$stage/lib" "$stage/licenses"
 
 if [[ -z ${THALVI_SETTINGS:-} ]]; then
     : "${BLOOD_SOURCE:?BLOOD_SOURCE names the source of Blood, or THALVI_SETTINGS a settings window that is already built}"
-    # Blood refuses inline assembly in packages it fetches, and the Linux part of `ui` has some.
+    # Blood refuses headers outside a package it fetched, and `ui` needs those of the unpacked wgpu-native.
     member=$BLOOD_SOURCE/pkg/thalvi_settings
     rm -rf "$member"
     cp -r "$blood/settings" "$member"

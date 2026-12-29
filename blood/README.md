@@ -204,11 +204,12 @@ blood check && blood test
 blood build thalvi.main -o thalvi
 ```
 
-The settings window (`settings/`) cannot be built from its own folder on Linux: `blood` refuses inline assembly in packages it
-fetches, and the Linux part of Blood's `ui` package has some. As a member of Blood's own workspace it builds. It also needs the
-development packages of FreeType, HarfBuzz, Fontconfig, xkbcommon and XCB, a Vulkan driver, and `wgpu-native` v29 from
-[its releases](https://github.com/gfx-rs/wgpu-native/releases), here unpacked in `$WGPU`. From this folder, with Blood's source of
-the commit above in `$BLOOD`:
+The settings window (`settings/`) is checked and tested in its own folder: `cd settings && blood pkg fetch && blood check && blood test`.
+To draw, it needs the development packages of FreeType, HarfBuzz, Fontconfig, xkbcommon and XCB, a Vulkan driver, and
+`wgpu-native` v29 from [its releases](https://github.com/gfx-rs/wgpu-native/releases). With that in `/usr/local/include/webgpu` and
+`/usr/local/lib`, `blood build thalvi_settings.main -o thalvi-settings` there is enough. Without it the build succeeds too, but no
+window opens. `blood` clears `C_INCLUDE_PATH` and refuses headers outside a package it fetched, so with the release unpacked in
+`$WGPU` instead, build it as a member of Blood's own workspace. From this folder, with Blood's source of the commit above in `$BLOOD`:
 
 ```sh
 cp -r settings $BLOOD/pkg/thalvi_settings && cp -r $WGPU/include/webgpu $BLOOD/pkg/ui/linux/
@@ -217,9 +218,6 @@ sed -E -i 's/, source: \.Git \{[^}]*\}//; s/, allow_callbacks: \[[^]]*\]//' pack
 LIBRARY_PATH=$WGPU/lib blood build thalvi_settings.main -o thalvi-settings
 LD_LIBRARY_PATH=$WGPU/lib ./thalvi-settings
 ```
-
-`blood check .` and `blood test .` keep to this package. Run the tests before copying `webgpu`: `blood` starts tests that touch
-nothing outside without `LD_LIBRARY_PATH`, so with it they find `wgpu-native` only in `/usr/local/lib`.
 
 `linux/generated/` is written by `wayland-scanner` and never edited. To regenerate it (`libwayland-bin`, `wayland-protocols`;
 `linux/protocols/` holds the one protocol that package lacks):
