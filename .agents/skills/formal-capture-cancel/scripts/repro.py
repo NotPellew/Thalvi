@@ -11,7 +11,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from check import CACHE, ROOT, SKILL, source_check
+from check import CACHE, ROOT, SKILL, cache_check
 
 # A cold hosted build can pass 300 s; the built replay runs in under a second, so only a hang reaches its limit.
 BUILD_SECONDS = 900
@@ -47,7 +47,7 @@ def last_item(source, start):
 
 
 def main():
-    source_check()
+    cache_check()
     evidence = Path(tempfile.mkdtemp(prefix='thalvi-cancel-repro-', dir=os.environ.get('TMPDIR', '/var/tmp')))
     snapshot = evidence / 'source'
     snapshot.mkdir()

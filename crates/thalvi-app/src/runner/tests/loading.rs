@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, LocalSet};
 
 use super::*;
+use crate::app::ActiveDownloads;
 use crate::overlay::Visibility;
 use crate::runner::publisher::load_showing;
 use crate::runner::rig::{Loaded, load_wake};
@@ -61,13 +62,13 @@ async fn the_overlay_stays_hidden_while_a_model_on_disk_loads_and_shows_each_dow
             "the CPU files",
             Step::Fetching(cpu),
             true,
-            "Loading the speech model. Downloading about 662 MB.",
+            "Downloading speech model, about 662 MB.",
         ),
         (
             "the GPU files",
             Step::Fetching(gpu),
             true,
-            "Loading the speech model. Downloading the model for the GPU, about 1.3 GB.",
+            "Downloading GPU model, about 1.3 GB.",
         ),
     ];
     let (out, status) = watch::channel(Status::Paused);
@@ -201,8 +202,7 @@ async fn a_model_load_shows_each_step_it_takes_and_then_nothing_or_its_failure()
         .await
         .unwrap_or_else(|_| panic!("{case}: the GPU download is never shown"));
         if mode == Mode::Idle {
-            let notice =
-                "Loading the speech model. Downloading the model for the GPU, about 1.3 GB.";
+            let notice = "Downloading GPU model, about 1.3 GB.";
             assert_eq!(
                 *status.borrow(),
                 Status::Loading {
@@ -429,15 +429,13 @@ async fn the_loading_notice_follows_a_download_once_per_percent_and_ends_with_th
             assert_eq!(
                 shown,
                 [
-                    download("Loading the speech model. Downloading about 662 MB."),
-                    download("Downloading the speech model, about 662 MB \u{2014} 0%"),
-                    download("Downloading the speech model, about 662 MB \u{2014} 1%"),
-                    download("Downloading the speech model, about 662 MB \u{2014} 100%"),
+                    download("Downloading speech model, about 662 MB."),
+                    download("Speech model, 662 MB \u{2014} 0%"),
+                    download("Speech model, 662 MB \u{2014} 1%"),
+                    download("Speech model, 662 MB \u{2014} 100%"),
                     reading.clone(),
-                    download(
-                        "Loading the speech model. Downloading the model for the GPU, about 1.3 GB."
-                    ),
-                    download("Downloading the model for the GPU, about 1.3 GB \u{2014} 50%"),
+                    download("Downloading GPU model, about 1.3 GB."),
+                    download("GPU model, 1.3 GB \u{2014} 50%"),
                     reading,
                 ]
             );
@@ -608,7 +606,7 @@ async fn a_wake_head_downloaded_after_a_failed_load_takes_over_without_a_restart
             let (link, ends, _) = EngineLink::wire(&running, false);
             let mut status = link.status_updates();
             let saves = crate::app::SyncedConfig::new(
-                crate::settings::Store::new(Some(dir.join("desktop.json"))).unwrap(),
+                crate::settings::fakes::store_at(dir.join("desktop.json")),
                 selected.clone(),
             );
             let engine = tokio::task::spawn_local(ends.run(
@@ -658,6 +656,150 @@ async fn a_wake_head_downloaded_after_a_failed_load_takes_over_without_a_restart
         .await;
 }
 
+/// A wake model downloaded after the first start failed starts the engine when the same config
+/// is saved again; `apply` must not ignore a config that equals the stored one when no engine runs.
+#[tokio::test(start_paused = true)]
+async fn a_wake_head_downloaded_after_a_failed_first_start_starts_the_engine() {
+    use thalvi_desktop::wake::HeadModel;
+
+    LocalSet::new()
+        .run_until(async {
+            let config = DesktopConfig::from_json_str(
+                r#"{"wake":{"capture":{"model":"hey_mycroft"}},"history":{"enabled":false}}"#,
+            )
+            .unwrap();
+            let cached = Rc::new(Cell::new(false));
+            let loaded = Rc::new(RefCell::new(Vec::new()));
+            let lab = WakeLab {
+                opens: Rc::new(Cell::new(0)),
+                cached: Rc::clone(&cached),
+                loaded: Rc::clone(&loaded),
+            };
+            let (link, ends, _) = EngineLink::wire(&config, false);
+            let mut status = link.status_updates();
+            let engine = tokio::task::spawn_local(ends.run(
+                config.clone(),
+                false,
+                lab,
+                Arc::new(Delivery::new(TestHost::default())),
+                Arc::new(History::at("unused-wake-first-start")),
+                Arc::new(Drafts::default()),
+            ));
+            status_until(&mut status, "the first start did not fail", |shown| {
+                matches!(
+                    shown,
+                    Status::Failed { headline, .. } if *headline == "Wake model can't be loaded"
+                )
+            })
+            .await;
+
+            // The model is downloaded; saving the same config again must start the engine.
+            cached.set(true);
+            link.send(Control::Apply(Box::new(config)));
+            status_until(
+                &mut status,
+                "the engine did not start after the download",
+                |shown| matches!(shown, Status::Listening),
+            )
+            .await;
+
+            let used = loaded.borrow().last().cloned();
+            link.send(Control::Quit);
+            engine.await.unwrap();
+
+            assert_eq!(
+                used,
+                Some(HeadModel::Catalog(CatalogHead::HeyMycroft)),
+                "the downloaded head is in use"
+            );
+        })
+        .await;
+}
+
+/// A live setting saved after the first start failed takes effect, whether the retry it causes
+/// starts the engine or fails again.
+#[tokio::test(start_paused = true)]
+async fn a_live_setting_saved_after_a_failed_first_start_takes_effect() {
+    let failed = |shown: &Status| {
+        matches!(
+            shown,
+            Status::Failed { headline, .. } if *headline == "Wake model can't be loaded"
+        )
+    };
+    LocalSet::new()
+        .run_until(async {
+            for downloaded in [true, false] {
+                let learn_calls = Arc::new(Mutex::new(Vec::new()));
+                let calls = Arc::clone(&learn_calls);
+                let config = DesktopConfig::from_json_str(
+                    r#"{"wake":{"capture":{"model":"hey_mycroft"}},"history":{"enabled":false}}"#,
+                )
+                .unwrap();
+                let cached = Rc::new(Cell::new(false));
+                let loaded = Rc::new(RefCell::new(Vec::new()));
+                let lab = WakeLab {
+                    opens: Rc::new(Cell::new(0)),
+                    cached: Rc::clone(&cached),
+                    loaded: Rc::clone(&loaded),
+                };
+                let (link, ends, _) = EngineLink::wire_with(
+                    &config,
+                    false,
+                    None,
+                    Arc::new(Learning::default()),
+                    HostSwitches {
+                        learn_fields: Arc::new(move |on| {
+                            calls.lock().unwrap().push(on);
+                            Ok(())
+                        }),
+                        paste_keys: Arc::new(|_| Ok(())),
+                    },
+                );
+                let mut status = link.status_updates();
+                let engine = tokio::task::spawn_local(ends.run(
+                    config.clone(),
+                    false,
+                    lab,
+                    Arc::new(Delivery::new(TestHost::default())),
+                    Arc::new(History::at("unused-wake-live-setting")),
+                    Arc::new(Drafts::default()),
+                ));
+                status_until(&mut status, "the first start did not fail", failed).await;
+                assert_eq!(learn_calls.lock().unwrap().as_slice(), [false]);
+
+                cached.set(downloaded);
+                link.send(Control::Apply(Box::new(DesktopConfig {
+                    stt: thalvi_desktop::config::SttConfig {
+                        learn_from_corrections: true,
+                        ..config.stt.clone()
+                    },
+                    ..config
+                })));
+                yield_until("the engine start was not retried", || {
+                    loaded.borrow().len() >= 2
+                })
+                .await;
+                status_until(&mut status, "the retry did not end", |shown| {
+                    if downloaded {
+                        *shown == Status::Listening
+                    } else {
+                        failed(shown)
+                    }
+                })
+                .await;
+                assert_eq!(
+                    learn_calls.lock().unwrap().as_slice(),
+                    [false, true],
+                    "downloaded={downloaded}: the learning switch was not applied"
+                );
+
+                link.send(Control::Quit);
+                engine.await.unwrap();
+            }
+        })
+        .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn startup_shows_the_speech_model_download_before_the_first_capture() {
     LocalSet::new()
@@ -691,6 +833,74 @@ async fn startup_shows_the_speech_model_download_before_the_first_capture() {
             })
             .await;
             script.stop().await;
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_waits_for_a_download_by_the_engine_or_by_settings_then_goes_ahead() {
+    LocalSet::new()
+        .run_until(async {
+            let (release_engine, gate) = oneshot::channel();
+            let local = LocalRecognizer::new(
+                Scripted {
+                    gate: std::sync::Mutex::new(Some(gate)),
+                    fails: false,
+                },
+                "test",
+                "test",
+                Recorder::disabled().metrics(),
+            );
+            let mut script = FedRun::configured(
+                false,
+                false,
+                FedOptions {
+                    local: Some(Arc::new(local)),
+                    ..FedOptions::default()
+                },
+            );
+            let downloads = Arc::new(ActiveDownloads::new());
+            status_until(
+                &mut script.status,
+                "the engine did not download",
+                |status| {
+                    matches!(
+                        status,
+                        Status::Loading {
+                            downloading: true,
+                            ..
+                        }
+                    )
+                },
+            )
+            .await;
+            let refused = |_| panic!("a busy app saves nothing");
+            let stop = script.link.stop_if_idle(Arc::clone(&downloads), refused);
+            assert_eq!(stop.await, Stop::Busy, "the engine downloads");
+
+            release_engine.send(()).unwrap();
+            status_until(&mut script.status, "the model did not load", |status| {
+                matches!(status, Status::Listening)
+            })
+            .await;
+            let (release_settings, gate) = oneshot::channel::<()>();
+            let running = Arc::clone(&downloads);
+            let download = tokio::task::spawn_local(async move { running.run("chat", gate).await });
+            yield_until("the Settings download did not start", || {
+                downloads.has_active()
+            })
+            .await;
+            let stop = script.link.stop_if_idle(Arc::clone(&downloads), refused);
+            assert_eq!(stop.await, Stop::Busy, "Settings downloads");
+
+            release_settings.send(()).unwrap();
+            assert_eq!(download.await.unwrap(), Ok(Ok(())));
+            let stop = script.link.stop_if_idle(downloads, |_| Ok(()));
+            assert_eq!(stop.await, Stop::Stopped, "both downloads ended");
+            tokio::time::timeout(WAIT, script.running)
+                .await
+                .expect("the runner did not stop for the update")
+                .unwrap();
         })
         .await;
 }

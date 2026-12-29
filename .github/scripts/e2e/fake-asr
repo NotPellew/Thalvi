@@ -30,11 +30,10 @@ from pathlib import Path
 # The rig stages thalvi_asr.py beside this script. Outside the rig, use the repository copy.
 sys.path.append(str(Path(__file__).resolve().parents[3] / "speech" / "asr"))
 
-import numpy as np  # noqa: E402
-from websockets.asyncio.server import ServerConnection, serve  # noqa: E402
-from websockets.exceptions import ConnectionClosed  # noqa: E402
-
-from thalvi_asr import HANDSHAKE_TIMEOUT_S, MODEL_RATE, Server, Step  # noqa: E402
+import numpy as np
+from thalvi_asr import HANDSHAKE_TIMEOUT_S, MODEL_RATE, Server, Step
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.exceptions import ConnectionClosed
 
 log = logging.getLogger("fake-asr")
 VOICE_FLOOR = 0.01

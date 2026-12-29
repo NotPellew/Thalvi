@@ -34,6 +34,7 @@ ACTIONS = {
     'Create': None,
     'Write': None,
     'Rename': 'renames the new file over desktop.json',
+    'PutBack': 'puts the old file back, because a removed key stayed in the keyring',
     'Apply': 'sets the running config',
     'Send': None,
     'Unlock': 'unlocks',

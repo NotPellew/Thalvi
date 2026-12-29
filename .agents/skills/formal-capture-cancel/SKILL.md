@@ -1,6 +1,6 @@
 ---
 name: formal-capture-cancel
-description: Check that desktop cancellation, pause, and quit prevent a capture from entering delivery. Use on changes to the files listed in source.json next to this skill. Update the source-mapped TLA+ model before rerunning when covered code changes.
+description: Check that desktop cancellation, pause, quit and a screen lock prevent a capture from entering delivery. Use on changes to the files listed in source.json next to this skill. Update the source-mapped TLA+ model before rerunning when covered code changes.
 ---
 
 # Formal capture cancellation
@@ -9,7 +9,7 @@ Run `.agents/skills/formal-capture-cancel/scripts/check.py` from the repository 
 See [Run](#run) for prerequisites and negative controls.
 
 TLC checks one capture with up to three queued controls. A pass covers
-cancellation through the final delivery decision. Check the [Submit preview
+cancellation and a screen lock through the final delivery decision. Check the [Submit preview
 and destination](../verify-thalvi/features/submit.md) separately on the desktop.
 
 ## Property
@@ -17,51 +17,58 @@ and destination](../verify-thalvi/features/submit.md) separately on the desktop.
 An ending control queued before the capture's final control drain empties must
 prevent that capture's accepted result from entering delivery, even if a later
 control resumes listening. The CPU replay separately checks that the result's text is kept once, as cancelled.
-Breaking this promise can type text, press Enter, execute a configured task
-or copy a recording after the user cancels or pauses.
+A screen lock before that same drain empties prevents delivery too, also when the
+screen is unlocked again meanwhile. Breaking this promise can type text, press Enter, execute a configured task
+or copy a recording after the user cancels, pauses or locks the screen.
 
 ## Covers
 
-The mapped items and their hashes are recorded in `source.json`.
+The mapped items are listed in `source.json`.
 
-Covers: crates/thalvi-app/src/runner.rs crates/thalvi-app/src/runner/command.rs crates/thalvi-desktop/src/engine/listen.rs crates/thalvi-app/src/runner/requests.rs crates/thalvi-app/src/runner/settle.rs crates/thalvi-app/src/runner/apply.rs crates/thalvi-app/src/runner/run.rs crates/thalvi-desktop/src/engine.rs crates/thalvi-desktop/src/engine/conclude.rs crates/thalvi-desktop/src/engine/drive.rs crates/thalvi-desktop/src/engine/frames.rs crates/thalvi-desktop/src/engine/interrupt.rs crates/thalvi-desktop/src/engine/release.rs crates/thalvi-desktop/src/engine/start.rs crates/thalvi-desktop/src/engine/write.rs crates/thalvi-desktop/src/recognizer.rs crates/thalvi-desktop/src/delivery.rs crates/thalvi-desktop/src/realtime.rs crates/thalvi-desktop/src/openai_live.rs crates/thalvi-desktop/src/local.rs crates/thalvi-desktop/src/engine/submit_preview.rs crates/thalvi-desktop/src/audio.rs crates/thalvi-desktop/src/capture.rs crates/thalvi-desktop/src/feed.rs crates/thalvi-desktop/src/engine/audio_hold.rs '.agents/skills/formal-capture-cancel/**'
+Covers: crates/thalvi-app/src/runner.rs crates/thalvi-app/src/runner/command.rs crates/thalvi-desktop/src/engine/listen.rs crates/thalvi-app/src/runner/requests.rs crates/thalvi-app/src/runner/settle.rs crates/thalvi-app/src/runner/apply.rs crates/thalvi-app/src/runner/run.rs crates/thalvi-desktop/src/engine.rs crates/thalvi-desktop/src/engine/conclude.rs crates/thalvi-desktop/src/engine/drive.rs crates/thalvi-desktop/src/engine/frames.rs crates/thalvi-desktop/src/engine/interrupt.rs crates/thalvi-desktop/src/engine/release.rs crates/thalvi-desktop/src/engine/start.rs crates/thalvi-desktop/src/engine/write.rs crates/thalvi-desktop/src/recognizer.rs crates/thalvi-desktop/src/delivery.rs crates/thalvi-desktop/src/realtime.rs crates/thalvi-desktop/src/openai_live.rs crates/thalvi-desktop/src/local.rs crates/thalvi-desktop/src/engine/submit_preview.rs crates/thalvi-desktop/src/audio.rs crates/thalvi-desktop/src/capture.rs crates/thalvi-desktop/src/feed.rs crates/thalvi-desktop/src/engine/audio_hold.rs crates/thalvi-desktop/src/engine/screen.rs crates/thalvi-app/src/runner/lock.rs '.agents/skills/formal-capture-cancel/**'
 
 They include buffered live recognition,
 deferred reload after download, and waiting for an on-device load. Their mapped actions remain below. Microphone
 switching, and closing one that went silent, happen after capture; notices, metrics and endpoint payload changes
-add no delivery path. `Control::Overlay` returns false from `Requests::ends`
-and leaves `ended` alone, so the model omits it.
+add no delivery path. `Control::Overlay` and `Control::OfferFailed` only keep a failure to show
+later: they return false from `Requests::ends` and leave `ended` alone, so the model omits them.
+`Control::ListKey`, a key of the open list of recent dictations, also leaves `ended` unchanged during a capture.
+That list and its paste (`runner/pick.rs`) belong to no capture, so they are outside this model;
+`runner/tests/pick.rs` checks that Cancel, pause and a screen lock close it without a paste.
 A queued `Control::Command` during another capture is received as `command`,
 which also leaves `ended` unchanged. The overlay still sends `Cancel` after
 revoking any command. The Control route has its own settlement and never
 enters dictation delivery. Its atomic stop checks across blocking host calls
 are outside this model and covered by the barrier test in `engine/control.rs`.
 
-The two checked invariants have these exact meanings:
+The three checked invariants have these exact meanings:
 
 - `NoDeliveryAfterStop`: a control ending this capture before the final empty
   receive prevents admission to delivery.
+- `NoDeliveryAfterLock`: a screen lock during this capture prevents admission to
+  delivery. Its words are only kept, and a recording is copied after the unlock.
 - `AcceptedOnlyAfterLoad`: a capture cannot enter its cleanup, accepted ending,
   preview, confirmation or writing stage while its recognizer is still loading.
 
-All paths below are repository-relative. [source.json](source.json) records
-item hashes so a changed implementation cannot silently reuse this model.
-Matching hashes establish synchronization only, not correctness of the model.
+All paths below are repository-relative. [source.json](source.json) lists
+the mapped items. A PR that changes one runs this check; whether the model still
+describes the changed item is for its author to judge.
 
 | Code | Model actions and boundary |
 | --- | --- |
 | `crates/thalvi-app/src/runner.rs`: `Control`; `crates/thalvi-app/src/runner/requests.rs`: `Requests::take`, `Requests::read_queued` | `Send`, `DrainOne`, `NextOff`, `Ends`; one channel send or one receive plus runner-local state update. Every receive and drain accumulates ending decisions with OR into `Requests::ended`. `Apply` has no cancellation effect. |
 | Same file: `drive` | `PreEmpty`, `Receive`, `FinishEmpty`; pre-start drain, cancellation callback while capture is Pending, and completion drain. Biased polling starts the capture before a later control branch can run. `ended` is never reset inside the call, so a control consumed by `Receive` still counts at `FinishEmpty`. |
 | `crates/thalvi-app/src/runner/settle.rs`: `Runner::capture`, `Settling::settle` | `FinishEmpty` admits an Accepted result only if `ended` is clear. This is delivery admission at the last empty receive, not an atomic physical host effect. An ended capture skips `Delivery::finish` and is kept as cancelled. |
-| `runner/settle.rs` (`Runner::audio_hold`) and `engine/audio_hold.rs` (`Engine::record_audio`, `Engine::collect_audio`) | `BeginAudio` takes the same pre-start drain into a recording. Local preview events and the concurrent window lookup neither read controls nor change the result, so they leave the model state unchanged. `Receive` can interrupt it. `AudioReturns` sends release, cancellation or failure to the final drain. Only an accepted result with no ending control at `FinishEmpty` can copy a WAV or request a paste. |
+| `runner/settle.rs` (`Runner::audio_hold`) and `engine/audio_hold.rs` (`Engine::record_audio`, `Engine::collect_audio`) | `BeginAudio` takes the same pre-start drain into a recording. Local preview events and the concurrent window lookup neither read controls nor change the result, so they leave the model state unchanged. `Receive` can interrupt it. `AudioReturns` sends release, cancellation, or failure to the final drain; a failure may carry a kept clip (`"kept"`). `FinishEmpty` admits an accepted result or a failed result with a kept clip only if `ended` is clear; a failed result without a clip delivers nothing. Only an accepted result can also request a paste. |
 | `crates/thalvi-desktop/src/engine.rs`: `EngineHandle::cancel`; `engine/start.rs`: `Engine::capture`; `engine/drive.rs`: `Engine::drive`, `Engine::on_event`, `Engine::on_quiet`; `engine/frames.rs`: `Engine::on_frame` | `cancelPending` represents the watch version change. Capture entry consumes the old version. `Accept` and `ActiveCancelled` abstract capture work and pauses for routes other than Submit. The upload final leaves the pending review inside the cancel-first capture loop. |
-| `engine/conclude.rs`: `Engine::conclude`, `Engine::end_cue`, `Engine::end_with` | `CueReturns`, `CloseReturns`; an accepted cue runs independently and changes feedback state only. Recognizer release polls cancellation first and advances without waiting for the cue. Non-accepted endings still join cue and release and never admit delivery. |
+| `engine/conclude.rs`: `Engine::conclude`, `Engine::end_cue`, `Engine::end_with` | `CueReturns`, `CloseReturns`; an accepted cue runs independently and changes feedback state only. Recognizer release polls cancellation first and advances without waiting for the cue. Non-accepted endings still join cue and release, except a capture that heard nothing, whose cue also runs independently (`Engine::play_ending_cue`); none of them admits delivery. |
 | `engine/start.rs`: `Engine::start`, `download_started`; `recognizer.rs`: `Recognizer::loading`; `local.rs`: `LocalRecognizer::connect`, `loading` | `starting`, `Loaded`, `LoadFailed`; the wait for an on-device model is unbounded and polls cancellation first. `Accept` is enabled only after `Loaded`. A download or load failure is `LoadFailed`, a failed capture that delivers nothing. Frames read during that wait, including after a hold is released, are not a delivery or cancellation step. |
 | `engine/start.rs`: `Engine::start`; `engine/drive.rs`: `Engine::drive`; `engine/release.rs`: `Engine::on_release`; `engine/conclude.rs`: `Engine::prepare_submit`; `engine/interrupt.rs`: `Engine::drain_interrupted`; `engine/frames.rs`: `Engine::end_input` | `AudioFault` leaves the live ending path, including any Submit preview or pause. `FaultConnected` waits under the startup deadline. `FaultAudioSent` and `FaultInputEnded` represent distinct cancellation-first waits; repeated frame sends stutter in the former. An already released capture starts in the final wait. `FaultReturns` keeps an interruption as failed or cancelled. The final timeout and behind ceiling are abstracted as ways that the wait can complete. |
+| `engine/screen.rs`: `UntilLocked`; `engine/interrupt.rs`: `Engine::conclude_unlocked`; `runner/lock.rs`: `withheld`, `Runner::tell_stopped`; `runner/settle.rs`: `Runner::capture`, `Runner::audio_hold` | `ScreenLocks` is the desktop's report, at any step. Before acceptance the locked frame source fails, which is one cause of `AudioFault`. `LockStops` cuts the recognizer release or the write after acceptance as a cancel does; the engine reports a failure instead of a cancel, and neither is admitted. `FinishEmpty` reads the lock with `ended` after the last empty receive. `tell_stopped` copies a stopped recording in a later flow. |
 | `engine/write.rs`: `Engine::write`, `Engine::clean`, `bounded`; `engine/conclude.rs`: `Engine::prepare_submit` | `writing`, `cleaning`, `Prepare`, `WritingReturns`, `CleanupReturns`. Awaited stages poll cancellation first. Cleanup is opt-in for Paste and Submit. Submit cleanup finishes before the preview. Paste cleanup follows acceptance. |
 | `engine/drive.rs`: `Engine::arm_pending`, `Engine::on_preview`, `Engine::on_quiet` and `engine/submit_preview.rs`: `SubmitPreview::shown`, `SubmitPreview::failed` | `ShowSubmit` publishes the confirmation. `PreviewReturns` waits for the full text to be shown and `ConfirmReturns` waits for the quiet pause before acceptance. A failed preview ends the capture. Local speech, and speech the recognizer has not decoded yet, extend the modeled wait without admitting delivery. |
 | `crates/thalvi-desktop/src/recognizer.rs`: `RecognizerSession`; `crates/thalvi-desktop/src/realtime.rs`: `RealtimeSession::close`; `crates/thalvi-desktop/src/openai_live.rs`: `OpenAiSession::cancel`, `OpenAiSession::close` | `CloseReturns` may occur before or after the independent accepted cue. Network close is awaited under a timeout, so it can remain Pending; `OpenAiSession::close` aborts its upload task and returns at once. |
-| `crates/thalvi-desktop/src/delivery.rs`: `Delivery::finish`, `paste_in`, `call` | `delivered` abstracts admission to a valid configured host action. Actual host execution is outside the proof; once admitted it can run via `spawn_blocking`. Other changes to this file are not covered by the model. |
+| `crates/thalvi-desktop/src/delivery.rs`: `Delivery::finish`, `paste_in`, `call` | `delivered` abstracts admission to a valid configured host action. Actual host execution is outside the proof; once admitted it can run via `spawn_blocking`. A screen lock after admission is outside the model too: `deliver_piece` stops before the next piece or Enter. Other changes to this file are not covered by the model. |
 
 ## Run
 
@@ -87,16 +94,16 @@ Temurin JRE `21.0.9+10` in the same user cache, verifying archive SHA-256
 Other platforms need a user-installed Java on PATH. No system package install
 is performed. Downloads require network access only on the first run.
 
-A faithful run here explores 88,650 distinct states (305,666 generated) with no
+A faithful run here explores 199,272 distinct states (770,990 generated) with no
 error; a warm full check takes about 2 s, and the self-test about 5 s. The model includes
 submit cleanup, preview, confirmation and the separate audio hold. Each TLC invocation has a 120 s limit and 512 MB heap limit.
 State counts are receipts for this model, not acceptance criteria for a changed model.
 
 A passing run deletes its `/var/tmp/thalvi-formal-...` folder. A counterexample, a
-run blocked once the folder exists (not source drift), and `--self-test` keep it and print `EVIDENCE=/var/tmp/thalvi-formal-...`
+run blocked once the folder exists, and `--self-test` keep it and print `EVIDENCE=/var/tmp/thalvi-formal-...`
 (TLC output, trace, copied model/config and generated states). Exit 0 prints `PASS`;
-exit 1 prints `COUNTEREXAMPLE` and `FAIL`; exit 2 prints `BLOCKED` for source
-drift, a tool error, or timeout. The current faithful result is exit 0.
+exit 1 prints `COUNTEREXAMPLE` and `FAIL`; exit 2 prints `BLOCKED` for a tool
+error or timeout. The current faithful result is exit 0.
 Never turn a failure into a success verdict.
 
 Check the negative controls after changing the verification:
@@ -112,11 +119,12 @@ alone, so another violation cannot hide a missing detector:
 | --- | --- | --- |
 | `DropCompletionGuard` | `Settling::settle` admits an ended capture | `NoDeliveryAfterStop` |
 | `ForgetEarlierStop` | `Requests::take` overwrites `self.ended` instead of OR-ing | `NoDeliveryAfterStop` |
+| `DropLockGuard` | `Runner::capture` settles a locked capture as the engine returned it | `NoDeliveryAfterLock` |
 | `accept-before-load` | `Engine::start` permits an accepted ending before connect completes | `AcceptedOnlyAfterLoad` |
 
 The last control edits a copy of the model and requires an exact match;
 no working-tree source is changed. `SELF-TEST PASS` means the faithful model
-passed and all three controls broke exactly their named invariant. It is not
+passed and all four controls broke exactly their named invariant. It is not
 physical desktop verification. The production config remains `Scenario = "all"`,
 all mutation constants FALSE, `MaxControls = 3`.
 
@@ -188,63 +196,77 @@ stateDiagram-v2
   state "recording [a stop was seen]" as s11
   state "recording audio" as s12
   state "sending queued microphone audio" as s13
-  state "settling [a stop was seen]" as s14
-  state "showing the text for approval" as s15
-  state "waiting for the full text on screen" as s16
-  state "waiting for the last words" as s17
+  state "settling [a screen lock was seen]" as s14
+  state "settling [a stop was seen]" as s15
+  state "showing the text for approval" as s16
+  state "waiting for the full text on screen" as s17
+  state "waiting for the last words" as s18
   [*] --> s9
   s2 --> listening: cleanup returns
-  s2 --> s14: cleanup returns
+  s2 --> s15: cleanup returns
   s2 --> s13: the microphone failed
-  s2 --> s17: the microphone failed
+  s2 --> s18: the microphone failed
   s3 --> s5: recognizer released
   s3 --> settling: recognizer released
   s3 --> s14: recognizer released
-  s4 --> s17: finishes recognizer input
+  s3 --> s15: recognizer released
+  s4 --> s18: finishes recognizer input
   s4 --> settling: recovery finishes
   s4 --> s14: recovery finishes
+  s4 --> s15: recovery finishes
   s5 --> settling: write request returns
   s5 --> s14: write request returns
+  s5 --> s15: write request returns
   listening --> s2: Enter ending needs cleanup
-  listening --> s16: full text is ready to preview
+  listening --> s17: full text is ready to preview
   listening --> s6: reads a control
   listening --> s13: the microphone failed
-  listening --> s17: the microphone failed
+  listening --> s18: the microphone failed
   listening --> s3: user ends the dictation
-  s6 --> s14: capture cancelled
+  s6 --> s15: capture cancelled
   s7 --> s13: recognizer is ready
   s7 --> settling: recovery finishes
   s7 --> s14: recovery finishes
+  s7 --> s15: recovery finishes
   s9 --> listening: no controls left
   s9 --> s8: no controls left
   s9 --> s10: no controls left
   s9 --> s12: start recording
-  s10 --> s14: capture cancelled
+  s10 --> s15: capture cancelled
   s10 --> settling: load fails
+  s10 --> s14: load fails
   s10 --> listening: model ready
   s10 --> s7: the microphone failed
-  s11 --> s14: release, cancel or error
+  s11 --> s15: release, cancel, or error (± kept clip)
   s12 --> s11: reads a control
-  s12 --> settling: release, cancel or error
+  s12 --> settling: release, cancel, or error (± kept clip)
+  s12 --> s14: release, cancel, or error (± kept clip)
   s13 --> s4: queued audio reached the recognizer
   s13 --> settling: recovery finishes
   s13 --> s14: recovery finishes
+  s13 --> s15: recovery finishes
   settling --> s1: no controls left
   settling --> s8: no controls left
-  settling --> s14: reads a queued control
+  settling --> s15: reads a queued control
+  settling --> s14: the screen locks
   s14 --> s8: no controls left
-  s15 --> s3: confirmation ends
-  s15 --> settling: confirmation ends
-  s15 --> s14: confirmation ends
-  s15 --> s13: the microphone failed
-  s15 --> s17: the microphone failed
-  s16 --> settling: preview is shown or unavailable
-  s16 --> s14: preview is shown or unavailable
-  s16 --> s15: preview is shown or unavailable
+  s14 --> s15: reads a queued control
+  s15 --> s8: no controls left
+  s16 --> s3: confirmation ends
+  s16 --> settling: confirmation ends
+  s16 --> s14: confirmation ends
+  s16 --> s15: confirmation ends
   s16 --> s13: the microphone failed
-  s16 --> s17: the microphone failed
-  s17 --> settling: recovery finishes
-  s17 --> s14: recovery finishes
+  s16 --> s18: the microphone failed
+  s17 --> settling: preview is shown or unavailable
+  s17 --> s14: preview is shown or unavailable
+  s17 --> s15: preview is shown or unavailable
+  s17 --> s16: preview is shown or unavailable
+  s17 --> s13: the microphone failed
+  s17 --> s18: the microphone failed
+  s18 --> settling: recovery finishes
+  s18 --> s14: recovery finishes
+  s18 --> s15: recovery finishes
 ```
 
 ## Read a result
@@ -256,12 +278,12 @@ what was wrong. If every step is possible, report the bug and its harm.
 
 ## When the covered code changes
 
-1. Run `python3 .github/scripts/formal-source-hashes.py`; it names each mapped item
-   that changed. Read those items and their diff since the last commit that changed
-   `source.json` (`git log -1 --format=%H -- .agents/skills/formal-capture-cancel/source.json`),
-   following moved functions and new writes to cancellation or delivery state; map a new
-   function that reads or writes that state by adding its name with an empty hash. Read the
-   items even if a hash change looks cosmetic.
+1. Commit, then run `EVENT=pull_request BASE=origin/main HEAD=HEAD python3 .github/scripts/formal-checks.py --plan`;
+   it names each listed item that changed, as the job summary of the PR's `formal` job does.
+   Read those items and their diff, following moved functions and new writes to cancellation
+   or delivery state; map a new function that reads or writes that state by adding its name to
+   `source.json`. The command fails on a renamed or deleted item until `source.json` follows. Read the
+   items even if a change looks cosmetic.
 2. Update actions from the code **before** running TLC. Preserve separate await
    boundaries and queue iterations. Do not model `end_with` as one indivisible
    operation. Do not assume that invoking the cancellation callback guarantees
@@ -269,18 +291,15 @@ what was wrong. If every step is possible, report the bug and its harm.
 3. Change the property only if the product promise deliberately changed, with
    evidence from a decision, contract, test or commit. Preserve bounds; report
    any necessary reduction. Never tune the model to hide a counterexample.
-4. Only after confirming the model describes the changed items, run
-   `python3 .github/scripts/formal-source-hashes.py --update formal-capture-cancel` and
-   commit `source.json` with the code change. Hash updates are not a substitute for step 2.
-5. Run the full check and negative controls. Replay any new counterexample;
+4. Run the full check and negative controls. Replay any new counterexample;
    preserve a real failure. The known failure may be resolved only with code
    evidence and a faithful full-model pass, plus the real-code replay.
 
 To prove the recipe in a throwaway worktree, change `Requests::take` in
 `crates/thalvi-app/src/runner/requests.rs` from `self.ended |= ends;` to
-`self.ended = ends;`. The check must first report `SOURCE DRIFT`. Read that
-diff, set `ForgetEarlierStop = TRUE` in the scratch config and run the `--update`
-command; the full check must report `COUNTEREXAMPLE NoDeliveryAfterStop`.
+`self.ended = ends;` and commit. The command in step 1 must name `Requests::take`. Read that
+diff and set `ForgetEarlierStop = TRUE` in the scratch config; the full check
+must report `COUNTEREXAMPLE NoDeliveryAfterStop`.
 The local `read_queued` accumulator still ORs its decisions; mutating only that
 local accumulator no longer reproduces the fixed delivery bug. Remove the
 scratch worktree and rerun the faithful check. Product files in the working
@@ -296,6 +315,9 @@ completion is a separate transition; repeated cleanup awaits are abstracted as s
 combined where no other actor reads them. The final empty receive is the
 admission fence. Sends after that fence belong to the next flow and are not
 covered; native delivery need not already have occurred at the fence.
+The same holds for a screen lock after the fence. Delivery reads the lock again before
+each piece it pastes and before Enter, which the runner test
+`a_lock_between_two_pieces_stops_the_paste_and_tells_how_it_ended_after_the_unlock` covers.
 
 The ordinary pre-accept capture pipeline is abstracted as an accepted result or
 an observed cancellation. Microphone fault recovery has separate connection,

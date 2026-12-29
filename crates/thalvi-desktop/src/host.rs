@@ -9,6 +9,8 @@ mod gnome;
 #[cfg(target_os = "linux")]
 mod hyprland;
 mod line;
+mod screen;
+pub use screen::follow_screen;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "windows")]
@@ -23,17 +25,21 @@ use serde::{Deserialize, Serialize};
 use crate::learn::{FieldLimit, FieldProbe};
 use crate::report::UserError;
 
-pub use line::{MAX_REQUEST, refusal};
+pub use line::refusal;
 
 /// The title of the status overlay window, by which a desktop recognises it.
 pub const OVERLAY_TITLE: &str = "Thalvi overlay";
 
 /// The host for the desktop Thalvi runs on, and its status overlay's own surface and waker.
 #[cfg(target_os = "linux")]
-pub use linux::{Desktop, OverlayPlan, OverlaySurface, OverlayWaker, Session, status_announcer};
+pub use linux::{
+    Desktop, OverlayPlan, OverlaySurface, OverlayWaker, Session, pid_running, status_announcer,
+};
 /// The host for the desktop Thalvi runs on, and its status overlay's own surface and waker.
 #[cfg(target_os = "windows")]
-pub use windows::{Desktop, OverlayPlan, OverlaySurface, OverlayWaker, status_announcer};
+pub use windows::{
+    Desktop, OverlayPlan, OverlaySurface, OverlayWaker, pid_running, status_announcer,
+};
 
 /// One overlay frame: `width` × `height` pixels of premultiplied BGRA, row by row.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -90,7 +96,7 @@ impl Delivered {
 /// Whether the desktop offers the opt-in switch that makes Thalvi press the paste keys itself
 /// (GNOME through the `RemoteDesktop` portal), and how that is going.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PasteKeys {
     /// This desktop pastes the keys itself or never asks, so no switch is offered.
     NotOffered,
@@ -169,6 +175,11 @@ pub fn overlay_failure(reason: &str) -> (&'static str, String) {
     )
 }
 
+/// `text` with line endings of any style as `\n`.
+fn plain_breaks(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// Text to paste: line breaks (as `\n`) and tabs, but no other control character, so pasting a
 /// single line can only insert text and never act in a terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -190,7 +201,7 @@ impl PasteText {
                     .to_owned(),
             ));
         }
-        Ok(Self(text.replace("\r\n", "\n").replace('\r', "\n")))
+        Ok(Self(plain_breaks(text)))
     }
 
     /// The checked text.
@@ -432,25 +443,35 @@ pub(crate) const NO_APP_KNOWN: &str =
 /// moment after the first read.
 const LINK_WAIT: Duration = Duration::from_secs(3);
 const LINK_POLL: Duration = Duration::from_millis(50);
+/// The least time left of `LINK_WAIT` that starts a read; one started with less can time out on a
+/// healthy app and be mistaken for an unreadable menu.
+const LINK_READ: Duration = Duration::from_millis(500);
 /// Caps the reads when they return at once, as test fakes' do.
 const LINK_POLLS: u32 = 60;
 
 /// Reads the menu `reference` is listed in with `selected` until its selected entry is that
-/// reference, pausing with `pause` between reads; whether it was before the wait ran out.
+/// reference, pausing with `pause` between reads; whether it was before the wait ran out or the
+/// screen was `locked`.
+/// Each `selected` call gets the time left of `LINK_WAIT`, so a frozen app cannot block past it.
 fn offered<E>(
     reference: Reference,
-    mut selected: impl FnMut(&str) -> Result<Option<String>, E>,
+    locked: &dyn Fn() -> bool,
+    mut selected: impl FnMut(&str, Duration) -> Result<Option<String>, E>,
     mut pause: impl FnMut(Duration),
 ) -> Result<bool, E> {
     let started = Instant::now();
     for _ in 0..LINK_POLLS {
-        if selected(reference.kind.menu())?
-            .is_some_and(|entry| reference.kind.names(&entry, reference.number))
-        {
-            return Ok(true);
-        }
-        if started.elapsed() >= LINK_WAIT {
+        let remaining = LINK_WAIT.saturating_sub(started.elapsed());
+        if remaining < LINK_READ {
             break;
+        }
+        let found = selected(reference.kind.menu(), remaining)?
+            .is_some_and(|entry| reference.kind.names(&entry, reference.number));
+        if locked() {
+            break;
+        }
+        if found {
+            return Ok(true);
         }
         pause(LINK_POLL);
     }
@@ -545,7 +566,7 @@ pub trait Host: Send + Sync {
 
     /// Waits a bounded time for `target`'s open menu to highlight `reference`, which a paste
     /// ending in it opens, then presses Tab to pick it. Never presses Enter, and
-    /// presses nothing unless that entry is highlighted.
+    /// presses nothing unless that entry is highlighted and the screen is not `locked`.
     ///
     /// # Errors
     /// [`HostError::Unsupported`] when this desktop cannot read the menu;
@@ -555,6 +576,7 @@ pub trait Host: Send + Sync {
         &self,
         target: &Self::Target,
         reference: Reference,
+        locked: &dyn Fn() -> bool,
     ) -> Result<Linking, HostError>;
 
     /// Puts `text` on the clipboard.
@@ -591,6 +613,13 @@ pub trait Host: Send + Sync {
 
     /// Whether this desktop offers the paste-keys switch, with the last problem in plain words.
     fn paste_keys_switch(&self) -> PasteKeys;
+
+    /// Gives Up, Down, Enter and Escape to the open list of recent dictations, or back to the
+    /// focused app. The presses arrive where the hold keys' do.
+    ///
+    /// # Errors
+    /// Why the desktop could not switch the keys.
+    fn list_keys(&self, on: bool) -> Result<(), HostError>;
 
     /// Closes the open input session, so the desktop's remote-control indicator goes off.
     ///
@@ -640,40 +669,52 @@ pub trait Host: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     #[test]
     fn a_reference_is_offered_once_its_menu_selects_exactly_that_entry() {
-        for (shown, offered_now, reads) in [
+        let bench = "Merged #1114 test(desktop): a bench";
+        for (shown, locked_at, offered_now, reads) in [
+            (Some((3, "Pull requests", bench)), None, true, 3),
+            // The screen is locked during the read that finds it, or before.
+            (Some((3, "Pull requests", bench)), Some(3), false, 3),
+            (Some((3, "Pull requests", bench)), Some(2), false, 2),
             (
-                Some((3, "Pull requests", "Merged #1114 test(desktop): a bench")),
-                true,
-                3,
-            ),
-            (Some((1, "Pull requests", "Open #11140 other")), false, 60),
-            (
-                Some((1, "Pull requests", "Open #42 reverts #1114")),
+                Some((1, "Pull requests", "Open #11140 other")),
+                None,
                 false,
                 60,
             ),
-            (Some((1, "Pull requests", "#1114")), false, 60),
-            (Some((1, "Issues", "Open #1114 title")), false, 60),
-            (None, false, 60),
+            (
+                Some((1, "Pull requests", "Open #42 reverts #1114")),
+                None,
+                false,
+                60,
+            ),
+            (Some((1, "Pull requests", "#1114")), None, false, 60),
+            (Some((1, "Issues", "Open #1114 title")), None, false, 60),
+            (None, None, false, 60),
         ] {
-            let mut count = 0;
+            let count = Cell::new(0);
             let found = offered(
                 Reference {
                     kind: References::T3PullRequest,
                     number: 1114,
                 },
-                |menu| {
-                    count += 1;
+                &|| locked_at.is_some_and(|read| count.get() >= read),
+                |menu, _remaining| {
+                    count.set(count.get() + 1);
                     Ok::<_, ()>(shown.and_then(|(after, list, entry)| {
-                        (count >= after && list == menu).then(|| entry.to_owned())
+                        (count.get() >= after && list == menu).then(|| entry.to_owned())
                     }))
                 },
                 |_| {},
             );
-            assert_eq!((found, count), (Ok(offered_now), reads), "{shown:?}");
+            assert_eq!(
+                (found, count.get()),
+                (Ok(offered_now), reads),
+                "{shown:?}, locked at {locked_at:?}"
+            );
         }
     }
 

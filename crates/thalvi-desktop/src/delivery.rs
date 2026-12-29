@@ -11,16 +11,20 @@ use tokio::task::JoinHandle;
 use crate::capture::CaptureRoute;
 use crate::config::DesktopConfig;
 use crate::engine::{CaptureOutcome, EngineState};
-use crate::host::{Delivered, Host, HostError, PasteText, Restored, WindowApp};
+use crate::host::{Delivered, Host, HostError, PasteText, WindowApp};
 use crate::learn::{FieldLimit, FieldProbe};
 use crate::metrics::{Event, Metrics, Recorder};
 use crate::report::{UserError, causes};
 use crate::tasks::{self, Task};
 
 mod clipboard;
+mod lock;
 mod references;
-pub use clipboard::{AudioConfig, AudioFile};
+mod spacing;
+pub use clipboard::{AudioConfig, AudioCopy, AudioFile};
+use lock::Lock;
 use references::Links;
+use spacing::Continuable;
 
 #[cfg(test)]
 pub(crate) mod fakes;
@@ -28,6 +32,7 @@ pub(crate) mod fakes;
 /// The window a capture started in, or why none could be bound.
 pub struct Bound<T> {
     result: Result<T, HostError>,
+    lock: Lock,
 }
 
 impl<T: Display> Bound<T> {
@@ -72,6 +77,9 @@ pub struct Finished {
     pub delivered: bool,
     /// It is not known whether the paste reached the window, so the text may be in it; never with `delivered`.
     pub maybe_partial: bool,
+    /// Whether the text reached the bound window, so the announcement can name it. `false` when
+    /// the text is only on the clipboard, went to a task's destination, or is an audio recording.
+    pub in_window: bool,
     /// Says what happened and where the dictated text went.
     pub notice: String,
     /// `notice` as one short line for the overlay.
@@ -89,10 +97,11 @@ pub struct Finished {
 }
 
 impl Finished {
-    fn delivered(notice: String) -> Self {
+    fn delivered(notice: String, in_window: bool) -> Self {
         Self {
             delivered: true,
             maybe_partial: false,
+            in_window,
             notice,
             headline: "Delivered".to_owned(),
             causes: Vec::new(),
@@ -105,6 +114,7 @@ impl Finished {
         Self {
             delivered: false,
             maybe_partial: false,
+            in_window: false,
             notice,
             headline,
             causes: Vec::new(),
@@ -114,21 +124,19 @@ impl Finished {
     }
 }
 
-/// How long after the last key of a paste the clipboard gets back what it held.
-const RESTORE_AFTER: Duration = Duration::from_millis(500);
-
 /// How long after the last paste through an input session the session is closed, so the
 /// desktop's remote-control indicator goes off.
 const RELEASE_AFTER: Duration = Duration::from_secs(15);
 
 /// Delivers accepted captures through one desktop host.
-pub struct Delivery<H> {
+pub struct Delivery<H: Host> {
     host: Arc<H>,
     clipboard: Arc<AsyncMutex<()>>,
     /// The clipboard restore waiting on the last paste that reached a window.
     restore: Mutex<Option<JoinHandle<()>>>,
     /// The input-session release waiting on the last paste that made input calls.
     release: Mutex<Option<JoinHandle<()>>>,
+    continuable: Continuable<H::Target>,
 }
 
 impl<H> Delivery<H>
@@ -142,6 +150,7 @@ where
             clipboard: Arc::new(AsyncMutex::new(())),
             restore: Mutex::new(None),
             release: Mutex::new(None),
+            continuable: Continuable::default(),
         }
     }
 
@@ -191,7 +200,26 @@ where
         let result = self
             .call(recorder, "capture_target", H::capture_target)
             .await;
-        Bound { result }
+        Bound {
+            result,
+            lock: Lock::default(),
+        }
+    }
+
+    /// Whether the window in front is still the one `bound` names, or still none.
+    pub async fn in_front(&self, bound: &Bound<H::Target>) -> bool {
+        let host = Arc::clone(&self.host);
+        let front = tokio::task::spawn_blocking(move || host.capture_target().ok()).await;
+        front.is_ok_and(|front| front.as_ref() == bound.result.as_ref().ok())
+    }
+
+    /// Gives the open list of recent dictations its keys, or gives them back to the focused app.
+    ///
+    /// # Errors
+    /// Why the desktop could not switch the keys.
+    pub async fn list_keys(&self, recorder: &Recorder, on: bool) -> Result<(), HostError> {
+        self.call(recorder, "list_keys", move |host| host.list_keys(on))
+            .await
     }
 
     /// The bound app and its title, when this desktop can name them.
@@ -223,6 +251,7 @@ where
             } => Some(
                 self.keep(
                     recorder,
+                    &bound.lock,
                     recoverable_text.as_deref().unwrap_or_default(),
                     error,
                 )
@@ -251,7 +280,10 @@ where
                         .await
                 }
                 CaptureRoute::Control => return None,
-                CaptureRoute::Task => self.run_task(recorder, config, &request.text).await,
+                CaptureRoute::Task => {
+                    self.run_task(recorder, &bound.lock, config, &request.text)
+                        .await
+                }
             }),
         }
     }
@@ -284,17 +316,20 @@ where
             );
         }
         let _clipboard = self.clipboard.lock().await;
+        if bound.lock.stopped() {
+            return Finished::stopped_by_lock(false);
+        }
         let mut armed = None;
         let mut unlinked = None;
-        let result = match (&bound.result, PasteText::new(text)) {
+        let result = match (&bound.result, PasteText::new(&self.spaced(bound, text))) {
             (Ok(target), Ok(pasted)) => {
                 if !enter && pasted.as_str().contains('\n') && self.host.is_terminal(target) {
-                    return self.keep(recorder, text, &TerminalLines).await;
+                    return self.keep(recorder, &bound.lock, text, &TerminalLines).await;
                 }
                 let cut = references::cut(pasted.as_str());
                 match links {
                     Links::Linking(kind) if !cut.leads.is_empty() => self
-                        .paste_linking(recorder, target, kind, &cut, enter)
+                        .paste_linking(recorder, bound, target, kind, &cut, enter)
                         .await
                         .map(|(delivered, note)| {
                             unlinked = note;
@@ -306,11 +341,11 @@ where
                         {
                             unlinked = Some(why.to_owned());
                         }
-                        let target = target.clone();
                         if learn {
-                            armed = Some(self.host.watch_field(&target));
+                            armed = Some(self.host.watch_field(target));
                         }
-                        self.deliver_piece(recorder, &target, pasted, enter).await
+                        self.deliver_piece(recorder, bound, target, pasted, enter)
+                            .await
                     }
                 }
             }
@@ -323,6 +358,7 @@ where
             Ok(delivered) => {
                 if delivered.in_window() {
                     self.restore_later(recorder.metrics());
+                    self.note_paste(bound, text, enter);
                 }
                 if let Delivered::CopiedFromShell(check) | Delivered::InWindowAfterShell(check) =
                     &delivered
@@ -341,7 +377,7 @@ where
                 if let (Some(note), true) = (&unlinked, delivered.in_window()) {
                     return Finished {
                         headline: "Delivered — PR not linked".to_owned(),
-                        ..Finished::delivered(format!("Delivered. {note}"))
+                        ..Finished::delivered(format!("Delivered. {note}"), true)
                     };
                 }
                 let notice = match &delivered {
@@ -352,6 +388,7 @@ where
                         "Copied — the desktop was in front. Press Ctrl+V to paste."
                     }
                 };
+                let in_window = delivered.in_window();
                 let field = match (armed, delivered) {
                     (Some(Err(limit)), _) => Some(Err(limit)),
                     (Some(Ok(probe)), Delivered::InWindow | Delivered::InWindowAfterShell(_)) => {
@@ -361,27 +398,28 @@ where
                 };
                 Finished {
                     field,
-                    ..Finished::delivered(notice.to_owned())
+                    ..Finished::delivered(notice.to_owned(), in_window)
                 }
             }
-            Err(error) => Finished {
-                maybe_partial: matches!(error, HostError::MaybePartial(_)),
-                ..self.keep(recorder, text, &error).await
-            },
+            Err(error) => self.unpasted(recorder, bound, text, &error).await,
         }
     }
 
-    /// Pastes one piece into `target` and records the host's input calls.
+    /// Pastes one piece into `target`, unless the screen was locked, and records the host's input
+    /// calls.
     async fn deliver_piece(
         &self,
         recorder: &Recorder,
+        bound: &Bound<H::Target>,
         target: &H::Target,
         pasted: PasteText,
         enter: bool,
     ) -> Result<Delivered, HostError> {
+        let lock = bound.lock.clone();
         let target = target.clone();
         let result = self
             .call(recorder, "deliver", move |host| {
+                lock.check()?;
                 host.deliver(&target, &pasted, enter)
             })
             .await;
@@ -443,39 +481,17 @@ where
         }
     }
 
-    /// Asks the host to put the clipboard back [`RESTORE_AFTER`] from now, instead of after an
-    /// earlier paste.
-    fn restore_later(&self, metrics: Metrics) {
-        let host = Arc::clone(&self.host);
-        let clipboard = Arc::clone(&self.clipboard);
-        let due = tokio::time::Instant::now() + RESTORE_AFTER;
-        let restore = tokio::spawn(async move {
-            tokio::time::sleep_until(due).await;
-            // A new paste can abort this task while it waits here, before host work starts.
-            let _clipboard = clipboard.lock().await;
-            match call_host(host, &metrics, "restore_clipboard", H::restore_clipboard).await {
-                Ok(restored) => record_restore(&metrics, restored),
-                Err(HostError::Unsupported(_)) => {}
-                Err(error) => {
-                    tracing::warn!("The clipboard was not put back after a paste: {error}");
-                }
-            }
-        });
-        let earlier = self
-            .restore
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(restore);
-        if let Some(earlier) = earlier {
-            earlier.abort();
-        }
-    }
-
-    async fn run_task(&self, recorder: &Recorder, config: &DesktopConfig, text: &str) -> Finished {
+    async fn run_task(
+        &self,
+        recorder: &Recorder,
+        lock: &Lock,
+        config: &DesktopConfig,
+        text: &str,
+    ) -> Finished {
         let task = match tasks::decide(text, &config.scripts) {
             Ok(task) => task,
             Err(error) => {
-                return self.keep(recorder, text, &error).await;
+                return self.keep(recorder, lock, text, &error).await;
             }
         };
         let target = match &task {
@@ -486,17 +502,21 @@ where
             Task::OpenUrl { .. } => ("open_url", text.to_owned()),
             Task::FocusApp { .. } => ("focus_app", text.to_owned()),
         };
+        let guard = lock.clone();
         match self
-            .call(recorder, call, move |host| tasks::execute(&task, host))
+            .call(recorder, call, move |host| {
+                guard.check()?;
+                tasks::execute(&task, host)
+            })
             .await
         {
             Ok(notice) => Finished {
                 task_target: Some(target),
-                ..Finished::delivered(notice)
+                ..Finished::delivered(notice, false)
             },
             Err(error) => Finished {
                 task_target: Some(target),
-                ..self.keep(recorder, &keep, &error).await
+                ..self.keep(recorder, lock, &keep, &error).await
             },
         }
     }
@@ -506,6 +526,7 @@ where
     async fn keep(
         &self,
         recorder: &Recorder,
+        lock: &Lock,
         text: &str,
         error: &(impl UserError + 'static),
     ) -> Finished {
@@ -514,8 +535,12 @@ where
             (what_happened, error.headline())
         } else {
             let owned = text.to_owned();
+            let guard = lock.clone();
             match self
-                .call(recorder, "copy", move |host| host.copy(&owned))
+                .call(recorder, "copy", move |host| {
+                    guard.check()?;
+                    host.copy(&owned)
+                })
                 .await
             {
                 Ok(()) => (
@@ -524,6 +549,7 @@ where
                     }),
                     error.headline(),
                 ),
+                Err(_) if lock.stopped() => return Finished::stopped_by_lock(false),
                 Err(copy_error) => (
                     format!(
                         "{what_happened} Clipboard recovery failed: {copy_error} Your text follows:\n{text}"
@@ -579,28 +605,9 @@ async fn call_host<H: Host + 'static, T: Send + 'static>(
     result
 }
 
-/// Records what a clipboard restore did, as counts and the snapshot's latency, never contents.
-fn record_restore(metrics: &Metrics, restored: Restored) {
-    let (outcome, snapshot, fields) = match restored {
-        Restored::Back {
-            formats,
-            bytes,
-            skipped_formats,
-            snapshot,
-        } => (
-            "restored",
-            Some(snapshot),
-            json!({"formats": formats, "bytes": bytes, "skipped_formats": skipped_formats}),
-        ),
-        Restored::Newer => ("newer", None, json!({})),
-        Restored::Kept { why, snapshot } => ("kept", Some(snapshot), json!({"why": why})),
-        Restored::Nothing => ("nothing", None, json!({})),
-    };
-    metrics.metric(Event::ClipboardRestore, outcome, snapshot, fields);
-}
-
 #[cfg(test)]
 mod tests {
+    use super::clipboard::RESTORE_AFTER;
     use super::fakes::{FakeFieldSource, FakeHost, FakeProbe, FakeWindow};
     use super::*;
     use crate::audio::AudioError;
@@ -660,6 +667,51 @@ mod tests {
     async fn run(host: FakeHost, outcome: CaptureOutcome) -> (Option<String>, Vec<String>) {
         let (finished, calls) = finish(host, outcome).await;
         (finished.map(|finished| finished.notice), calls)
+    }
+
+    #[tokio::test]
+    async fn the_bound_window_is_in_front_until_another_or_none_is() {
+        let refused = HostError::Unsupported("No window.".to_owned());
+        let editor = || Ok(FakeWindow("the editor"));
+        let nothing = || FakeHost::default().failing("capture_target", refused.clone());
+        for (label, host, bound, expected) in [
+            ("same", FakeHost::default(), editor(), true),
+            (
+                "another",
+                FakeHost::default(),
+                Ok(FakeWindow("the browser")),
+                false,
+            ),
+            ("none now", nothing(), editor(), false),
+            ("some now", FakeHost::default(), Err(refused.clone()), false),
+            ("still none", nothing(), Err(refused.clone()), true),
+        ] {
+            let bound = Bound {
+                result: bound,
+                lock: Lock::default(),
+            };
+            let in_front = Delivery::new(host).in_front(&bound).await;
+            assert_eq!(in_front, expected, "{label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_list_keys_are_switched_by_the_host_which_can_refuse() {
+        let refused = HostError::Unsupported("No list keys.".to_owned());
+        for on in [true, false] {
+            for (host, expected) in [
+                (FakeHost::default(), Ok(())),
+                (
+                    FakeHost::default().failing("list_keys", refused.clone()),
+                    Err(refused.clone()),
+                ),
+            ] {
+                let delivery = Delivery::new(host.clone());
+                let switched = delivery.list_keys(&Recorder::disabled(), on).await;
+                assert_eq!(switched, expected);
+                assert_eq!(host.calls(), [format!("list_keys:{on}")]);
+            }
+        }
     }
 
     #[tokio::test]
@@ -1022,6 +1074,7 @@ mod tests {
                     formatting: spoken_formatting,
                     symbols: false,
                 },
+                &crate::numbers::Grammar::new(None, &[], true),
             );
             let (finished, seen) =
                 finish(FakeHost::default().terminal(), accepted(route, &text)).await;
@@ -1545,10 +1598,12 @@ mod tests {
     fn a_bound_window_names_its_app_only_when_bound_and_supported() {
         let bound = Bound {
             result: Ok(FakeWindow("firefox")),
+            lock: Lock::default(),
         };
         assert_eq!(bound.window().as_deref(), Some("firefox"));
         let failed = Bound::<FakeWindow> {
             result: Err(HostError::Unsupported(String::new())),
+            lock: Lock::default(),
         };
         assert_eq!(failed.window(), None);
         for (host, copies_only, expected) in [

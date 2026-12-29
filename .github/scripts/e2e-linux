@@ -19,8 +19,15 @@
 #   interrupts (e2e/hyprland/interrupts) pause, a sound server restart, cancel mid-capture and while the final is awaited,
 #             and recognizers that drop the connection, refuse the key or never answer, each
 #             followed by a normal dictation.
-#   endings   (e2e/hyprland/endings) the write key, `write that out`, `paste that`, `submit` with
-#             its pause, `submit` withdrawn by more speech, and a clean `ctl quit`.
+#   endings   (e2e/hyprland/endings) the write key, `write that out`, `paste that` (with text on the
+#             clipboard and with an empty clipboard), `paste that` with the classless window focused
+#             mid-capture, `submit` with its pause, `submit` withdrawn by more speech, and a clean
+#             `ctl quit`. paste_that, paste-that-classless, submit, cancel_capture and pause also
+#             check that the pointer, the active window and the clipboard are left as they were
+#             (e2e/hyprland/side-effects; #884, #889, #908, #927). Before the loop a classless
+#             window (e2e/hyprland/classless.c, built at run time with wayland-scanner, cc and the
+#             wayland-client dev files, as held-modifier builds its tools) is mapped floating;
+#             record_side_effects parks the pointer over it before each recording.
 #
 # Speech for the last two groups is generated with Piper (e2e/speech: PIPER, THALVI_VOICE_CACHE).
 # The fakes run in the compositor's offline network namespace: realtime recognizers (e2e/fake-asr)
@@ -42,9 +49,13 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 rig=$root/.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
 check=$root/.github/scripts/e2e/gnome/check
 fake_asr=$root/.github/scripts/e2e/fake-asr
+# shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/gnome/unmount-appimage"
+# shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/hyprland/interrupts"
+# shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/hyprland/endings"
+source "$root/.github/scripts/e2e/hyprland/side-effects"
 wav_src=$root/.github/scripts/e2e/fixtures/dictation-feed.wav
 expected=$(tr -d '\r' < "$root/.github/scripts/e2e/fixtures/dictation.txt")
 expected=${expected%$'\n'}
@@ -62,12 +73,35 @@ fake_python=${THALVI_E2E_PYTHON:-python3}
 probe=$(mktemp -d /tmp/t568.XXXXXX)
 appimages=$probe/appimages
 run=
+# shellcheck disable=SC2034 # read by the sourced unmount-appimage
 mount_pid=
 mount_dir=
 mount_at=
 cur_tag=
 
+# The classless window tool for the #927 case: a raw Wayland client that maps a
+# window without an app ID, so Hyprland lists an empty class. Built at run time
+# like e2e/hyprland/held-modifier builds its tools; the Heavy job installs the
+# toolchain (gcc, libwayland-dev, pkg-config). Built before the rig comes up so a
+# missing toolchain fails fast.
+build_classless() {
+  local xml=$root/.github/scripts/e2e/hyprland/xdg-shell.xml out=$probe/classless-build
+  if ! { command -v wayland-scanner && command -v cc && pkg-config --exists wayland-client; } > /dev/null; then
+    echo "the classless tool needs wayland-scanner, cc and the wayland-client dev files" >&2
+    exit 1
+  fi
+  mkdir -p "$out"
+  wayland-scanner client-header "$xml" "$out/xdg-shell-protocol.h"
+  wayland-scanner private-code "$xml" "$out/xdg-shell-protocol.c"
+  local -a pkg_flags
+  read -ra pkg_flags <<< "$(pkg-config --cflags --libs wayland-client)"
+  cc -O2 -Wall -I"$out" -o "$out/classless" \
+    "$root/.github/scripts/e2e/hyprland/classless.c" "$out/xdg-shell-protocol.c" "${pkg_flags[@]}"
+}
+build_classless
+
 mkdir -p "$out" "$appimages"
+# shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/speech"
 export THALVI_RIG_BASE=$probe/rig
 export THALVI_RIG_APPIMAGES=$appimages
@@ -103,15 +137,12 @@ copy_models() {
   mkdir -p "$dst"
   (
     shopt -s nullglob
-    local directory
     local files=("$src"/nemotron_160ms.* "$src"/melspectrogram.onnx "$src"/embedding_model.onnx \
       "$src"/hey_thalvi*.onnx "$src"/hey_mycroft*.onnx)
     cp -a "${files[@]}" "$dst/"
-    for directory in openwakeword; do
-      if [[ -d $src/$directory ]]; then
-        cp -a "$src/$directory" "$dst/"
-      fi
-    done
+    if [[ -d $src/openwakeword ]]; then
+      cp -a "$src/openwakeword" "$dst/"
+    fi
   )
 }
 
@@ -176,7 +207,7 @@ drm_report() {
   for d in /sys/class/drm/*/; do
     n=${d%/}; n=${n##*/}
     printf '%s vendor=%s device=%s' "$n" "$(cat "$d/device/vendor" 2>/dev/null)" "$(cat "$d/device/device" 2>/dev/null)"
-    [[ -d $d/device/drm ]] && printf ' drm=[%s]' "$(ls "$d/device/drm" | tr '\n' ' ')"
+    [[ -d $d/device/drm ]] && printf ' drm=[%s]' "$(find "$d/device/drm" -mindepth 1 -maxdepth 1 -printf '%f ' 2>/dev/null)"
     printf '\n'
   done
 }
@@ -285,6 +316,7 @@ findmnt -rn -M /tmp/appimages -o TARGET,SOURCE,FSTYPE,OPTIONS > /tmp/out/unmount
   cp "$run/out/unmounted-$tag.txt" "$out/appimages-bind-$tag.txt"
   grep -Fq "$appimages" "$out/appimages-bind-$tag.txt"
   mount_dir=
+  # shellcheck disable=SC2034 # read by the sourced unmount-appimage
   mount_pid=
 }
 
@@ -343,6 +375,9 @@ echo gone > /tmp/out/gone-$tag.txt"
 
 # --- binds -----------------------------------------------------------------------------------------
 
+# Thalvi binds its keys by keycode, so Hyprland lists them without a key name.
+declare -A keycodes=([F9]=75 [F10]=76)
+
 binds_ready() {
   "$rig" hypr "$run" binds -j > "$2" 2>/dev/null || return 1
   check_four_binds "$2" "$1"
@@ -354,12 +389,12 @@ wait_binds() {  # wait_binds EXE OUT_JSON
 
 check_four_binds() {
   jq -e --arg exe "'$2'" '
-    [.[] | select(.key == "F9" or .key == "F10") | [.key, .modmask, .release, .dispatcher, .arg]]
+    [.[] | select(.keycode == 75 or .keycode == 76) | [.keycode, .modmask, .release, .dispatcher, .arg]]
     | sort == ([
-        ["F9", 0, false, "exec", ($exe + " key 0 down")],
-        ["F9", 0, true,  "exec", ($exe + " key 0 up")],
-        ["F10", 0, false, "exec", ($exe + " key 1 down")],
-        ["F10", 0, true,  "exec", ($exe + " key 1 up")]
+        [75, 0, false, "exec", ($exe + " key 0 down")],
+        [75, 0, true,  "exec", ($exe + " key 0 up")],
+        [76, 0, false, "exec", ($exe + " key 1 down")],
+        [76, 0, true,  "exec", ($exe + " key 1 up")]
       ] | sort)
   ' "$1" > /dev/null
 }
@@ -394,8 +429,8 @@ capturing() { state_has '.state == "capturing"'; }
 
 # The exec command of KEY's press (false) or release (true) bind, as Hyprland runs it.
 bind_command() {
-  "$rig" hypr "$run" binds -j | jq -er --arg key "$1" --argjson release "$2" \
-    'first(.[] | select(.key == $key and .release == $release and .dispatcher == "exec") | .arg)'
+  "$rig" hypr "$run" binds -j | jq -er --argjson code "${keycodes[$1]}" --argjson release "$2" \
+    'first(.[] | select(.keycode == $code and .release == $release and .dispatcher == "exec") | .arg)'
 }
 
 # Holds KEY through its exact binds: press command, CLIP into the microphone, release command.
@@ -586,10 +621,24 @@ endings_config=$probe/desktop-endings.json
 printf '%s\n' "{\"wake\":{\"enabled\":true},\"recordings\":{\"metrics\":true},\"stt\":{\"entries\":[{\"kind\":\"on_device\",\"id\":\"ci\",\"name\":\"On this computer\",\"active\":true,\"model\":\"nemotron_160ms\"}]},\"keys\":[{\"action\":\"dictate\",\"mode\":\"hold\",\"key\":\"F9\"},{\"action\":\"write\",\"mode\":\"hold\",\"key\":\"F10\"}],\"writing\":{\"url\":\"http://127.0.0.1:$openai_port/v1\",\"model\":\"fake\"}}" > "$endings_config"
 mount_image sixth
 start_app sixth "$endings_config"
+# shellcheck disable=SC2034 # read by the sourced hyprland/endings
 submit_pause=2.5
 await 600 "the on-device recognizer to be ready" state_has '.state == "listening" and .recognizer.status == "ready"'
 await 20 "the victim terminal to take focus" victim_focused
-for name in write-key write-that-out paste-that submit submit-more quit; do
+# The classless window (classless.c, built above): no app ID, so Hyprland lists
+# an empty class (#927). Mapped floating before the case loop; record_side_effects
+# parks the pointer over it before each recording, so a refocus warp (#884) or an
+# overlay-close focus jump (#889) moves what the checks compare. A newly mapped
+# window takes focus, so the victim is focused last for the cases that do not
+# record (write-key, write-that-out).
+cp "$probe/classless-build/classless" "$run/home/e2e/classless"
+"$rig" hypr "$run" dispatch exec "/home/rig/e2e/classless classless-field" > /dev/null
+await 20 "the classless window to map" classless_address > /dev/null
+classless=$(classless_address)
+"$rig" hypr "$run" dispatch setfloating "address:$classless" > /dev/null
+"$rig" hypr "$run" dispatch focuswindow "address:$(victim_address)" > /dev/null
+await 20 "the victim terminal to take focus" victim_focused
+for name in write-key write-that-out paste-that paste-that-classless submit submit-more quit; do
   run_case "$name"
 done
 if (( ${#failed_cases[@]} )); then

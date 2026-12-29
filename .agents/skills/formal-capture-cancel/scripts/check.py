@@ -59,16 +59,9 @@ def java_command():
     return str(java)
 
 
-def source_check():
+def cache_check():
     if CACHE.is_relative_to(ROOT):
         raise RuntimeError('XDG_CACHE_HOME must point outside the repository')
-    drift = subprocess.run(
-        [sys.executable, str(ROOT / '.github/scripts/formal-source-hashes.py'), '--skill', SKILL.name],
-        capture_output=True, text=True,
-    )
-    if drift.returncode != 0:
-        raise RuntimeError('SOURCE DRIFT: read the skill, update the model from the changed items, '
-                           'then update source.json:\n' + drift.stderr.strip())
 
 
 def run(java, jar, evidence, label, scenario='all', flags=(), invariant=None, mutation=None):
@@ -143,7 +136,7 @@ def main():
     args = parser.parse_args()
     if args.command == 'chart':
         return chart(java_command(), fetch(TLC_NAME, TLC_URL, TLC_SHA), args.out)
-    source_check()
+    cache_check()
     jar = fetch(TLC_NAME, TLC_URL, TLC_SHA)
     java = java_command()
     evidence = Path(tempfile.mkdtemp(prefix='thalvi-formal-', dir='/var/tmp'))
@@ -155,6 +148,7 @@ def main():
             controls = [
                 ('removed-completion-guard', 'NoDeliveryAfterStop', ('DropCompletionGuard',), None),
                 ('forgot-earlier-stop', 'NoDeliveryAfterStop', ('ForgetEarlierStop',), None),
+                ('removed-lock-guard', 'NoDeliveryAfterLock', ('DropLockGuard',), None),
                 ('accept-before-load', 'AcceptedOnlyAfterLoad', (),
                  ('phase = "active" /\\ ~starting /\\ ~cancelPending /\\ ~cleaning /\\ ~submit /\\ phase\' = "ending"',
                   'phase = "active" /\\ ~cancelPending /\\ ~cleaning /\\ ~submit /\\ phase\' = "ending"')),
@@ -164,12 +158,12 @@ def main():
                              invariant=invariant, mutation=mutation)
                 if caught != invariant:
                     raise RuntimeError(f'{label} should break {invariant}, got {caught or "a pass"}')
-            print('SELF-TEST PASS: faithful model passed; all three controls broke their named invariant.')
+            print('SELF-TEST PASS: faithful model passed; all four controls broke their named invariant.')
             return 0
         violation = run(java, jar, evidence, 'faithful')
         keep = violation
         print(f'FAIL: {violation} is broken; replay the trace using SKILL.md.' if violation
-              else 'PASS: both invariants hold in this bounded model; see SKILL.md for scope.')
+              else 'PASS: all three invariants hold in this bounded model; see SKILL.md for scope.')
         return 1 if violation else 0
     finally:
         if keep:

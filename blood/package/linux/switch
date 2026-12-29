@@ -6,7 +6,7 @@
 # Whatever fails, one of the two runs at the end, and a notification says why.
 set -u
 
-name=thalvi-blood
+name='thalvi-blood'
 here=$(dirname "$(readlink -f "$0")")
 blood=$here/thalvi
 runtime=${XDG_RUNTIME_DIR:-/tmp}

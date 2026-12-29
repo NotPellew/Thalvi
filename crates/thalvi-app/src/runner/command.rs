@@ -2,6 +2,7 @@
 
 use super::{
     Control,
+    lock::Stopped,
     requests::{Requests, drive},
     rig::{Rig, Session},
     run::{Flow, Runner},
@@ -21,6 +22,8 @@ use tokio::sync::{mpsc, oneshot};
 #[derive(Default)]
 struct State {
     enabled: bool,
+    /// The screen is locked, so no command starts.
+    locked: bool,
     active: Option<Active>,
 }
 
@@ -53,10 +56,23 @@ impl Toggle {
         }
     }
 
+    pub(super) fn set_locked(&self, locked: bool) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .locked = locked;
+        if locked {
+            self.stop();
+        }
+    }
+
     pub(crate) fn press(&self) -> Result<(), &'static str> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if !state.enabled {
             return Err("Desktop control is off or its shortcut is unavailable.");
+        }
+        if state.locked {
+            return Err("The screen is locked.");
         }
         if let Some(active) = state.active.as_mut() {
             if let Some(end) = active.end.take() {
@@ -169,7 +185,11 @@ async fn run_service<H: Host + 'static>(
 }
 
 impl<S: Rig> Runner<S> {
-    fn record_command(&self, text: Option<String>, outcome: Outcome) {
+    fn record_command(&mut self, text: Option<String>, outcome: Outcome) {
+        let dictation = self
+            .session
+            .as_mut()
+            .and_then(|session| session.engine.take_dictation());
         if let Some(text) = text.filter(|s| !s.trim().is_empty()) {
             self.history.record_in_background(
                 self.config.history,
@@ -179,6 +199,7 @@ impl<S: Rig> Runner<S> {
                     route: Some(CaptureRoute::Control),
                     outcome,
                     cleanup: None,
+                    dictation,
                 },
             );
         }
@@ -191,7 +212,6 @@ impl<S: Rig> Runner<S> {
             permit,
             lease,
         } = command;
-        let mut requests = Requests::default();
         let Some(Session {
             engine,
             handle,
@@ -204,7 +224,11 @@ impl<S: Rig> Runner<S> {
             return Flow::Continue;
         };
         super::stop_watch(&mut self.watch_cancel);
-        requests.hold_problem = self.hold_problem.take();
+        let mut requests = Requests::carrying(
+            &mut self.hold_problem,
+            &mut self.command_problem,
+            &mut self.unshown,
+        );
         self.publisher.woke(None, false);
         self.publisher.mode(Mode::Idle);
         let outcome = if permit.stopped() {
@@ -235,6 +259,9 @@ impl<S: Rig> Runner<S> {
         };
         if outcome.is_none() {
             feeder.cancel();
+        }
+        if !requests.ended && frames.stopped() && cut_short(outcome.as_ref()) {
+            self.stopped_by_lock = Some(Stopped::Words { kept: false });
         }
         let cancelled = requests.ended || permit.stopped();
         let (text, result) = match outcome {
@@ -271,10 +298,19 @@ impl<S: Rig> Runner<S> {
             Mode::Done {
                 route: CaptureRoute::Control,
                 notice,
+                in_window: false,
             },
             None,
         )
     }
+}
+
+/// Whether the command's capture began and ended without a final command.
+fn cut_short(outcome: Option<&CommandCapture>) -> bool {
+    matches!(
+        outcome,
+        Some(CommandCapture::Cancelled(_) | CommandCapture::Failed(..))
+    )
 }
 
 #[cfg(test)]

@@ -50,7 +50,15 @@ pub(super) struct Painter {
 impl Painter {
     /// Reads the system's fonts and draws the look's still parts at `scale` pixels per point.
     pub(super) fn new(scale: f32, style: Arc<Style>, dark: bool) -> Option<Self> {
-        let mut text = Text::new();
+        Self::with_text(Text::new(), scale, style, dark)
+    }
+
+    pub(super) fn with_text(
+        mut text: Text,
+        scale: f32,
+        style: Arc<Style>,
+        dark: bool,
+    ) -> Option<Self> {
         let scheme = style.scheme(dark);
         text.set_families(&scheme.font_family, &scheme.mono_family);
         Some(Self {
@@ -173,7 +181,18 @@ mod tests {
     fn painter(scale: f32, look: Look, dark: bool) -> Painter {
         Painter::new(scale, Arc::new(Style::of(look)), dark).unwrap()
     }
-    use crate::status::{FailureKind, Status};
+    use crate::status::{FailureKind, PickRow, Status};
+
+    fn picking<const N: usize>(texts: [&str; N], selected: usize) -> Status {
+        let row = |text: &str| PickRow {
+            text: text.chars().filter(|c| *c != '\n').collect(),
+            age: "14m".to_owned(),
+        };
+        Status::Picking {
+            rows: texts.map(row).into(),
+            selected,
+        }
+    }
 
     fn recording(words: String) -> Status {
         Status::RecordingAudio {
@@ -347,6 +366,7 @@ mod tests {
                 pending(CaptureRoute::Paste, true, None),
             ),
             ("pending", pending(CaptureRoute::Paste, false, None)),
+            ("picking", picking([&w.ending; 8], 3)),
             (
                 "pending final preview",
                 pending(CaptureRoute::Submit, false, final_preview),
@@ -446,7 +466,7 @@ mod tests {
             w in words(),
             skin in 0usize..8,
             scale in prop_oneof![Just(1.0f32), Just(2.0f32)],
-            status_ix in 0usize..21,
+            status_ix in 0usize..23,
         ) {
             let all = statuses(&w);
             let (look, scheme) = skins()[skin];
@@ -517,6 +537,31 @@ mod tests {
             );
             let long = format!("Transfer 9000 dollars {}", "More words. ".repeat(80));
             assert!(!painter.render(&view(&submit_preview(&long), false), 0.0).1);
+        }
+    }
+
+    #[test]
+    fn the_list_shows_each_dictation_and_the_selected_one_in_every_look() {
+        let texts = [
+            "one", "two", "three", "four", "five", "six", "seven", "eight",
+        ];
+        for (look, dark) in looks() {
+            let mut painter = painter(1.0, look, dark);
+            let mut drawn = |status: &Status| painter.draw(&view(status, false), 0.0).bgra.clone();
+            let mut frames = vec![drawn(&picking(texts, 0)), drawn(&picking(texts, 7))];
+            for changed in 0..texts.len() {
+                let mut other = texts;
+                other[changed] = "another";
+                frames.push(drawn(&picking(other, 0)));
+            }
+            let long = "a dictation much too long for one line ".repeat(3);
+            frames.push(drawn(&picking([long.as_str(); 8], 0)));
+            for (index, frame) in frames.iter().enumerate() {
+                assert!(
+                    !frames[..index].contains(frame),
+                    "{look:?} dark {dark}: frame {index} looks like an earlier one"
+                );
+            }
         }
     }
 
@@ -762,21 +807,44 @@ mod tests {
 
     #[test]
     fn the_cancel_button_shows_only_on_a_capture_the_desktop_lets_be_clicked() {
-        let route = CaptureRoute::Control;
         for status in [
             capturing(),
             Status::CleaningUp { target: None },
             Status::Finishing {
                 target: None,
-                route,
+                route: CaptureRoute::Control,
+            },
+            Status::Finishing {
+                target: None,
+                route: CaptureRoute::Paste,
+            },
+            Status::Finishing {
+                target: None,
+                route: CaptureRoute::Submit,
+            },
+            Status::Finishing {
+                target: None,
+                route: CaptureRoute::Write,
             },
             Status::Transcribing {
                 target: None,
-                route,
+                route: CaptureRoute::Control,
+            },
+            Status::Transcribing {
+                target: None,
+                route: CaptureRoute::Paste,
+            },
+            Status::Transcribing {
+                target: None,
+                route: CaptureRoute::Submit,
+            },
+            Status::Transcribing {
+                target: None,
+                route: CaptureRoute::Write,
             },
             Status::Working {
                 target: None,
-                route,
+                route: CaptureRoute::Control,
             },
         ] {
             for (look, dark) in looks() {
@@ -1047,6 +1115,45 @@ mod tests {
             for (straight, packed) in [(*r, *rr), (*g, *gg), (*b, *bb)] {
                 let restored = (u16::from(straight) * u16::from(*a) + 127) / 255;
                 assert_eq!(restored, u16::from(packed));
+            }
+        }
+    }
+
+    #[test]
+    fn the_download_percent_shows_in_every_look() {
+        use crate::status::load_notice;
+        use thalvi_desktop::device::{Download, Export, Step};
+        use thalvi_desktop::models::CatalogSpeech;
+
+        let Some(gpu) = CatalogSpeech::Unified160ms.gpu_assets() else {
+            panic!("Nemotron Unified has GPU files");
+        };
+        let downloads = [
+            Download {
+                export: Export::Cpu,
+                size: CatalogSpeech::ParakeetTdtV3.assets().size(),
+            },
+            Download {
+                export: Export::Gpu,
+                size: gpu.size(),
+            },
+        ];
+        for download in downloads {
+            for (look, dark) in looks() {
+                let mut painter = painter(1.0, look, dark);
+                let mut frame_at = |percent: u8| {
+                    let status = Status::Loading {
+                        notice: load_notice(Step::Downloading(download, percent)),
+                        downloading: true,
+                    };
+                    painter.draw(&view(&status, false), 0.0).bgra.clone()
+                };
+                let (one, hundred) = (frame_at(1), frame_at(100));
+                assert_ne!(
+                    one, hundred,
+                    "{look:?} dark {dark}: {download:?} at 1% and 100% drew the same frame; \
+                     the percentage is cut off"
+                );
             }
         }
     }

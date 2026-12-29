@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Files one ci-regression issue per failing job of a Heavy run, or comments on its open one.
+
+Reads GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and
+BASE (the `verified` commit; empty means GITHUB_SHA's parent), and needs `gh` and the history.
+--dry-run prints what it would file instead of filing it.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+
+
+def output(*command: str) -> str:
+    return subprocess.run(command, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout
+
+
+def timed_out(repo: str, job: dict) -> bool:
+    """A time limit and a cancel by hand both end a job as cancelled; only the annotation differs."""
+    annotations = json.loads(output("gh", "api", f"repos/{repo}/check-runs/{job['id']}/annotations"))
+    return any("exceeded the maximum execution time" in note["message"] for note in annotations)
+
+
+def failing_jobs(repo: str, pages: list[dict]) -> dict[str, list[str]]:
+    """Each failing job's name, shards merged, with one line per failed run of it."""
+    failing: dict[str, list[str]] = {}
+    for job in (job for page in pages for job in page["jobs"]):
+        # An `-ok` job only repeats the result of the jobs it waits for.
+        if job["name"].endswith("-ok"):
+            continue
+        if job["conclusion"] != "failure" and not (job["conclusion"] == "cancelled" and timed_out(repo, job)):
+            continue
+        # The step a time limit interrupted never gets a conclusion.
+        step = next(
+            (step["name"] for step in job["steps"] if step["conclusion"] in ("failure", "cancelled", None)),
+            None,
+        )
+        where = f"step `{step}`" if step else "no failed step"
+        name = re.sub(r" \(\d+\)$", "", job["name"])
+        failing.setdefault(name, []).append(f"- {job['name']}: {where}")
+    return failing
+
+
+def main() -> None:
+    dry_run = sys.argv[1:] == ["--dry-run"]
+    env = os.environ
+    repo, sha = env["GITHUB_REPOSITORY"], env["GITHUB_SHA"]
+    run = f"{env['GITHUB_SERVER_URL']}/{repo}/actions/runs/{env['GITHUB_RUN_ID']}"
+    jobs = f"repos/{repo}/actions/runs/{env['GITHUB_RUN_ID']}/attempts/{env['GITHUB_RUN_ATTEMPT']}/jobs"
+    failing = failing_jobs(repo, json.loads(output("gh", "api", "--paginate", "--slurp", jobs)))
+    if not failing:
+        print("No job failed on its own, so there is nothing to file.")
+        return
+    commits = output("git", "log", "--oneline", f"{env['BASE'] or sha + '^'}..{sha}").rstrip()
+    issues = json.loads(
+        output("gh", "issue", "list", "--repo", repo, "--label", "ci-regression", "--state", "open",
+               "--limit", "100", "--json", "number,title")
+    )
+    open_issues = {issue["title"]: str(issue["number"]) for issue in issues}
+    for name, lines in failing.items():
+        title = f"CI regression on main: {name}"
+        failed = "\n".join(lines)
+        body = f"{run} failed on `main` at {sha}.\n\n{failed}\n\nCommits since `verified`:\n```\n{commits}\n```\n"
+        number = open_issues.get(title)
+        if dry_run:
+            target = f"comment on #{number}" if number else "new issue"
+            print(f"=== {target}: {title}\n{body}")
+        elif number:
+            output("gh", "issue", "comment", number, "--repo", repo, "--body", body)
+        else:
+            output("gh", "issue", "create", "--repo", repo, "--title", title, "--label", "ready",
+                   "--label", "ci-regression", "--body", body)
+
+
+if __name__ == "__main__":
+    main()

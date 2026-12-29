@@ -14,6 +14,7 @@ mod listen;
 mod live;
 mod outcome;
 mod release;
+mod screen;
 mod start;
 mod submit_preview;
 mod write;
@@ -34,8 +35,8 @@ use crate::config::{DesktopConfig, Script};
 use crate::cues::{Cue, CueEngine, CueError, CueTiming, Cues, Mic};
 use crate::entries::LiveKind;
 use crate::frame::{FRAME_SAMPLES, Frame, Queued};
-use crate::hold::{KeyState, Presses, Refusal};
-use crate::metrics::{RecordKinds, Recorder};
+use crate::hold::{Cutoff, KeyState, Presses, Refusal};
+use crate::metrics::{Dictation, RecordKinds, Recorder};
 use crate::models::CatalogSpeech;
 use crate::recognizer::{Recognizer, SpeechSource};
 use crate::replacements::Replacements;
@@ -46,9 +47,10 @@ use crate::transducer::SpeechChoice;
 use crate::vad::VadDetector;
 use crate::wake::{WakeEngine, WakeError, WakeFrame};
 use crate::writing::Writing;
-pub use audio_hold::{AudioClip, AudioHold};
+pub use audio_hold::{AudioClip, AudioHold, AudioHoldOutcome};
 use live::{Live, Started, Woke};
 pub use outcome::{CaptureError, CaptureOutcome, ListenError};
+pub use screen::{Screen, UntilLocked};
 pub use submit_preview::{PreviewError, SubmitPreview};
 
 /// How long the wake cue and a recognizer that is not loading a model have to be ready before the capture is abandoned.
@@ -126,6 +128,11 @@ pub trait FrameSource {
     /// A known failure, even while frames queued before it are still readable.
     fn failure(&mut self) -> Option<AudioError> {
         None
+    }
+
+    /// Resolves once the screen is locked; never for a source that does not follow it.
+    fn locked(&mut self) -> impl Future<Output = ()> {
+        pending()
     }
 
     /// Whether the frames now come from a file rather than a microphone.
@@ -237,8 +244,9 @@ pub enum WakeTrigger {
     Key,
     /// Record only this press, optionally binding T3 for a paste on release.
     Audio(AudioHold),
-    /// The paste-last key went down: the caller pastes the last dictation again; nothing is captured.
-    PasteLast,
+    /// The paste-last key went down: the caller pastes a dictation again, by what the key does until
+    /// its release; nothing is captured.
+    PasteLast(Cutoff),
 }
 
 /// What the engine is doing right now.
@@ -378,6 +386,7 @@ struct FinalTextRules {
     style: Style,
     words: Vec<String>,
     language_hint: Option<Language>,
+    apps: std::collections::BTreeMap<String, crate::host::App>,
 }
 
 /// Wake listening and capture, owning everything they share.
@@ -443,6 +452,8 @@ pub struct Engine<R, W, C> {
     release_note: Option<String>,
     /// How the last cleanup ended (`cleaned` or `raw: <reason>`), and the words as recognized.
     cleanup_record: Option<(String, String)>,
+    /// The latest capture's name, until the caller takes it to keep beside the text.
+    dictation: Option<Dictation>,
 }
 
 async fn until(at: Option<Instant>) {
@@ -518,6 +529,7 @@ where
                     .map_or_else(Style::default, Writing::style),
                 words: config.stt.phrases.phrases().to_vec(),
                 language_hint: config.stt.entries.active_live().language(),
+                apps: config.apps.clone(),
             },
             language: config.stt.entries.active_live().language(),
             chat: parts.chat,
@@ -555,6 +567,7 @@ where
             cleanup_note: None,
             release_note: None,
             cleanup_record: None,
+            dictation: None,
         };
         (engine, handle)
     }
@@ -611,6 +624,11 @@ where
         self.cleanup_record.take()
     }
 
+    /// The name of the capture that just ended, under which its recordings are kept.
+    pub fn take_dictation(&mut self) -> Option<Dictation> {
+        self.dictation.take()
+    }
+
     /// The presses refused during the capture that just ran, since this was last called: each
     /// was already told through the notice and the metrics.
     pub fn take_ignored(&mut self) -> Vec<Refusal> {
@@ -626,6 +644,13 @@ where
     /// Prepares a new cue output; call once a lost microphone is back, as both can be lost together.
     pub fn renew_cues(&self) {
         self.cues.renew();
+    }
+
+    /// The unhandled presses of a listener, also after it has stopped with an error. Unlike
+    /// [`stop_listening`](Self::stop_listening) this does not skip presses of a listener that has
+    /// not started.
+    pub fn unhandled_presses(&self) -> Presses {
+        self.key.clone()
     }
 
     /// Ends listening and hands its unhandled presses to the caller. The next listener ignores

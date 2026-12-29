@@ -9,9 +9,10 @@ use serde::Serialize;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::Delivery;
 use thalvi_desktop::draft::Drafts;
+use thalvi_desktop::engine::Screen;
 use thalvi_desktop::feed::{Clip, Feed, FeedEnd};
 use thalvi_desktop::history::Store as History;
-use thalvi_desktop::hold::{HoldInput, KeyState, Presses, Refusal};
+use thalvi_desktop::hold::{HoldInput, KeyState, ListKey, Presses, Refusal};
 use thalvi_desktop::host::{
     Desktop, HoldReport, HostError, StatusAnnouncer, WindowApp, status_announcer,
 };
@@ -22,6 +23,7 @@ use thalvi_desktop::speech_device::SpeechDevices;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::LocalSet;
 
+use crate::app::ActiveDownloads;
 use crate::status::{Failure, STARTING_NOTICE, Status};
 use crate::update::Stop;
 pub(crate) use apply::needs_rebuild;
@@ -31,7 +33,9 @@ use run::{Runner, Shared};
 
 mod apply;
 mod command;
+mod lock;
 mod microphone;
+mod pick;
 mod publisher;
 mod requests;
 mod rig;
@@ -63,6 +67,8 @@ pub enum Control {
     ToggleListening,
     /// Cancels the capture in progress, and stops a file being fed.
     Cancel,
+    /// A key of the open list of recent dictations; nothing without one.
+    ListKey(ListKey),
     /// Plays a file's audio in place of the microphone's.
     Feed(Feed),
     /// Takes new settings in between captures.
@@ -71,6 +77,10 @@ pub enum Control {
     HoldKeyFailed(String),
     /// The desktop can report the hold keys again.
     HoldKeyWorks,
+    /// The desktop refused to report the Control key; the notice says so in plain words.
+    CommandKeyFailed(String),
+    /// The desktop can report the Control key again.
+    CommandKeyWorks,
     /// The status overlay failed, or recovered (`None`). Shown while nothing else has failed.
     Overlay(Option<Failure>),
     /// Stops for an update, but only if nothing is going on.
@@ -88,15 +98,16 @@ pub enum Control {
 }
 
 /// A request to stop for an update: `prepare` saves what the next start needs, given whether
-/// listening is paused, and runs only once the engine has found itself idle.
+/// listening is paused, or answers why Thalvi cannot stop; it runs only once the engine has found
+/// itself idle.
 pub struct Restart {
-    prepare: Box<dyn FnOnce(bool) -> Result<(), String> + Send>,
+    prepare: Box<dyn FnOnce(bool) -> Result<(), Stop> + Send>,
     reply: oneshot::Sender<Stop>,
 }
 
 impl Restart {
     pub fn new(
-        prepare: impl FnOnce(bool) -> Result<(), String> + Send + 'static,
+        prepare: impl FnOnce(bool) -> Result<(), Stop> + Send + 'static,
         reply: oneshot::Sender<Stop>,
     ) -> Self {
         Self {
@@ -135,7 +146,7 @@ pub(crate) struct StoreHandles {
 /// The app's side of the engine thread.
 pub struct EngineLink {
     pub(crate) command: command::Toggle,
-    control: mpsc::UnboundedSender<Control>,
+    pub(crate) control: mpsc::UnboundedSender<Control>,
     /// Set on quit, so an engine build stops at once while other controls wait in order.
     quitting: watch::Sender<bool>,
     publisher: Arc<Publisher>,
@@ -145,6 +156,7 @@ pub struct EngineLink {
     feeding: watch::Receiver<bool>,
     stopped: Mutex<std_mpsc::Receiver<()>>,
     key: HoldInput,
+    screen: watch::Sender<Screen>,
     pub last_writing_window: Arc<Mutex<Option<WindowApp>>>,
 }
 
@@ -201,6 +213,8 @@ impl EngineLink {
         ready
             .recv()
             .map_err(|_| "Thalvi could not start the engine.".to_owned())??;
+        thalvi_desktop::host::follow_screen(link.screen_lock())
+            .map_err(|error| format!("Thalvi could not start: {error}"))?;
         Ok(link)
     }
 
@@ -244,6 +258,7 @@ impl EngineLink {
         let (watch_enabled, watch_enabled_rx) = watch::channel(config.stt.learn_from_corrections);
         let (quitting, quitting_rx) = watch::channel(false);
         let (key, key_state) = HoldInput::new();
+        let (screen, screen_state) = watch::channel(Screen::default());
         let (stopped_tx, stopped) = std_mpsc::channel();
         let link = Self {
             command: command::Toggle::new(control.clone()),
@@ -256,6 +271,7 @@ impl EngineLink {
             feeding,
             stopped: Mutex::new(stopped),
             key,
+            screen,
             last_writing_window: Arc::clone(&last_writing_window),
         };
         let ends = RunnerEnds {
@@ -265,6 +281,7 @@ impl EngineLink {
             audio: audio_tx,
             feeding: Arc::new(feeding_tx),
             key: key_state,
+            screen: screen_state,
             quitting: quitting_rx,
             last_writing_window,
             learning,
@@ -321,6 +338,17 @@ impl EngineLink {
         }
     }
 
+    /// Tells the user about a Control key problem found after the key was set up.
+    pub fn command_problems(&self) -> impl Fn(HoldReport) + Send + Sync + 'static {
+        let control = self.control.clone();
+        move |notice| {
+            let _ = control.send(match notice {
+                HoldReport::Problem(notice) => Control::CommandKeyFailed(notice),
+                HoldReport::Working => Control::CommandKeyWorks,
+            });
+        }
+    }
+
     #[must_use]
     pub fn status(&self) -> Status {
         self.status.borrow().clone()
@@ -360,6 +388,29 @@ impl EngineLink {
         ended.await.unwrap_or(FeedEnd::Cancelled)
     }
 
+    /// Stops the engine for an update unless it is in use or one of `downloads` runs, which could
+    /// not resume. `save` keeps what the next start needs, given whether listening is paused.
+    pub(crate) async fn stop_if_idle(
+        &self,
+        downloads: Arc<ActiveDownloads>,
+        save: impl FnOnce(bool) -> Result<(), String> + Send + 'static,
+    ) -> Stop {
+        let (reply, answer) = oneshot::channel();
+        self.send(Control::RestartIfIdle(Restart::new(
+            move |paused| {
+                // Read when the engine answers: a download can start while the request waits.
+                if downloads.has_active() {
+                    return Err(Stop::Busy);
+                }
+                save(paused).map_err(Stop::Refused)
+            },
+            reply,
+        )));
+        answer
+            .await
+            .unwrap_or_else(|_| Stop::Refused("Thalvi's engine is not running.".to_owned()))
+    }
+
     /// Stops the engine and waits until the microphone and the recognizer are closed.
     ///
     /// Blocks for at most a few seconds.
@@ -388,6 +439,7 @@ struct RunnerEnds {
     audio: watch::Sender<AudioStatus>,
     feeding: Arc<watch::Sender<bool>>,
     key: watch::Receiver<KeyState>,
+    screen: watch::Receiver<Screen>,
     quitting: watch::Receiver<bool>,
     last_writing_window: Arc<Mutex<Option<WindowApp>>>,
     learning: Arc<Learning>,
@@ -418,6 +470,7 @@ impl RunnerEnds {
             Shared {
                 rig,
                 key: self.key,
+                screen: self.screen,
                 quitting: self.quitting,
                 history,
                 drafts,

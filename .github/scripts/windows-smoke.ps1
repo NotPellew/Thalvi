@@ -153,8 +153,8 @@ public static class Windows {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int size);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string className, string windowName);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
-  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
-  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] static extern bool AttachThreadInput(uint sourceThread, uint targetThread, bool attach);
@@ -590,6 +590,26 @@ function Invoke-FileDelivery {
       Write-StepNote "Screen-reader announcement check: not run. The session could not listen for UI Automation events: $script:listenError"
     }
 
+    if (-not $script:shellNotice) {
+      $null = Focus-NotepadEditor
+      Add-Type -AssemblyName System.Windows.Forms
+      [System.Windows.Forms.SendKeys]::SendWait('^{END}+{ENTER}')
+      $fed = Read-Thalvi feed $wav
+      if ($fed.ok -ne $true) { throw "thalvi-desktop feed was refused: $($fed | ConvertTo-Json -Compress)" }
+      $script:line = ''
+      Wait-Until {
+        $read = Read-NotepadText $script:owned.Id
+        if ($read.ok -ne $true) { return $false }
+        $lines = @(([string]$read.text) -split '\r\n|\r|\n')
+        $script:line = $lines[-1]
+        $lines.Count -gt 1 -and (ConvertTo-DictationComparable $script:line) -eq (ConvertTo-DictationComparable $expected)
+      } 'Notepad to show a dictation on a line of its own' 180
+      if ($script:line -match '^\s') {
+        throw "A dictation after Shift+Enter starts with a space: $($script:line | ConvertTo-Json -Compress)"
+      }
+      Write-StepNote 'Dictation after Shift+Enter: passed. The new line starts without a space.'
+    }
+
     $history = Join-Path $env:LOCALAPPDATA 'thalvi\history.json'
     # A fresh paste, edited at once, so no earlier check can move focus and end its watch first.
     [Windows]::StartForegroundLog()
@@ -600,8 +620,7 @@ function Invoke-FileDelivery {
     $afterPaste = [Windows]::ForegroundClass()
     if ($learningOn.error) {
       $null = [Windows]::StopForegroundLog()
-      Write-StepNote "Correction check: not run. The session could not paste into the Notepad editor. $($learningOn.error)"
-      Write-StepNote "Delivery timing comparison: not run. The session could not paste into the Notepad editor. $($learningOn.error)"
+      throw "Correction check: not run. The session could not paste into the Notepad editor. $($learningOn.error)"
     } else {
       $injectError = ''
       $focusLost = ''
@@ -614,6 +633,9 @@ function Invoke-FileDelivery {
         if ($beforeEdit -ne 'Notepad') { $focusLost = $beforeEdit; throw 'focus left Notepad' }
         Add-Type -AssemblyName System.Windows.Forms
         [System.Windows.Forms.SendKeys]::SendWait('^{HOME}')
+        # A paste that continues another starts with a space, which is not part of the first word.
+        $lead = $original.Length - $original.TrimStart().Length
+        if ($lead) { [System.Windows.Forms.SendKeys]::SendWait("{RIGHT $lead}") }
         [System.Windows.Forms.SendKeys]::SendWait('^+{RIGHT}')
         [System.Windows.Forms.SendKeys]::SendWait('Zed ')
         Add-Step 'keys sent'
@@ -625,7 +647,11 @@ function Invoke-FileDelivery {
         if ((ConvertTo-DictationComparable $edited) -ne $expectedEdit) {
           throw 'The injected keys did not replace the first word of the pasted text in Notepad'
         }
-        if (-not [Windows]::FocusTaskbar()) {
+        # Windows names no foreground window for a moment while it switches.
+        $null = [Windows]::FocusTaskbar()
+        try {
+          Wait-Until { [Windows]::ForegroundClass() -eq 'Shell_TrayWnd' } 'the taskbar' 5
+        } catch {
           throw "The taskbar could not be brought to the front. Foreground class: $([Windows]::ForegroundClass())"
         }
         Add-Step 'taskbar in front'
@@ -642,7 +668,11 @@ function Invoke-FileDelivery {
         throw "Focus left Notepad between the paste and the edit, which ends the field watch. Foreground after the paste: $afterPaste; before the edit: $focusLost. Last field watch (outcome/end): $(Get-LearnOutcome $metrics)."
       }
       if ($injectError) {
-        Write-StepNote "Correction check: not run. The session could not edit the field and move focus. $injectError"
+        $skipped = "Correction check: not run. The session could not edit the field and move focus. $injectError"
+        # The only reasons that leave the job green: Windows decides who may take the foreground.
+        $mayNotRun = @('The taskbar could not be brought to the front.')
+        if (-not ($mayNotRun | Where-Object { $injectError.StartsWith($_) })) { throw $skipped }
+        Write-StepNote $skipped
       } else {
         try {
           Wait-Until {
@@ -657,15 +687,16 @@ function Invoke-FileDelivery {
           throw "$($_.Exception.Message). Last field watch (outcome/end): $(Get-LearnOutcome $metrics). Foreground after the paste: $afterPaste. Fixture text only: History text $(& $shown $entry.text), History corrected $(& $shown $entry.corrected), Notepad before the edit $(& $shown $original), after $(& $shown $edited)."
         }
         Wait-Until { (Get-LearnOutcome $metrics) -like 'corrected/*' } 'the learn outcome in metrics.jsonl' 30
-        # High risk: #875 - the watched field must never reach the app's logs.
-        foreach ($name in 'app.log', 'app.err') {
-          $log = [string](Get-Content -LiteralPath (Join-Path $OutDir $name) -Raw)
-          if ($log.Contains($original.Trim()) -or $log.Contains($edited.Trim())) {
-            throw "A watched field reached $name"
-          }
-        }
         Write-StepNote "Correction check: passed. History's newest entry has the edited text and the watch recorded corrected."
       }
+      # High risk: #875 - the watched field must never reach the app's logs.
+      foreach ($name in 'app.log', 'app.err') {
+        $log = [string](Get-Content -LiteralPath (Join-Path $OutDir $name) -Raw)
+        if ($log.Contains($original.Trim()) -or $log.Contains($edited.Trim())) {
+          throw "A watched field reached $name"
+        }
+      }
+      Write-StepNote 'Watched field check: passed. Neither app log holds it.'
 
       Set-CorrectionLearning $false
       try {
@@ -723,6 +754,9 @@ try {
   $log = Join-Path $OutDir 'app.log'
   Wait-Until { (Get-Content $log -Raw -ErrorAction SilentlyContinue) -match 'Transcribing through' } 'the app to finish starting'
   Get-Content $log
+
+  python (Join-Path $PSScriptRoot 'e2e/windows/terminal.py') $exe $app.Id $OutDir
+  if ($LASTEXITCODE -ne 0) { throw "the terminal check exited with $LASTEXITCODE" }
 
   Invoke-FileDelivery
   Wait-Until {

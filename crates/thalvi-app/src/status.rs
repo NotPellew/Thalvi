@@ -1,5 +1,7 @@
 //! What the UI is told: the engine's state, the pause switch and the delivery outcome as one typed status.
 
+mod pick_row;
+
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -8,6 +10,8 @@ use thalvi_desktop::capture::{CaptureRoute, EndingPauses};
 use thalvi_desktop::device::{Export, Step};
 use thalvi_desktop::engine::{EngineState, SubmitPreview};
 use thalvi_desktop::report::{UserError, causes};
+
+pub use pick_row::PickRow;
 
 pub const STARTING_NOTICE: &str = "Starting listening. The microphone is not ready yet.";
 pub const WAKE_DOWNLOAD_NOTICE: &str = "Downloading the wake word model.";
@@ -47,6 +51,14 @@ pub enum Status {
         /// Overlay only. Settings and control clients receive no transcript.
         #[serde(skip)]
         preview: Option<String>,
+    },
+    /// The held paste-last key lists the recent dictations.
+    Picking {
+        /// Overlay only, newest first. Settings and control clients receive no transcript.
+        #[serde(skip)]
+        rows: Vec<PickRow>,
+        #[serde(skip)]
+        selected: usize,
     },
     Capturing {
         target: Option<String>,
@@ -139,14 +151,8 @@ impl Status {
                     route: CaptureRoute::Control,
                     ..
                 }
-                | Self::Finishing {
-                    route: CaptureRoute::Control,
-                    ..
-                }
-                | Self::Transcribing {
-                    route: CaptureRoute::Control,
-                    ..
-                }
+                | Self::Finishing { .. }
+                | Self::Transcribing { .. }
                 | Self::RecordingAudio { .. }
                 | Self::Pending { .. }
                 | Self::Writing { .. }
@@ -159,6 +165,11 @@ impl Status {
     /// Whether the overlay must show these exact words before they are sent.
     pub(crate) const fn requires_final_preview(&self) -> bool {
         self.final_preview().is_some()
+    }
+
+    /// Whether the overlay shows this even when it is switched off: the user answers what it shows.
+    pub(crate) const fn needs_overlay(&self) -> bool {
+        self.requires_final_preview() || matches!(self, Self::Picking { .. })
     }
 
     /// The lighter model this failure offers, if any.
@@ -212,6 +223,11 @@ impl Failure {
             kind: FailureKind::Other,
         }
     }
+
+    /// Whether the status overlay failed, which its recovery clears.
+    pub(crate) fn is_overlay(&self) -> bool {
+        self.headline == "Status overlay unavailable"
+    }
 }
 
 /// The latest failure the status showed. Only a newer failure replaces it, so it outlives the
@@ -263,16 +279,14 @@ impl LastError {
     /// Drops the overlay failure once the surface is showing again.
     pub fn clear_overlay(&self) {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if held
-            .as_ref()
-            .is_some_and(|failure| failure.headline == "Status overlay unavailable")
-        {
+        if held.as_ref().is_some_and(Failure::is_overlay) {
             *held = None;
         }
     }
 }
 
 /// What the notice says while the speech model loads: from disk, or which download it is waiting for and how far it is.
+/// Short enough that the overlay's one line shows the percent in every look.
 #[must_use]
 pub fn load_notice(step: Step) -> String {
     let (download, percent) = match step {
@@ -282,15 +296,13 @@ pub fn load_notice(step: Step) -> String {
     };
     let size = format_size(download.size);
     match (download.export, percent) {
-        (Export::Cpu, None) => format!("Loading the speech model. Downloading about {size}."),
-        (Export::Gpu, None) => {
-            format!("Loading the speech model. Downloading the model for the GPU, about {size}.")
-        }
+        (Export::Cpu, None) => format!("Downloading speech model, about {size}."),
+        (Export::Gpu, None) => format!("Downloading GPU model, about {size}."),
         (Export::Cpu, Some(percent)) => {
-            format!("Downloading the speech model, about {size} \u{2014} {percent}%")
+            format!("Speech model, {size} \u{2014} {percent}%")
         }
         (Export::Gpu, Some(percent)) => {
-            format!("Downloading the model for the GPU, about {size} \u{2014} {percent}%")
+            format!("GPU model, {size} \u{2014} {percent}%")
         }
     }
 }
@@ -316,10 +328,17 @@ pub enum Mode {
     WakeDownload,
     /// The microphone is closed.
     Paused,
+    /// The held paste-last key lists the recent dictations, newest first.
+    Picking { rows: Vec<PickRow>, selected: usize },
     /// An accepted capture is being delivered.
     Delivering(CaptureRoute),
     /// The last capture was delivered, until the next one starts.
-    Done { route: CaptureRoute, notice: String },
+    Done {
+        route: CaptureRoute,
+        notice: String,
+        /// Whether the text reached the bound window, so the status names it.
+        in_window: bool,
+    },
     /// The last capture or the microphone failed, until the next one starts or listening resumes.
     Failed(Failure),
 }
@@ -350,7 +369,7 @@ impl View {
             && matches!(self.engine, EngineState::Listening)
             && !matches!(
                 self.mode,
-                Mode::Paused | Mode::WakeDownload | Mode::Delivering(_)
+                Mode::Paused | Mode::WakeDownload | Mode::Picking { .. } | Mode::Delivering(_)
             )
         {
             return Some(Status::Loading {
@@ -385,12 +404,23 @@ impl View {
                 downloading: true,
             },
             (Mode::Paused, _) => Status::Paused,
+            (Mode::Picking { rows, selected }, _) => Status::Picking {
+                rows: rows.clone(),
+                selected: *selected,
+            },
             (Mode::Delivering(route), _) => Status::Working {
                 target,
                 route: *route,
             },
-            (Mode::Done { route, notice }, EngineState::Listening) => Status::Done {
-                target,
+            (
+                Mode::Done {
+                    route,
+                    notice,
+                    in_window,
+                },
+                EngineState::Listening,
+            ) => Status::Done {
+                target: if *in_window { target } else { None },
                 route: *route,
                 notice: notice.clone(),
                 wake_words: self.wake_words,
@@ -547,6 +577,7 @@ mod tests {
                 Mode::Done {
                     route: CaptureRoute::Paste,
                     notice: "Pasted.".to_owned(),
+                    in_window: true,
                 },
                 EngineState::Listening,
                 false,
@@ -676,6 +707,7 @@ mod tests {
         let done = Mode::Done {
             route: CaptureRoute::Paste,
             notice: "Delivered.".to_owned(),
+            in_window: true,
         };
         let failed = Mode::Failed(Failure {
             kind: FailureKind::Other,
@@ -787,32 +819,32 @@ mod tests {
             (Step::Reading, "Loading the speech model.", false),
             (
                 Step::Fetching(whisper),
-                "Loading the speech model. Downloading about 575 MB.",
+                "Downloading speech model, about 575 MB.",
                 true,
             ),
             (
                 Step::Fetching(cpu(CatalogSpeech::Nemotron160ms)),
-                "Loading the speech model. Downloading about 662 MB.",
+                "Downloading speech model, about 662 MB.",
                 true,
             ),
             (
                 Step::Downloading(cpu(CatalogSpeech::Unified160ms), 7),
-                "Downloading the speech model, about 647 MB \u{2014} 7%",
+                "Speech model, 647 MB \u{2014} 7%",
                 true,
             ),
             (
                 Step::Downloading(cpu(CatalogSpeech::ParakeetTdtV3), 40),
-                "Downloading the speech model, about 671 MB \u{2014} 40%",
+                "Speech model, 671 MB \u{2014} 40%",
                 true,
             ),
             (
                 Step::Fetching(gpu),
-                "Loading the speech model. Downloading the model for the GPU, about 1.3 GB.",
+                "Downloading GPU model, about 1.3 GB.",
                 true,
             ),
             (
                 Step::Downloading(gpu, 100),
-                "Downloading the model for the GPU, about 1.3 GB \u{2014} 100%",
+                "GPU model, 1.3 GB \u{2014} 100%",
                 true,
             ),
         ] {
@@ -842,6 +874,7 @@ mod tests {
             Mode::Done {
                 route: CaptureRoute::Paste,
                 notice: String::new(),
+                in_window: false,
             },
         ] {
             assert_eq!(
@@ -895,6 +928,7 @@ mod tests {
                 Mode::Done {
                     route: CaptureRoute::Paste,
                     notice: "Pasted.".to_owned(),
+                    in_window: true,
                 },
                 EngineState::Listening,
                 starting.clone(),
@@ -961,6 +995,16 @@ mod tests {
                     preview: Some("private words".to_owned()),
                 },
                 json!({"state": "recordingAudio"}),
+            ),
+            (
+                Status::Picking {
+                    rows: vec![PickRow {
+                        text: "secret words".to_owned(),
+                        age: "2m".to_owned(),
+                    }],
+                    selected: 0,
+                },
+                json!({"state": "picking"}),
             ),
             (Status::Paused, json!({"state": "paused"})),
             (Status::Listening, json!({"state": "listening"})),
@@ -1130,6 +1174,7 @@ mod tests {
                 | Status::Starting { .. }
                 | Status::Capturing { .. }
                 | Status::RecordingAudio { .. }
+                | Status::Picking { .. }
                 | Status::Pending { .. }
                 | Status::Writing { .. }
                 | Status::Thinking { .. }
@@ -1206,6 +1251,34 @@ mod tests {
                 causes: vec!["connection refused (os error 111)".to_owned()],
             }
         );
+    }
+
+    #[test]
+    fn finishing_and_transcribing_are_cancellable_for_every_route() {
+        for route in [
+            CaptureRoute::Paste,
+            CaptureRoute::Submit,
+            CaptureRoute::Write,
+            CaptureRoute::Task,
+            CaptureRoute::Control,
+        ] {
+            assert!(
+                Status::Finishing {
+                    target: None,
+                    route,
+                }
+                .cancellable(),
+                "Finishing {route:?}"
+            );
+            assert!(
+                Status::Transcribing {
+                    target: None,
+                    route,
+                }
+                .cancellable(),
+                "Transcribing {route:?}"
+            );
+        }
     }
 
     #[test]

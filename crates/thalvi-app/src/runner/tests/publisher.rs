@@ -9,6 +9,7 @@ use thalvi_desktop::hold::Refusal;
 use tokio::sync::watch;
 
 use super::*;
+use crate::announcement::tests::Spoken;
 use crate::status::{Mode, Status};
 
 #[test]
@@ -131,5 +132,29 @@ fn a_desktop_that_only_copies_names_no_window_and_labels_the_countdown_a_copy() 
             "{copies}: {:?}",
             *status.borrow()
         );
+    }
+}
+
+#[test]
+fn a_new_capture_does_not_announce_where_the_last_words_went_again() {
+    for in_window in [true, false] {
+        let spoken = Spoken::default();
+        let (out, _status) = watch::channel(Status::Listening);
+        let publisher =
+            Publisher::announcing(out, EndingPauses::default(), Some(Arc::new(spoken.clone())));
+        publisher.woke(Some("Editor".to_owned()), false);
+        publisher.mode(Mode::Done {
+            route: CaptureRoute::Paste,
+            notice: "Delivered.".to_owned(),
+            in_window,
+        });
+        let said = spoken.said();
+        assert_eq!(said.len(), 1, "{said:?}");
+
+        publisher.woke(Some("kitty".to_owned()), false);
+        for engine in [EngineState::StartingCapture, EngineState::Listening] {
+            publisher.update(|view| view.engine = engine);
+        }
+        assert_eq!(spoken.said(), said, "in_window: {in_window}");
     }
 }

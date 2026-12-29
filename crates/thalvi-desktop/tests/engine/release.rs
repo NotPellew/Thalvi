@@ -237,31 +237,31 @@ async fn a_released_buffered_hold_waits_as_long_as_its_recognizer_needs_for_the_
     let too_long = CaptureError::Recognizer(RecognizerError::said(
         "The speech server took too long to transcribe this capture. Nothing was delivered.",
     ));
+    let in_time = accepted(CaptureRoute::Paste, "slow but in time");
     let cases = [
-        (
-            30_000,
-            15_000,
-            accepted(CaptureRoute::Paste, "slow but in time"),
-        ),
-        (30_000, 30_001, failed(too_long.clone())),
-        (11_000, 11_001, failed(too_long)),
+        (2_100, 30_000, 15_000, in_time.clone()),
+        // Released five seconds before the capture limit, which does not cut the wait short.
+        (55_100, 30_000, 15_000, in_time),
+        (2_100, 30_000, 30_001, failed(too_long.clone())),
+        (2_100, 11_000, 11_001, failed(too_long)),
     ];
-    for (wait, arrives_after, outcome) in cases {
+    for (released, wait, arrives_after, outcome) in cases {
         LocalSet::new()
             .run_until(async {
-                let (mut rig, engine, frames) = Rig::new("{}");
+                let (mut rig, engine, frames) = Rig::new(r#"{"capture_limits": {"max": 60}}"#);
                 rig.server.buffer_audio();
                 rig.server.final_wait(ms(wait));
                 let task = hold_task(engine, frames);
                 rig.hold().await;
                 rig.feed_until(2_000, Kind::Voice).await;
-                rig.release(2_100).await;
-                rig.at(2_100 + arrives_after).await;
+                rig.feed_until(released - 100, Kind::Quiet).await;
+                rig.release(released).await;
+                rig.at(released + arrives_after).await;
                 rig.finals("slow but in time").await;
                 assert_eq!(
                     finished(task).await,
                     outcome,
-                    "wait {wait} ms, final after {arrives_after} ms"
+                    "released at {released} ms, wait {wait} ms, final after {arrives_after} ms"
                 );
             })
             .await;

@@ -94,16 +94,22 @@ impl Style {
     /// The active scheme, falling back to the look's only scheme.
     #[must_use]
     pub fn scheme(&self, system_dark: bool) -> &Scheme {
+        if self.is_dark(system_dark) {
+            &self.dark
+        } else {
+            self.light.as_ref().unwrap_or(&self.dark)
+        }
+    }
+
+    /// Whether the active scheme is the dark one.
+    #[must_use]
+    pub fn is_dark(&self, system_dark: bool) -> bool {
         let dark = match self.color_scheme {
             ColorScheme::System => system_dark,
             ColorScheme::Light => false,
             ColorScheme::Dark => true,
         };
-        if dark {
-            &self.dark
-        } else {
-            self.light.as_ref().unwrap_or(&self.dark)
-        }
+        dark || self.light.is_none()
     }
 
     /// Applies a manual scheme to looks that offer both palettes.
@@ -334,6 +340,24 @@ mod tests {
             let dark = system.clone().with_color_scheme(ColorScheme::Dark);
             assert_eq!(light.scheme(true), system.scheme(false), "{look:?}");
             assert_eq!(dark.scheme(false), system.scheme(true), "{look:?}");
+        }
+    }
+
+    #[test]
+    fn a_manual_scheme_colours_the_whole_overlay_like_the_same_scheme_under_auto() {
+        for look in [Look::Plain, Look::Neon] {
+            let auto = Style::of(look);
+            for (manual, auto_dark) in [(ColorScheme::Dark, true), (ColorScheme::Light, false)] {
+                let chosen = auto.clone().with_color_scheme(manual);
+                let want = overlay::Neon::resolve(&auto, auto_dark);
+                for system_dark in [true, false] {
+                    let got = overlay::Neon::resolve(&chosen, system_dark);
+                    assert_eq!(
+                        got, want,
+                        "{look:?} {manual:?} on system dark={system_dark}"
+                    );
+                }
+            }
         }
     }
 

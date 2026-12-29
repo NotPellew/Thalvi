@@ -2,8 +2,8 @@
 """Helpers for the GNOME mode of thalvi-desktop-rig; each subcommand runs inside the rig's sandbox.
 
 Daemons (started by the rig): logind, input, execd, mic, and (when installed) the real xdg-desktop-portal and
-its GNOME backend. Tools: shot, windows, focus, key, down, up, type, clip, clip-set, victim, portal-*, and
-exec (a client for the execd socket, run on the host).
+its GNOME backend. Tools: shot, windows, focus, key, down, up, type, lock, unlock, clip, clip-set,
+victim, portal-*, and exec (a client for the execd socket, run on the host).
 """
 import json
 import os
@@ -16,6 +16,7 @@ import time
 RUNTIME = "/run/user/%d" % os.getuid()
 INPUT_SOCKET = RUNTIME + "/rig-input.sock"
 EXEC_SOCKET = RUNTIME + "/rig-exec.sock"
+SYSTEM_BUS = "unix:path=" + RUNTIME + "/rig-system-bus"
 # gnome-shell answers Screenshot calls only from the owner of a name on its Screenshot allow-list and
 # Introspect calls only from the owner of a portal backend name (DBusSenderChecker allow-lists in
 # gnome-shell's js/ui/screenshot.js and js/misc/introspect.js). The real xdg-desktop-portal-gnome owns
@@ -38,6 +39,8 @@ LOGIND_XML = """<node>
  <method name="GetSession"><arg type="s" direction="in"/><arg type="o" direction="out"/></method>
  <method name="GetSessionByPID"><arg type="u" direction="in"/><arg type="o" direction="out"/></method>
  <method name="GetUser"><arg type="u" direction="in"/><arg type="o" direction="out"/></method>
+ <method name="LockSession"><arg type="s" direction="in"/></method>
+ <method name="UnlockSession"><arg type="s" direction="in"/></method>
  <method name="ListSessions"><arg type="a(susso)" direction="out"/></method>
  <method name="Inhibit"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="h" direction="out"/></method>
  <method name="CanSuspend"><arg type="s" direction="out"/></method>
@@ -71,6 +74,13 @@ SESSION_XML = """<node>
  <property name="IdleHint" type="b" access="read"/>
  <property name="LockedHint" type="b" access="read"/>
 </interface></node>"""
+# gnome-shell has a lock screen only beside a display manager.
+GDM_XML = """<node>
+<interface name="org.gnome.DisplayManager.Manager">
+ <method name="RegisterSession"/>
+ <method name="RegisterDisplay"/>
+ <property name="Version" type="s" access="read"/>
+</interface></node>"""
 USER_XML = """<node>
 <interface name="org.freedesktop.login1.User">
  <property name="UID" type="u" access="read"/><property name="Name" type="s" access="read"/>
@@ -88,6 +98,7 @@ def run_logind():
     uid = os.getuid()
     session = "/org/freedesktop/login1/session/_31"
     user = "/org/freedesktop/login1/user/_%d" % uid
+    gdm = "/org/gnome/DisplayManager/Manager"
     fds = []
     props = {
         "/org/freedesktop/login1": {
@@ -99,6 +110,7 @@ def run_logind():
             "Seat": ("(so)", ("seat0", "/org/freedesktop/login1/seat/seat0")),
             "User": ("(uo)", (uid, user)), "IdleHint": ("b", False), "LockedHint": ("b", False),
         },
+        gdm: {"Version": ("s", "50.0")},
         user: {
             "UID": ("u", uid), "Name": ("s", "rig"), "State": ("s", "active"),
             "Sessions": ("a(so)", [("1", session)]), "Display": ("(so)", ("1", session)), "IdleHint": ("b", False),
@@ -116,6 +128,15 @@ def run_logind():
             read, write = os.pipe()
             fds.append(write)
             inv.return_value_with_unix_fd_list(GLib.Variant("(h)", (0,)), Gio.UnixFDList.new_from_array([read]))
+        elif method in ("LockSession", "UnlockSession"):
+            conn.emit_signal(None, session, "org.freedesktop.login1.Session", method.removesuffix("Session"), None)
+            inv.return_value(None)
+        elif method == "SetLockedHint":
+            props[session]["LockedHint"] = ("b", params.unpack()[0])
+            changed = {"LockedHint": GLib.Variant(*props[session]["LockedHint"])}
+            conn.emit_signal(None, session, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                             GLib.Variant("(sa{sv}as)", ("org.freedesktop.login1.Session", changed, [])))
+            inv.return_value(None)
         elif method.startswith("Can"):
             inv.return_value(GLib.Variant("(s)", ("na",)))
         else:
@@ -126,13 +147,24 @@ def run_logind():
         return GLib.Variant(*typed) if typed else None
 
     def on_bus(conn, name):
-        for xml, path in ((LOGIND_XML, "/org/freedesktop/login1"), (SESSION_XML, session), (USER_XML, user)):
+        for xml, path in ((LOGIND_XML, "/org/freedesktop/login1"), (SESSION_XML, session), (USER_XML, user), (GDM_XML, gdm)):
             for info in Gio.DBusNodeInfo.new_for_xml(xml).interfaces:
                 conn.register_object(path, info, on_call, on_get, None)
 
     Gio.bus_own_name(Gio.BusType.SYSTEM, "org.freedesktop.login1", Gio.BusNameOwnerFlags.NONE, on_bus, None,
                      lambda *_: sys.exit(1))
+    Gio.bus_own_name(Gio.BusType.SYSTEM, "org.gnome.DisplayManager", Gio.BusNameOwnerFlags.NONE, None, None, None)
     GLib.MainLoop().run()
+
+
+def set_locked(locked):
+    """Asks logind for what `loginctl lock-session` and `unlock-session` ask; gnome-shell acts on it."""
+    _, Gio, GLib = gio()
+    flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+    Gio.DBusConnection.new_for_address_sync(SYSTEM_BUS, flags, None, None).call_sync(
+        "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
+        "LockSession" if locked else "UnlockSession", GLib.Variant("(s)", ("1",)), None,
+        Gio.DBusCallFlags.NONE, 5000, None)
 
 
 def run_input():
@@ -530,6 +562,8 @@ def main(argv):
         print(json.dumps([w.get("title") for w in windows().values() if w.get("has-focus")]))
     elif verb in ("key", "down", "up", "type") and len(argv) == 3:
         send_input("%s %s" % (verb, argv[2]))
+    elif verb in ("lock", "unlock"):
+        set_locked(verb == "lock")
     elif verb == "clip":
         run_clip()
     elif verb == "clip-set" and len(argv) >= 3:
