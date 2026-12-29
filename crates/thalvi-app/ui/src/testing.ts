@@ -1,7 +1,7 @@
 // Test doubles shared by the page tests.
 
 import { vi } from "vitest";
-import { OVERLAY_PREVIEW_STATES, type AudioStatus, type PasteKeysState, type Backend, type BuildInfo, type ChatBuild, type ChatModelInfo, type CurrentApp, type Draft, type HistoryEntry, type KeyDefaults, type Learning, type LiveEntry, type OverlayPreviewState, type PendingModel, type SpeechEntry, type SwitchState, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
+import { OVERLAY_PREVIEW_STATES, type AudioStatus, type PasteKeysState, type Backend, type BuildInfo, type ChatBuild, type ChatModelInfo, type CurrentApp, type Draft, type HistoryEntry, type KeyDefaults, type KeyGrant, type Learning, type LiveEntry, type OverlayPreviewState, type PendingModel, type SpeechEntry, type SwitchState, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
 import { applyPatch } from "./fake.ts";
 import type { SettingsPatch } from "./patch.ts";
 
@@ -220,7 +220,10 @@ export function stubBackend(settings: Settings = SETTINGS, initial: Status = { s
     copyText: vi.fn<(text: string) => Promise<void>>(() => Promise.resolve()),
     deleteDraft: vi.fn<(id: number) => Promise<void>>(() => Promise.resolve()),
     onOpenPage: vi.fn((listener: (page: string) => void) => pageListeners.push(listener)),
-    getHoldKeyUnavailable: vi.fn<() => Promise<string | null>>(() => Promise.resolve(null)),
+    getKeyGrant: vi.fn<() => Promise<KeyGrant | null>>(() => Promise.resolve(null)),
+    onKeyGrant: vi.fn<(listener: (grant: KeyGrant) => void) => void>(),
+    setUpKeys: vi.fn<() => Promise<void>>(() => Promise.resolve()),
+    changeKeys: vi.fn<() => Promise<boolean>>(() => Promise.resolve(false)),
     getAppStylesUnavailable: vi.fn<() => Promise<string | null>>(() => Promise.resolve(null)),
     getCurrentApp: vi.fn<() => Promise<CurrentApp | null>>(() => Promise.resolve(null)),
     getKeyDefaults: vi.fn<() => Promise<KeyDefaults>>(() =>

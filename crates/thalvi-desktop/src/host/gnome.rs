@@ -3,7 +3,10 @@
 
 mod lazy;
 mod portal;
+mod shortcuts;
 mod toolkit;
+
+pub use self::shortcuts::APP_ID;
 
 use self::lazy::LazyPortal;
 use self::portal::{Portal, PortalFailure};
@@ -16,11 +19,11 @@ use std::time::{Duration, Instant};
 
 use super::command::{CommandRunner, SystemRunner, tool};
 use super::{
-    App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, HoldReport, HoldSource, Host,
-    HostError, InputCall, Linking, NO_APP_KNOWN, PasteKeys, PasteText, Reference, Restored, WebUrl,
-    WindowApp,
+    App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, HoldSource, Host, HostError, InputCall,
+    KeyGrant, KeyReport, KeyRequest, Linking, NO_APP_KNOWN, PasteKeys, PasteText, Reference,
+    Restored, WebUrl, WindowApp,
 };
-use crate::hold::{HoldChange, KeyBind, ListKey};
+use crate::hold::{HoldChange, KeyBind};
 use crate::learn::{FieldLimit, FieldProbe};
 
 /// How the host waits between a paste and Enter, the same pause Hyprland's `wtype -s 250` makes
@@ -101,24 +104,33 @@ impl Gnome {
         }
     }
 
-    /// GNOME cannot tell an app when a key is let go, so a held key cannot dictate.
+    /// Asks GNOME for one global shortcut per row, in the background: `on_report` tells how that
+    /// went. Until the user has set the keys up, only [`KeyRequest::SetUp`] asks.
     ///
     /// # Errors
-    /// Never fails.
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "the same signature as the other hosts, whose hook can fail"
-    )]
+    /// [`HostError::Unsupported`] when the watch could not start.
     pub fn watch_hold_keys(
-        _keys: &[KeyBind],
-        _on_change: impl Fn(usize, HoldChange) + Send + 'static,
-        _on_list_key: impl Fn(ListKey) + Send + 'static,
-        _on_enter: impl Fn() + Send + 'static,
-        _on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
+        keys: &[KeyBind],
+        request: KeyRequest,
+        on_change: impl Fn(usize, HoldChange) + Send + 'static,
+        on_report: impl Fn(KeyReport) + Send + 'static,
     ) -> Result<HoldSource, HostError> {
-        Ok(HoldSource::Unavailable(
-            "GNOME Wayland does not tell Thalvi when a key is let go, so holding a key to dictate or write is unavailable. The wake word still works.",
-        ))
+        let record = shortcuts::Record::per_user();
+        if !record.allows(request, keys) {
+            on_report(KeyReport::Grant(KeyGrant::NotSetUp));
+            return Ok(HoldSource::Unavailable(
+                "GNOME gives Thalvi its keys once you press Set up keys in GNOME in Settings → Listening & keys. The wake word works meanwhile.",
+            ));
+        }
+        shortcuts::watch(
+            keys.to_vec(),
+            request,
+            record,
+            shortcuts::connect,
+            on_change,
+            on_report,
+        )
+        .map(HoldSource::Watching)
     }
 
     /// Control is available through the agent and overlay only.
@@ -422,10 +434,12 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
         ))
     }
 
-    fn copy_audio(&self, _path: &Path, _into: Option<&Target>) -> Result<AudioDelivery, HostError> {
-        Err(HostError::Unsupported(
-            "GNOME Wayland cannot detect the release of the audio key.".to_owned(),
-        ))
+    fn copy_audio(&self, path: &Path, _into: Option<&Target>) -> Result<AudioDelivery, HostError> {
+        let url = reqwest::Url::from_file_path(path).map_err(|()| {
+            HostError::NothingTyped("The recording needs an absolute file path.".to_owned())
+        })?;
+        self.toolkit.set_clipboard_file(url.as_str())?;
+        Ok(AudioDelivery::Copied)
     }
 
     fn link_reference(
@@ -520,7 +534,6 @@ mod tests {
     use super::super::command::{CommandError, fakes::FakeRunner};
     use super::portal::{Opened, Session};
     use super::*;
-    use crate::hold::{Action, KeyMode, KeyName};
 
     /// A clipboard that keeps what it is given, or refuses it, and a fixed work area.
     #[derive(Default)]
@@ -536,6 +549,10 @@ mod tests {
             }
             self.clipboard.lock().unwrap().push(text.to_owned());
             Ok(())
+        }
+
+        fn set_clipboard_file(&self, uri: &str) -> Result<(), HostError> {
+            self.set_clipboard(uri)
         }
 
         fn work_area_top(&self) -> Result<f64, HostError> {
@@ -759,22 +776,6 @@ mod tests {
                 "detached gio open /home/me/My Notes"
             ]
         );
-    }
-
-    #[test]
-    fn the_hold_key_is_no_failure_on_gnome_but_says_why_it_does_nothing() {
-        let source = Gnome::watch_hold_keys(
-            &[KeyBind::new(
-                Action::Dictate,
-                KeyMode::Hold,
-                KeyName::alt_z(),
-            )],
-            |_, _| {},
-            drop,
-            || {},
-            drop,
-        );
-        assert!(matches!(source, Ok(HoldSource::Unavailable(reason)) if reason.contains("let go")));
     }
 
     #[test]

@@ -483,9 +483,9 @@ Afterwards `$R/out/victim.txt` holds the pasted text (once per paste) and
 Start with **Paste & actions → Paste into the focused window (at your own risk)**
 off (the default). GNOME then delivers to the clipboard and shows the manual
 paste notice. The opt-in RemoteDesktop paste path needs a separate check in
-a disposable editor. A portal grant alone does not prove delivery. Physical hold shortcuts are
-unavailable on GNOME Wayland. The CLI hold controls below exercise the engine;
-they do not establish a working keyboard shortcut.
+a disposable editor. A portal grant alone does not prove delivery. The CLI hold controls below
+exercise the engine; for the real keys follow
+[Keys on GNOME](features/controls.md#keys-on-gnome).
 
 After Launch and Doctor, keep the victim alive in a separate managed command
 (run it through `hosted`, so the shell sees its window and `gnome focus` names it):

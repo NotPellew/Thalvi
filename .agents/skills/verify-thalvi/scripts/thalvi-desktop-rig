@@ -30,8 +30,9 @@ app-start R BIN [--config F] [--env K=V]... [--tag NAME] [--trace] [--hosted] [-
                            start BIN (a thalvi-desktop binary) in its own sandbox; stdout/stderr go to R/out/app-NAME.log;
                            --whisper gives the app the Whisper helpers in DIR/cpu and DIR/vulkan (as whisper-helper builds them);
                            --trace records every socket the app and its children open to R/out/trace-NAME.txt (strace);
-                           --hosted starts it from Hyprland, in the compositor's PID namespace, so its windows have
-                           PIDs the compositor reports: needed for Thalvi to find a window to type into
+                           --hosted starts it from the compositor's side, in its PID namespace, so its windows have
+                           PIDs the compositor reports: needed for Thalvi to find a window to type into, and on GNOME
+                           for the portal, which gives keys only to a caller it can identify
 victim R                   a terminal that writes every byte typed into it to R/out/typed.txt (Hyprland runs)
 app-stop R                 stop the app started last (by recorded PID)
 ctl R ARGS...              run `thalvi-desktop ARGS` against the running app (pause, resume, toggle, status, cancel)
@@ -688,18 +689,23 @@ cmd_app_start() {
   local calls=socket,socketpair,connect,bind,sendto,sendmmsg
   [ "$trace" = 0 ] || wrap=(strace -f --seccomp-bpf -qq -tt -s 200 -e "trace=$calls" -o "/tmp/out/trace-$tag.txt")
   if [ "$hosted" = 1 ]; then
-    not_gnome "$r" "app-start --hosted"
-    # Hyprland starts the app, so the app shares the compositor's sandbox and PID namespace (see cmd_victim).
+    # The compositor starts the app, so the app shares its sandbox and PID namespace (see cmd_victim and cmd_hosted).
+    local toolkit=()
+    [ -e "$r/gnome" ] || toolkit=(GDK_BACKEND=wayland)
     cp "$bin" "$r/home/app-bin"
     find "$(dirname "$bin")" -maxdepth 1 -name '*.so' -exec cp {} "$r/home/" \;
     [ ! -e "$r/mic" ] || plain+=(PIPEWIRE_REMOTE=rig-pipewire)
     cat > "$r/home/app-run.sh" <<EOF
 #!/usr/bin/env bash
 exec > >(while IFS= read -r line; do t=\$EPOCHREALTIME; f=\${t#*[.,]}; printf "%(%T)T.%s %s\n" "\${t%[.,]*}" "\${f:0:3}" "\$line"; done > /tmp/out/app-$tag.log) 2>&1
-exec env GDK_BACKEND=wayland ${plain[*]} ${wrap[*]} /home/rig/app-bin
+exec env ${toolkit[*]} ${plain[*]} ${wrap[*]} /home/rig/app-bin
 EOF
     chmod +x "$r/home/app-run.sh"
-    run_hypr "$r" dispatch exec /home/rig/app-run.sh > /dev/null
+    if [ -e "$r/gnome" ]; then
+      cmd_hosted "$r" bash -c "setsid /home/rig/app-run.sh > /dev/null 2>&1 &" > /dev/null
+    else
+      run_hypr "$r" dispatch exec /home/rig/app-run.sh > /dev/null
+    fi
     : > "$r/app.pid"
     touch "$r/app.hosted"
   else
@@ -713,8 +719,12 @@ EOF
 
 cmd_app_stop() {
   local r=$1
-  # Only a process of the compositor's PID namespace can signal the hosted app, so Hyprland runs the pkill.
-  [ ! -e "$r/app.hosted" ] || { run_hypr "$r" dispatch exec "pkill -x app-bin" > /dev/null; rm -f "$r/app.hosted"; sleep 2; }
+  # Only a process of the compositor's PID namespace can signal the hosted app, so the compositor's side runs the pkill.
+  if [ -e "$r/app.hosted" ]; then
+    if [ -e "$r/gnome" ]; then cmd_hosted "$r" pkill -x app-bin > /dev/null; else run_hypr "$r" dispatch exec "pkill -x app-bin" > /dev/null; fi
+    rm -f "$r/app.hosted"
+    sleep 2
+  fi
   stop_holder "$r" "$r/app.pid"
 }
 

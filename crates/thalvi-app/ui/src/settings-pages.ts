@@ -11,6 +11,7 @@ import type {
   HistoryEntry,
   HistoryOutcome,
   KeyBind,
+  KeyGrant,
   KeyDefaults,
   KeyMode,
   Learning,
@@ -64,8 +65,8 @@ export interface PageContext {
   microphones: string[] | { error: string };
   /** The microphone actually open when the pages were built. */
   audio: AudioStatus;
-  /** Why this desktop offers no hold key, or null where it does. */
-  holdKeyUnavailable: string | null;
+  /** What GNOME, which hands out keys itself, has given Thalvi; null on the other desktops. */
+  keyGrant: KeyGrant | null;
   /** Why this desktop cannot match app styles, or null where it can. */
   appStylesUnavailable: string | null;
   /** The keys this desktop starts with. */
@@ -99,6 +100,8 @@ export interface PageContext {
     words: () => void;
     /** The update's state changed. */
     update: (state: UpdateState) => void;
+    /** GNOME granted, changed or took back the keys. */
+    keyGrant: (grant: KeyGrant) => void;
   };
   /** Applies `change` on top of the settings now held; rejects with the plain reason it was refused, and then nothing changed. */
   apply: (change: (settings: Settings) => void, options?: ApplyOptions) => Promise<void>;
@@ -1056,20 +1059,22 @@ function keybindRow(
   index: number,
   bind: KeyBind,
   { settings, controls, apply }: PageContext,
+  grant: () => KeyGrant | null,
   rebuilt: () => void,
-): HTMLElement {
+): { node: HTMLElement; refresh: () => void } {
   const label = `Key ${String(index + 1)}`;
-  const shown = el("kbd", { class: "key", "aria-live": "polite" }, keyLabel(bind.key));
+  const shown = el("kbd", { class: "key", "aria-live": "polite" });
   const meaning = el("span", { class: "keys-meaning" });
   const hint = el("small", {});
   const applied = el("small", { class: "applied keybind-applied", role: "status" });
   const problem = note();
   problem.classList.add("keybind-note");
   const describe = (saved: KeyBind): void => {
-    shown.textContent = keyLabel(saved.key);
+    const key = keyShown(saved.key, grant(), index);
+    shown.textContent = key.label;
     const fixed = fixedMode(saved.action);
     const how = fixed ? "" : ` · ${KEY_MODE_LABELS[saved.mode]}`;
-    meaning.textContent = `${how} · ${KEY_ACTION_LABELS[saved.action]}`;
+    meaning.textContent = `${how} · ${KEY_ACTION_LABELS[saved.action]}${key.note}`;
     hint.textContent = fixedMode(saved.action) ? FIXED_HINTS[saved.action] : MODE_HINTS[saved.action][saved.mode];
     mode.field.value = saved.mode;
     mode.field.disabled = fixed;
@@ -1137,7 +1142,7 @@ function keybindRow(
   const editorId = `keys-editor-${String(index + 1)}`;
   const editor = el("div", { class: "trow keys-editor", id: editorId, role: "group", "aria-label": `Edit ${label}`, hidden: true },
     el("span", { class: "keys-group" }, action.node, mode.node),
-    el("span", { class: "keys-group keys-actions" }, pick, remove),
+    el("span", { class: "keys-group keys-actions" }, ...(grant() === null ? [pick] : []), remove),
   );
   const toggle = button("Edit", () => {
     const opening = editor.hidden;
@@ -1155,7 +1160,7 @@ function keybindRow(
     toggle.setAttribute("aria-expanded", "false");
     toggle.focus();
   });
-  return el(
+  const node = el(
     "div",
     { class: "row", "data-label": label.toLowerCase() },
     el("div", { class: "what" }, el("span", {}, label), hint),
@@ -1166,23 +1171,85 @@ function keybindRow(
       problem,
     )),
   );
+  return { node, refresh: () => { describe(settings.keys[index] ?? bind); } };
 }
+
+/** A row's key: the one saved, or on a desktop that hands out keys what it granted, as that desktop writes it. */
+function keyShown(saved: string, grant: KeyGrant | null, index: number): { label: string; note: string } {
+  if (grant === null) return { label: keyLabel(saved), note: "" };
+  if (grant.kind !== "granted") return { label: keyLabel(saved), note: " · not set up" };
+  const trigger = grant.triggers[index] ?? null;
+  if (trigger === null) return { label: "No key", note: " · set one in GNOME" };
+  // GNOME writes "Press <Control><Alt>d" in the user's language; only the English word is known here.
+  const label = trigger
+    .replace(/^Press /, "")
+    .replace("<Control>", "Ctrl+")
+    .replace(/<(\w+)>/g, "$1+")
+    .replace(/\+\w$/, (letter) => letter.toUpperCase());
+  return { label, note: " · set in GNOME" };
+}
+
+/** Setting up and changing the keys where GNOME hands them out, and why it gave none. */
+function gnomeKeys(backend: Backend): { node: HTMLElement; show: (grant: KeyGrant) => void } {
+  const failure = banner("warning");
+  const where = banner("info");
+  const problem = note();
+  const clear = (): void => {
+    say(where, "");
+    say(problem, "");
+  };
+  const setUp = button("Set up keys in GNOME…", () => {
+    clear();
+    backend.setUpKeys().catch((error: unknown) => {
+      say(problem, errorText(error));
+    });
+  });
+  const change = button("Change in GNOME…", () => {
+    clear();
+    backend.changeKeys().then((opened) => {
+      if (!opened) say(where, "Change them in GNOME’s own Settings: Apps → Thalvi → Global Shortcuts.");
+    }, (error: unknown) => {
+      say(problem, errorText(error));
+    });
+  });
+  const hint = el("small", {});
+  const node = row("Keys in GNOME", null, el("span", { class: "stack" }, setUp, change, where, problem), el("div", {}, hint, failure));
+  return {
+    node,
+    show: (grant) => {
+      clear();
+      say(failure, grant.kind === "failed" ? grant.reason : "");
+      const hadFocus = document.activeElement === setUp || document.activeElement === change;
+      setUp.hidden = grant.kind === "granted";
+      change.hidden = !setUp.hidden;
+      if (hadFocus) (setUp.hidden ? change : setUp).focus();
+      hint.textContent = GNOME_KEY_HINTS[grant.kind];
+    },
+  };
+}
+
+const GNOME_KEY_HINTS: Readonly<Record<KeyGrant["kind"], string>> = {
+  not_set_up: "GNOME asks you once which keys to use. This also adds Thalvi to the app menu.",
+  asking: "Choose Add in GNOME’s dialog.",
+  granted: "GNOME holds these keys for Thalvi.",
+  failed: "The keys do nothing until you set them up.",
+};
 
 /** The list of keybinds: each row's action, mode and key, adding a row, and the desktop's defaults. */
 function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement[] } {
-  const { holdKeyUnavailable, settings, apply, keyDefaults } = context;
-  if (holdKeyUnavailable !== null) {
-    return { rows: [banner("info", holdKeyUnavailable)], add: [] };
-  }
+  const { settings, apply, keyDefaults, live, backend } = context;
+  let grant = context.keyGrant;
+  let shownRows: ReturnType<typeof keybindRow>[] = [];
   const list = el("div", { class: "keys" });
   const applied = el("small", { class: "applied keybind-applied", role: "status" });
   const problem = note();
   problem.classList.add("keybind-note");
   const render = (focus: number | null = null): void => {
-    const rows = settings.keys.map((bind, index) => keybindRow(index, bind, context, () => {
+    shownRows = settings.keys.map((bind, index) => keybindRow(index, bind, context, () => grant, () => {
       render(settings.keys.length === 0 ? null : Math.min(index, settings.keys.length - 1));
       if (settings.keys.length === 0) add.focus();
     }));
+    const rows = shownRows.map((shown) => shown.node);
     if (rows.length === 0) {
       rows.push(row("Keys", "No keys yet. Add one to get started.", el("span", {})));
     }
@@ -1229,18 +1296,25 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
     );
   }, "destructive");
   render();
+  const gnome = grant === null ? null : gnomeKeys(backend);
+  if (grant !== null) gnome?.show(grant);
+  live.keyGrant = (next) => {
+    grant = next;
+    for (const shown of shownRows) shown.refresh();
+    gnome?.show(next);
+  };
   return {
-    rows: [list],
+    rows: gnome === null ? [list] : [list, gnome.node],
     add: [row("Add a keybind", "Edit a key to dictate, write or record audio.", el("span", { class: "stack" }, add, restore, applied, problem))],
   };
 }
 
 /** The Desktop control switch and its one key: a press starts a request, the next ends it. */
-function desktopControl({ settings, controls, apply, holdKeyUnavailable }: PageContext): HTMLElement[] {
+function desktopControl({ settings, controls, apply, keyGrant }: PageContext): HTMLElement[] {
   const toggle = controls.toggle(settings.desktop_control, (wanted) => apply((next) => {
     next.desktop_control = wanted;
   }));
-  if (holdKeyUnavailable !== null) {
+  if (keyGrant !== null) {
     return [row("Desktop control", [
       "There’s no global Control key on this desktop.",
       "Use thalvi-desktop control-toggle to start and end a request.",
@@ -1291,8 +1365,8 @@ function desktopControl({ settings, controls, apply, holdKeyUnavailable }: PageC
 }
 
 /** Where the Record audio key pastes: a switch for every app and a list of apps that only get a copy. */
-function audioPaste({ holdKeyUnavailable, settings, controls, apply, backend }: PageContext): HTMLElement[] {
-  if (holdKeyUnavailable !== null) return [];
+function audioPaste({ keyGrant, settings, controls, apply, backend }: PageContext): HTMLElement[] {
+  if (keyGrant !== null) return [];
   const problem = note();
   const setAudio = (change: (audio: Settings["audio"]) => Settings["audio"]): Promise<void> => {
     say(problem, "");
