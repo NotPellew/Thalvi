@@ -121,10 +121,44 @@ def text_value(acc):
 OPTION_ROLES = {"table cell", "menu item", "list item", "option", "tree item"}
 
 
-def option_nodes(app):
+def option_nodes(combo):
+    result = []
+    for node in walk(combo):
+        if role(node) not in OPTION_ROLES:
+            continue
+        states = state_names(node)
+        parent = None
+        try:
+            parent = node.get_parent()
+        except Exception:
+            pass
+        parent_role = role(parent) if parent is not None else ""
+        if "transient" in states or parent_role in ("tree table", "menu", "list box"):
+            result.append(node)
+    return result
+
+
+def inside_combo(node):
+    try:
+        parent = node.get_parent()
+    except Exception:
+        return False
+    while parent is not None:
+        if role(parent) == "combo box":
+            return True
+        try:
+            parent = parent.get_parent()
+        except Exception:
+            return False
+    return False
+
+
+def popup_option_nodes(app):
     result = []
     for node in walk(app):
         if role(node) not in OPTION_ROLES:
+            continue
+        if inside_combo(node):
             continue
         states = state_names(node)
         parent = None
@@ -166,41 +200,75 @@ def close_combo_popup():
         pass
 
 
-def wait_options(app, present, seconds):
+def find_combo(app, control_name):
+    wanted = control_name.strip().casefold()
+    for node in walk(app):
+        if role(node) == "combo box" and name(node).casefold() == wanted:
+            return node
+    return None
+
+
+def scoped_options_ready(nodes):
+    for node in nodes:
+        if "transient" in state_names(node):
+            return True
+        try:
+            parent_role = role(node.get_parent())
+        except Exception:
+            parent_role = ""
+        if parent_role != "menu":
+            return True
+    return False
+
+
+def live_option_nodes(app, combo):
+    popup = popup_option_nodes(app)
+    if popup:
+        return popup
+    return option_nodes(combo)
+
+
+def wait_options(app, combo, seconds, need_selected=False, opened=False):
     deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        nodes = option_nodes(app)
-        if bool(nodes) == present:
-            return nodes
+    while True:
+        popup = popup_option_nodes(app)
+        if popup and (not need_selected or selected_option(popup) is not None):
+            return popup
+        scoped = option_nodes(combo)
+        if scoped and (not opened or scoped_options_ready(scoped)) and (
+            not need_selected or selected_option(scoped) is not None
+        ):
+            return scoped
+        if time.monotonic() >= deadline:
+            return popup or scoped
         time.sleep(0.08)
-    return option_nodes(app)
 
 
 def combo_value(app, combo):
-    nodes = option_nodes(app)
-    opened = False
-    if not nodes:
-        try:
-            if not Atspi.Action.do_action(combo, 0):
-                return "value not exposed"
-        except Exception:
+    nodes = option_nodes(combo)
+    value = selected_option(nodes) if nodes else None
+    if value:
+        return value
+    popup = popup_option_nodes(app)
+    if popup:
+        value = selected_option(popup)
+        if value:
+            return value
+    try:
+        if not Atspi.Action.do_action(combo, 0):
             return "value not exposed"
-        opened = True
-        nodes = wait_options(app, True, 1.0)
-        if not nodes:
-            close_combo_popup()
-            wait_options(app, False, 1.0)
-            return "value not exposed"
+    except Exception:
+        return "value not exposed"
+    nodes = wait_options(app, combo, 1.0, need_selected=True, opened=True)
     value = selected_option(nodes)
-    if opened:
-        close_combo_popup()
-        wait_options(app, False, 1.0)
+    close_combo_popup()
+    time.sleep(0.08)
     return value or "value not exposed"
 
 
 def choose_option(app, combo, control_name, option_text):
-    nodes = option_nodes(app)
     opened = False
+    nodes = popup_option_nodes(app)
     if not nodes:
         try:
             if not Atspi.Action.do_action(combo, 0):
@@ -210,11 +278,10 @@ def choose_option(app, combo, control_name, option_text):
             print(f'could not open drop-down "{control_name}": {error}', file=sys.stderr)
             return 1
         opened = True
-        nodes = wait_options(app, True, 1.0)
+        nodes = wait_options(app, combo, 1.0, opened=True)
     if not nodes:
         if opened:
             close_combo_popup()
-            wait_options(app, False, 1.0)
         print(f'could not read the options of drop-down "{control_name}"', file=sys.stderr)
         return 1
     names = [name(node) for node in nodes]
@@ -223,7 +290,7 @@ def choose_option(app, combo, control_name, option_text):
     if not matches:
         if opened:
             close_combo_popup()
-            wait_options(app, False, 1.0)
+            time.sleep(0.08)
         print(f'no option "{option_text}" in drop-down "{control_name}". Options: {", ".join(names)}', file=sys.stderr)
         return 1
     target = matches[0]
@@ -262,27 +329,24 @@ def choose_option(app, combo, control_name, option_text):
         if opened:
             close_combo_popup()
         return 1
+    time.sleep(0.12)
+    if popup_option_nodes(app):
+        close_combo_popup()
+        time.sleep(0.08)
     deadline = time.monotonic() + 3.0
     confirmed = False
     while time.monotonic() < deadline:
+        current = find_combo(app, control_name) or combo
+        value = combo_value(app, current)
+        if value.casefold() == option_text.casefold():
+            confirmed = True
+            break
         time.sleep(0.12)
-        current = option_nodes(app)
-        if current:
-            if selected_option(current) == option_text:
-                confirmed = True
-                break
-        else:
-            value = combo_value(app, combo)
-            if value.casefold() == option_text.casefold():
-                confirmed = True
-                break
-    if option_nodes(app):
-        close_combo_popup()
-        wait_options(app, False, 1.0)
     if not confirmed:
         print(f'the drop-down "{control_name}" did not become "{option_text}"', file=sys.stderr)
         return 1
     return 0
+
 
 def describe(acc):
     kind_role = role(acc)
@@ -319,12 +383,16 @@ def controls(read_combo=False):
     if app is None:
         return []
     found = []
+    combos = []
     for node in walk(app):
         info = describe(node)
         if info is not None:
             if read_combo and info["kind"] == "drop-down":
-                info["value"] = combo_value(app, node)
+                combos.append((info, node))
             found.append(info)
+    for info, node in combos:
+        current = find_combo(app, info["name"]) or node
+        info["value"] = combo_value(app, current)
     return found
 
 
@@ -462,11 +530,6 @@ def cmd_wait_value(wanted, expected, seconds):
     return 1
 
 
-def cmd_settle(seconds):
-    wait_stable(current_snapshot(), float(seconds))
-    return 0
-
-
 def cmd_choose(wanted, option_text):
     app = find_settings_app()
     if app is None:
@@ -484,7 +547,7 @@ def cmd_choose(wanted, option_text):
 
 def main(argv):
     if len(argv) < 2:
-        print("usage: try-app-atspi.py look|press NAME|focus NAME|choose NAME OPTION|wait-value NAME TEXT SECONDS|settle SECONDS", file=sys.stderr)
+        print("usage: try-app-atspi.py look|press NAME|focus NAME|choose NAME OPTION|wait-value NAME TEXT SECONDS", file=sys.stderr)
         return 2
     try:
         command = argv[1]
@@ -498,12 +561,10 @@ def main(argv):
             return cmd_choose(argv[2], argv[3])
         if command == "wait-value" and len(argv) == 5:
             return cmd_wait_value(argv[2], argv[3], argv[4])
-        if command == "settle" and len(argv) == 3:
-            return cmd_settle(argv[2])
     except Exception as error:
         print(f"accessibility control failed: {error}", file=sys.stderr)
         return 1
-    print("usage: try-app-atspi.py look|press NAME|focus NAME|choose NAME OPTION|wait-value NAME TEXT SECONDS|settle SECONDS", file=sys.stderr)
+    print("usage: try-app-atspi.py look|press NAME|focus NAME|choose NAME OPTION|wait-value NAME TEXT SECONDS", file=sys.stderr)
     return 2
 
 

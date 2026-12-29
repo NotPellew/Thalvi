@@ -382,16 +382,12 @@ function Get-OwnProcessStart {
   return (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o')
 }
 
-function Normalize-ProcessStart($Start) {
-  if ($Start -is [datetime]) { return $Start.ToUniversalTime().ToString('o') }
-  return [string]$Start
-}
-
 function Test-ProcessIdentity([int]$ProcessId, $Start) {
-  $normalized = Normalize-ProcessStart $Start
-  if ($ProcessId -le 0 -or [string]::IsNullOrEmpty($normalized)) { return $false }
+  if ($ProcessId -le 0 -or $null -eq $Start) { return $false }
+  $expected = if ($Start -is [datetime]) { $Start.ToUniversalTime().ToString('o') } else { [string]$Start }
+  if ([string]::IsNullOrEmpty($expected)) { return $false }
   $actual = Get-ProcessStart $ProcessId
-  return ($null -ne $actual -and $actual -eq $normalized)
+  return ($null -ne $actual -and $actual -eq $expected)
 }
 
 function Read-JsonFile([string]$Path) {
@@ -894,6 +890,7 @@ function ConvertTo-ClipboardSnapshot($Data) {
     [System.Windows.Forms.DataFormats]::FileNameW,
     [System.Windows.Forms.DataFormats]::StringFormat,
     [System.Windows.Forms.DataFormats]::Bitmap,
+    [System.Drawing.Bitmap].FullName,
     [System.Windows.Forms.DataFormats]::Dib
   )
   $unsupported = @($formats | Where-Object { $allowed -notcontains $_ })
@@ -925,11 +922,15 @@ function ConvertTo-ClipboardSnapshot($Data) {
   }
   $imagePng = $null
   $hasImageFormat = $Data.GetDataPresent([System.Windows.Forms.DataFormats]::Bitmap) -or
+    $Data.GetDataPresent([System.Drawing.Bitmap].FullName) -or
     $Data.GetDataPresent([System.Windows.Forms.DataFormats]::Dib)
   if ($hasImageFormat) {
     $image = $null
     if ($Data.GetDataPresent([System.Windows.Forms.DataFormats]::Bitmap)) {
       try { $image = $Data.GetData([System.Windows.Forms.DataFormats]::Bitmap) } catch { $image = $null }
+    }
+    if ($null -eq $image -and $Data.GetDataPresent([System.Drawing.Bitmap].FullName)) {
+      try { $image = $Data.GetData([System.Drawing.Bitmap].FullName) } catch { $image = $null }
     }
     if ($null -eq $image -and $Data.GetDataPresent([System.Windows.Forms.DataFormats]::Bitmap)) {
       try { $image = $Data.GetData([System.Windows.Forms.DataFormats]::Bitmap, $true) } catch { $image = $null }
@@ -1133,14 +1134,9 @@ function Get-ComboOptions($Element) {
         try { $selection = $child.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern) } catch {}
         $type = $child.Current.ControlType.ProgrammaticName
         if ($null -eq $selection -and $type -ne 'ControlType.ListItem' -and $type -ne 'ControlType.MenuItem') { continue }
-        $selected = $false
-        if ($null -ne $selection) {
-          try { $selected = [bool]$selection.Current.IsSelected } catch {}
-        }
         $options += [pscustomobject]@{
           Element = $child
           Name = $name
-          Selected = $selected
           Selection = $selection
         }
       } catch {}

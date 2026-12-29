@@ -79,6 +79,10 @@ def require_version(*_args):
     pass
 EOF
   cat > "$dir/gi/repository/__init__.py" <<'EOF'
+import json
+import os
+
+
 class State:
     def __init__(self, name):
         self.value_nick = name
@@ -92,20 +96,38 @@ class StateSet:
         return self._states
 
 
+def _selected_map():
+    path = os.environ.get("FAKE_GI_SELECTED_FILE")
+    if not path:
+        return {}
+    try:
+        with open(path) as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {}
+
+
 class Accessible:
-    def __init__(self, role, name, states=None, text=None, children=None, group=None):
+    def __init__(self, role, name, states=None, text=None, children=None, group=None, state_key=None):
         self.role = role
         self.name = name
         self.states = list(states or [])
         self.text = text
         self.children = list(children or [])
+        for child in self.children:
+            child.parent = self
+        self.parent = None
         self.group = group if group is not None else [self]
+        self.state_key = state_key
 
     def get_role_name(self):
         return self.role
 
     def get_name(self):
         return self.name
+
+    def get_parent(self):
+        return self.parent
 
     def get_child_count(self):
         return len(self.children)
@@ -145,7 +167,6 @@ class Accessible:
             self.states.remove("checked")
         else:
             self.states.append("checked")
-        import os
         path = os.environ.get("FAKE_GI_STATE")
         if path:
             with open(path, "w") as handle:
@@ -179,11 +200,12 @@ class Action:
                 if "selected" in sibling.states:
                     sibling.states.remove("selected")
             accessible.states.append("selected")
-            import os
-            path = os.environ.get("FAKE_GI_SELECTED")
+            path = os.environ.get("FAKE_GI_SELECTED_FILE")
             if path:
+                selected = _selected_map()
+                selected[accessible.state_key] = accessible.name
                 with open(path, "w") as handle:
-                    handle.write(accessible.name)
+                    json.dump(selected, handle)
             return True
         if accessible.role in ("button", "radio button", "combo box", "entry"):
             return True
@@ -196,8 +218,19 @@ class Component:
         return True
 
 
+def _options(key, names, selected):
+    options = []
+    for option_name in names:
+        states = ["transient", "selectable"]
+        if option_name == selected:
+            states.append("selected")
+        options.append(Accessible("table cell", option_name, states, state_key=key))
+    for option in options:
+        option.group = options
+    return options
+
+
 class Atspi:
-    import os
     _wake_states = ["checkable", "showing"]
     _state_path = os.environ.get("FAKE_GI_STATE")
     if _state_path:
@@ -213,24 +246,18 @@ class Atspi:
         Accessible("button", "Copy", ["showing"]),
     ]
     entries = Accessible("entry", "Entries to keep", ["editable", "showing"], text="200")
-    import os
-    _selected = "System"
-    _selected_path = os.environ.get("FAKE_GI_SELECTED")
-    if _selected_path:
-        try:
-            with open(_selected_path) as _handle:
-                _selected = _handle.read().strip() or "System"
-        except OSError:
-            pass
-    options = [
-        Accessible("table cell", "System", ["transient", "selectable"] + (["selected"] if _selected == "System" else [])),
-        Accessible("table cell", "Light", ["transient", "selectable"] + (["selected"] if _selected == "Light" else [])),
-        Accessible("table cell", "Dark", ["transient", "selectable"] + (["selected"] if _selected == "Dark" else [])),
-    ]
-    for option in options:
-        option.group = options
+    _selected = _selected_map()
+    _theme_options = _options("theme", ["System", "Light", "Dark"], _selected.get("theme", "System"))
+    _app_options = _options(
+        "app",
+        ["Everywhere", "Your own model folder\u2026"],
+        _selected.get("app", "Everywhere"),
+    )
     theme = Accessible("combo box", "Theme", ["showing"], children=[
-        Accessible("tree table", "", ["showing"], children=options),
+        Accessible("tree table", "", ["showing"], children=_theme_options),
+    ])
+    app_choice = Accessible("combo box", "App for this replacement", ["showing"], children=[
+        Accessible("tree table", "", ["showing"], children=_app_options),
     ])
     frame = Accessible("frame", "Thalvi settings", ["showing"], children=[
         Accessible("entry", "Search settings", ["editable", "showing"], text=""),
@@ -240,6 +267,7 @@ class Atspi:
         copies[1],
         entries,
         theme,
+        app_choice,
     ])
     app = Accessible("application", "app-bin", children=[frame])
     desktop = Accessible("application", "desktop", children=[app])
@@ -262,8 +290,9 @@ test_atspi_matching() {
   out=$(PYTHONPATH="$fakegi" python3 "$real_helper" look 2>&1) && rc=0 || rc=$?
   if [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q 'switch      Wake sound  off' &&
     printf '%s\n' "$out" | grep -q 'text field  Entries to keep  200' &&
-    printf '%s\n' "$out" | grep -q 'drop-down   Theme  System'; then
-    pass 'AT-SPI look prints switch, value and drop-down controls'
+    printf '%s\n' "$out" | grep -q 'drop-down   Theme  System' &&
+    printf '%s\n' "$out" | grep -q 'drop-down   App for this replacement  Everywhere'; then
+    pass 'AT-SPI look prints switch, values and both drop-downs'
   else
     printf '%s\n' "$out" >&2
     fail "AT-SPI look (exit $rc)"
@@ -299,21 +328,40 @@ test_atspi_matching() {
   fi
   expect_status 0 'AT-SPI wait-value accepts the field value' env PYTHONPATH="$fakegi" python3 "$real_helper" wait-value 'Entries to keep' 200 1
   expect_status 1 'AT-SPI wait-value rejects another value' env PYTHONPATH="$fakegi" python3 "$real_helper" wait-value 'Entries to keep' 50 1
-  out=$(PYTHONPATH="$fakegi" FAKE_GI_SELECTED="$scratch/fake-gi-selected" python3 "$real_helper" choose 'Theme' 'Dark' 2>&1) && rc=0 || rc=$?
-  after=$(PYTHONPATH="$fakegi" FAKE_GI_SELECTED="$scratch/fake-gi-selected" python3 "$real_helper" look 2>&1)
-  if [ "$rc" = 0 ] && printf '%s\n' "$after" | grep -q 'drop-down   Theme  Dark'; then
-    pass 'AT-SPI choose selects a drop-down option and look shows it'
+  local selected_file="$scratch/fake-gi-selected"
+  out=$(PYTHONPATH="$fakegi" FAKE_GI_SELECTED_FILE="$selected_file" python3 "$real_helper" choose 'Theme' 'Dark' 2>&1) && rc=0 || rc=$?
+  after=$(PYTHONPATH="$fakegi" FAKE_GI_SELECTED_FILE="$selected_file" python3 "$real_helper" look 2>&1)
+  if [ "$rc" = 0 ] && printf '%s\n' "$after" | grep -q 'drop-down   Theme  Dark' &&
+    printf '%s\n' "$after" | grep -q 'drop-down   App for this replacement  Everywhere'; then
+    pass 'AT-SPI choose selects one drop-down without changing the other'
   else
     printf '%s\n' "$out" "${after[@]}" >&2
     fail "AT-SPI choose (exit $rc)"
   fi
+  out=$(PYTHONPATH="$fakegi" FAKE_GI_SELECTED_FILE="$selected_file" python3 "$real_helper" choose 'App for this replacement' 'Your own model folder…' 2>&1) && rc=0 || rc=$?
+  after=$(PYTHONPATH="$fakegi" FAKE_GI_SELECTED_FILE="$selected_file" python3 "$real_helper" look 2>&1)
+  if [ "$rc" = 0 ] && printf '%s\n' "$after" | grep -q 'drop-down   Theme  Dark' &&
+    printf '%s\n' "$after" | grep -q 'drop-down   App for this replacement  Your own model folder…'; then
+    pass 'AT-SPI choose changes the named drop-down and keeps the other value'
+  else
+    printf '%s\n' "$out" "${after[@]}" >&2
+    fail "AT-SPI choose second drop-down (exit $rc)"
+  fi
   out=$(PYTHONPATH="$fakegi" python3 "$real_helper" choose 'Theme' 'Purple elephant' 2>&1) && rc=0 || rc=$?
   if [ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'no option "Purple elephant"' &&
     printf '%s' "$out" | grep -q 'Options: System, Light, Dark'; then
-    pass 'AT-SPI choose exits 1 and lists the options when there is no match'
+    pass 'AT-SPI choose exits 1 and lists only its drop-down options when there is no match'
   else
     printf '%s\n' "$out" >&2
     fail "AT-SPI choose no match (exit $rc)"
+  fi
+  out=$(PYTHONPATH="$fakegi" python3 "$real_helper" choose 'App for this replacement' 'Dark' 2>&1) && rc=0 || rc=$?
+  if [ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'no option "Dark"' &&
+    printf '%s' "$out" | grep -q 'Options: Everywhere, Your own model folder…'; then
+    pass 'AT-SPI choose on the second drop-down lists its own options'
+  else
+    printf '%s\n' "$out" >&2
+    fail "AT-SPI choose second no match (exit $rc)"
   fi
 }
 
