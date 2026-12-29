@@ -3,15 +3,17 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tokio::sync::{mpsc as events, watch};
 use tokio::task::JoinSet;
 
+use crate::chosen::Unloaded;
 use crate::device::{Device, Placement, Step};
 use crate::frame::{FRAME_TIME, Frame};
+use crate::host::{memory_held, return_freed_memory};
 use crate::metrics::{Event, Metrics};
 use crate::recognizer::{
     Observation, RELEASE_LIMIT, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
@@ -215,8 +217,19 @@ pub trait ModelSource: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Self::Model, RecognizerError>> + Send;
 }
 
-/// The model a recognizer has loaded, if it still has one.
-type Loaded<M> = Arc<Mutex<Option<Arc<M>>>>;
+/// What a recognizer holds of its model.
+enum Held<M> {
+    /// Not loaded yet, failed to load, or lost to an error.
+    Nothing,
+    Loaded {
+        model: Arc<M>,
+        /// How long reading it from disk took.
+        read_in: Duration,
+    },
+    Unloaded(Unloaded),
+}
+
+type Slot<M> = Arc<Mutex<Held<M>>>;
 
 /// How the load in progress ended, once it has.
 type Outcome<M> = Option<Result<Arc<M>, RecognizerError>>;
@@ -231,7 +244,7 @@ pub struct LocalRecognizer<S: ModelSource> {
 struct Shared<S: ModelSource> {
     source: S,
     /// Emptied when a recognition on the model fails, so the next one plans and loads again.
-    model: Loaded<S::Model>,
+    model: Slot<S::Model>,
     /// The load in progress, which every caller that needs the model waits for, so all of them get its outcome.
     running: Mutex<Option<watch::Receiver<Outcome<S::Model>>>>,
     steps: watch::Sender<Step>,
@@ -253,7 +266,7 @@ impl<S: ModelSource> LocalRecognizer<S> {
         Self {
             shared: Arc::new(Shared {
                 source,
-                model: Arc::default(),
+                model: Arc::new(Mutex::new(Held::Nothing)),
                 running: Mutex::new(None),
                 steps: watch::channel(Step::Reading).0,
                 name: name.into(),
@@ -281,10 +294,43 @@ impl<S: ModelSource> LocalRecognizer<S> {
         self.shared.steps.subscribe()
     }
 
-    /// Where the model runs now, or `None` when it is not loaded: not yet, failed to load, or lost to an error.
+    /// Where the model runs now, or `None` when it is not loaded: not yet, failed to load, lost to an error, or
+    /// unloaded to free memory.
     #[must_use]
     pub fn device(&self) -> Option<Device> {
         self.shared.loaded().map(|model| model.device())
+    }
+
+    /// That the model was unloaded to free memory, until it loads again.
+    #[must_use]
+    pub fn unloaded(&self) -> Option<Unloaded> {
+        match &*self.shared.held() {
+            Held::Unloaded(unloaded) => Some(*unloaded),
+            Held::Nothing | Held::Loaded { .. } => None,
+        }
+    }
+
+    /// Drops a loaded model, whose memory is free once no recognition uses it; the next one loads it again. Says
+    /// whether there was one.
+    pub fn unload(&self) -> bool {
+        let started = Instant::now();
+        let before = memory_held(std::process::id());
+        let unloaded = {
+            let mut held = self.shared.held();
+            let Held::Loaded { read_in, .. } = *held else {
+                return false;
+            };
+            std::mem::replace(&mut *held, Held::Unloaded(Unloaded { reload: read_in }))
+        };
+        drop(unloaded);
+        return_freed_memory();
+        self.shared.metrics.unloaded(
+            &self.shared.name,
+            started.elapsed(),
+            before,
+            memory_held(std::process::id()),
+        );
+        true
     }
 
     /// Fetches and loads the model now instead of at the first dictation; later calls are free.
@@ -295,38 +341,41 @@ impl<S: ModelSource> LocalRecognizer<S> {
         self.model().await.map(|_| ())
     }
 
-    /// The model, loaded by a task of its own: a caller that stops waiting leaves the load running.
+    /// The load in progress, started now unless one is: a task of its own, which goes on when nobody waits for it.
+    fn begin(&self) -> watch::Receiver<Outcome<S::Model>> {
+        let mut running = self
+            .shared
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        running
+            .get_or_insert_with(|| {
+                let (done, outcome) = watch::channel(None);
+                let shared = Arc::clone(&self.shared);
+                self.loads
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .spawn(async move {
+                        let loaded = shared.load().await;
+                        shared
+                            .running
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .take();
+                        done.send_replace(Some(loaded));
+                    });
+                outcome
+            })
+            .clone()
+    }
+
+    /// The model, loaded first when it is not.
     async fn model(&self) -> Result<Arc<S::Model>, RecognizerError> {
         if let Some(model) = self.shared.loaded() {
             return Ok(model);
         }
-        let mut outcome = {
-            let mut running = self
-                .shared
-                .running
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            running
-                .get_or_insert_with(|| {
-                    let (done, outcome) = watch::channel(None);
-                    let shared = Arc::clone(&self.shared);
-                    self.loads
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .spawn(async move {
-                            let loaded = shared.load().await;
-                            shared
-                                .running
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .take();
-                            done.send_replace(Some(loaded));
-                        });
-                    outcome
-                })
-                .clone()
-        };
-        let ended = outcome
+        let ended = self
+            .begin()
             .wait_for(Option::is_some)
             .await
             .ok()
@@ -340,11 +389,15 @@ impl<S: ModelSource> LocalRecognizer<S> {
 }
 
 impl<S: ModelSource> Shared<S> {
+    fn held(&self) -> MutexGuard<'_, Held<S::Model>> {
+        self.model.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn loaded(&self) -> Option<Arc<S::Model>> {
-        self.model
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        match &*self.held() {
+            Held::Loaded { model, .. } => Some(Arc::clone(model)),
+            Held::Nothing | Held::Unloaded(_) => None,
+        }
     }
 
     fn tell(&self, step: Step) {
@@ -356,9 +409,20 @@ impl<S: ModelSource> Shared<S> {
         if let Some(model) = self.loaded() {
             return Ok(model);
         }
+        *self.held() = Held::Nothing;
         let started = Instant::now();
         self.tell(Step::Reading);
-        let loaded = self.source.load(|step| self.tell(step)).await;
+        // A download ends with a step back to reading, so what the user next waits for is counted from there.
+        let reading = Mutex::new(started);
+        let loaded = self
+            .source
+            .load(|step| {
+                if step == Step::Reading {
+                    *reading.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+                }
+                self.tell(step);
+            })
+            .await;
         let fields = json!({"model": self.name});
         self.metrics.metric(
             Event::SpeechLoad,
@@ -378,7 +442,14 @@ impl<S: ModelSource> Shared<S> {
             self.tell(Step::Reading);
         }
         let model = Arc::new(loaded?);
-        *self.model.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&model));
+        let read_in = reading
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .elapsed();
+        *self.held() = Held::Loaded {
+            model: Arc::clone(&model),
+            read_in,
+        };
         Ok(model)
     }
 }
@@ -404,7 +475,7 @@ impl<S: ModelSource> LocalRecognizer<S> {
             name: self.shared.name.clone(),
             metrics: self.shared.metrics.clone(),
             forget: Box::new(move || {
-                *cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                *cache.lock().unwrap_or_else(PoisonError::into_inner) = Held::Nothing;
             }),
         };
         std::thread::Builder::new()
@@ -426,10 +497,24 @@ impl<S: ModelSource> Recognizer for LocalRecognizer<S> {
     type Session = LocalSession;
 
     async fn connect(&self) -> Result<LocalSession, RecognizerError> {
-        self.session(self.model().await?)
+        let reload = self.unloaded().map(|_| Instant::now());
+        let model = self.model().await;
+        if let Some(asked) = reload {
+            self.shared.metrics.metric(
+                Event::ReloadWait,
+                if model.is_ok() { "ok" } else { "error" },
+                Some(asked.elapsed()),
+                json!({"model": self.shared.name}),
+            );
+        }
+        self.session(model?)
     }
 
     fn audio_preview(&self) -> Option<AudioPreview> {
+        if self.unloaded().is_some() {
+            // This recording shows no words; the load is for the next one.
+            drop(self.begin());
+        }
         Some(AudioPreview {
             session: self.session(self.shared.loaded()?).ok()?,
             committed: String::new(),
@@ -438,6 +523,10 @@ impl<S: ModelSource> Recognizer for LocalRecognizer<S> {
 
     fn loading(&self) -> Option<watch::Receiver<Step>> {
         Some(self.steps())
+    }
+
+    fn unload(&self) -> bool {
+        Self::unload(self)
     }
 }
 

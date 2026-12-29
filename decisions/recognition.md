@@ -48,6 +48,9 @@ Turning speech into text: on-device models, speech servers and the word list.
   capture waits with no limit while the model is read from disk, and fails at once with the percent once it
   downloads; servers keep the 8 s limit. Why: a read takes seconds, a download minutes.
   Rejected: one longer fixed limit for both.
+- **Idle models give their memory back only when asked.** `stt.unload_after_minutes` (absent, 5, 15, 30 or 60) counts from the last use; then the speech model is dropped, freed heap is returned (`malloc_trim`) and the chat child stops as at quit. The next capture loads as a first one does.
+  Why: an idle app went from 1.58 GB to 0.21 GB and its chat server from 2.24 GB to none, for a reload of 2.6–3.3 s (Nemotron Streaming, Ryzen 9800X3D, 2026-12-29). Without the trim glibc kept 0.6 GB or more, and each reload added to it.
+  Rejected: on by default (a wait nobody chose), resident memory alone in the metric (an idle model is soon swapped out).
 - **One recognizer per capture.** Exactly one live entry is active and its final text goes to local formatting, optional cleanup and delivery. Why: one role keeps Settings to a single pick. Rejected: a merged extra and a final pass (#727).
 - **Parakeet hears silence as NeMo pads it, and words only where there was voice.** Each mel bin is normalized over the audio's own frames, and the 0.8 s after it is zero features; a stretch without three 80 ms frames of voice in a row yields no words.
   Why: zero samples made clear speech decode empty at some lengths, while the new statistics let steady hum read as words.

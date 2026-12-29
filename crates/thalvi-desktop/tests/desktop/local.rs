@@ -637,6 +637,25 @@ async fn queued_silence_settles_at_the_same_decoded_position_in_one_batch_or_fra
 }
 
 #[tokio::test]
+async fn an_audio_preview_loads_a_model_that_was_unloaded_to_free_memory_for_the_next_one() {
+    let rig = rig("idle-preview", dictation, None, 0);
+    rig.then_provide(dictation);
+    rig.recognizer.load().await.unwrap();
+    assert!(rig.recognizer.unload());
+    assert_eq!(rig.recognizer.device(), None);
+    let before = rig.recognizer.source().started.load(Ordering::SeqCst);
+
+    assert!(rig.recognizer.audio_preview().is_none(), "still to load");
+    rig.recognizer.load().await.unwrap();
+    assert_eq!(
+        rig.recognizer.source().started.load(Ordering::SeqCst),
+        before + 1,
+        "the preview's own load is the one that was waited for"
+    );
+    assert!(rig.recognizer.audio_preview().is_some());
+}
+
+#[tokio::test]
 async fn audio_preview_uses_only_a_loaded_model_and_revises_the_last_words_without_finalizing() {
     let rig = rig("audio-preview", dictation, None, 0);
     assert!(rig.recognizer.audio_preview().is_none());

@@ -191,12 +191,9 @@ impl<S: Rig> Runner<S> {
                     .publisher
                     .failure()
                     .is_some_and(|shown| shown.kind != FailureKind::Other);
-                let model_unloaded = session
-                    .local
-                    .as_ref()
-                    .is_some_and(|local| local.device().is_none());
+                let model_missing = session.local.as_ref().is_some_and(Preload::missing);
                 if !(reopened && told) {
-                    self.publisher.microphone_opened(model_unloaded);
+                    self.publisher.microphone_opened(model_missing);
                 }
             }
             Err(failure) => self.microphone_failed(failure),

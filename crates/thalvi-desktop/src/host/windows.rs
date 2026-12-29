@@ -27,7 +27,7 @@ use crate::hold::{HoldChange, KeyBind, KeyName, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
 pub use announce::status_announcer;
 use clipboard::dictation;
-pub(crate) use helper::spawn_helper;
+pub(crate) use helper::{memory_held, return_freed_memory, spawn_helper};
 pub use keys::KeyEvent;
 use keys::{paste_events, releases, shortcut_events};
 pub use overlay::{OverlayPlan, OverlaySurface, OverlayWaker};
