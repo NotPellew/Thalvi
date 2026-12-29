@@ -34,6 +34,18 @@ const ENGLISH_CASES: &[(&str, &str)] = &[
     ("three point out", "three point out"),
     ("two point a hundred", "two point a hundred"),
     ("three point twenty thousand", "three point twenty thousand"),
+    (
+        "three point twenty five thousand",
+        "three point twenty five thousand",
+    ),
+    (
+        "three point fourteen fifteen",
+        "three point fourteen fifteen",
+    ),
+    (
+        "three point fourteen hundred",
+        "three point fourteen hundred",
+    ),
     ("two point fifteen million", "2.15 million"),
     ("twenty twenty six", "2026"),
     ("nineteen ninety", "1990"),
@@ -54,6 +66,29 @@ const ENGLISH_CASES: &[(&str, &str)] = &[
         "between two hundred and three hundred",
         "between 200 and 300",
     ),
+    // "and" stands between two numbers when the whole number after it does not fit the first.
+    (
+        "between ten thousand and twenty five thousand",
+        "between 10,000 and 25,000",
+    ),
+    (
+        "between ten thousand and two hundred fifty thousand",
+        "between 10,000 and 250,000",
+    ),
+    (
+        "between one thousand and twenty five hundred",
+        "between 1000 and 25 hundred",
+    ),
+    (
+        "between one million and one point five million",
+        "between 1,000,000 and 1.5 million",
+    ),
+    (
+        "between two thousand and twenty twenty six",
+        "between 2000 and 2026",
+    ),
+    ("two thousand and three thirty", "2000 and 3:30"),
+    ("two thousand and three four five", "2000 and 345"),
     ("one hundred", "100"),
     ("one thousand two hundred", "1200"),
     ("twelve thousand five hundred", "12,500"),
@@ -145,6 +180,7 @@ const GERMAN_CASES: &[(&str, &str)] = &[
     ("drei Komma 141", "3,141"),
     ("drei Komma eins-vier-eins", "3,141"),
     ("drei Komma fünfhundert", "drei Komma fünfhundert"),
+    ("drei Komma fünfhundert zwei", "drei Komma fünfhundert zwei"),
     ("eine Million zwei Komma 125", "1.000.000 2,125"),
     (
         "eine Million zwei Komma fünfhundert",

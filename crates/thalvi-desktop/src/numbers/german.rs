@@ -294,9 +294,6 @@ pub(super) fn german_replacement(words: &[&str], form: Form) -> Option<(usize, S
 pub(super) fn german_fraction(words: &[&str]) -> Option<(String, usize)> {
     digit_run(words, german_unit).or_else(|| {
         let first = words.first()?;
-        if german_scale(first).is_some() {
-            return None;
-        }
         let fraction = german_version_part(first)?;
         if german_value(first).is_some_and(|value| value >= 100) {
             return None;

@@ -191,7 +191,9 @@ fn write_numbers(
                 rewritten += 1;
                 at = end;
             }
-            None => at += 1,
+            None => {
+                at = unreadable_fraction(text, &tokens, at, tongue, protected).unwrap_or(at + 1);
+            }
         }
     }
     out.push_str(&text[copied..]);
@@ -281,20 +283,7 @@ fn replacement(
     if !starts_number(tongue, &first.lower) {
         return None;
     }
-    let mut end = at + 1;
-    while let Some(next) = tokens.get(end)
-        && whitespace_between(text, &tokens[end - 1], next)
-        && !protected.contains(&next.lower)
-        && continues_number(tongue, &next.lower)
-        // Digits glued to a letter or hyphen ("5G", "10-12") are an identifier, not a number.
-        && (next.lower.starts_with(char::is_alphabetic) || stands_alone(text, next))
-    {
-        end += 1;
-    }
-    let lower: Vec<&str> = tokens[at..end]
-        .iter()
-        .map(|word| word.lower.as_str())
-        .collect();
+    let lower = number_words(text, tokens, at, tongue, protected);
     let (used, digits) = match tongue {
         Tongue::English => english_replacement(&lower, form)?,
         Tongue::German => german_replacement(&lower, form)?,
@@ -315,12 +304,8 @@ fn replacement(
     }
     // "twenty second" is an ordinal, so its first word stays; "twenty seconds" is a unit. After a
     // reference only a ten, hundred or scale joins an ordinal: "#5 first" is two things.
-    let joins_ordinal = |word: &str| {
-        form == Form::Prose
-            || english_ten(word).is_some()
-            || word == "hundred"
-            || english_scale(word).is_some()
-    };
+    let joins_ordinal =
+        |word: &str| form == Form::Prose || english_ten(word).is_some() || english_size(word);
     if matches!(tongue, Tongue::English)
         && joins_ordinal(&tokens[last].lower)
         && tokens.get(last + 1).is_some_and(|word| {
@@ -330,6 +315,63 @@ fn replacement(
         return None;
     }
     Some((last + 1, digits))
+}
+
+/// The word at `at` and every word after it that a number phrase may go on with.
+fn number_words<'a>(
+    text: &str,
+    tokens: &'a [Word],
+    at: usize,
+    tongue: Tongue,
+    protected: &BTreeSet<String>,
+) -> Vec<&'a str> {
+    let mut end = at + 1;
+    while let Some(next) = tokens.get(end)
+        && whitespace_between(text, &tokens[end - 1], next)
+        && !protected.contains(&next.lower)
+        && continues_number(tongue, &next.lower)
+        // Digits glued to a letter or hyphen ("5G", "10-12") are an identifier, not a number.
+        && (next.lower.starts_with(char::is_alphabetic) || stands_alone(text, next))
+    {
+        end += 1;
+    }
+    tokens[at..end]
+        .iter()
+        .map(|word| word.lower.as_str())
+        .collect()
+}
+
+/// The end of the number words after the decimal word at `at`, when a spoken number stands before
+/// it and they cannot be read as its fraction: then both sides of the decimal stay words.
+fn unreadable_fraction(
+    text: &str,
+    tokens: &[Word],
+    at: usize,
+    tongue: Tongue,
+    protected: &BTreeSet<String>,
+) -> Option<usize> {
+    let whole = &tokens[at.checked_sub(1)?];
+    let decimal = &tokens[at];
+    let fraction = tokens.get(at + 1)?;
+    let decimal_follows_number = match tongue {
+        Tongue::English => decimal.lower == "point" && english_ends_number(&whole.lower),
+        Tongue::German => decimal.lower == "komma" && german_part(&whole.lower).is_some(),
+        Tongue::Other => false,
+    };
+    if !decimal_follows_number
+        || !whitespace_between(text, whole, decimal)
+        || !whitespace_between(text, decimal, fraction)
+        || !starts_number(tongue, &fraction.lower)
+    {
+        return None;
+    }
+    let words = number_words(text, tokens, at + 1, tongue, protected);
+    let readable = match tongue {
+        Tongue::English => english_fraction(&words).is_some(),
+        Tongue::German => german_fraction(&words).is_some(),
+        Tongue::Other => return None,
+    };
+    (!readable).then_some(at + 1 + words.len())
 }
 
 /// Whether a word is not glued to a number or another word by a hyphen or a letter, so
@@ -368,19 +410,8 @@ fn kept_in_context(
     let next = word(Some(at + 1));
     let after = word(Some(at + 2));
     let current = tokens.get(at).map(|word| word.lower.as_str());
-    if after_unreadable_decimal(tongue, text, tokens, at, last, before) {
-        return true;
-    }
     match tongue {
         Tongue::English => {
-            // A lone "one" stays a word unless "to" joins it to a number without a sentence break,
-            // or it precedes "am" or "pm". A bare "a" is an article, not the number one.
-            let ends_number = |word: &str| {
-                word != "a"
-                    && (english_starts_number(word)
-                        || word == "hundred"
-                        || english_scale(word).is_some())
-            };
             // Digits are a number only with no letter glued to them but "am" or "pm", so "2FA" is a
             // word and "2pm" a number.
             let digits_start = |rest: &str| {
@@ -423,9 +454,12 @@ fn kept_in_context(
                             .checked_sub(2)
                             .and_then(|index| tokens.get(index))
                             .is_some_and(|word| {
-                                whitespace_between(text, word, to) && ends_number(&word.lower)
+                                whitespace_between(text, word, to)
+                                    && english_ends_number(&word.lower)
                             }))
             };
+            // A lone "one" stays a word unless "to" joins it to a number without a sentence break,
+            // or it precedes "am" or "pm".
             (current == Some("one")
                 && at == last
                 && next.is_none_or(|next| !matches!(next, "am" | "pm"))
@@ -455,46 +489,6 @@ fn kept_in_context(
     }
 }
 
-/// Whether the phrase starting at `at` follows a decimal word after a spoken number and cannot be
-/// read as a fraction, so both sides of the decimal stay words.
-fn after_unreadable_decimal(
-    tongue: Tongue,
-    text: &str,
-    tokens: &[Word],
-    at: usize,
-    last: usize,
-    before: Option<&str>,
-) -> bool {
-    if at < 2
-        || !whitespace_between(text, &tokens[at - 2], &tokens[at - 1])
-        || !whitespace_between(text, &tokens[at - 1], &tokens[at])
-    {
-        return false;
-    }
-    let phrase: Vec<&str> = tokens[at..=last]
-        .iter()
-        .map(|word| word.lower.as_str())
-        .collect();
-    match tongue {
-        Tongue::English => {
-            tokens[at - 1].lower == "point"
-                && before.is_some_and(|word| {
-                    word != "a"
-                        && (english_starts_number(word)
-                            || word == "hundred"
-                            || english_scale(word).is_some())
-                })
-                && english_fraction(&phrase).is_none()
-        }
-        Tongue::German => {
-            tokens[at - 1].lower == "komma"
-                && before.is_some_and(|word| german_part(word).is_some())
-                && german_fraction(&phrase).is_none()
-        }
-        Tongue::Other => false,
-    }
-}
-
 /// Whether `word` can begin a number phrase, so a token that cannot is not scanned at all.
 fn starts_number(tongue: Tongue, word: &str) -> bool {
     match tongue {
@@ -517,6 +511,16 @@ fn english_starts_number(word: &str) -> bool {
         || english_unit(word).is_some()
         || english_teen(word).is_some()
         || english_ten(word).is_some()
+}
+
+/// Whether an English number may end with `word`. A bare "a" is an article, not the number one.
+fn english_ends_number(word: &str) -> bool {
+    word != "a" && (english_starts_number(word) || english_size(word))
+}
+
+/// Whether a number may go on with this size word after a value.
+fn english_size(word: &str) -> bool {
+    word == "hundred" || english_scale(word).is_some()
 }
 
 /// Whether a number phrase may go on with `word`: the number words themselves, the words that
@@ -660,13 +664,7 @@ fn english_value(words: &[&str]) -> Option<u64> {
                 }
                 total += value.checked_mul(scale)?;
                 last_scale = Some(scale);
-                at += 1;
-                if words.get(at) == Some(&"and") {
-                    if at + 1 >= words.len() {
-                        return None;
-                    }
-                    at += 1;
-                }
+                at += 1 + usize::from(words.get(at + 1) == Some(&"and"));
             }
             None if at == words.len() => return total.checked_add(value),
             None => return None,
@@ -681,20 +679,41 @@ const GRAMMAR_WORDS: usize = 16;
 
 /// The longest number phrase at the start of `words`.
 fn english_prefix(words: &[&str]) -> Option<(u64, usize)> {
-    let mut best = None;
-    for end in 1..=words.len().min(GRAMMAR_WORDS) {
-        if let Some(value) = english_value(&words[..end]) {
-            if words[..end].contains(&"and")
-                && words
-                    .get(end)
-                    .is_some_and(|next| *next == "hundred" || english_scale(next).is_some())
-            {
-                continue;
-            }
-            best = Some((value, end));
-        }
+    let words = &words[..words.len().min(GRAMMAR_WORDS)];
+    let before_and = words
+        .iter()
+        .position(|word| *word == "and")
+        .unwrap_or(words.len());
+    let (value, used) = (1..=before_and)
+        .rev()
+        .find_map(|end| Some((english_value(&words[..end])?, end)))?;
+    english_and(words, used).or(Some((value, used)))
+}
+
+/// The number that goes on after the "and" at `and`. The "and" stands between two numbers instead
+/// when the whole number after it does not fit: "ten thousand and twenty five thousand".
+fn english_and(words: &[&str], and: usize) -> Option<(u64, usize)> {
+    let rest = words[and..].strip_prefix(&["and"])?;
+    let (_, used) = english_prefix(rest)?;
+    let after = &rest[used..];
+    if after.first().is_some_and(|word| english_size(word)) {
+        return None;
     }
-    best
+    // After a scale word, a year, time, digit run or scaled decimal is a number of its own: "two
+    // thousand and twenty twenty six", "one million and one point five million".
+    if english_scale(words[and - 1]).is_some()
+        && (english_time(rest).is_some()
+            || english_year(rest).is_some()
+            || digit_run(rest, english_unit).is_some_and(|(_, digits)| digits >= 2)
+            || after
+                .strip_prefix(&["point"])
+                .and_then(|decimal| decimal.get(english_fraction(decimal)?.1))
+                .is_some_and(|word| english_scale(word).is_some()))
+    {
+        return None;
+    }
+    let end = and + 1 + used;
+    Some((english_value(&words[..end])?, end))
 }
 
 /// The minute of a clock time: a teen or a ten, optionally with a unit, or "oh" and a unit.
@@ -735,8 +754,15 @@ fn english_time(words: &[&str]) -> Option<(usize, String)> {
     Some((1 + used, format!("{hour}:{minute:02}")))
 }
 
+/// A year said in two parts: "twenty twenty six" is 2026.
+fn english_year(words: &[&str]) -> Option<(usize, String)> {
+    let decade = english_decade(words.first()?)?;
+    let (second, rest) = english_two_digit(&words[1..])?;
+    (!english_number_word(words.get(1 + rest).copied()))
+        .then(|| (1 + rest, (decade * 100 + second).to_string()))
+}
+
 fn english_replacement(words: &[&str], form: Form) -> Option<(usize, String)> {
-    let first = *words.first()?;
     if form == Form::Prose
         && let Some(time) = english_time(words)
     {
@@ -761,20 +787,15 @@ fn english_replacement(words: &[&str], form: Form) -> Option<(usize, String)> {
         }
     }
     if form == Form::Reference {
-        let one_value = words[..used]
-            .iter()
-            .any(|word| *word == "hundred" || english_scale(word).is_some());
+        let one_value = words[..used].iter().any(|word| english_size(word));
         return if one_value {
             Some((used, written))
         } else {
             english_hundreds(words).or_else(|| english_joined(words))
         };
     }
-    if let Some(decade) = english_decade(first)
-        && let Some((second, rest)) = english_two_digit(&words[1..])
-        && !english_number_word(words.get(1 + rest).copied())
-    {
-        return Some((1 + rest, (decade * 100 + second).to_string()));
+    if let Some(year) = english_year(words) {
+        return Some(year);
     }
     if let Some((digits, used)) = digit_run(words, english_unit)
         && used >= 2
@@ -802,10 +823,7 @@ pub(crate) fn spoken_number(words: &[&str]) -> Option<(String, usize)> {
         }
         english_hundreds(words)
             .map(|(used, digits)| (digits, used))
-            .or_else(|| {
-                let (value, used) = english_prefix(words)?;
-                Some((value.to_string(), used))
-            })
+            .or_else(|| english_prefix(words).map(|(value, used)| (value.to_string(), used)))
             .or_else(|| Some((german_version_part(first)?, 1)))
             .or_else(|| Some((german_hundreds(first)?.to_string(), 1)))
     };
@@ -859,8 +877,8 @@ fn english_number_word(word: Option<&str>) -> bool {
         english_unit(word).is_some()
             || english_teen(word).is_some()
             || english_ten(word).is_some()
-            || english_scale(word).is_some()
-            || matches!(word, "hundred" | "and" | "a" | "point")
+            || english_size(word)
+            || matches!(word, "and" | "a" | "point")
     })
 }
 
