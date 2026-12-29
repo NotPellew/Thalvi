@@ -6,8 +6,9 @@ Package {
     caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
     // The packages of the commit the compiler was built from; see ../README.md.
     deps: [
-        Dep { name: "ui", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "f3fc22cb0beab5bef698feaf274a7d472deb61af", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
-        Dep { name: "ui.app", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "f3fc22cb0beab5bef698feaf274a7d472deb61af", path: "pkg/ui/app" }, allow_ffi: true }
+        Dep { name: "ui", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "5e39bf1df33b6f948a10ad29dc8060682bf0233d", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "5e39bf1df33b6f948a10ad29dc8060682bf0233d", path: "pkg/ui/app" }, allow_ffi: true }
+        Dep { name: "ui.doc", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "5e39bf1df33b6f948a10ad29dc8060682bf0233d", path: "pkg/ui/doc" } }
     ]
     ffi: Ffi {
         symbols: ["thalvi_settings_*"]

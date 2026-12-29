@@ -93,7 +93,7 @@ pub fn WakeStats.summarize(mut s: WakeStats) needs { Recording, std.sys.Clock } 
 pub fn WakeStats.save(s: WakeStats, folder: str) needs { Recording } {
     if !Recording.kinds().audio { return }
     let pcm: Vec<i16> = Vec.with_capacity(s.clip.len())
-    for i in 0..s.clip.len() { if s.clip.get(i) is .Some(sample) { pcm.push(sample.to_owned()) } }
+    for i in 0..s.clip.len() { if s.clip.get(i) is .Some(sample) { pcm.push(sample) } }
     Recording.put(.Audio { dictation: folder.clone(), name: "wake.wav", pcm })
 }
 
