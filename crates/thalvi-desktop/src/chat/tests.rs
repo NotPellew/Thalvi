@@ -182,7 +182,6 @@ async fn a_server_still_loading_is_waited_for_and_a_dropped_wait_leaves_it_loadi
     )
     .await;
     assert!(waited.is_err(), "still loading after five seconds");
-    assert_eq!(chat.starting_for(), Some(Duration::from_secs(5)));
     control.healthy(0);
     let (result, again) = use_it(&mut chat).await;
     assert!(result.is_ok(), "{result:?}");

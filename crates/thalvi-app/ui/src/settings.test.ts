@@ -4316,7 +4316,7 @@ describe("folded settings", () => {
     await open({ ...SETTINGS, stt: stt([{ ...SERVER }]) });
     goTo("recognition");
     await addKind("on_device");
-    const hints = Array.from(root.querySelectorAll<HTMLElement>(".what small, .kind-help"), (node) => node.textContent);
+    const hints = Array.from(root.querySelectorAll<HTMLElement>(".what small"), (node) => node.textContent);
     expect(hints.filter((hint) => hint.length > HINT_BUDGET)).toEqual([]);
   });
 

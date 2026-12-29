@@ -333,4 +333,46 @@ describe("the settings stylesheets", () => {
     expect(css).toContain("--bg:var(--palette-neon-background)");
     expect(css).not.toContain("--lightningcss-");
   }, 60_000);
+
+  it("uses every class its stylesheet defines", () => {
+    const sources = import.meta.glob<string>("./*.ts", { query: "?raw", import: "default", eager: true });
+    const created = new Set<string>();
+    const tokens = /\/\*[\s\S]*?\*\/|\/\/[^\n]*|"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|`((?:\\.|[^`\\])*)`/g;
+    for (const [path, source] of Object.entries(sources)) {
+      const name = path.slice(2);
+      if (name.endsWith(".test.ts") || name === "testing.ts" || name === "fake.ts" || name.startsWith("contract")) continue;
+      for (const match of source.matchAll(tokens)) {
+        const body = match[1] ?? match[2] ?? match[3];
+        if (body === undefined) continue;
+        for (const word of body.split(/\s+/)) created.add(word);
+      }
+    }
+    const defined = new Set<string>();
+    const css = settingsCss
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, "");
+    const stack: ("at" | "rule")[] = [];
+    let prelude = "";
+    for (const char of css) {
+      if (char === "{") {
+        const text = prelude.trim();
+        prelude = "";
+        if (text.startsWith("@")) {
+          stack.push("at");
+        } else {
+          for (const match of text.matchAll(/\.(-?[_a-zA-Z][\w-]*)/g)) {
+            const className = match[1];
+            if (className !== undefined) defined.add(className);
+          }
+          stack.push("rule");
+        }
+      } else if (char === "}") {
+        prelude = "";
+        stack.pop();
+      } else if (stack.length === 0 || stack[stack.length - 1] === "at") {
+        prelude += char;
+      }
+    }
+    expect(Array.from(defined).filter((name) => !created.has(name)).sort()).toEqual([]);
+  });
 });

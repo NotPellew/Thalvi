@@ -10,7 +10,7 @@ use tokio::task::JoinHandle;
 
 use crate::capture::CaptureRoute;
 use crate::config::DesktopConfig;
-use crate::engine::{CaptureOutcome, EngineState};
+use crate::engine::CaptureOutcome;
 use crate::host::{CopyKind, Delivered, Host, HostError, PasteText, WindowApp};
 use crate::learn::{FieldLimit, FieldProbe};
 use crate::metrics::{Event, Metrics, Recorder};
@@ -40,21 +40,6 @@ impl<T: Display> Bound<T> {
     #[must_use]
     pub fn window(&self) -> Option<String> {
         self.result.as_ref().ok().map(ToString::to_string)
-    }
-}
-
-/// The confirmation shown while a submit ending is pending, naming the window that receives it.
-#[must_use]
-pub fn submit_notice(state: &EngineState, window: &str) -> Option<String> {
-    match state {
-        EngineState::PendingEnding {
-            route: CaptureRoute::Submit,
-            text,
-            ..
-        } => Some(format!(
-            "Submit to {window}? This presses Enter. Stay quiet to confirm, or speak to continue.\n{text}"
-        )),
-        _ => None,
     }
 }
 
@@ -1569,29 +1554,6 @@ mod tests {
             seen.last().map(String::as_str),
             Some("copy:\"switch to editor\"")
         );
-    }
-
-    #[test]
-    fn only_a_pending_submit_asks_for_confirmation_and_names_the_window() {
-        let pending = |route| EngineState::PendingEnding {
-            route,
-            text: "run it".to_owned(),
-            waiting_for_quiet: false,
-            preview: None,
-        };
-        assert_eq!(
-            submit_notice(&pending(CaptureRoute::Submit), "firefox").as_deref(),
-            Some(
-                "Submit to firefox? This presses Enter. Stay quiet to confirm, or speak to continue.\nrun it"
-            )
-        );
-        for state in [
-            pending(CaptureRoute::Paste),
-            pending(CaptureRoute::Task),
-            EngineState::Listening,
-        ] {
-            assert_eq!(submit_notice(&state, "firefox"), None, "{state:?}");
-        }
     }
 
     #[test]
