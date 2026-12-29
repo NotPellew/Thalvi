@@ -539,7 +539,8 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
         if (loaded === settings) showLook(look);
       },
     });
-    replacingPages = typing !== null && typing.entry !== null;
+    // After this window's own save, a save fired by the removal would build the pages again without end: a typed key never equals its saved value.
+    replacingPages = typing !== null && (fromOwnSave || typing.entry !== null);
     pagesNode.replaceChildren(...pages.map((page) => page.node));
     replacingPages = false;
     // Keep the fixed sidebar attached so its buttons never lose focus during a reload.

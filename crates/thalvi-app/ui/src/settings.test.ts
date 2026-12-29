@@ -954,17 +954,20 @@ describe("applying a change", () => {
       expect(sent(stub).overlay.draft).toBe(false);
     });
 
-    /** Reloads while Chromium's change and blur events from removing the old focused field fire during page replacement. */
-    async function replaceFiring(old: HTMLInputElement | HTMLTextAreaElement, change: () => void): Promise<void> {
+    /** Reloads while Chromium's change and blur events from removing the focused field fire during every page replacement. */
+    async function replaceFiring(change: () => void): Promise<void> {
       const pagesNode = root.querySelector<HTMLElement>(".pages") as HTMLElement;
       const replaceChildren = pagesNode.replaceChildren.bind(pagesNode);
       pagesNode.replaceChildren = (...nodes: Node[]) => {
-        old.dispatchEvent(new Event("change", { bubbles: true }));
-        old.dispatchEvent(new Event("blur"));
+        const old = document.activeElement;
+        old?.dispatchEvent(new Event("change", { bubbles: true }));
+        old?.dispatchEvent(new Event("blur"));
         replaceChildren(...nodes);
       };
       try {
         change();
+        await settle();
+        // A save fired by the first replacement can bring a second one.
         await settle();
       } finally {
         Reflect.deleteProperty(pagesNode, "replaceChildren");
@@ -980,7 +983,7 @@ describe("applying a change", () => {
       const old = phraseOf(2);
       typeIn(old, "two typed");
       old.focus();
-      await replaceFiring(old, () => { stub.changedElsewhere(); });
+      await replaceFiring(() => { stub.changedElsewhere(); });
       expect(stub.backend.saveSettings).not.toHaveBeenCalled();
       expect(phraseOf(1).value).toBe("two typed");
       expect(document.activeElement).toBe(phraseOf(1));
@@ -1001,7 +1004,7 @@ describe("applying a change", () => {
       const old = phraseOf(2);
       typeIn(old, "two typed");
       old.focus();
-      await replaceFiring(old, () => { stub.changedElsewhere(); });
+      await replaceFiring(() => { stub.changedElsewhere(); });
       expect(scriptsNotice()).toBe("This entry changed elsewhere, so the typed text was dropped.");
       expect(stub.backend.saveSettings).not.toHaveBeenCalled();
       // Nothing is saved into any script when any field loses focus.
@@ -1103,8 +1106,23 @@ describe("applying a change", () => {
       const old = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt for “write two”"]') as HTMLTextAreaElement;
       typeIn(old, "typed text");
       old.focus();
-      await replaceFiring(old, () => { stub.changedElsewhere(); });
+      await replaceFiring(() => { stub.changedElsewhere(); });
       expect(sent(stub).writing?.openings).toEqual([{ phrase: "write two", prompt: "typed text" }]);
+    });
+
+    it("saves a typed writing key once when its field fires change and blur on every page replacement", async () => {
+      const writing = { url: "http://127.0.0.1:8000/v1", model: "writer" };
+      const stub = await open({ ...SETTINGS, writing });
+      goTo("providers");
+      // The desktop never returns a key, only that there is one.
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone({ ...SETTINGS, writing: { ...writing, has_key: true } })));
+      typeIn(control("Writing API key", "input"), "made-up");
+      control("Writing API key", "input").focus();
+      await replaceFiring(() => { stub.changedElsewhere(); });
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+      expect(sent(stub).writing?.api_key).toBe("made-up");
+      expect(control("Writing API key", "input").value).toBe("made-up");
+      expect(document.activeElement).toBe(control("Writing API key", "input"));
     });
 
     it("keeps typed text in the same app style when an earlier app style is removed elsewhere", async () => {
