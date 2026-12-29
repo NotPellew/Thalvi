@@ -5,7 +5,8 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
-use super::{CommandRunner, ENTER, Shared, latest};
+use super::bind::ENTER;
+use super::{CommandRunner, Shared, latest};
 use crate::hold::{HoldChange, ListKey};
 
 /// Hyprland's event stream, one line per event.
