@@ -732,17 +732,242 @@ describe("applying a change", () => {
     const scriptsNotice = (): string => rowOf("Scripts").querySelector(":scope > .ctl > .stack.wide > .note:not([hidden])")?.textContent ?? "";
     const appStylesNotice = (): string => rowOf("App styles").querySelector(":scope > .ctl > .stack.wide > .note:not([hidden])")?.textContent ?? "";
 
-    /** Reloads while Chromium's change and blur events from removing the old focused field fire during page replacement. */
-    async function replaceFiring(old: HTMLInputElement | HTMLTextAreaElement, change: () => void): Promise<void> {
+    /** Holds a reload's settings read until the test releases it. */
+    async function holdRead(stub: Awaited<ReturnType<typeof open>>, read: Settings): Promise<() => void> {
+      const gate = deferred();
+      stub.backend.getSettings.mockImplementationOnce(() => gate.promise.then(() => structuredClone(read)));
+      stub.changedElsewhere();
+      await settle();
+      return () => { gate.resolve(); };
+    }
+
+    const reloadCases: {
+      name: string;
+      page: string;
+      change: () => void;
+      read: () => void;
+      saved: () => void;
+    }[] = [
+      {
+        name: "a slider",
+        page: "listening",
+        change: () => {
+          type(control("Threshold (dictation)", "input"), "0.8");
+        },
+        read: () => {
+          const slider = control("Threshold (dictation)", "input");
+          expect(slider.value).toBe("0.5");
+          expect(slider.closest(".slider")?.querySelector("output")?.textContent).toBe("0.50");
+        },
+        saved: () => {
+          const slider = control("Threshold (dictation)", "input");
+          expect(slider.value).toBe("0.8");
+          expect(slider.closest(".slider")?.querySelector("output")?.textContent).toBe("0.80");
+        },
+      },
+      {
+        name: "a number field",
+        page: "commands",
+        change: () => {
+          const field = control("Quiet before paste", "input");
+          field.focus();
+          type(field, "1.5");
+        },
+        read: () => {
+          const field = control("Quiet before paste", "input");
+          expect(field.value).toBe("0.7");
+          expect(field.defaultValue).toBe("0.7");
+        },
+        saved: () => {
+          const field = control("Quiet before paste", "input");
+          expect(field.value).toBe("1.5");
+          expect(field.defaultValue).toBe("1.5");
+        },
+      },
+      {
+        name: "a switch",
+        page: "overlay",
+        change: () => { flip(control("Show the draft", "input")); },
+        read: () => { expect(control("Show the draft", "input").checked).toBe(true); },
+        saved: () => { expect(control("Show the draft", "input").checked).toBe(false); },
+      },
+      {
+        name: "a choice",
+        page: "app",
+        change: () => { choose(control("Update channel", "select"), "development"); },
+        read: () => { expect(control("Update channel", "select").value).toBe("stable"); },
+        saved: () => { expect(control("Update channel", "select").value).toBe("development"); },
+      },
+    ];
+
+    it.each(reloadCases)("shows the saved value in $name changed while the reload is still reading", async (current) => {
+      const stub = await open();
+      goTo(current.page);
+      const release = await holdRead(stub, SETTINGS);
+      current.change();
+      release();
+      await settle();
+      await settle();
+      current.saved();
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(reloadCases)("shows the read value and the reason when $name changed during the reload is refused", async (current) => {
+      const stub = await open();
+      goTo(current.page);
+      const release = await holdRead(stub, SETTINGS);
+      stub.backend.saveSettings.mockRejectedValueOnce(new Error("Disk full."));
+      current.change();
+      release();
+      await settle();
+      await settle();
+      current.read();
+      expect(root.querySelector(".banner.err:not([hidden])")?.textContent).toBe("Disk full.");
+    });
+
+    it("lets a later outside change win after a number field was saved while the reload was still reading", async () => {
+      const stub = await open();
+      goTo("commands");
+      const field = (): HTMLInputElement => control("Quiet before paste", "input");
+      const release = await holdRead(stub, SETTINGS);
+      field().focus();
+      type(field(), "1.5");
+      release();
+      await settle();
+      await settle();
+      expect(field().value).toBe("1.5");
+      expect(field().defaultValue).toBe("1.5");
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+      const outside = structuredClone(SETTINGS);
+      outside.ending_pause.paste = 3;
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone(outside)));
+      stub.changedElsewhere();
+      await settle();
+      expect(field().value).toBe("3");
+      expect(field().defaultValue).toBe("3");
+      field().focus();
+      field().blur();
+      await settle();
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps text typed after a save started as unsaved text", async () => {
+      const stub = await open();
+      goTo("commands");
+      const field = (): HTMLInputElement => control("Quiet before paste", "input");
+      const release = await holdRead(stub, SETTINGS);
+      field().focus();
+      type(field(), "1.5");
+      typeIn(field(), "1.7");
+      release();
+      await settle();
+      await settle();
+      expect(field().value).toBe("1.7");
+      expect(field().defaultValue).toBe("1.5");
+      expect(document.activeElement).toBe(field());
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["Title contains", "title"],
+      ["App", "app"],
+    ] as const)("keeps text typed after saving an app rename during a reload in the %s field", async (_label, fieldKind) => {
+      const writing = { url: "http://127.0.0.1:8000/v1", model: "writer", apps: [{ app: "firefox", prompt: "Prompt." }] };
+      const applied = { ...SETTINGS, writing };
+      const stub = await open(applied);
+      goTo("chat");
+      const appField = (app: string): HTMLInputElement => root.querySelector<HTMLInputElement>(`input[aria-label="App for “${app}”"]`) as HTMLInputElement;
+      const titleField = (app: string): HTMLInputElement => root.querySelector<HTMLInputElement>(`input[aria-label="Title contains for “${app}”"]`) as HTMLInputElement;
+      const release = await holdRead(stub, applied);
+      type(appField("firefox"), "chromium");
+      const after = fieldKind === "title" ? titleField("firefox") : appField("firefox");
+      after.focus();
+      typeIn(after, "typed after");
+      release();
+      await settle();
+      await settle();
+      const field = fieldKind === "title" ? titleField("chromium") : appField("chromium");
+      expect(field.value).toBe("typed after");
+      expect(document.activeElement).toBe(field);
+      expect(appStylesNotice()).toBe("");
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows a saved number in the spelling the desktop kept", async () => {
+      const stub = await open();
+      goTo("commands");
+      const field = (): HTMLInputElement => control("Quiet before paste", "input");
+      const release = await holdRead(stub, SETTINGS);
+      field().focus();
+      type(field(), "1.50");
+      release();
+      await settle();
+      await settle();
+      expect(field().value).toBe("1.5");
+      expect(field().defaultValue).toBe("1.5");
+    });
+
+    it("shows a look saved while the reload was still reading", async () => {
+      const stub = await open();
+      goTo("overlay");
+      const changed = structuredClone(SETTINGS);
+      changed.look = "holo";
+      const release = await holdRead(stub, changed);
+      (root.querySelector('[data-choice="gunmetal"] input') as HTMLInputElement).click();
+      release();
+      await settle();
+      await settle();
+      expect(root.dataset["look"]).toBe("gunmetal");
+      expect((root.querySelector('[data-choice="gunmetal"] input') as HTMLInputElement).checked).toBe(true);
+    });
+
+    it("keeps the look read elsewhere when a look change during the reload is refused", async () => {
+      const stub = await open();
+      goTo("overlay");
+      const changed = structuredClone(SETTINGS);
+      changed.look = "holo";
+      const release = await holdRead(stub, changed);
+      stub.backend.saveSettings.mockRejectedValueOnce(new Error("That look is not available."));
+      (root.querySelector('[data-choice="gunmetal"] input') as HTMLInputElement).click();
+      release();
+      await settle();
+      await settle();
+      expect(root.dataset["look"]).toBe("holo");
+      expect((root.querySelector('[data-choice="holo"] input') as HTMLInputElement).checked).toBe(true);
+      expect(root.querySelector(".banner.err:not([hidden])")?.textContent).toBe("That look is not available.");
+    });
+
+    it("shows the dropped-text notice again after a save rebuilds the pages", async () => {
+      const stub = await open({ ...SETTINGS, scripts: [scriptOne, scriptTwo, scriptThree] });
+      goTo("commands");
+      const changed = structuredClone(SETTINGS);
+      changed.scripts = [scriptOne, scriptThree];
+      const release = await holdRead(stub, changed);
+      flip(control("Show the draft", "input"));
+      typeIn(phraseOf(2), "two typed");
+      phraseOf(2).focus();
+      release();
+      await settle();
+      await settle();
+      expect(scriptsNotice()).toBe("This entry changed elsewhere, so the typed text was dropped.");
+      expect(control("Show the draft", "input").checked).toBe(false);
+      expect(sent(stub).overlay.draft).toBe(false);
+    });
+
+    /** Reloads while Chromium's change and blur events from removing the focused field fire during every page replacement. */
+    async function replaceFiring(change: () => void): Promise<void> {
       const pagesNode = root.querySelector<HTMLElement>(".pages") as HTMLElement;
       const replaceChildren = pagesNode.replaceChildren.bind(pagesNode);
       pagesNode.replaceChildren = (...nodes: Node[]) => {
-        old.dispatchEvent(new Event("change", { bubbles: true }));
-        old.dispatchEvent(new Event("blur"));
+        const old = document.activeElement;
+        old?.dispatchEvent(new Event("change", { bubbles: true }));
+        old?.dispatchEvent(new Event("blur"));
         replaceChildren(...nodes);
       };
       try {
         change();
+        await settle();
+        // A save fired by the first replacement can bring a second one.
         await settle();
       } finally {
         Reflect.deleteProperty(pagesNode, "replaceChildren");
@@ -758,7 +983,7 @@ describe("applying a change", () => {
       const old = phraseOf(2);
       typeIn(old, "two typed");
       old.focus();
-      await replaceFiring(old, () => { stub.changedElsewhere(); });
+      await replaceFiring(() => { stub.changedElsewhere(); });
       expect(stub.backend.saveSettings).not.toHaveBeenCalled();
       expect(phraseOf(1).value).toBe("two typed");
       expect(document.activeElement).toBe(phraseOf(1));
@@ -779,7 +1004,7 @@ describe("applying a change", () => {
       const old = phraseOf(2);
       typeIn(old, "two typed");
       old.focus();
-      await replaceFiring(old, () => { stub.changedElsewhere(); });
+      await replaceFiring(() => { stub.changedElsewhere(); });
       expect(scriptsNotice()).toBe("This entry changed elsewhere, so the typed text was dropped.");
       expect(stub.backend.saveSettings).not.toHaveBeenCalled();
       // Nothing is saved into any script when any field loses focus.
@@ -881,8 +1106,23 @@ describe("applying a change", () => {
       const old = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt for “write two”"]') as HTMLTextAreaElement;
       typeIn(old, "typed text");
       old.focus();
-      await replaceFiring(old, () => { stub.changedElsewhere(); });
+      await replaceFiring(() => { stub.changedElsewhere(); });
       expect(sent(stub).writing?.openings).toEqual([{ phrase: "write two", prompt: "typed text" }]);
+    });
+
+    it("saves a typed writing key once when its field fires change and blur on every page replacement", async () => {
+      const writing = { url: "http://127.0.0.1:8000/v1", model: "writer" };
+      const stub = await open({ ...SETTINGS, writing });
+      goTo("providers");
+      // The desktop never returns a key, only that there is one.
+      stub.backend.getSettings.mockImplementation(() => Promise.resolve(structuredClone({ ...SETTINGS, writing: { ...writing, has_key: true } })));
+      typeIn(control("Writing API key", "input"), "made-up");
+      control("Writing API key", "input").focus();
+      await replaceFiring(() => { stub.changedElsewhere(); });
+      expect(stub.backend.saveSettings).toHaveBeenCalledTimes(1);
+      expect(sent(stub).writing?.api_key).toBe("made-up");
+      expect(control("Writing API key", "input").value).toBe("made-up");
+      expect(document.activeElement).toBe(control("Writing API key", "input"));
     });
 
     it("keeps typed text in the same app style when an earlier app style is removed elsewhere", async () => {
