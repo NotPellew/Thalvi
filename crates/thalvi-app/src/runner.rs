@@ -12,7 +12,7 @@ use thalvi_desktop::draft::Drafts;
 use thalvi_desktop::engine::Screen;
 use thalvi_desktop::feed::{Clip, Feed, FeedEnd};
 use thalvi_desktop::history::Store as History;
-use thalvi_desktop::hold::{HoldInput, KeyState, Presses, Refusal};
+use thalvi_desktop::hold::{HoldInput, KeyState, ListKey, Presses, Refusal};
 use thalvi_desktop::host::{
     Desktop, HoldReport, HostError, StatusAnnouncer, WindowApp, status_announcer,
 };
@@ -35,6 +35,7 @@ mod apply;
 mod command;
 mod lock;
 mod microphone;
+mod pick;
 mod publisher;
 mod requests;
 mod rig;
@@ -66,6 +67,8 @@ pub enum Control {
     ToggleListening,
     /// Cancels the capture in progress, and stops a file being fed.
     Cancel,
+    /// A key of the open list of recent dictations; nothing without one.
+    ListKey(ListKey),
     /// Plays a file's audio in place of the microphone's.
     Feed(Feed),
     /// Takes new settings in between captures.
@@ -74,6 +77,10 @@ pub enum Control {
     HoldKeyFailed(String),
     /// The desktop can report the hold keys again.
     HoldKeyWorks,
+    /// The desktop refused to report the Control key; the notice says so in plain words.
+    CommandKeyFailed(String),
+    /// The desktop can report the Control key again.
+    CommandKeyWorks,
     /// The status overlay failed, or recovered (`None`). Shown while nothing else has failed.
     Overlay(Option<Failure>),
     /// Stops for an update, but only if nothing is going on.
@@ -139,7 +146,7 @@ pub(crate) struct StoreHandles {
 /// The app's side of the engine thread.
 pub struct EngineLink {
     pub(crate) command: command::Toggle,
-    control: mpsc::UnboundedSender<Control>,
+    pub(crate) control: mpsc::UnboundedSender<Control>,
     /// Set on quit, so an engine build stops at once while other controls wait in order.
     quitting: watch::Sender<bool>,
     publisher: Arc<Publisher>,
@@ -327,6 +334,17 @@ impl EngineLink {
             let _ = control.send(match notice {
                 HoldReport::Problem(notice) => Control::HoldKeyFailed(notice),
                 HoldReport::Working => Control::HoldKeyWorks,
+            });
+        }
+    }
+
+    /// Tells the user about a Control key problem found after the key was set up.
+    pub fn command_problems(&self) -> impl Fn(HoldReport) + Send + Sync + 'static {
+        let control = self.control.clone();
+        move |notice| {
+            let _ = control.send(match notice {
+                HoldReport::Problem(notice) => Control::CommandKeyFailed(notice),
+                HoldReport::Working => Control::CommandKeyWorks,
             });
         }
     }

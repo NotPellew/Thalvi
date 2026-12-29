@@ -9,6 +9,7 @@ export type FailureKind = "delivery" | "recognizer" | "other";
 
 export type Status =
   | { state: "recordingAudio" }
+  | { state: "picking" } // the held paste-last key lists the recent dictations
   | { state: "paused" }
   | { state: "listening" }
   | { state: "keyboardOnly" } // listening with wake words off: only the hold keys start a capture
@@ -100,6 +101,8 @@ export interface RealtimeEntry extends LiveBase {
   api_key?: string;
   /** Whether a key is saved; the key itself never reaches the window. */
   has_key?: boolean;
+  /** What is wrong with where the key is, such as plain text in the config. */
+  key_warning?: string;
 }
 
 /** The speech model on this computer. */
@@ -119,6 +122,7 @@ export interface OpenAiEntry extends LiveBase {
   language: string;
   api_key?: string;
   has_key?: boolean;
+  key_warning?: string;
 }
 
 /** A Writing prompt for dictations that begin with `phrase`, which the desktop stores normalized. */
@@ -157,6 +161,7 @@ export interface WritingSettings {
   chat_build?: ChatBuild;
   api_key?: string;
   has_key?: boolean;
+  key_warning?: string;
   /** Set only when it differs from `Settings.writing_default_prompt`; Settings shows the prompt in effect. */
   prompt?: string;
   /** Absent when there are none. */
@@ -255,6 +260,8 @@ export interface HistoryEntry {
   cleanup?: string;
   /** The user's cleanup of the pasted span; absent when none was kept. */
   corrected?: string;
+  /** The capture it came from, which names its recordings; absent in older entries. */
+  dictation?: string;
 }
 
 export type DraftOutcome = "delivered" | "cancelled" | "failed" | "maybePartial";
@@ -268,7 +275,7 @@ export interface Draft {
   /** The window the dictation was meant for, when one was bound. */
   target: string | null;
   outcome: DraftOutcome;
-  /** A newer dictation ended while this one had unsent edits; discarding this one shows it. */
+  /** A newer dictation ended while this one had unsent edits; deleting this one shows it. */
   newerWaiting: boolean;
   /** The words as recognized, when a cleanup pasted something else. */
   raw?: string | null;
@@ -406,8 +413,9 @@ export interface Backend {
   openRecordings(): Promise<void>;
   /** The kept dictations, newest first; rejects with the plain reason the history cannot be read. */
   getHistory(): Promise<HistoryEntry[]>;
+  /** Deletes the entry with its recordings and draft. */
   deleteHistoryEntry(id: number): Promise<void>;
-  /** Removes every entry, and a damaged history file with them. */
+  /** Deletes every entry with its recordings and draft, and a damaged history file with them. */
   clearHistory(): Promise<void>;
   /** The last dictation, or null when there is none. */
   getDraft(): Promise<Draft | null>;
@@ -422,7 +430,8 @@ export interface Backend {
   editDraft(text: string): Promise<void>;
   /** Puts the text on the clipboard through the desktop; rejects with the plain reason it could not. */
   copyText(text: string): Promise<void>;
-  discardDraft(): Promise<void>;
+  /** Deletes the draft with its history entry and recordings. */
+  deleteDraft(id: number): Promise<void>;
   /** The tray asked for the settings page with this id. */
   onOpenPage(listener: (page: string) => void): void;
   /** Why this desktop offers no hold key to dictate with, or null where it does. */
@@ -497,7 +506,7 @@ export interface KeyDefaults {
 /** How a keybind works: held, pressed to start or end, or only starting or only ending. */
 export type KeyMode = "hold" | "toggle" | "start" | "stop";
 
-/** One row of Settings → Listening & keys → Keys. Audio is recorded only while the key is held; the last dictation is pasted on a press. */
+/** One row of Settings → Listening & keys → Keys. Audio is recorded only while the key is held; a tap pastes the last dictation, a hold lists the recent ones. */
 export type KeyBind = {
   /** The physical key, such as `Alt+KeyZ` or `F9`. */
   key: string;

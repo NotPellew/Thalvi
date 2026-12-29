@@ -80,6 +80,12 @@ pub(super) struct Runner<S: Rig> {
     pub(super) pending: Option<DesktopConfig>,
     /// A refused hold key not yet shown.
     pub(super) hold_problem: Option<String>,
+    /// A refused Control key not yet shown.
+    pub(super) command_problem: Option<String>,
+    /// The latest overlay or lighter-model failure not yet shown.
+    pub(super) unshown: Option<Failure>,
+    /// The Control key was pressed before the microphone opened and is not yet refused.
+    pub(super) missed_command: bool,
     /// The app and title of the last window a capture was bound to. Settings offers it when it
     /// cannot read the window that was focused before it opened. The title never leaves this.
     pub(super) last_writing_window: Arc<Mutex<Option<WindowApp>>>,
@@ -137,6 +143,9 @@ impl<S: Rig> Runner<S> {
             microphone_problem: None,
             pending: None,
             hold_problem: None,
+            command_problem: None,
+            unshown: None,
+            missed_command: false,
             last_writing_window: shared.last_writing_window,
             control,
             publisher,
@@ -279,15 +288,17 @@ impl<S: Rig> Runner<S> {
         if self.screen.borrow().is_locked() {
             return self.while_locked().await;
         }
-        // Applying waiting settings would hide the notice.
-        if self.pending.is_none() {
-            self.tell_stopped().await;
-        }
-        self.show_hold_problem();
+        // Applying settings opens the microphone again, which would clear what is shown before it.
         if let Some(config) = self.pending.take() {
             self.apply(config).await;
             return Flow::Continue;
         }
+        self.tell_stopped().await;
+        if std::mem::take(&mut self.missed_command) {
+            self.refuse_unheard(1);
+        }
+        self.show_hold_problem();
+        self.show_unshown();
         if self.feed_only() && !*self.feeding.borrow() {
             self.end_unopened_feed();
         }
@@ -346,17 +357,25 @@ impl<S: Rig> Runner<S> {
                 Flow::Continue
             }
             Woke::Trigger(Ok(WakeTrigger::Audio(hold))) => Box::pin(self.audio_hold(hold)).await,
-            Woke::Trigger(Ok(WakeTrigger::PasteLast)) => self.paste_last().await,
+            Woke::Trigger(Ok(WakeTrigger::PasteLast(release))) => {
+                Box::pin(self.paste_last(release)).await
+            }
             Woke::Trigger(Ok(WakeTrigger::Capture | WakeTrigger::Key)) => {
                 Box::pin(self.capture()).await
             }
             Woke::Trigger(Err(ListenError::Audio(AudioError::ScreenLocked))) => Flow::Continue,
-            Woke::Trigger(Err(error)) => self.stopped_listening(error).await,
+            Woke::Trigger(Err(error)) => self.stopped_listening(error, true).await,
         }
     }
 
     /// Replaces a microphone that failed while nothing was being captured, or says why it is gone.
-    pub(super) async fn stopped_listening(&mut self, error: ListenError) -> Flow {
+    /// Counts the engine's unhandled presses unless `count_presses` is false, as behind a screen
+    /// lock where keys are blocked and earlier presses were already refused.
+    pub(super) async fn stopped_listening(
+        &mut self,
+        error: ListenError,
+        count_presses: bool,
+    ) -> Flow {
         if self.feed_only() {
             self.end_unopened_feed();
             return Flow::Continue;
@@ -370,12 +389,19 @@ impl<S: Rig> Runner<S> {
         } else {
             Failure::of(&error)
         };
+        let missed = if count_presses {
+            self.session.as_mut().map_or(0, |session| {
+                let mut presses = session.engine.unhandled_presses();
+                pressed(&mut presses)
+            })
+        } else {
+            0
+        };
         self.close_microphone();
         // A capture that failed with the microphone has said where its text went.
         if !self.publisher.failed() {
             self.fail(failure);
         }
-        let missed = pressed(&mut self.key);
         self.refuse_unheard(missed);
         self.reopen = Some(Reopen::after(0));
         Flow::Continue
@@ -414,6 +440,8 @@ impl<S: Rig> Runner<S> {
                     session.feeder.cancel();
                 }
             }
+            // The list closed before its key arrived.
+            Control::ListKey(_) => {}
             Control::Feed(feed) => match self.session.as_mut() {
                 // A missing microphone still takes the file. The device stays closed.
                 Some(session) if !self.paused => {
@@ -429,24 +457,20 @@ impl<S: Rig> Runner<S> {
             Control::HoldKeyFailed(notice) => self.hold_problem = Some(notice),
             Control::HoldKeyWorks => {
                 self.hold_problem = None;
-                if self.publisher.hold_failed() {
-                    self.publisher.mode(self.resting_mode());
-                }
+                self.keys_recovered(true);
+            }
+            Control::CommandKeyFailed(notice) => self.command_problem = Some(notice),
+            Control::CommandKeyWorks => {
+                self.command_problem = None;
+                self.keys_recovered(false);
             }
             Control::Overlay(failure) => self.overlay(failure),
             Control::ReloadSpeechModel(model) => self.reload_speech_model(model),
             Control::DismissError => self.publisher.dismiss_offer(),
             Control::OfferFailed(notice) => {
                 let offer = self.publisher.offer();
-                self.publisher.mode_with(
-                    Mode::Failed(Failure {
-                        kind: FailureKind::Other,
-                        notice,
-                        headline: "Could not switch model".to_owned(),
-                        causes: Vec::new(),
-                    }),
-                    offer,
-                );
+                self.publisher
+                    .mode_with(Mode::Failed(switch_failure(notice)), offer);
             }
             Control::RemoveChat(reply) => {
                 let result = match self.session.as_mut() {
@@ -485,15 +509,12 @@ impl<S: Rig> Runner<S> {
         Flow::Continue
     }
 
-    /// Shows a refused hold key once nothing else is on the status: the failure stays until the
-    /// next capture or resumed listening, like any other.
-    /// Shows an overlay failure while the engine itself is fine, and clears it on recovery.
+    /// Keeps an overlay failure to show while the engine itself is fine, and clears it on recovery.
     fn overlay(&mut self, failure: Option<Failure>) {
-        match failure {
-            Some(failure) if !self.publisher.failed() => self.fail(failure),
-            None if self.publisher.overlay_failed() => self.publisher.mode(self.resting_mode()),
-            _ => {}
+        if failure.is_none() && self.publisher.failed_with("Status overlay unavailable") {
+            self.publisher.mode(self.resting_mode());
         }
+        note_overlay(&mut self.unshown, failure);
     }
 
     /// Between captures: paused while the microphone is closed, otherwise the engine's own state.
@@ -505,12 +526,68 @@ impl<S: Rig> Runner<S> {
         }
     }
 
+    /// Shows a refused hold key once nothing else is on the status: the failure stays until the
+    /// next capture or resumed listening, like any other.
     pub(super) fn show_hold_problem(&mut self) {
-        if self.paused || self.publisher.failed() {
+        if self.paused {
             return;
         }
-        if let Some(notice) = self.hold_problem.take() {
-            self.fail(hold_failure(notice));
+        let shown = self.publisher.failure();
+        let (hold, command) = match &shown {
+            Some(failure) => match key_problem_notices(failure) {
+                Some(notices) => notices,
+                None => return,
+            },
+            None => (None, None),
+        };
+        let hold = self.hold_problem.take().or(hold);
+        let command = self.command_problem.take().or(command);
+        let failure = match (hold, command) {
+            (Some(hold), Some(command)) => keys_failure(hold, command),
+            (Some(notice), None) => hold_failure(notice),
+            (None, Some(notice)) => command_failure(notice),
+            (None, None) => return,
+        };
+        if shown.as_ref() != Some(&failure) {
+            self.fail(failure);
+        }
+    }
+
+    /// Clears a key source's shown problem, keeping the other source's problem shown.
+    fn keys_recovered(&mut self, hold: bool) {
+        let Some(failure) = self.publisher.failure() else {
+            return;
+        };
+        let applies = match failure.headline.as_str() {
+            HOLD_UNAVAILABLE => hold,
+            COMMAND_UNAVAILABLE => !hold,
+            BOTH_UNAVAILABLE => {
+                let [hold_notice, command_notice] = failure.causes.as_slice() else {
+                    return;
+                };
+                if hold {
+                    self.command_problem
+                        .get_or_insert_with(|| command_notice.clone());
+                } else {
+                    self.hold_problem.get_or_insert_with(|| hold_notice.clone());
+                }
+                true
+            }
+            _ => false,
+        };
+        if !applies {
+            return;
+        }
+        self.publisher.mode(self.resting_mode());
+        self.show_hold_problem();
+    }
+
+    /// Shows the kept overlay or lighter-model failure once no other failure is on the status.
+    fn show_unshown(&mut self) {
+        if !self.publisher.failed()
+            && let Some(failure) = self.unshown.take()
+        {
+            self.fail(failure);
         }
     }
 
@@ -570,13 +647,65 @@ impl<S: Rig> Runner<S> {
     }
 }
 
+const HOLD_UNAVAILABLE: &str = "Hold key unavailable";
+const COMMAND_UNAVAILABLE: &str = "Control key unavailable";
+const BOTH_UNAVAILABLE: &str = "Hold keys and Control key unavailable";
+
 /// The failure that tells the user the hold key is not working.
 pub(super) fn hold_failure(notice: String) -> Failure {
     Failure {
         kind: FailureKind::Other,
         causes: vec![notice.clone()],
         notice,
-        headline: "Hold key unavailable".to_owned(),
+        headline: HOLD_UNAVAILABLE.to_owned(),
+    }
+}
+
+/// The failure that tells the user the Control key is not working.
+pub(super) fn command_failure(notice: String) -> Failure {
+    Failure {
+        kind: FailureKind::Other,
+        causes: vec![notice.clone()],
+        notice,
+        headline: COMMAND_UNAVAILABLE.to_owned(),
+    }
+}
+
+/// The failure that tells the user both the hold keys and the Control key are not working.
+pub(super) fn keys_failure(hold: String, command: String) -> Failure {
+    let notice = format!("{hold} {command}");
+    Failure {
+        kind: FailureKind::Other,
+        causes: vec![hold, command],
+        notice,
+        headline: BOTH_UNAVAILABLE.to_owned(),
+    }
+}
+
+/// The hold and Control notices a key failure shows.
+fn key_problem_notices(failure: &Failure) -> Option<(Option<String>, Option<String>)> {
+    match (failure.headline.as_str(), failure.causes.as_slice()) {
+        (HOLD_UNAVAILABLE, [hold]) => Some((Some(hold.clone()), None)),
+        (COMMAND_UNAVAILABLE, [command]) => Some((None, Some(command.clone()))),
+        (BOTH_UNAVAILABLE, [hold, command]) => Some((Some(hold.clone()), Some(command.clone()))),
+        _ => None,
+    }
+}
+
+/// The failure that tells the user the lighter model could not be switched to.
+pub(super) fn switch_failure(notice: String) -> Failure {
+    Failure {
+        kind: FailureKind::Other,
+        notice,
+        headline: "Could not switch model".to_owned(),
+        causes: Vec::new(),
+    }
+}
+
+/// Keeps the overlay's `failure` in `unshown`; its recovery (`None`) drops only an overlay failure.
+pub(super) fn note_overlay(unshown: &mut Option<Failure>, failure: Option<Failure>) {
+    if failure.is_some() || unshown.as_ref().is_some_and(Failure::is_overlay) {
+        *unshown = failure;
     }
 }
 

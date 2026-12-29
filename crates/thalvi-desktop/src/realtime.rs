@@ -70,7 +70,7 @@ impl Recognizer for RealtimeRecognizer {
         let connection = Connection::open(Handshake {
             url: self.realtime.address(),
             model: self.realtime.model(),
-            api_key: self.realtime.api_key(),
+            api_key: self.realtime.api_key().value(),
             phrases: self.phrases.phrases(),
         })
         .await

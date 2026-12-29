@@ -5,6 +5,11 @@ description: Launch and drive Thalvi's real desktop app in an isolated Hyprland 
 
 # Verify Thalvi
 
+Preflight: bash .agents/skills/verify-thalvi/scripts/thalvi-desktop-rig preflight
+
+This checks the Linux rig prerequisites or the Windows session from Git Bash.
+Still run the relevant journey below to verify the change.
+
 Thalvi is the desktop app (`crates/thalvi-app`, `crates/thalvi-desktop`). These
 guides run the real app the way the user would, with no paid service and no
 developer involved:

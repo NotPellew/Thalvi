@@ -590,6 +590,26 @@ function Invoke-FileDelivery {
       Write-StepNote "Screen-reader announcement check: not run. The session could not listen for UI Automation events: $script:listenError"
     }
 
+    if (-not $script:shellNotice) {
+      $null = Focus-NotepadEditor
+      Add-Type -AssemblyName System.Windows.Forms
+      [System.Windows.Forms.SendKeys]::SendWait('^{END}+{ENTER}')
+      $fed = Read-Thalvi feed $wav
+      if ($fed.ok -ne $true) { throw "thalvi-desktop feed was refused: $($fed | ConvertTo-Json -Compress)" }
+      $script:line = ''
+      Wait-Until {
+        $read = Read-NotepadText $script:owned.Id
+        if ($read.ok -ne $true) { return $false }
+        $lines = @(([string]$read.text) -split '\r\n|\r|\n')
+        $script:line = $lines[-1]
+        $lines.Count -gt 1 -and (ConvertTo-DictationComparable $script:line) -eq (ConvertTo-DictationComparable $expected)
+      } 'Notepad to show a dictation on a line of its own' 180
+      if ($script:line -match '^\s') {
+        throw "A dictation after Shift+Enter starts with a space: $($script:line | ConvertTo-Json -Compress)"
+      }
+      Write-StepNote 'Dictation after Shift+Enter: passed. The new line starts without a space.'
+    }
+
     $history = Join-Path $env:LOCALAPPDATA 'thalvi\history.json'
     # A fresh paste, edited at once, so no earlier check can move focus and end its watch first.
     [Windows]::StartForegroundLog()

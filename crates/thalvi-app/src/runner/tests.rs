@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::future::Future;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -21,7 +21,7 @@ use thalvi_desktop::metrics::{Event, Metrics, Recorder};
 use thalvi_desktop::wake::WakeEngine;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::rig::{Input, Loaded};
+use super::rig::{Input, Loaded, audio_thread_crashed};
 use super::*;
 use crate::status::{Failure, FailureKind, Status};
 use crate::update::Stop;
@@ -31,6 +31,7 @@ mod loading;
 mod lock;
 mod microphone;
 mod notices;
+mod pick;
 mod publisher;
 mod requests;
 mod settle;
@@ -142,6 +143,13 @@ type NextAudioFault = Arc<Mutex<Option<AudioFault>>>;
 /// What happens while the next pull request is linked, which then succeeds.
 type WhileLinking = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
+struct DeliverGate {
+    entered: oneshot::Sender<()>,
+    release: std_mpsc::Receiver<()>,
+}
+
+type DeliverGateSlot = Arc<Mutex<Option<DeliverGate>>>;
+
 /// The window and the calls a host saw.
 #[derive(Clone, Default)]
 pub(super) struct TestHost(
@@ -151,8 +159,20 @@ pub(super) struct TestHost(
     Arc<Mutex<Option<thalvi_desktop::learn::FieldLimit>>>,
     NextAudioFault,
     Option<super::command::Toggle>,
+    Front,
     WhileLinking,
+    DeliverGateSlot,
 );
+
+/// The window in front.
+#[derive(Clone)]
+struct Front(Arc<Mutex<&'static str>>);
+
+impl Default for Front {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new("Editor")))
+    }
+}
 
 impl TestHost {
     fn called(&self, call: &'static str) {
@@ -174,7 +194,9 @@ impl TestHost {
             Arc::new(Mutex::new(None)),
             NextAudioFault::default(),
             None,
+            Front::default(),
             WhileLinking::default(),
+            DeliverGateSlot::default(),
         )
     }
 
@@ -189,7 +211,9 @@ impl TestHost {
             Arc::new(Mutex::new(None)),
             NextAudioFault::default(),
             None,
+            Front::default(),
             WhileLinking::default(),
+            DeliverGateSlot::default(),
         )
     }
 
@@ -251,7 +275,7 @@ impl Host for TestHost {
     }
 
     fn capture_target(&self) -> Result<String, thalvi_desktop::host::HostError> {
-        Ok("Editor".to_owned())
+        Ok((*self.6.0.lock().unwrap()).to_owned())
     }
 
     fn deliver(
@@ -261,6 +285,12 @@ impl Host for TestHost {
         _: bool,
     ) -> Result<thalvi_desktop::host::Delivered, thalvi_desktop::host::HostError> {
         self.called("deliver");
+        if let Some(gate) = self.8.lock().unwrap().take() {
+            let _ = gate.entered.send(());
+            gate.release
+                .recv_timeout(WAIT)
+                .expect("the test released delivery");
+        }
         self.1.lock().unwrap().push(text.as_str().to_owned());
         Ok(thalvi_desktop::host::Delivered::InWindow)
     }
@@ -272,7 +302,7 @@ impl Host for TestHost {
         _: &dyn Fn() -> bool,
     ) -> Result<thalvi_desktop::host::Linking, thalvi_desktop::host::HostError> {
         self.called("link_reference");
-        Ok(match self.6.lock().unwrap().take() {
+        Ok(match self.7.lock().unwrap().take() {
             Some(happens) => {
                 happens();
                 thalvi_desktop::host::Linking::Linked
@@ -320,6 +350,11 @@ impl Host for TestHost {
         } else {
             "paste_keys:off"
         });
+        Ok(())
+    }
+
+    fn list_keys(&self, on: bool) -> Result<(), thalvi_desktop::host::HostError> {
+        self.called(if on { "list_keys:on" } else { "list_keys:off" });
         Ok(())
     }
 
@@ -422,7 +457,7 @@ struct MicLab {
     pause_on_rebuild: Option<mpsc::UnboundedSender<Control>>,
     fail_rebuild: bool,
     cancel_on_audio_error: Option<mpsc::UnboundedSender<Control>>,
-    /// Holds the first open of the microphone until the test sends.
+    /// Holds the next open of the microphone until the test sends; dropping the sender crashes it.
     held_open: Rc<RefCell<Option<oneshot::Receiver<()>>>>,
 }
 
@@ -525,22 +560,26 @@ impl Input for LabMic {
     }
 
     async fn open(self) -> Result<(Self, Result<Self::Frames, Failure>), Failure> {
-        self.wait_while_held().await;
+        self.wait_while_held().await?;
         Ok(self.open_stream())
     }
 
     async fn replace(self) -> Result<(Self, Result<Self::Frames, Failure>), Failure> {
-        self.wait_while_held().await;
+        self.wait_while_held().await?;
         Ok(self.open_stream())
     }
 }
 
 impl LabMic {
-    async fn wait_while_held(&self) {
+    /// Waits in a task of its own, as the real microphone opens; a dropped sender panics it.
+    async fn wait_while_held(&self) -> Result<(), Failure> {
         let held = self.held_open.borrow_mut().take();
         if let Some(held) = held {
-            held.await.unwrap();
+            tokio::spawn(async move { held.await.unwrap() })
+                .await
+                .map_err(|error| audio_thread_crashed(&error))?;
         }
+        Ok(())
     }
 
     fn open_stream(mut self) -> (Self, Result<LabFrames, Failure>) {
@@ -618,7 +657,9 @@ struct FedRun {
     feed: Rc<RefCell<Option<thalvi_desktop::engine::fakes::FrameFeed>>>,
     host_calls: Arc<Mutex<Vec<&'static str>>>,
     audio_fault: NextAudioFault,
+    front: Front,
     while_linking: WhileLinking,
+    deliver_gate: DeliverGateSlot,
     texts: Arc<Mutex<Vec<String>>>,
     status: watch::Receiver<Status>,
     audio: watch::Receiver<AudioStatus>,
@@ -634,6 +675,7 @@ enum OnRebuild {
 struct FedOptions {
     config: DesktopConfig,
     history: Arc<History>,
+    drafts: Arc<Drafts>,
     recorder: Recorder,
     local: Option<Arc<dyn Preload>>,
     rebuild: Option<OnRebuild>,
@@ -649,6 +691,7 @@ impl Default for FedOptions {
         Self {
             config: feed_config(),
             history: Arc::new(History::at("unused-scripted-feed")),
+            drafts: Arc::default(),
             recorder: Recorder::disabled(),
             local: None,
             rebuild: None,
@@ -717,7 +760,9 @@ impl FedRun {
         let host_calls = Arc::new(Mutex::new(Vec::new()));
         let texts = Arc::new(Mutex::new(Vec::new()));
         let audio_fault = NextAudioFault::default();
+        let front = Front::default();
         let while_linking = WhileLinking::default();
+        let deliver_gate = DeliverGateSlot::default();
         let host = TestHost(
             Arc::clone(&host_calls),
             Arc::clone(&texts),
@@ -725,7 +770,9 @@ impl FedRun {
             Arc::new(Mutex::new(None)),
             Arc::clone(&audio_fault),
             options.stop_during_focus.then(|| link.command.clone()),
+            front.clone(),
             Arc::clone(&while_linking),
+            Arc::clone(&deliver_gate),
         );
         let status = link.status_updates();
         let audio = link.audio_updates();
@@ -736,7 +783,7 @@ impl FedRun {
             lab,
             Arc::new(Delivery::new(host)),
             options.history,
-            Arc::new(Drafts::default()),
+            options.drafts,
         ));
         Self {
             link,
@@ -750,7 +797,9 @@ impl FedRun {
             feed,
             host_calls,
             audio_fault,
+            front,
             while_linking,
+            deliver_gate,
             texts,
             status,
             audio,

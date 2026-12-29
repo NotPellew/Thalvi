@@ -8,7 +8,8 @@ use serde::Serialize;
 use crate::capture::CaptureRoute;
 use crate::delivery::{Bound, Finished};
 use crate::engine::CaptureOutcome;
-use crate::history::{Capture, Outcome};
+use crate::history::{Capture, Entry, Outcome};
+use crate::metrics::{Dictation, now_ms};
 
 /// What the last delivery of the draft's text came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -39,7 +40,7 @@ pub struct DraftView {
     /// The window the dictation was meant for, when one was bound.
     pub target: Option<String>,
     pub outcome: DraftOutcome,
-    /// A newer dictation ended while this one had edits; discarding this one shows it.
+    /// A newer dictation ended while this one had edits; deleting this one shows it.
     pub newer_waiting: bool,
     /// The words as recognized, when a cleanup pasted something else; absent when they are `original`.
     pub raw: Option<String>,
@@ -47,10 +48,23 @@ pub struct DraftView {
     pub corrected: Option<String>,
 }
 
+/// The most dictations the held paste-last key lists.
+const RECENT: usize = 8;
+
+/// A dictation the held paste-last key lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recent {
+    /// The text as Copy gives it.
+    pub text: String,
+    pub timestamp_ms: u64,
+}
+
 /// One dictation: what was heard, the user's edits and where it was meant to go.
 #[derive(Clone, Debug)]
 pub struct Draft {
     id: u64,
+    /// When the dictation ended, before its History entry was written.
+    timestamp_ms: u64,
     original: String,
     text: String,
     target: Option<String>,
@@ -58,6 +72,8 @@ pub struct Draft {
     /// The words as recognized, when they differ from what was pasted.
     raw: Option<String>,
     corrected: Option<String>,
+    /// The capture it came from, which names its history entry and its recordings.
+    dictation: Option<Dictation>,
     /// Whether the user edited this draft; a reverted edit frees it for a newer dictation.
     edited: bool,
 }
@@ -73,6 +89,7 @@ impl Draft {
         finished: Option<&Finished>,
         bound: &Bound<T>,
         raw: Option<String>,
+        dictation: Option<Dictation>,
     ) -> Option<Self> {
         if matches!(outcome, CaptureOutcome::Accepted(request) if matches!(request.route, CaptureRoute::Task | CaptureRoute::Control))
         {
@@ -91,12 +108,14 @@ impl Draft {
         let raw = raw.filter(|raw| raw != &capture.text);
         Some(Self {
             id: 0,
+            timestamp_ms: now_ms(),
             original: capture.text.clone(),
             text: capture.text,
             target: capture.target,
             outcome,
             raw,
             corrected: None,
+            dictation,
             edited: false,
         })
     }
@@ -108,6 +127,20 @@ impl Draft {
             _ => &self.text,
         }
     }
+
+    /// The text to paste again; `None` when the dictation was cancelled or is blank.
+    fn pasted(&self) -> Option<&str> {
+        Some(self.copied())
+            .filter(|text| self.outcome != DraftOutcome::Cancelled && !text.trim().is_empty())
+    }
+}
+
+/// The text of a History entry to paste again; `None` for a cancelled or blank one, and for a
+/// spoken command, which is no dictation.
+fn pasted(entry: &Entry) -> Option<&str> {
+    let command = entry.route == Some(CaptureRoute::Control);
+    Some(entry.corrected.as_deref().unwrap_or(&entry.text))
+        .filter(|text| !command && entry.outcome != Outcome::Cancelled && !text.trim().is_empty())
 }
 
 #[derive(Default)]
@@ -116,6 +149,13 @@ struct Slot {
     /// The latest dictation that ended while `current` was edited.
     newer: Option<Draft>,
     last_id: u64,
+}
+
+impl Slot {
+    /// The newest dictation, even one waiting behind an edited draft.
+    fn newest(&self) -> Option<&Draft> {
+        self.newer.as_ref().or(self.current.as_ref())
+    }
 }
 
 /// The one last draft, shared between the engine that offers new dictations and the commands that
@@ -131,7 +171,7 @@ impl Drafts {
     }
 
     /// Makes `draft` the last dictation, unless the current one was edited: then it waits until
-    /// the user discards the current one.
+    /// the user deletes the current one.
     pub fn offer(&self, mut draft: Draft) -> u64 {
         let mut slot = self.slot();
         slot.last_id += 1;
@@ -189,17 +229,65 @@ impl Drafts {
     /// behind an edited draft; `None` when it was cancelled or is blank.
     #[must_use]
     pub fn to_paste(&self) -> Option<String> {
-        let slot = self.slot();
-        let draft = slot.newer.as_ref().or(slot.current.as_ref())?;
-        let text = draft.copied();
-        (draft.outcome != DraftOutcome::Cancelled && !text.trim().is_empty())
-            .then(|| text.to_owned())
+        self.slot().newest()?.pasted().map(str::to_owned)
     }
 
-    /// Drops the draft; a newer dictation that waited takes its place.
-    pub fn discard(&self) {
+    /// What the held paste-last key lists, newest first: the dictations of `history`, which is
+    /// newest first too, and the newest draft in place of its own entry or, without one, where its
+    /// time puts it.
+    #[must_use]
+    pub fn recent(&self, history: &[Entry]) -> Vec<Recent> {
+        let row = |text: &str, timestamp_ms| Recent {
+            text: text.to_owned(),
+            timestamp_ms,
+        };
+        let mut rows: Vec<Option<Recent>> = history
+            .iter()
+            .map(|entry| pasted(entry).map(|text| row(text, entry.timestamp_ms)))
+            .collect();
+        if let Some(draft) = self.slot().newest() {
+            let since = history.partition_point(|entry| entry.timestamp_ms >= draft.timestamp_ms);
+            let own = match &draft.dictation {
+                Some(id) => history
+                    .iter()
+                    .position(|entry| entry.dictation.as_ref() == Some(id)),
+                None => history[..since]
+                    .iter()
+                    .rposition(|entry| entry.dictation.is_none() && entry.text == draft.original),
+            };
+            let draft = draft.pasted().map(|text| row(text, draft.timestamp_ms));
+            match own {
+                Some(own) => rows[own] = draft,
+                None => rows.insert(since, draft),
+            }
+        }
+        rows.into_iter().flatten().take(RECENT).collect()
+    }
+
+    /// The capture draft `id` came from.
+    pub(crate) fn dictation(&self, id: u64) -> Option<Dictation> {
+        let slot = self.slot();
+        let mut drafts = slot.current.iter().chain(&slot.newer);
+        drafts.find(|draft| draft.id == id)?.dictation.clone()
+    }
+
+    /// The draft `dictation` left, shown or waiting.
+    pub(crate) fn of(&self, dictation: &Dictation) -> Option<u64> {
+        let slot = self.slot();
+        let mut drafts = slot.current.iter().chain(&slot.newer);
+        drafts
+            .find(|draft| draft.dictation.as_ref() == Some(dictation))
+            .map(|draft| draft.id)
+    }
+
+    /// Drops draft `id`; a newer dictation that waited behind it takes its place.
+    pub(crate) fn discard(&self, id: u64) {
         let mut slot = self.slot();
-        slot.current = slot.newer.take();
+        if slot.current.as_ref().is_some_and(|draft| draft.id == id) {
+            slot.current = slot.newer.take();
+        } else {
+            slot.newer.take_if(|draft| draft.id == id);
+        }
     }
 }
 
@@ -247,7 +335,7 @@ mod tests {
         let raw = (outcome_text(outcome) == Some("Ship it on Friday."))
             .then(|| "I think we should ship it on Friday".to_owned());
         (
-            Draft::with_raw(outcome, finished.as_ref(), &bound, raw),
+            Draft::with_raw(outcome, finished.as_ref(), &bound, raw, None),
             delivery,
         )
     }
@@ -398,7 +486,7 @@ mod tests {
         assert_eq!(delivery.host().calls(), before);
 
         let (discarded, _) = offered(FakeHost::default(), &cancelled("hello")).await;
-        discarded.discard();
+        discarded.discard(1);
         assert_eq!(discarded.view(), None);
         assert_eq!(discarded.edit("x".to_owned()), Err(NoDraft));
     }
@@ -493,9 +581,15 @@ mod tests {
         drafts.offer(newer("third").await);
         drafts.offer(newer("fourth").await);
         assert_eq!(shown(&drafts), some("second fixed", true));
-        drafts.discard();
+        drafts.discard(2);
         assert_eq!(shown(&drafts), some("fourth", false));
-        drafts.discard();
+        drafts.discard(2);
+        assert_eq!(
+            shown(&drafts),
+            some("fourth", false),
+            "an earlier draft's id"
+        );
+        drafts.discard(4);
         assert_eq!(shown(&drafts), None);
 
         // Edits to a delivered dictation count too; reverting them frees the draft.
@@ -506,5 +600,99 @@ mod tests {
         drafts.edit("sent".to_owned()).unwrap();
         drafts.offer(newer("after revert").await);
         assert_eq!(shown(&drafts), some("after revert", false));
+    }
+
+    fn entry(timestamp_ms: u64, text: &str) -> Entry {
+        serde_json::from_value(serde_json::json!({
+            "id": timestamp_ms,
+            "timestamp_ms": timestamp_ms,
+            "text": text,
+            "target": null,
+            "outcome": "accepted",
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_list_offers_the_newest_dictations_that_can_be_pasted() {
+        const HEARD: u64 = 100;
+        /// The history newest first, the draft heard at 100 ms and its edit, and the list.
+        type Case<'a> = (
+            &'a str,
+            Vec<Entry>,
+            Option<(&'a str, Option<&'a str>)>,
+            Vec<&'a str>,
+        );
+        let numbered = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+        let ten = || {
+            let at = 1..=10;
+            at.rev()
+                .zip(numbered)
+                .map(|(at, text)| entry(at, text))
+                .collect::<Vec<_>>()
+        };
+        let cases: Vec<Case> = vec![
+            ("eight at most", ten(), None, numbered[..8].to_vec()),
+            (
+                "cancelled, blank and spoken commands are skipped",
+                vec![
+                    Entry {
+                        outcome: Outcome::Cancelled,
+                        ..entry(5, "stopped")
+                    },
+                    entry(4, "  "),
+                    Entry {
+                        route: Some(CaptureRoute::Control),
+                        ..entry(3, "open the browser")
+                    },
+                    Entry {
+                        corrected: Some("Cybrex2".to_owned()),
+                        ..entry(2, "cyber x2")
+                    },
+                    Entry {
+                        outcome: Outcome::Failed,
+                        ..entry(1, "not pasted")
+                    },
+                ],
+                None,
+                vec!["Cybrex2", "not pasted"],
+            ),
+            (
+                "a draft newer than the history",
+                ten(),
+                Some(("draft", None)),
+                vec!["draft", "a", "b", "c", "d", "e", "f", "g"],
+            ),
+            (
+                "an edited draft in place of its own entry",
+                vec![entry(HEARD + 1, "draft"), entry(9, "draft")],
+                Some(("draft", Some("edited"))),
+                vec!["edited", "draft"],
+            ),
+            (
+                "a draft whose entry was deleted, below a newer entry",
+                vec![entry(HEARD + 9, "newer"), entry(9, "older")],
+                Some(("draft", None)),
+                vec!["newer", "draft", "older"],
+            ),
+            ("history off", vec![], Some(("draft", None)), vec!["draft"]),
+            ("nothing yet", vec![], None, vec![]),
+        ];
+        for (name, history, draft, expected) in cases {
+            let drafts = Drafts::default();
+            if let Some((text, edit)) = draft {
+                let (made, _) = left_by(FakeHost::default(), &paste_outcome(text)).await;
+                drafts.offer(Draft {
+                    timestamp_ms: HEARD,
+                    ..made.unwrap()
+                });
+                if let Some(edit) = edit {
+                    drafts.edit(edit.to_owned()).unwrap();
+                }
+            }
+            let listed = drafts.recent(&history);
+            let texts: Vec<&str> = listed.iter().map(|row| row.text.as_str()).collect();
+            assert_eq!(texts, expected, "{name}");
+        }
     }
 }

@@ -3,11 +3,12 @@
 mod clipboard;
 mod field;
 mod hold_binds;
+mod keys;
 mod menu;
 
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -16,14 +17,11 @@ use xkbcommon::xkb::{self, Keycode, Keysym};
 use self::clipboard::{Selection, Snapshot};
 use super::command::{CommandError, CommandRunner, SystemRunner, tool, wl_copy};
 use super::{
-    App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, HoldReport, HoldSource, Host,
-    HostError, InputCall, Linking, MAYBE_PASTED, Modifier, PasteText, Reference, Restored,
-    Shortcut, WebUrl, WindowApp,
+    App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, Host, HostError, InputCall, Linking,
+    MAYBE_PASTED, Modifier, PasteText, Reference, Restored, Shortcut, WebUrl, WindowApp,
 };
 
-use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::learn::{FieldLimit, FieldProbe};
-use hold_binds::{Events, Installed};
 
 /// The window as Hyprland identifies it; the pid tells a reused address from the original window.
 #[derive(Clone, Debug, Eq)]
@@ -55,7 +53,7 @@ pub struct Hyprland<R = SystemRunner> {
     /// The clipboard restore waiting on the last paste that reached a window.
     pending: Mutex<Option<Pending>>,
     /// Reads apps' menus, to link a pull request only once its entry is selected.
-    menus: Box<dyn menu::Menus>,
+    menus: Arc<dyn menu::Menus>,
 }
 
 /// What a paste replaced on the clipboard, waiting to be put back.
@@ -80,88 +78,8 @@ impl Hyprland {
             run: SystemRunner,
             selection: Arc::new(Selection::wayland()),
             pending: Mutex::new(None),
-            menus: Box::new(menu::AtSpi::new()),
+            menus: Arc::new(menu::AtSpi::new()),
         }
-    }
-
-    /// The keys a config without hold keys gets: the dictate key, then the audio key. Hyprland takes
-    /// no modifier on them.
-    #[must_use]
-    pub fn default_hold_keys() -> (KeyName, KeyName) {
-        (KeyName::f9(), KeyName::f10())
-    }
-
-    /// Refuses the keys Hyprland cannot bind without binding anything.
-    ///
-    /// # Errors
-    /// [`HostError::Unsupported`] when a key has a modifier.
-    pub fn check_hold_keys(keys: &[KeyBind]) -> Result<(), HostError> {
-        hold_binds::check(keys)
-    }
-
-    /// Binds `keys` in Hyprland to the `hold-*` and `write-*` commands of the running program,
-    /// which report the presses and releases, so `_on_change` is not called. The binds go when the
-    /// watch is dropped, and come back after a config reload. Later problems go to `on_problem`.
-    ///
-    /// [`HoldSource::Refused`] when another bind holds a key or Hyprland refuses the binds; its
-    /// watch binds them at the next config reload that allows it.
-    ///
-    /// # Errors
-    /// [`HostError::Unsupported`] when a key is not F1 to F12 alone or the program path cannot be bound.
-    pub fn watch_hold_keys(
-        keys: &[KeyBind],
-        _on_change: impl Fn(usize, HoldChange) + Send + 'static,
-        on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
-    ) -> Result<HoldSource, HostError> {
-        /// Shared by every watch, since a key change has two at once.
-        static INSTALLED: LazyLock<Installed> = LazyLock::new(Installed::default);
-        // The mounted binary, not `$APPIMAGE`: the AppImage's `AppRun` waits up to 1 s on the desktop portal per press.
-        let exe = std::env::current_exe().map_err(|_| {
-            HostError::Unsupported(
-                "Thalvi could not find its own program file, so the hold keys cannot be bound."
-                    .to_owned(),
-            )
-        })?;
-        hold_binds::bind(
-            Arc::new(SystemRunner),
-            INSTALLED.clone(),
-            &exe,
-            keys,
-            Events::system(),
-            on_problem,
-        )
-    }
-
-    /// Binds the Control key in Hyprland to the running program's `control-toggle` command, which
-    /// reports the press to the running app, so `_on_press` is not called. The bind goes when the
-    /// watch is dropped, and comes back after a config reload. Later refusals go to `on_problem`.
-    ///
-    /// [`HoldSource::Refused`] when another bind holds the key or Hyprland refuses the bind; its
-    /// watch binds it at the next config reload that allows it.
-    ///
-    /// # Errors
-    /// [`HostError::Unsupported`] when the key is not F1 to F12 alone or the program path cannot be bound.
-    pub fn watch_control_key(
-        key: &KeyName,
-        _on_press: impl Fn() + Send + Sync + 'static,
-        on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
-    ) -> Result<HoldSource, HostError> {
-        /// Shared by every Control key watch, since a key change has two at once.
-        static INSTALLED: LazyLock<Installed> = LazyLock::new(Installed::default);
-        let exe = std::env::current_exe().map_err(|_| {
-            HostError::Unsupported(
-                "Thalvi could not find its own program file, so the Control key cannot be bound."
-                    .to_owned(),
-            )
-        })?;
-        hold_binds::bind_control(
-            Arc::new(SystemRunner),
-            INSTALLED.clone(),
-            &exe,
-            key,
-            Events::system(),
-            on_problem,
-        )
     }
 }
 
@@ -666,6 +584,20 @@ impl<R: CommandRunner> Host for Hyprland<R> {
         ))
     }
 
+    fn list_keys(&self, on: bool) -> Result<(), HostError> {
+        let submap = if on { hold_binds::LIST } else { "reset" };
+        let reply = self
+            .run
+            .run("hyprctl", &["dispatch", "submap", submap], None)
+            .map_err(|error| tool(&error))?;
+        match reply.trim() {
+            "ok" => Ok(()),
+            refusal => Err(HostError::NothingTyped(format!(
+                "Hyprland would not switch the list keys: {refusal}"
+            ))),
+        }
+    }
+
     fn paste_keys_switch(&self) -> super::PasteKeys {
         super::PasteKeys::NotOffered
     }
@@ -758,22 +690,20 @@ impl<R: CommandRunner> Host for Hyprland<R> {
                 )
             })?;
         self.run
-            .run(browser, &["--new-tab", url.as_str()], None)
-            .map(|_| ())
+            .spawn_detached(browser, &["--new-tab", url.as_str()])
             .map_err(|error| tool(&error))
     }
 
     fn open_folder(&self, path: &Path) -> Result<(), HostError> {
         self.run
-            .run("xdg-open", &[&path.to_string_lossy()], None)
-            .map(|_| ())
+            .spawn_detached("xdg-open", &[&path.to_string_lossy()])
             .map_err(|error| tool(&error))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::hold::{Action, KeyMode, KeyName};
+    use crate::hold::{Action, KeyBind, KeyMode, KeyName};
 
     #[test]
     fn a_modifier_is_refused_before_anything_is_bound() {
@@ -831,7 +761,7 @@ mod tests {
             run: FakeRunner::new(reply),
             selection: Arc::new(Selection::of(clipboard)),
             pending: Mutex::new(None),
-            menus: Box::new(menu::FakeMenu(Ok(None))),
+            menus: Arc::new(menu::FakeMenu(Ok(None))),
         }
     }
 
@@ -1510,13 +1440,34 @@ mod tests {
     }
 
     #[test]
+    fn the_list_keys_are_a_submap_that_hyprland_must_confirm() {
+        for (on, submap) in [(true, "thalvi"), (false, "reset")] {
+            let host = host(|_, _| Ok("ok\n".to_owned()));
+            assert_eq!(host.list_keys(on), Ok(()));
+            assert_eq!(
+                commands(&host),
+                [format!("hyprctl dispatch submap {submap}")]
+            );
+            let refused = Ok("Cannot set submap: submap doesn't exist\n".to_owned());
+            for reply in [refused, Err(CommandError::TimedOut("hyprctl".to_owned()))] {
+                let host = self::host(move |_, _| reply.clone());
+                assert!(matches!(
+                    host.list_keys(on),
+                    Err(HostError::NothingTyped(_))
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn a_folder_opens_in_the_file_manager() {
         let ready = host(|_, _| Ok(String::new()));
         assert_eq!(
             ready.open_folder(Path::new("/home/me/.local/share/thalvi")),
             Ok(())
         );
-        assert_eq!(commands(&ready), ["xdg-open /home/me/.local/share/thalvi"]);
+        let want = "detached xdg-open /home/me/.local/share/thalvi";
+        assert_eq!(commands(&ready), [want]);
     }
 
     #[test]
@@ -1542,7 +1493,7 @@ mod tests {
                 commands(&host),
                 [
                     "xdg-settings get default-web-browser".to_owned(),
-                    format!("{command} --new-tab https://example.com/Case?q=Value"),
+                    format!("detached {command} --new-tab https://example.com/Case?q=Value"),
                 ],
                 "{default}"
             );

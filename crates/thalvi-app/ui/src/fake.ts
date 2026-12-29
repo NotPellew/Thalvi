@@ -331,6 +331,8 @@ export function fakeBackend(params: URLSearchParams): Backend {
     { id: 2, timestamp_ms: now - 3_600_000, text: text("Thalvi could not reach the window that was open when you started."), target: null, outcome: "failed" },
     { id: 1, timestamp_ms: now - 86_400_000, text: text("Hey, I'm running a few minutes late"), target: text("Firefox"), outcome: "cancelled" },
   ];
+  /** The entry of the dictation that is also the draft. */
+  const DRAFT_ENTRY = 3;
   let draft: Draft | null = {
     id: 1,
     original: text("Remind me to call the dentist tomorow morning."),
@@ -417,10 +419,12 @@ export function fakeBackend(params: URLSearchParams): Backend {
     getHistory: () => Promise.resolve(structuredClone(history)),
     deleteHistoryEntry: (id) => {
       history = history.filter((entry) => entry.id !== id);
+      if (id === DRAFT_ENTRY) draft = null;
       return Promise.resolve();
     },
     clearHistory: () => {
       history = [];
+      draft = null;
       return Promise.resolve();
     },
     getDraft: () => Promise.resolve(structuredClone(draft)),
@@ -442,8 +446,9 @@ export function fakeBackend(params: URLSearchParams): Backend {
       return Promise.resolve();
     },
     copyText: () => Promise.resolve(),
-    discardDraft: () => {
+    deleteDraft: () => {
       draft = null;
+      history = history.filter((entry) => entry.id !== DRAFT_ENTRY);
       return Promise.resolve();
     },
     onOpenPage: () => undefined,

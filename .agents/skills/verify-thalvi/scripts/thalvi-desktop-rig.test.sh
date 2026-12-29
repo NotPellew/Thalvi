@@ -248,10 +248,13 @@ STUB
     fi
     return
   fi
-  local description='GNOME up waits for a shell that starts after the old 15 s limit and returns RUN_DIR'
+  local description='GNOME up waits for a shell that starts after the old 15 s limit, returns RUN_DIR and unshares the compositor network namespace'
   if [ "$shell" != never ] && [ "$shell" != exit ]; then
-    if [ "$rc" = 0 ] && grep -q '^RUN_DIR=' "$THALVI_RIG_BASE/stdout" &&
-        grep -qx 1016.00 "$THALVI_RIG_BASE"/run-*/out/ready.at; then
+    local run
+    run=$(sed -n 's/^RUN_DIR=//p' "$THALVI_RIG_BASE/stdout")
+    if [ "$rc" = 0 ] && [ -n "$run" ] &&
+        grep -qx 1016.00 "$run/out/ready.at" &&
+        tr '\0' '\n' < "$run/bwrap-args" | grep -qx -- '--unshare-net'; then
       pass "$description"
     else
       cat "$THALVI_RIG_BASE/stderr" >&2
@@ -274,6 +277,46 @@ STUB
   else
     cat "$THALVI_RIG_BASE/stderr" >&2
     fail "$description (exit $rc in ${elapsed}ms)"
+  fi
+}
+
+# proof compares the GNOME compositor's network namespace with the host's: equal namespaces fail,
+# different ones pass. The stubbed exec client answers readlink, and the stubbed bwrap runs the
+# sandbox-side proof shell as a no-op since only the host-side check is under test.
+test_proof_gnome_netns() {
+  local fixture stub run host_net rc=0
+  fixture=$(mktemp -d "$scratch/case.XXXXXX")
+  stub=$fixture/stubs
+  mkdir "$stub"
+  stub_bwrap "$stub"
+  chmod +x "$stub/bwrap"
+  cat > "$stub/python3" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$RIG_TEST_NETNS"
+STUB
+  chmod +x "$stub/python3"
+  run=$fixture/run-proof
+  mkdir -p "$run/out" "$run/rt"
+  touch "$run/gnome" "$run/software"
+  python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$run/rt/rig-exec.sock"
+  host_net=$(readlink /proc/self/ns/net)
+
+  PATH="$stub:$PATH" RIG_TEST_NETNS="$host_net" "$rig" proof "$run" > /dev/null 2> "$fixture/shared.err" || rc=$?
+  if [ "$rc" = 1 ] && grep -Fq "shares the host's network namespace" "$fixture/shared.err" &&
+      grep -Fq 'FAIL:' "$run/out/isolation.txt"; then
+    pass 'proof fails when the GNOME compositor shares the host network namespace'
+  else
+    cat "$fixture/shared.err" >&2
+    fail "proof accepted a compositor sharing the host network namespace (exit $rc)"
+  fi
+
+  rc=0
+  PATH="$stub:$PATH" RIG_TEST_NETNS='net:[999999999]' "$rig" proof "$run" > /dev/null 2> "$fixture/private.err" || rc=$?
+  if [ "$rc" = 0 ] && grep -Fq 'ok:' "$run/out/isolation.txt"; then
+    pass 'proof passes when the GNOME compositor has its own network namespace'
+  else
+    cat "$fixture/private.err" >&2
+    fail "proof rejected a compositor with its own network namespace (exit $rc)"
   fi
 }
 
@@ -402,25 +445,49 @@ test_down_unstopped() {
 }
 
 test_up_refused() {
-  local base=$scratch/refused home=$scratch/refusing-home stub=$scratch/refusing-stubs rc=0
+  local cmd=$1 base=$scratch/refused home=$scratch/refusing-home stub=$scratch/refusing-stubs rc=0
   mkdir -p "$home/.config/thalvi-rig" "$stub"
   echo 'run it in the test account' > "$home/.config/thalvi-rig/refuse"
   # An `up` that wrongly goes ahead must not start real compositors.
   printf '#!/bin/sh\nexit 1\n' > "$stub/bwrap"
   chmod +x "$stub/bwrap"
   HOME=$home THALVI_RIG_BASE=$base PATH="$stub:$PATH" THALVI_RIG_RENDER=hardware \
-    "$rig" up > /dev/null 2> "$scratch/refused.err" || rc=$?
+    "$rig" "$cmd" > /dev/null 2> "$scratch/refused.err" || rc=$?
   if [ "$rc" = 1 ] && grep -Fq 'run it in the test account' "$scratch/refused.err" && [ ! -e "$base" ]; then
-    pass 'up starts nothing in an account that refuses rig runs and says why'
+    pass "$cmd starts nothing in an account that refuses rig runs and says why"
   else
     cat "$scratch/refused.err" >&2
-    fail "up in a refusing account (exit $rc)"
+    fail "$cmd in a refusing account (exit $rc)"
+  fi
+}
+
+test_preflight() {
+  local bin=$scratch/tools base=$scratch/new-base tool
+  mkdir "$bin"
+  for tool in bash id readlink dirname; do ln -s "$(command -v "$tool")" "$bin/$tool"; done
+  for tool in bwrap dbus-daemon python3 kwin_wayland Hyprland hyprctl wayland-info grim wtype; do
+    ln -s /bin/true "$bin/$tool"
+  done
+  if PATH=$bin THALVI_RIG_BASE=$base THALVI_RIG_VGEM=/dev/null "$rig" preflight && [ ! -e "$base" ]; then
+    pass 'preflight accepts a Hyprland-only host and creates no run directory'
+  else
+    fail 'preflight on a Hyprland-only host'
+  fi
+  rm "$bin/bwrap"
+  if PATH=$bin THALVI_RIG_BASE=$base THALVI_RIG_VGEM=/dev/null "$rig" preflight 2>"$scratch/missing.err"; then
+    fail 'preflight accepted a missing sandbox tool'
+  elif grep -q bwrap "$scratch/missing.err"; then
+    pass 'preflight names the missing sandbox tool'
+  else
+    fail 'preflight did not explain the missing tool'
   fi
 }
 
 test_down_stale_pid
 test_down_unstopped
-test_up_refused
+test_up_refused up
+test_up_refused preflight
+test_preflight
 test_hyprland_startup 11000 60
 test_hyprland_startup never 3
 test_hyprland_startup 4000 3 1
@@ -428,6 +495,7 @@ test_gnome_startup 16 ''
 test_gnome_startup never 3
 test_gnome_startup exit ''
 test_gnome_startup 0 '' 1
+test_proof_gnome_netns
 test_render_node_choice render-node
 test_render_node_choice vgem
 test_render_node_choice primary-only

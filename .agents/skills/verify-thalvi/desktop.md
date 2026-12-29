@@ -374,11 +374,15 @@ a render node keeps using that render node.
 ## GNOME
 
 `$H up --gnome` starts a headless `gnome-shell` instead of kwin and Hyprland, in the
-same sandbox. Apps see `XDG_CURRENT_DESKTOP=GNOME`, `XDG_SESSION_TYPE=wayland`,
-Wayland `rig-gnome` and Xwayland (`DISPLAY` names the socket file, with the run's
-`XAUTHORITY`). That Xwayland offers no MIT-SHM, unlike a real session's: every sandbox has its own SysV
+same sandbox. The compositor's sandbox has its own network namespace, so Xwayland's
+abstract socket stays private and cannot collide with the host's `:0`; app sandboxes
+keep the host network for downloads unless the run is `--offline`. Apps see
+`XDG_CURRENT_DESKTOP=GNOME`, `XDG_SESSION_TYPE=wayland`, Wayland `rig-gnome` and
+Xwayland (`DISPLAY` names the socket file, with the run's `XAUTHORITY`). That Xwayland
+offers no MIT-SHM, unlike a real session's: every sandbox has its own SysV
 IPC, so a shared-memory attach would name another sandbox's segment and can kill the app (#1098). `proof`, `app-start`, `app-stop`, `ctl`, `sh`, `shot` and `down`
-work as above; `hypr` and `burst` do not exist.
+work as above; `hypr` and `burst` do not exist. Commands run with `hosted` run in the
+compositor's sandbox, so they have no internet access.
 
 | Need | Command |
 | --- | --- |
@@ -575,10 +579,12 @@ no `DISPLAY`, and an ALSA null device. A GNOME run has its own system bus,
 Xwayland and a private PipeWire instead (`rig-pipewire`, also in `up --mic` runs),
 and on a host with the portal packages its own `xdg-desktop-portal` and
 `xdg-desktop-portal-gnome` on the run's private session bus (the host's portal
-is never touched; `$R/out/portal.ready` marks a run that has them). The network
-namespace is shared on purpose unless the run is `--offline`, so downloads are real and local
-proxies work; it also means abstract unix sockets are shared with the host, which is why X11
-is off and the app is forced onto Wayland.
+is never touched; `$R/out/portal.ready` marks a run that has them). App sandboxes
+share the host network namespace on purpose unless the run is `--offline`, so downloads
+are real and local proxies work; a GNOME run's compositor sandbox always has its own
+network namespace, keeping its Xwayland abstract socket off the host while apps reach X
+through the run's socket file. Hyprland runs have X11 off and the app is forced onto
+Wayland.
 
 ## Evidence
 
@@ -630,7 +636,8 @@ app against the real session.
 - ALSA's `file` and `null` plugins deliver audio at CPU speed and zero-fill a short
   read, so a FIFO does not pace them. The microphone is a PipeWire source on a pipe
   that a feeder writes in real time, and the ALSA default device is PipeWire's.
-- `DISPLAY=:0` tries the host's abstract X socket first; the run's cookie makes the
-  host refuse it (`proof` shows it), and the socket-file form avoids the attempt.
+- A GNOME run's compositor has its own network namespace, so its Xwayland abstract
+  socket is not visible to the host and the host's `:0` stays its own; `proof` compares
+  the two network namespaces. Apps reach X through the run's socket-file `DISPLAY`.
 - The private D-Bus runs without AppArmor mediation, which fails inside the
   sandbox and would stop the relaunch path (`ctl`) from working.
