@@ -93,6 +93,13 @@ fn recognition() -> Cases {
         ),
         (
             Box::new(RecognizerError::Transcription {
+                failure: TranscriptionFailure::ServerError,
+                message: "Nothing was delivered.".to_owned(),
+            }),
+            "Speech server error — Settings",
+        ),
+        (
+            Box::new(RecognizerError::Transcription {
                 failure: TranscriptionFailure::BadReply,
                 message: "Nothing was delivered.".to_owned(),
             }),

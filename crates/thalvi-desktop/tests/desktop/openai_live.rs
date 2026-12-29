@@ -207,14 +207,16 @@ fn delta(text: &str) -> String {
     )
 }
 
-/// (case, content type, what the server sends, the previews, the final text, the language)
+/// What a successful row's final answer is, or the failure kind it must report.
+type UploadFinal = Result<(&'static str, Option<&'static str>), TranscriptionFailure>;
+
+/// (case, content type, what the server sends, the previews, the final answer or failure)
 type UploadRow = (
     &'static str,
     &'static str,
     String,
     Vec<&'static str>,
-    &'static str,
-    Option<&'static str>,
+    UploadFinal,
 );
 
 fn upload_rows() -> Vec<UploadRow> {
@@ -228,24 +230,21 @@ fn upload_rows() -> Vec<UploadRow> {
             JSON,
             r#"{"text": "Hello, world.", "language": "english"}"#.to_owned(),
             vec![],
-            "Hello, world.",
-            Some("en"),
+            Ok(("Hello, world.", Some("en"))),
         ),
         (
             "deltas then the finished text",
             STREAM,
             format!("{}{}{done}", delta("Hel"), delta("lo")),
             vec!["Hel", "Hello"],
-            "Hello, world.",
-            Some("de"),
+            Ok(("Hello, world.", Some("de"))),
         ),
         (
             "deltas then [DONE]",
             STREAM,
             format!("{}{}data: [DONE]\n\n", delta("Hel"), delta("lo")),
             vec!["Hel", "Hello"],
-            "Hello",
-            None,
+            Ok(("Hello", None)),
         ),
         (
             "events without a space after the colon, and an empty one",
@@ -261,8 +260,7 @@ data:[DONE]
 "#
             .to_owned(),
             vec!["Hel", "Hello"],
-            "Hello",
-            None,
+            Ok(("Hello", None)),
         ),
         (
             "untyped segments are joined with a space",
@@ -270,16 +268,14 @@ data:[DONE]
             "data: {\"text\": \"Hello\"}\n\ndata: {\"text\": \"world.\"}\n\ndata: [DONE]\n\n"
                 .to_owned(),
             vec!["Hello", "Hello world."],
-            "Hello world.",
-            None,
+            Ok(("Hello world.", None)),
         ),
         (
             "a stream that ends without [DONE]",
             STREAM,
             delta("Hel"),
             vec!["Hel"],
-            "Hel",
-            None,
+            Ok(("Hel", None)),
         ),
         (
             "comments and events of other types are ignored",
@@ -289,28 +285,72 @@ data:[DONE]
                 delta("Hel")
             ),
             vec!["Hel"],
-            "Hel",
-            None,
+            Ok(("Hel", None)),
+        ),
+        (
+            "an error object before any text",
+            STREAM,
+            "data: {\"error\":{\"message\":\"SECRET-WORDS overloaded\"}}\n\ndata: [DONE]\n\n"
+                .to_owned(),
+            vec![],
+            Err(TranscriptionFailure::ServerError),
+        ),
+        (
+            "a typed error event after some text",
+            STREAM,
+            format!(
+                "{}data: {}\n\ndata: [DONE]\n\n",
+                delta("Hel"),
+                json!({"type": "error", "message": "SECRET-WORDS failed"})
+            ),
+            vec!["Hel"],
+            Err(TranscriptionFailure::ServerError),
         ),
     ]
 }
 
 #[tokio::test]
 async fn a_transcriptions_upload_carries_its_options_and_each_kind_of_reply_is_read() {
-    for (how, content_type, body, partials, text, language) in upload_rows() {
+    for (how, content_type, body, partials, final_answer) in upload_rows() {
         let (address, mut asked) = serve(Reply::Answer(200, content_type, body)).await;
         let entry = live(&address, LiveRequest::Transcriptions, "sk-secret", "de");
-        let (heard, _) = dictate(entry, &["Qwen", "Cybrex2"], 1, &scratch("upload")).await;
+        let (heard, lines) = dictate(entry, &["Qwen", "Cybrex2"], 1, &scratch("upload")).await;
         assert_eq!(heard.partials, partials, "{how}");
-        assert_eq!(heard.outcome.expect("heard"), text, "{how}");
-        assert_eq!(
-            heard
-                .language
-                .map(|language| language.to_string())
-                .as_deref(),
-            language,
-            "{how}"
-        );
+        match (final_answer, heard.outcome) {
+            (Ok((text, language)), outcome) => {
+                assert_eq!(outcome.expect("heard"), text, "{how}");
+                assert_eq!(
+                    heard
+                        .language
+                        .map(|language| language.to_string())
+                        .as_deref(),
+                    language,
+                    "{how}"
+                );
+            }
+            (
+                Err(failure),
+                Err(RecognizerError::Transcription {
+                    failure: got,
+                    message,
+                }),
+            ) => {
+                assert_eq!(got, failure, "{how}");
+                assert_eq!(
+                    message,
+                    format!(
+                        "The speech server \"Cloud\" at {address} reported an error while transcribing. Nothing was delivered. Check the server's log."
+                    ),
+                    "{how}"
+                );
+                let calls = events(&lines, "desktop_live_stt");
+                assert_eq!(calls.len(), 1, "{how}");
+                assert_eq!(calls[0]["outcome"], "error", "{how}");
+            }
+            (Err(failure), outcome) => {
+                panic!("{how}: expected {failure:?}, got {outcome:?}")
+            }
+        }
         let asked = asked.recv().await.expect("asked");
         assert_eq!(asked.path, "/v1/audio/transcriptions", "{how}");
         assert_eq!(
