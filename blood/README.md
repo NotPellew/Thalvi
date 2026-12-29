@@ -173,12 +173,12 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 `thalvi-settings` finds `thalvi` beside itself or one folder up. Without it, the window edits settings and nothing else.
 
-Both systems use the [v0.0.23 release](https://github.com/anomalyco/blood/releases/tag/v0.0.23) of Blood, and `package.blood`
-pins Blood's packages to its commit, `f3fc22cb`. Move the compiler and the pins together, on both systems.
+Both systems use the [v0.0.26 release](https://github.com/anomalyco/blood/releases/tag/v0.0.26) of Blood, and `package.blood`
+pins Blood's packages to its commit, `5e39bf1d`. Move the compiler and the pins together, on both systems.
 
 ### Windows
 
-Install `blood-0.0.23-windows-x86_64.zip` with `tools/install/install.ps1 -ArchivePath … -ChecksumsPath …` from Blood's source at
+Install `blood-0.0.26-windows-x86_64.zip` with `tools/install/install.ps1 -ArchivePath … -ChecksumsPath …` from Blood's source at
 that tag, and `-NoPathUpdate` to leave the user's `PATH` alone. It also needs LLVM 21 (`clang`, `lld-link`) on `PATH` and the Visual Studio C++ build tools.
 
 ```sh
@@ -194,7 +194,7 @@ Needs Clang 18 or newer, the ALSA headers (`libasound2-dev`), the Wayland client
 of XCB (`libxcb1-dev`) and systemd (`libsystemd-dev`) and, to dictate, Hyprland or GNOME with XWayland. The tray icon needs a panel with a tray, such as Waybar. The overlay takes its fonts from fixed paths listed in `overlay.blood`: Noto Sans, Liberation Sans or
 DejaVu Sans, and DejaVu Sans Mono or Liberation Mono, and for Chinese, Japanese and Korean Noto Sans CJK. Without them it shows no text; dictation still works.
 
-Unpack `blood-0.0.23-linux-x86_64.tar.gz` of the release, for example in `~/.local/opt/blood-0.0.23`.
+Unpack `blood-0.0.26-linux-x86_64.tar.gz` of the release, for example in `~/.local/opt/blood-0.0.26`.
 
 Then, in this folder with that `blood` on `PATH`:
 
@@ -204,11 +204,12 @@ blood check && blood test
 blood build thalvi.main -o thalvi
 ```
 
-The settings window (`settings/`) cannot be built from its own folder on Linux: `blood` refuses inline assembly in packages it
-fetches, and the Linux part of Blood's `ui` package has some. As a member of Blood's own workspace it builds. It also needs the
-development packages of FreeType, HarfBuzz, Fontconfig, xkbcommon and XCB, a Vulkan driver, and `wgpu-native` v29 from
-[its releases](https://github.com/gfx-rs/wgpu-native/releases), here unpacked in `$WGPU`. From this folder, with Blood's source of
-the commit above in `$BLOOD`:
+The settings window (`settings/`) is checked and tested in its own folder: `cd settings && blood pkg fetch && blood check && blood test`.
+To draw, it needs the development packages of FreeType, HarfBuzz, Fontconfig, xkbcommon and XCB, a Vulkan driver, and
+`wgpu-native` v29 from [its releases](https://github.com/gfx-rs/wgpu-native/releases). With that in `/usr/local/include/webgpu` and
+`/usr/local/lib`, `blood build thalvi_settings.main -o thalvi-settings` there is enough. Without it the build succeeds too, but no
+window opens. `blood` clears `C_INCLUDE_PATH` and refuses headers outside a package it fetched, so with the release unpacked in
+`$WGPU` instead, build it as a member of Blood's own workspace. From this folder, with Blood's source of the commit above in `$BLOOD`:
 
 ```sh
 cp -r settings $BLOOD/pkg/thalvi_settings && cp -r $WGPU/include/webgpu $BLOOD/pkg/ui/linux/
@@ -217,9 +218,6 @@ sed -E -i 's/, source: \.Git \{[^}]*\}//; s/, allow_callbacks: \[[^]]*\]//' pack
 LIBRARY_PATH=$WGPU/lib blood build thalvi_settings.main -o thalvi-settings
 LD_LIBRARY_PATH=$WGPU/lib ./thalvi-settings
 ```
-
-`blood check .` and `blood test .` keep to this package. Run the tests before copying `webgpu`: `blood` starts tests that touch
-nothing outside without `LD_LIBRARY_PATH`, so with it they find `wgpu-native` only in `/usr/local/lib`.
 
 `linux/generated/` is written by `wayland-scanner` and never edited. To regenerate it (`libwayland-bin`, `wayland-protocols`;
 `linux/protocols/` holds the one protocol that package lacks):

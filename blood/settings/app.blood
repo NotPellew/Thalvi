@@ -301,7 +301,7 @@ priv fn App.request_folder_sync(mut s: App) needs { std.sys.Fs, WordFolder } {
 priv fn App.poll_folder(mut s: App) needs { std.sys.Fs, WordFolder } {
     let done = WordFolder.news()
     let reload = false
-    for (generation, report) in done {
+    for (generation, report) in move done {
         if generation != s.words.generation { continue }
         s.words.syncing = false
         s.words.folder_problem = report.problem

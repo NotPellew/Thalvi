@@ -28,7 +28,7 @@ priv fn Secret.behind(s: Secret, at: u64) -> u64 {
 /// Makes the change that was made to the dots to the text behind them.
 pub fn Secret.change(mut s: Secret, change: ui.FieldChange) {
     let behind = change.clone()
-    behind.selection = ui.FieldSelection { anchor: s.behind(change.selection.anchor), caret: s.behind(change.selection.caret) }
+    behind.selection = ui.doc.Selection { anchor: s.behind(change.selection.anchor), caret: s.behind(change.selection.caret) }
     behind.basis = .None
     let front = change.clone()
     front.text = dots(graphemes(change.text))

@@ -386,12 +386,12 @@ priv fn Endpoint.ask(e: Endpoint, system: str, user: str, deadline: u64, turn: |
     let core = try { http.ClientReactorCore.open(config)? } catch { _ => fail .Unreachable }
     defer http.ClientReactorCore.shutdown(move core)
     let prepared = e.prepare(config, system, user)?
-    let _ = core.submit_open(move prepared, std.sys.Clock.now())
+    let _ = try { core.submit_open(move prepared, std.sys.Clock.now())? } catch { _ => fail .Unreachable }
     let answer = Answer {}
     let .Some(opened) = open_answer(mut core, answer, deadline, turn)? else { return .None }
     let (status, _, body) = http.OpenedResponse.into_parts(move opened)
     let heard = try { Result<bool, WritingError>.Ok(read_answer(mut core, body, status, mut answer, deadline, turn)?) } catch { err => Result<bool, WritingError>.Err(err) }
-    let _ = core.submit_close(move body, true, std.sys.Clock.now())
+    let _ = try { let _ = core.submit_close(move body, .Abort, std.sys.Clock.now())?; true } catch { _ => false }
     match heard {
         .Err(err) => fail err
         .Ok(false) => return .None
@@ -424,11 +424,11 @@ priv fn says_healthy(port: u16, limit_ms: u64) -> bool needs { Network } {
         let core = http.ClientReactorCore.open(client_config())?
         defer http.ClientReactorCore.shutdown(move core)
         let request = http.ClientRequest.get("http://127.0.0.1:$port/health")
-        let _ = core.submit_open(client_config().resolve_request(move request, .None)?, std.sys.Clock.now())
+        let _ = core.submit_open(client_config().resolve_request(move request, .None)?, std.sys.Clock.now())?
         let deadline = std.sys.Clock.now() + limit_ms * 1_000_000
         let .Some(opened) = open_answer(mut core, Answer {}, deadline) { _ => true }? else { return false }
         let (status, _, body) = http.OpenedResponse.into_parts(move opened)
-        let _ = core.submit_close(move body, true, std.sys.Clock.now())
+        let _ = try { let _ = core.submit_close(move body, .Abort, std.sys.Clock.now())?; true } catch { _ => false }
         status >= 200 && status < 300
     } catch { _ => false }
 }
@@ -471,7 +471,7 @@ priv fn open_answer(mut core: http.ClientReactorCore, answer: Answer, deadline: 
 priv fn abandon(mut core: http.ClientReactorCore, move opened: Option<http.OpenedResponse>) needs { Network } {
     if move opened is .Some(response) {
         let (_, _, body) = http.OpenedResponse.into_parts(move response)
-        let _ = core.submit_close(move body, true, std.sys.Clock.now())
+        let _ = try { let _ = core.submit_close(move body, .Abort, std.sys.Clock.now())?; true } catch { _ => false }
     }
 }
 
@@ -482,7 +482,7 @@ priv fn read_answer(mut core: http.ClientReactorCore, body: http.BodyHandle, sta
     let reading = false
     loop {
         if !reading {
-            if core.submit_read(body, http.CLIENT_READ_CHUNK_BYTES, std.sys.Clock.now()) is .Err(_) { fail .Unreachable }
+            try { core.submit_read(body, http.CLIENT_READ_CHUNK_BYTES, std.sys.Clock.now())? } catch { _ => fail .Unreachable }
             reading = true
         }
         if !take_turn(mut core, answer, deadline, turn)? { return false }

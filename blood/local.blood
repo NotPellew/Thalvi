@@ -344,7 +344,7 @@ priv fn LocalSession.lag(s: LocalSession) -> Option<u64> needs { std.sys.Clock }
     if s.ready is .Some(ready) && s.sent.front() is .Some(oldest) {
         // Audio from while the model loaded counts from when it was ready.
         let since: u64 = ready
-        if oldest > since { since = oldest.to_owned() }
+        if oldest > since { since = oldest }
         let now = std.sys.Clock.now()
         if now > since + KEEP_UP_MS * 1_000_000 { return .Some(now - since) }
     }
