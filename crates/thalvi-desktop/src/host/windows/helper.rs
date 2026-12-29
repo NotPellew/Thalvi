@@ -1,8 +1,8 @@
-//! Windows: hides the helper's console window and ties its life to the app's through a job object.
+//! Windows: hides a helper's console window and ties its life to the app's through a job object.
 
 #![expect(
     unsafe_code,
-    reason = "platform: managing the Windows helper process requires Win32 job object FFI; each block states its safety conditions"
+    reason = "platform: managing the Windows helper processes requires Win32 job object FFI; each block states its safety conditions"
 )]
 
 use std::ffi::c_void;
@@ -22,8 +22,15 @@ use ::windows::Win32::System::JobObjects::{
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-pub(super) fn prepare(command: &mut Command) {
-    command.creation_flags(CREATE_NO_WINDOW);
+/// Starts a helper that Windows ends with the app, however the app ends.
+pub(crate) fn spawn_helper(command: &mut Command) -> io::Result<Child> {
+    let mut child = command.creation_flags(CREATE_NO_WINDOW).spawn()?;
+    if let Err(error) = bind(&child) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    Ok(child)
 }
 
 /// The job that every helper joins. It is never closed, so Windows closes it when the app ends
@@ -31,9 +38,8 @@ pub(super) fn prepare(command: &mut Command) {
 fn job() -> io::Result<HANDLE> {
     static JOB: OnceLock<Option<usize>> = OnceLock::new();
     let raw = JOB.get_or_init(|| create().ok());
-    raw.map(|raw| HANDLE(raw as *mut c_void)).ok_or_else(|| {
-        io::Error::other("the job that ends the Whisper helper with Thalvi could not be made")
-    })
+    raw.map(|raw| HANDLE(raw as *mut c_void))
+        .ok_or_else(|| io::Error::other("the job that ends a helper with Thalvi could not be made"))
 }
 
 fn create() -> ::windows::core::Result<usize> {
@@ -53,7 +59,7 @@ fn create() -> ::windows::core::Result<usize> {
     }
 }
 
-pub(super) fn bind(child: &Child) -> io::Result<()> {
+fn bind(child: &Child) -> io::Result<()> {
     let job = job()?;
     // SAFETY: both handles are open: the job lives for the whole process, and `child` owns its
     // process handle through the call.

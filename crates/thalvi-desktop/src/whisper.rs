@@ -19,6 +19,7 @@ use tokio::task::JoinHandle;
 use crate::chosen::Preload;
 use crate::device::{self, Device, Download, Export, Fallback, Gpu, Step};
 use crate::frame::Frame;
+use crate::host::spawn_helper;
 use crate::metrics::{Event, Metrics};
 use crate::models::{ModelStore, WHISPER_TURBO, WhisperAssets};
 use crate::phrases::WordList;
@@ -28,15 +29,6 @@ use crate::recognizer::{
 };
 use crate::secondary::Language;
 use crate::whole_clip;
-
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "linux")]
-use self::linux as native;
-#[cfg(target_os = "windows")]
-mod windows;
-#[cfg(target_os = "windows")]
-use self::windows as native;
 
 /// How long the helper has to load the model and answer its health check.
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -287,19 +279,13 @@ impl Launcher for ProcessLauncher {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        native::prepare(&mut command);
-        let mut child = command.spawn().map_err(|error| {
+        let mut child = spawn_helper(&mut command).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
                 HelperError::Missing(launch.executable.clone())
             } else {
                 HelperError::Spawn(error)
             }
         })?;
-        if let Err(error) = native::bind(&child) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(HelperError::Spawn(error));
-        }
         let output = Arc::new(Mutex::new(VecDeque::new()));
         let reader = child
             .stderr
