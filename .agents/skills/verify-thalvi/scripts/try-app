@@ -428,9 +428,18 @@ cmd_up() {
   local -a up_args=(up --controls --offline --models "$models_arg")
   [ "$desktop" = gnome ] && up_args+=(--gnome)
   export THALVI_RIG_BASE="$wt_base"
-  export THALVI_RIG_STARTUP_TIMEOUT="${THALVI_RIG_STARTUP_TIMEOUT:-180}"
-  local up_out rig_err="$wt_base/rig-up.err"
-  if ! up_out=$("$rig" "${up_args[@]}" 2>"$rig_err"); then
+  # About one start in ten the nested Hyprland never gets its monitor, and waiting longer does not help. Later tries
+  # wait longer for a machine that is only slow.
+  local up_out='' started=0 limit rig_err="$wt_base/rig-up.err"
+  for limit in 30 60 120; do
+    if up_out=$(THALVI_RIG_STARTUP_TIMEOUT=$limit "$rig" "${up_args[@]}" 2>"$rig_err"); then
+      started=1
+      break
+    fi
+    grep -q 'timed out waiting' "$rig_err" || break
+    echo "try-app: the $desktop rig did not start within $limit s"
+  done
+  if [ "$started" = 0 ]; then
     tail -n 10 "$rig_err" >&2 || true
     fail "the rig could not start ($desktop); see $rig_err" "$SELF up"
   fi

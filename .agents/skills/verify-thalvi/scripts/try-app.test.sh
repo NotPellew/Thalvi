@@ -393,6 +393,11 @@ shift || true
 printf '%s %s\n' "$command" "$*" >> "${RIG_TEST_LOG:?}"
 case $command in
   up)
+    if [ -e "${RIG_TEST_HANG_FILE:-}" ]; then
+      rm "$RIG_TEST_HANG_FILE"
+      echo 'thalvi-desktop-rig: timed out waiting for Hyprland monitors' >&2
+      exit 1
+    fi
     run=$(mktemp -d "${THALVI_RIG_BASE:?}/run-XXXXXX")
     mkdir -p "$run/out" "$run/home"
     printf '%s\n' "$$" > "$run/compositor.pid"
@@ -544,6 +549,14 @@ test_up_stale_and_down() {
   else
     cat "$rig_log" "$cargo_log" >&2 2>/dev/null || true
     fail 'up did not pass --controls/--hosted or did not build once'
+  fi
+  touch "$scratch/hang"
+  out=$(env "${env_args[@]}" RIG_TEST_HANG_FILE="$scratch/hang" bash "$try" up 2>&1) && rc=0 || rc=$?
+  if [ "$rc" = 0 ] && [ ! -e "$scratch/hang" ] && printf '%s' "$out" | grep -q 'did not start within 30 s'; then
+    pass 'up starts the rig again when its compositor hangs'
+  else
+    printf '%s\n' "$out" >&2
+    fail "up after a hung rig start (exit $rc)"
   fi
   first_sha=$(sed -n 's/^binary sha256: //p' <<< "$out")
   stamp=$(find "$base"/w-* -name build.stamp | head -n 1)

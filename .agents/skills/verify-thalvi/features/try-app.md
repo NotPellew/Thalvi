@@ -36,10 +36,13 @@ rig base; Windows needs an unlocked opted-in desktop session.
 1. `up` (or `up --desktop gnome`): note the commit and binary SHA256, and the expected `failed` / `Microphone not connected` state with the default test settings.
 2. `look`: read the controls and open the saved picture of the Settings window only.
 3. `press "Overlay & sounds"`, `look`, `press "Wake sound"`, `look`: the second `look` shows `Wake sound  on`; the run's `desktop.json` has `cues.wake: true`.
-4. `press "Nope"` on History & privacy: no match exits 1 and lists the control names; a name shared by several controls also exits 1 and lists the matches.
+4. `press "Nope"` on History & privacy: no match exits 1 and lists the control names. `press "Spoken formatting"` twice: the page has a switch with its button's name, so the second one exits 1 and lists both.
 5. `press "History & privacy"`, `type "Entries to keep" 50`, `look`: the field shows 50, not 20050.
 6. `feed .github/scripts/e2e/fixtures/dictation-feed.wav`: prints `The blue umbrella`; GNOME notes that it sent Ctrl+V into the scratch window.
 7. `down` twice: the second is a no-op; then `check` still exits 0.
+
+Run on Hyprland and GNOME. **Not run on Windows**: no opted-in PC was online. Only
+`up` as far as reading the controls, and `down`, were tried there, under Wine with a stub app.
 
 ## Layout and timing
 
@@ -55,6 +58,7 @@ Settings window (GNOME `ScreenshotWindow`) or its client rectangle (Hyprland
 - `feed` needs a WAV that starts with the wake phrase (`Hey Thalvi`) and ends with an ending phrase such as `Finish dictation.`
 - On Windows `down` restores settings, history, recordings, metrics, models, the startup entry, clipboard and the resident app, but not WebView2 data in `%LOCALAPPDATA%\dev.thalvi.desktop`.
 - `up --config FILE` refuses Windows files with `api_key` or `"key": "keyring"`; the app writes beside its config, so `try-app` passes a copy.
+- About one Hyprland start in ten hangs without a monitor on a busy machine; `up` gives up after 30 s and starts the rig again, up to three times.
 - A second `up` in the same worktree replaces its running app; on Windows one from another worktree waits.
 - On Windows `up` refuses a clipboard holding a format it cannot restore (pictures, files, RTF, text and HTML are restored).
 - `look` opens a drop-down briefly to read its selected option and closes it; `type` selects the named option and exits 1 listing the options when there is no match.
