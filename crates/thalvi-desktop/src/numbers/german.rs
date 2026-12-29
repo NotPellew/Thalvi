@@ -213,7 +213,7 @@ fn german_minute(word: &str) -> Option<u64> {
 }
 
 /// One number of a clock time or version: digits, a number word, or "eins" but never an article.
-fn german_part(word: &str) -> Option<u64> {
+pub(super) fn german_part(word: &str) -> Option<u64> {
     (word == "eins")
         .then_some(1)
         .or_else(|| german_cardinal(word))
@@ -289,17 +289,16 @@ pub(super) fn german_replacement(words: &[&str], form: Form) -> Option<(usize, S
     german_value(first).map(|value| (1, grouped(value, '.')))
 }
 
-/// A run of digits preserves leading zeroes. A single number word can also give the
-/// fraction ("Komma fünfundzwanzig"), but an article starts a new phrase.
-fn german_fraction(words: &[&str]) -> Option<(String, usize)> {
-    let digit =
-        |word: &str| german_unit(word).filter(|_| word == "eins" || !german_keeps_word(word));
-    digit_run(words, digit).or_else(|| {
+/// A run of digits preserves leading zeroes. A single number below a hundred can also give the
+/// fraction ("Komma fünfundzwanzig").
+pub(super) fn german_fraction(words: &[&str]) -> Option<(String, usize)> {
+    digit_run(words, german_unit).or_else(|| {
         let first = words.first()?;
-        if german_scale(first).is_some() {
+        let fraction = german_version_part(first)?;
+        if german_value(first).is_some_and(|value| value >= 100) {
             return None;
         }
-        Some((german_version_part(first)?, 1))
+        Some((fraction, 1))
     })
 }
 
@@ -356,7 +355,7 @@ fn german_scaled(words: &[&str]) -> Option<(usize, String)> {
 fn german_starts_phrase(words: &[&str]) -> bool {
     match words {
         [_, "prozent" | "uhr", ..] => true,
-        [_, "komma", rest @ ..] => german_fraction(rest).is_some(),
+        [_, "komma", next, ..] => german_version_part(next).is_some(),
         _ => german_version(words).is_some(),
     }
 }
@@ -464,5 +463,8 @@ fn german_keeps_word(word: &str) -> bool {
 }
 
 pub(super) fn german_unit(word: &str) -> Option<u64> {
+    if word != "eins" && german_keeps_word(word) {
+        return None;
+    }
     german_word(word).filter(|value| *value < 10)
 }
