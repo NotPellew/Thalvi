@@ -63,3 +63,7 @@ serde_json.workspace = true
 axum.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# A test's fake portal answers on a private connection, without a bus.
+zbus = { workspace = true, features = ["p2p"] }
