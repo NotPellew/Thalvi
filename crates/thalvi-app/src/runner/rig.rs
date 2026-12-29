@@ -208,7 +208,7 @@ impl<S: Rig> Session<S> {
     }
 }
 
-fn audio_thread_crashed(error: &tokio::task::JoinError) -> Failure {
+pub(super) fn audio_thread_crashed(error: &tokio::task::JoinError) -> Failure {
     Failure {
         kind: FailureKind::Other,
         notice: "The microphone's audio thread crashed. Restart Thalvi.".to_owned(),

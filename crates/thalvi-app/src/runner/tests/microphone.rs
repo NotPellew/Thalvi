@@ -629,6 +629,56 @@ async fn a_replacement_that_hangs_is_reported_refuses_the_press_and_is_retried()
         .await;
 }
 
+/// The microphone that was open is lost with the task that crashes while opening the next one.
+#[tokio::test(start_paused = true)]
+async fn a_switch_that_crashes_shows_the_failure_and_reopens_the_microphone_on_schedule() {
+    LocalSet::new()
+        .run_until(async {
+            let mut script = FedRun::start(false, false);
+            yield_until("listening never started", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            let (crash, held) = oneshot::channel();
+            *script.held_open.borrow_mut() = Some(held);
+            script.link.send(Control::Apply(Box::new(DesktopConfig {
+                microphone: Some("USB Mic".to_owned()),
+                ..feed_config()
+            })));
+            yield_until("the switch did not open the microphone", || {
+                script.held_open.borrow().is_none()
+            })
+            .await;
+            let crashed = tokio::time::Instant::now();
+            drop(crash);
+            status_until(
+                &mut script.status,
+                "a crashed switch still showed listening",
+                |status| {
+                    matches!(status, Status::Failed { headline, .. }
+                        if headline == "Microphone crashed — restart Thalvi")
+                },
+            )
+            .await;
+            assert_eq!(script.audio.borrow().active, None);
+
+            pump_until("the microphone was not reopened", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            assert!(
+                crashed.elapsed() >= Duration::from_secs(1),
+                "the microphone was reopened at once instead of on schedule"
+            );
+            assert_eq!(script.opens.get(), 2);
+            assert_eq!(script.audio.borrow().active.as_deref(), Some("USB Mic"));
+            press_audio(&mut script, true).await;
+            script.link.send(Control::Cancel);
+            script.stop().await;
+        })
+        .await;
+}
+
 /// ALSA reports nothing when `PipeWire` restarts: the stream stays open and silent.
 #[tokio::test(start_paused = true)]
 async fn a_microphone_that_goes_silent_in_a_capture_is_reopened_and_works_again() {
