@@ -236,7 +236,7 @@ const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle
  * Holo and Gunmetal pad the group as well (16 px and 14 px a side) and draw a 1 px or 3 px
  * border, leaving 340 px and 344 px. Their hints are 11.5 px monospace (`--mono`, Noto Sans
  * Mono here) at 6.90 px a character of ordinary prose, so `floor(340 / 6.90)` is 49. Neon is
- * wider. 48 stays inside that and inside the kind-help line, which has no row padding.
+ * wider. 48 stays inside that.
  */
 export const HINT_BUDGET = 48;
 

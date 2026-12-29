@@ -1,6 +1,6 @@
 //! Spoken numbers into `numbers::format` and `writing::normalize`: lines are the text, a
 //! language code, then the word list. The formatter's result is ignored: #1099 is closed, but
-//! formatting a formatted text still changes it ("One pm works." -> "1 pm works.").
+//! formatting a formatted text still changes it ("one, ten pm" -> "one, 10 pm" -> "1, 10 pm").
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;

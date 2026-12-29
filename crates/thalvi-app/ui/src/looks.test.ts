@@ -351,27 +351,9 @@ describe("the settings stylesheets", () => {
     const css = settingsCss
       .replace(/\/\*[\s\S]*?\*\//g, "")
       .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, "");
-    const stack: ("at" | "rule")[] = [];
-    let prelude = "";
-    for (const char of css) {
-      if (char === "{") {
-        const text = prelude.trim();
-        prelude = "";
-        if (text.startsWith("@")) {
-          stack.push("at");
-        } else {
-          for (const match of text.matchAll(/\.(-?[_a-zA-Z][\w-]*)/g)) {
-            const className = match[1];
-            if (className !== undefined) defined.add(className);
-          }
-          stack.push("rule");
-        }
-      } else if (char === "}") {
-        prelude = "";
-        stack.pop();
-      } else if (stack.length === 0 || stack[stack.length - 1] === "at") {
-        prelude += char;
-      }
+    for (const [prelude] of css.matchAll(/[^{};]+(?=\{)/g)) {
+      if (prelude.trim().startsWith("@")) continue;
+      for (const [, className = ""] of prelude.matchAll(/\.(-?[_a-zA-Z][\w-]*)/g)) defined.add(className);
     }
     expect(Array.from(defined).filter((name) => !created.has(name)).sort()).toEqual([]);
   });
