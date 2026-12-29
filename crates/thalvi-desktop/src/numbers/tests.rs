@@ -32,6 +32,8 @@ const ENGLISH_CASES: &[(&str, &str)] = &[
     ("three point twenty-five", "3.25"),
     ("three point out", "three point out"),
     ("two point a hundred", "two point a hundred"),
+    ("three point twenty thousand", "three point twenty thousand"),
+    ("two point fifteen million", "2.15 million"),
     ("twenty twenty six", "2026"),
     ("nineteen ninety", "1990"),
     ("twenty twenty", "2020"),
@@ -130,10 +132,6 @@ const ENGLISH_CASES: &[(&str, &str)] = &[
     ("from 2 to one", "from 2 to 1"),
 ];
 
-fn english_cases() -> Vec<(&'static str, &'static str)> {
-    ENGLISH_CASES.to_vec()
-}
-
 /// The German rule table: (said, delivered).
 const GERMAN_CASES: &[(&str, &str)] = &[
     (
@@ -143,7 +141,14 @@ const GERMAN_CASES: &[(&str, &str)] = &[
     ("zwei Komma fünf", "2,5"),
     ("drei Komma fünf eine Woche", "3,5 eine Woche"),
     ("drei Komma vierzehn", "3,14"),
+    ("drei Komma 141", "3,141"),
+    ("drei Komma eins-vier-eins", "3,141"),
     ("drei Komma fünfhundert", "drei Komma fünfhundert"),
+    ("eine Million zwei Komma 125", "1.000.000 2,125"),
+    (
+        "eine Million zwei Komma fünfhundert",
+        "1.000.000 zwei Komma fünfhundert",
+    ),
     ("drei Uhr dreißig", "3:30 Uhr"),
     // DIN 5008 clock times: colon, two-digit minutes and "Uhr" after them.
     ("um drei Uhr dreißig", "um 3:30 Uhr"),
@@ -364,7 +369,11 @@ const GERMAN_CASES: &[(&str, &str)] = &[
 #[test]
 fn english_and_german_number_words_become_digits_as_the_rules_say() {
     for (language, convert, cases) in [
-        ("English", english as fn(&str) -> String, english_cases()),
+        (
+            "English",
+            english as fn(&str) -> String,
+            ENGLISH_CASES.to_vec(),
+        ),
         ("German", german, GERMAN_CASES.to_vec()),
     ] {
         for (said, expected) in cases {
@@ -412,7 +421,7 @@ fn formatting_a_formatted_text_changes_nothing_and_counts_only_what_it_rewrites(
     let counted = format("fifteen percent and two drives", language("en"), &[]);
     assert_eq!(counted.text, "15% and 2 drives");
     assert_eq!(counted.rewritten, 2);
-    for (_, formatted) in english_cases() {
+    for &(_, formatted) in ENGLISH_CASES {
         let again = format(formatted, language("en"), &[]);
         assert_eq!(again.text, formatted, "{formatted}");
         assert_eq!(again.rewritten, 0, "{formatted}");

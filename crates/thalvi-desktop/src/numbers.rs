@@ -471,13 +471,10 @@ fn after_unreadable_decimal(
     {
         return false;
     }
-    let unreadable = |readable: fn(&[&str]) -> Option<(String, usize)>| {
-        let phrase: Vec<&str> = tokens[at..=last]
-            .iter()
-            .map(|word| word.lower.as_str())
-            .collect();
-        readable(&phrase).is_none()
-    };
+    let phrase: Vec<&str> = tokens[at..=last]
+        .iter()
+        .map(|word| word.lower.as_str())
+        .collect();
     match tongue {
         Tongue::English => {
             tokens[at - 1].lower == "point"
@@ -487,12 +484,12 @@ fn after_unreadable_decimal(
                             || word == "hundred"
                             || english_scale(word).is_some())
                 })
-                && unreadable(english_fraction)
+                && english_fraction(&phrase).is_none()
         }
         Tongue::German => {
             tokens[at - 1].lower == "komma"
                 && before.is_some_and(|word| german_part(word).is_some())
-                && unreadable(german_fraction)
+                && german_fraction(&phrase).is_none()
         }
         Tongue::Other => false,
     }
@@ -638,20 +635,12 @@ fn english_under_1000(words: &[&str]) -> Option<(u64, usize)> {
         && words.get(1) == Some(&"hundred")
     {
         let hundreds = multiplier * 100;
-        if words.len() == 2 {
-            return Some((hundreds, 2));
-        }
         // An "and" belongs to this number only when a number below 100 follows it.
-        if words[2] == "and" {
-            return match english_under_100(&words[3..]) {
-                Some((value, used)) => Some((hundreds + value, 3 + used)),
-                None => Some((hundreds, 2)),
-            };
-        }
-        return match english_under_100(&words[2..]) {
-            Some((value, used)) => Some((hundreds + value, 2 + used)),
-            None => Some((hundreds, 2)),
-        };
+        let rest = 2 + usize::from(words.get(2) == Some(&"and"));
+        return Some(match english_under_100(&words[rest..]) {
+            Some((value, used)) => (hundreds + value, rest + used),
+            None => (hundreds, 2),
+        });
     }
     english_under_100(words)
 }
@@ -885,6 +874,10 @@ fn english_fraction(words: &[&str]) -> Option<(String, usize)> {
         return Some((digits, used));
     }
     let (value, used) = english_under_100(words)?;
+    let next = words.get(used).copied();
+    if matches!(next, Some("hundred" | "thousand")) || next.is_some_and(english_starts_number) {
+        return None;
+    }
     Some((value.to_string(), used))
 }
 

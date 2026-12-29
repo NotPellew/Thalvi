@@ -298,7 +298,7 @@ pub(super) fn german_fraction(words: &[&str]) -> Option<(String, usize)> {
             return None;
         }
         let fraction = german_version_part(first)?;
-        if fraction.parse::<u64>().is_ok_and(|value| value >= 100) {
+        if german_value(first).is_some_and(|value| value >= 100) {
             return None;
         }
         Some((fraction, 1))
@@ -358,7 +358,10 @@ fn german_scaled(words: &[&str]) -> Option<(usize, String)> {
 fn german_starts_phrase(words: &[&str]) -> bool {
     match words {
         [_, "prozent" | "uhr", ..] => true,
-        [_, "komma", rest @ ..] => german_fraction(rest).is_some(),
+        [_, "komma", rest @ ..] => {
+            german_fraction(rest).is_some()
+                || rest.first().is_some_and(|word| german_part(word).is_some())
+        }
         _ => german_version(words).is_some(),
     }
 }
