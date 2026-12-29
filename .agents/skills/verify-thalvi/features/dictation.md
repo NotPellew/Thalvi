@@ -4,7 +4,7 @@ The user says the wake phrase, dictates, and ends with a spoken ending such as
 **Finish dictation**; Thalvi recognizes the words and delivers them, without
 the ending, into the window that had focus when the capture began.
 
-Spec: `.github/scripts/e2e/gnome/spoken-endings` covers spoken endings in the packaged app. `.github/scripts/e2e-linux` covers Hyprland keybind dictation and recovery after recognizer failures. The exact file-to-victim journey and timing below remain manual.
+Spec: `.github/scripts/e2e/gnome/spoken-endings` covers spoken endings in the packaged app. `.github/scripts/e2e-linux` covers Hyprland keybind dictation and recovery after recognizer failures. The exact file-to-victim journey and timing below remain manual, and so does the GNOME permission dialog.
 
 ## Sub-features
 
@@ -12,12 +12,14 @@ Spec: `.github/scripts/e2e/gnome/spoken-endings` covers spoken endings in the pa
 - `dictation-recognize` the on-device model turns speech into text as it arrives.
 - `dictation-ending` **Finish dictation** ends the capture after a short quiet and is removed from the text.
 - `dictation-deliver` the text is pasted into the focused window (GNOME by default: copied, with **Copied — press Ctrl+V to paste**).
+- `dictation-gnome-permission` with pasting on, GNOME asks for permission; a dialog nobody answers goes away after a minute, and the next paste asks again.
 
 ## How to get to it (user POV)
 
 - Say **Hey Thalvi**, speak, say **Finish dictation**.
 - Hold the dictate key (F9 on Hyprland), speak, release.
 - Settings → **Paste & actions** → **Ending phrases** lists the ending phrases.
+- GNOME: Settings → **Paste & actions** → **Paste into the focused window (at your own risk)**, then dictate and leave the **Remote Desktop** dialog alone.
 
 ## Driving it with the rig
 
@@ -30,6 +32,15 @@ Preconditions:
 - **Dictate.** Note the count of `"call":"deliver"` lines in `$MET`, then `$H ctl $R feed /var/tmp/thalvi-rig/<fixture>.wav`. It replies when the last frame is fed, with `took_effect: true`.
 - **Wait for delivery.** Under `timeout 20`, wait for the deliver count to rise.
 - **Proof.** `$R/out/typed.txt` ends with the sentence and no ending phrase. `$MET` has a new `desktop_transcription_ready` (`ok`), `desktop_capture_flow` with `outcome: ok`, `route: paste`, `source: file`, and `desktop_host_call` `call: deliver` `ok`. `$R/home/.local/share/thalvi/recordings/<date>/<time>/text.txt` holds what was heard.
+
+### The GNOME permission dialog
+
+A `$H up --gnome --offline --models ...` run with `$R/out/portal.ready` and `"gnome_paste":true` in the config. The portal refuses a client from another sandbox, so the app runs in the compositor's.
+
+- **Start.** Copy the build's binary and its `.so` files to `$R/home/`, the config to `$R/home/.config/thalvi/desktop.json`, and write the binary's path to `$R/app.bin` for `ctl`. In managed commands: `$H hosted $R /tmp/thalvi-gnome-rig.py victim /tmp/out/victim-focus.log`, then `$H hosted $R /home/rig/thalvi-desktop`.
+- **Leave it unanswered.** Feed `.github/scripts/e2e/fixtures/dictation-feed.wav` (copied under `/var/tmp`). `$H gnome $R windows` lists **Remote Desktop**; 60 s later it is gone, `$MET` has `portal_start` `error` and the overlay says **Nothing was pasted — Settings**.
+- **Nothing is left open.** `$H hosted $R gdbus introspect --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop --recurse --only-properties` lists no node below `session/` or `request/` that names `thalvi`.
+- **Ask again.** Once `ctl status` is `listening`, feed the clip again: the dialog is back. Grant it with the keys in [desktop.md](../desktop.md#gnome-remotedesktop-portal-issue-104-route); `$R/out/victim.txt` holds the text, and 15 s later the session is gone too.
 
 ## Layout and timing
 
@@ -46,4 +57,5 @@ Smaller screens are unverified for the overlay.
 - `ctl state` shows `copy_error: true` when a cue fails in a run without a working output: the cue sound fails on the null audio device (`Audio feedback failed. Check the output device. The capture continues.`). It is not a delivery failure.
 - Check `desktop_ready_cue` and `desktop_end_cue` for the cue outcome. A private PipeWire sink can play cues silently.
 - The text has no trailing space; repeated runs run together in `typed.txt`. Compare the tail.
+- Mutter keeps a `Session/uN` object for every dialog that was not granted, also after **Cancel**. It never started and refuses keys; it is the GNOME backend's, not Thalvi's.
 - `--hosted` is required for delivery: Thalvi finds the target window by PID.
