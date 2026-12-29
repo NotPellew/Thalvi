@@ -127,6 +127,7 @@ impl Gnome {
             request,
             record,
             shortcuts::connect,
+            || shortcuts::KeyRepeat::read(&SystemRunner),
             on_change,
             on_report,
         )

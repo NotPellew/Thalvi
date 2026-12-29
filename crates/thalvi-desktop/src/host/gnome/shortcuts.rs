@@ -12,6 +12,7 @@ use zbus::blocking::connection::Builder;
 use zbus::blocking::{Connection, MessageIterator, Proxy};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
+use super::super::command::CommandRunner;
 use super::portal::{
     Client, Options, PORTAL_DEST, PORTAL_PATH, PortalFailure, SESSION_IFACE, classify, new_token,
     options,
@@ -35,11 +36,63 @@ const CALL_WAIT: Duration = Duration::from_secs(10);
 const DIALOG_WAIT: Duration = Duration::from_secs(600);
 const UNANSWERED: &str = "GNOME's dialog was not answered within ten minutes.";
 
-/// GNOME repeats `Activated` while a key is down. The first repeat comes after the keyboard's
-/// repeat delay, which GNOME's Settings let reach 2 s.
-const REPEAT_WITHIN: Duration = Duration::from_millis(2500);
-/// How long a key that was repeating is quiet before it counts as let go.
-const REPEATS_STOPPED: Duration = Duration::from_secs(1);
+/// How far from its time a repeat may come and still count as one.
+const REPEAT_JITTER: Duration = Duration::from_millis(150);
+/// How long a repeat is overdue before a key with a modifier counts as let go.
+const MODIFIED_QUIET: Duration = Duration::from_secs(1);
+/// The same for a key without one. Longer, because any other key pressed during the hold stops the
+/// repeats too, and then this ends a hold whose key is still down.
+const PLAIN_QUIET: Duration = Duration::from_secs(3);
+/// How often a key that is down is checked for that.
+const QUIET_POLL: Duration = Duration::from_millis(250);
+
+/// How GNOME repeats a key that is down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct KeyRepeat {
+    /// From the press to the first repeat.
+    delay: Duration,
+    /// Between repeats.
+    interval: Duration,
+}
+
+impl KeyRepeat {
+    /// GNOME's own defaults.
+    const DEFAULT: Self = Self {
+        delay: Duration::from_millis(500),
+        interval: Duration::from_millis(30),
+    };
+
+    /// What the user set in GNOME; `None` when they switched key repeat off.
+    pub(super) fn read(run: &impl CommandRunner) -> Option<Self> {
+        const SCHEMA: &str = "org.gnome.desktop.peripherals.keyboard";
+        match run.run("gsettings", &["list-recursively", SCHEMA], None) {
+            Ok(settings) => Self::parse(&settings),
+            Err(error) => {
+                tracing::warn!("could not read how GNOME repeats keys: {error}");
+                Some(Self::DEFAULT)
+            }
+        }
+    }
+
+    /// Reads lines such as `org.gnome.desktop.peripherals.keyboard delay uint32 500`.
+    fn parse(settings: &str) -> Option<Self> {
+        let value = |name| {
+            settings.lines().find_map(|line| {
+                let mut words = line.split_whitespace().skip(1);
+                (words.next() == Some(name)).then(|| words.last())?
+            })
+        };
+        let time = |name, default| {
+            value(name)
+                .and_then(|ms| ms.parse().ok())
+                .map_or(default, Duration::from_millis)
+        };
+        (value("repeat") != Some("false")).then(|| Self {
+            delay: time("delay", Self::DEFAULT.delay),
+            interval: time("repeat-interval", Self::DEFAULT.interval),
+        })
+    }
+}
 
 /// The rows the user has set up in GNOME, one id a line, in the app's data folder. GNOME shows its
 /// dialog for any other row, so a start asks only for these.
@@ -149,8 +202,12 @@ pub(super) fn connect() -> Result<Connection, PortalFailure> {
 
 /// What reaches the watching thread.
 enum Event {
-    /// Row `row`'s shortcut was activated or deactivated.
-    Key { row: usize, down: bool },
+    /// Row `row`'s shortcut was activated or deactivated, at `at` on GNOME's clock.
+    Key {
+        row: usize,
+        down: bool,
+        at: Duration,
+    },
     /// The user changed the keys in GNOME's Settings.
     Changed(Vec<Option<String>>),
     /// GNOME closed the session, or its portal went away.
@@ -222,7 +279,7 @@ fn hang_up(connection: &Connection) {
 }
 
 /// Asks GNOME for `keys` and reports their presses, on a thread of its own, until the watch is
-/// dropped. `connect` makes the connection to the portal.
+/// dropped. `connect` makes the connection to the portal, and `repeat` reads how keys repeat now.
 ///
 /// # Errors
 /// [`HostError::Unsupported`] when the thread cannot start.
@@ -231,6 +288,7 @@ pub(super) fn watch(
     request: KeyRequest,
     record: Record,
     connect: impl FnOnce() -> Result<Connection, PortalFailure> + Send + 'static,
+    repeat: impl Fn() -> Option<KeyRepeat> + Send + 'static,
     on_change: impl Fn(usize, HoldChange) + Send + 'static,
     on_report: impl Fn(KeyReport) + Send + 'static,
 ) -> Result<HoldWatch, HostError> {
@@ -242,6 +300,7 @@ pub(super) fn watch(
         record,
         shared: Arc::clone(&shared),
         sender: sender.clone(),
+        repeat,
         on_change,
         on_report,
     };
@@ -275,17 +334,23 @@ impl Ended {
     }
 }
 
-struct Watching<C, R> {
+struct Watching<K, C, R> {
     keys: Vec<KeyBind>,
     request: KeyRequest,
     record: Record,
     shared: Arc<Shared>,
     sender: Sender<Event>,
+    repeat: K,
     on_change: C,
     on_report: R,
 }
 
-impl<C: Fn(usize, HoldChange), R: Fn(KeyReport)> Watching<C, R> {
+impl<K, C, R> Watching<K, C, R>
+where
+    K: Fn() -> Option<KeyRepeat>,
+    C: Fn(usize, HoldChange),
+    R: Fn(KeyReport),
+{
     fn run(
         self,
         connect: impl FnOnce() -> Result<Connection, PortalFailure>,
@@ -515,19 +580,30 @@ impl<C: Fn(usize, HoldChange), R: Fn(KeyReport)> Watching<C, R> {
     fn follow(&self, mut triggers: Vec<Option<String>>, events: &Receiver<Event>) -> Ended {
         let mut down = DownKeys::default();
         let ended = loop {
-            // GNOME says nothing when a key's modifier goes up before the key.
+            // GNOME reports no release when a modifier changed during the hold, or its overview opened.
             let event = if down.0.is_empty() {
                 events.recv().map_err(|_| RecvTimeoutError::Disconnected)
             } else {
-                events.recv_timeout(REPEATS_STOPPED / 4)
+                events.recv_timeout(QUIET_POLL)
             };
             match event {
-                Ok(Event::Key { row, down: true }) => {
-                    if down.pressed(row, Instant::now()) {
+                Ok(Event::Key {
+                    row,
+                    down: true,
+                    at,
+                }) => {
+                    let now = Instant::now();
+                    if !down.repeated(row, at, now) {
+                        if let Some(key) = down.0.remove(&row) {
+                            self.let_go(row, &key, "lost");
+                        }
                         (self.on_change)(row, HoldChange::Down);
+                        down.0.insert(row, DownKey::new(at, now, (self.repeat)()));
                     }
                 }
-                Ok(Event::Key { row, down: false }) => {
+                Ok(Event::Key {
+                    row, down: false, ..
+                }) => {
                     if let Some(key) = down.0.remove(&row) {
                         self.let_go(row, &key, "ok");
                     }
@@ -602,12 +678,13 @@ fn signal(message: &zbus::Message, session: &OwnedObjectPath, keys: &[KeyBind]) 
             (of == *session).then(|| Event::Changed(triggers(keys, &granted)))
         }
         member @ ("Activated" | "Deactivated") => {
-            let (of, shortcut, _, _): (OwnedObjectPath, String, u64, HashMap<String, OwnedValue>) =
+            let (of, shortcut, at, _): (OwnedObjectPath, String, u64, HashMap<String, OwnedValue>) =
                 body.deserialize().ok()?;
             let row = keys.iter().position(|bind| id(bind) == shortcut)?;
             (of == *session).then_some(Event::Key {
                 row,
                 down: member == "Activated",
+                at: Duration::from_millis(at),
             })
         }
         _ => None,
@@ -618,9 +695,24 @@ fn signal(message: &zbus::Message, session: &OwnedObjectPath, keys: &[KeyBind]) 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DownKey {
     since: Instant,
-    /// When GNOME last reported it down.
+    /// When GNOME last reported it down, on its clock and on ours.
+    at: Duration,
     last: Instant,
-    repeats: bool,
+    /// How it repeats; `None` when it does not.
+    repeat: Option<KeyRepeat>,
+    repeated: bool,
+}
+
+impl DownKey {
+    fn new(at: Duration, now: Instant, repeat: Option<KeyRepeat>) -> Self {
+        Self {
+            since: now,
+            at,
+            last: now,
+            repeat,
+            repeated: false,
+        }
+    }
 }
 
 /// The keys that are down, by row.
@@ -628,28 +720,30 @@ struct DownKey {
 struct DownKeys(HashMap<usize, DownKey>);
 
 impl DownKeys {
-    /// Row `row` was reported down at `now`; false when that repeats a press already reported.
-    fn pressed(&mut self, row: usize, now: Instant) -> bool {
-        if let Some(key) = self.0.get_mut(&row)
-            && now.duration_since(key.last) < REPEAT_WITHIN
-        {
-            key.last = now;
-            key.repeats = true;
+    /// Whether row `row` going down `at` only repeats the press already known. A key that comes at
+    /// any other time was let go unseen and pressed again.
+    fn repeated(&mut self, row: usize, at: Duration, now: Instant) -> bool {
+        let Some(key) = self.0.get_mut(&row) else {
             return false;
+        };
+        let gap = at.saturating_sub(key.at);
+        let repeats = key.repeat.is_some_and(|repeat| {
+            if key.repeated {
+                gap <= repeat.interval + REPEAT_JITTER
+            } else {
+                gap.abs_diff(repeat.delay) <= REPEAT_JITTER
+            }
+        });
+        if repeats {
+            key.at = at;
+            key.last = now;
+            key.repeated = true;
         }
-        self.0.insert(
-            row,
-            DownKey {
-                since: now,
-                last: now,
-                repeats: false,
-            },
-        );
-        true
+        repeats
     }
 
-    /// Takes the keys `modified` names that repeated and then stopped. Another key pressed meanwhile
-    /// also stops the repeats, so a key without a modifier waits for its own release instead.
+    /// Takes the keys whose next repeat is long overdue; `modified` names those with a modifier.
+    /// A key that does not repeat gives no such sign.
     fn take_quiet(
         &mut self,
         now: Instant,
@@ -657,7 +751,19 @@ impl DownKeys {
     ) -> Vec<(usize, DownKey)> {
         self.0
             .extract_if(|row, key| {
-                key.repeats && modified(*row) && now.duration_since(key.last) >= REPEATS_STOPPED
+                key.repeat.is_some_and(|repeat| {
+                    let next = if key.repeated {
+                        repeat.interval
+                    } else {
+                        repeat.delay
+                    };
+                    let quiet = if modified(*row) {
+                        MODIFIED_QUIET
+                    } else {
+                        PLAIN_QUIET
+                    };
+                    now.duration_since(key.last) >= next + quiet
+                })
             })
             .collect()
     }

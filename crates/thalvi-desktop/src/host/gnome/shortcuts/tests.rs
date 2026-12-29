@@ -1,6 +1,7 @@
 //! Thalvi's keys against a portal on a private connection, shaped as `gdbus introspect` shows
 //! GNOME 50's.
 
+use super::super::super::command::{CommandError, fakes::FakeRunner};
 use super::super::portal::tests::{connected, respond};
 use super::super::portal::{UNKNOWN_METHOD, request_path_of};
 use super::*;
@@ -125,7 +126,8 @@ fn granted(bound: &Bound) -> Vec<(String, Options<'static>)> {
         .collect()
 }
 
-fn signal_key(bus: &Connection, id: &str, down: bool) {
+/// Reports `id` down or up, `at` milliseconds on GNOME's clock.
+fn signal_key(bus: &Connection, id: &str, down: bool, at: u64) {
     let member = if down { "Activated" } else { "Deactivated" };
     let session = OwnedObjectPath::try_from(SESSION).unwrap();
     bus.emit_signal(
@@ -133,7 +135,7 @@ fn signal_key(bus: &Connection, id: &str, down: bool) {
         PORTAL_PATH,
         GLOBAL_SHORTCUTS,
         member,
-        &(session, id, 7_u64, Options::new()),
+        &(session, id, at, Options::new()),
     )
     .unwrap();
 }
@@ -190,6 +192,7 @@ fn watching(
         request,
         record,
         || connection,
+        || Some(KeyRepeat::DEFAULT),
         move |row, change| {
             if let Some(input) = &input {
                 input.apply(row, &binds[row], change);
@@ -220,43 +223,69 @@ fn a_hold_lasts_while_its_shortcut_is_active_and_a_toggle_acts_on_the_press_alon
     const TOGGLE: &str = "write-toggle-Ctrl+Win+KeyX";
     const OTHER: &str = "audio-hold-F10";
     use HoldChange::{Down, Up};
-    // (case, signals, key changes, rows whose presses the engine takes, metrics of the presses)
+    // (case, signals with when GNOME sent them and the key changes each makes, rows whose presses
+    // the engine takes, metrics of the presses)
+    type Signal = (&'static str, bool, u64, &'static [(usize, HoldChange)]);
     type Case = (
         &'static str,
-        &'static [(&'static str, bool)],
-        &'static [(usize, HoldChange)],
+        &'static [Signal],
         &'static [usize],
         &'static [&'static str],
     );
-    let cases: [Case; 3] = [
+    let cases: [Case; 5] = [
         (
             "one capture, however often GNOME repeats the key",
-            &[(HOLD, true), (HOLD, true), (HOLD, true), (HOLD, false)],
-            &[(0, Down), (0, Up)],
+            &[
+                (HOLD, true, 1000, &[(0, Down)]),
+                (HOLD, true, 1501, &[]),
+                (HOLD, true, 1535, &[]),
+                (HOLD, false, 1550, &[(0, Up)]),
+            ],
             &[0],
             &["ok"],
         ),
         (
             "another Hold key during a capture starts nothing",
-            &[(HOLD, true), (OTHER, true), (OTHER, true), (HOLD, false)],
-            &[(0, Down), (2, Down), (0, Up)],
+            &[
+                (HOLD, true, 1000, &[(0, Down)]),
+                (OTHER, true, 1400, &[(2, Down)]),
+                (OTHER, true, 1900, &[]),
+                (HOLD, false, 1950, &[(0, Up)]),
+            ],
             &[0],
             &["ok"],
         ),
         (
             "a Toggle row acts on each press and not on its release",
             &[
-                (TOGGLE, true),
-                (TOGGLE, true),
-                (TOGGLE, false),
-                (TOGGLE, true),
+                (TOGGLE, true, 1000, &[(1, Down)]),
+                (TOGGLE, true, 1500, &[]),
+                (TOGGLE, false, 1510, &[(1, Up)]),
+                (TOGGLE, true, 1700, &[(1, Down)]),
             ],
-            &[(1, Down), (1, Up), (1, Down)],
             &[1, 1],
             &["ok"],
         ),
+        (
+            "a second tap of a Toggle row counts when GNOME never reported the first release",
+            &[
+                (TOGGLE, true, 1000, &[(1, Down)]),
+                (TOGGLE, true, 2200, &[(1, Up), (1, Down)]),
+            ],
+            &[1, 1],
+            &["lost"],
+        ),
+        (
+            "so does the next press of a Hold row",
+            &[
+                (HOLD, true, 1000, &[(0, Down)]),
+                (HOLD, true, 2200, &[(0, Up), (0, Down)]),
+            ],
+            &[0, 0],
+            &["lost"],
+        ),
     ];
-    for (case, signals, expected, taken, outcomes) in cases {
+    for (case, signals, taken, outcomes) in cases {
         let (ours, bus, ..) = portal(Portal::Grants);
         let (input, state) = HoldInput::new();
         let mut presses = Presses::new(state);
@@ -267,21 +296,13 @@ fn a_hold_lasts_while_its_shortcut_is_active_and_a_toggle_acts_on_the_press_alon
             "{case}"
         );
         let mut rows = Vec::new();
-        let mut look = |change: (usize, HoldChange)| {
-            assert_eq!(changes.recv_timeout(WAIT), Ok(change), "{case}");
-            rows.extend(std::iter::from_fn(|| presses.take()).map(|press| press.row));
-        };
-        // The engine takes a press while its key is down, so the last signal waits for that.
-        let ((last, down), before) = signals.split_last().unwrap();
-        let (end, earlier) = expected.split_last().unwrap();
-        for (id, down) in before {
-            signal_key(&bus, id, *down);
+        for (id, down, at, expected) in signals {
+            signal_key(&bus, id, *down, *at);
+            for change in *expected {
+                assert_eq!(changes.recv_timeout(WAIT), Ok(*change), "{case}");
+                rows.extend(std::iter::from_fn(|| presses.take()).map(|press| press.row));
+            }
         }
-        for change in earlier {
-            look(*change);
-        }
-        signal_key(&bus, last, *down);
-        look(*end);
         let told = std::iter::from_fn(|| reports.recv_timeout(WAIT).ok())
             .filter_map(|report| match report {
                 KeyReport::Call(call) if call.name == "shortcuts_key" => Some(call.outcome),
@@ -309,7 +330,7 @@ fn a_session_lost_during_a_hold_ends_it_and_gives_its_keys_back() {
             watching(Ok(ours), KeyRequest::SetUp, Record(None), Some(input));
         assert!(matches!(answer(&reports), KeyGrant::Granted { .. }));
 
-        signal_key(&bus, "dictate-hold-F9", true);
+        signal_key(&bus, "dictate-hold-F9", true, 1000);
         assert_eq!(changes.recv_timeout(WAIT), Ok((0, HoldChange::Down)));
         let press = presses.take().unwrap().number;
         assert!(!presses.is_over(press), "{loss:?}");
@@ -467,29 +488,75 @@ fn a_new_watch_gets_its_turn_once_one_that_waits_for_the_dialog_is_dropped() {
 }
 
 #[test]
-fn a_key_with_a_modifier_is_let_go_once_its_repeats_stop() {
+fn a_key_is_let_go_once_a_repeat_is_long_overdue() {
+    const SLOW: KeyRepeat = KeyRepeat {
+        delay: Duration::from_secs(2),
+        ..KeyRepeat::DEFAULT
+    };
+    // (how keys repeat, when GNOME reported the key down, has a modifier, presses, let go)
+    type Case = (Option<KeyRepeat>, &'static [u64], bool, usize, Option<u64>);
     let start = Instant::now();
-    let at = |ms: u64| start + Duration::from_millis(ms);
-    // (when GNOME reported the key down, looked at, has a modifier, presses, let go)
-    let cases: [(&[u64], u64, bool, usize, bool); 6] = [
-        (&[0], 5000, true, 1, false),
-        (&[0, 500, 533], 1500, true, 1, false),
-        (&[0, 500, 533], 1533, true, 1, true),
-        // Another key pressed during the hold stops the repeats too.
-        (&[0, 500, 533], 60_000, false, 1, false),
-        // GNOME's longest repeat delay is no second press, a press after a lost release is.
-        (&[0, 2000, 2030], 2100, false, 1, false),
-        (&[0, 500, 533, 3100], 3200, false, 2, false),
+    let ms = Duration::from_millis;
+    let normal = Some(KeyRepeat::DEFAULT);
+    let cases: [Case; 9] = [
+        // A tap and a hold whose modifier went up first.
+        (normal, &[0], true, 1, Some(1500)),
+        (normal, &[0, 500, 533], true, 1, Some(1563)),
+        // A tap and a hold let go with Shift down or in the overview.
+        (normal, &[0], false, 1, Some(3500)),
+        (normal, &[0, 500, 533], false, 1, Some(3563)),
+        // Only what comes when a repeat is due is one.
+        (normal, &[0, 200], true, 2, Some(1700)),
+        (normal, &[0, 1200], true, 2, Some(2700)),
+        (Some(SLOW), &[0, 2001, 2031], true, 1, Some(3061)),
+        (Some(SLOW), &[0, 500], true, 2, Some(3500)),
+        // Without repeats every report is a press, and nothing tells that one is over.
+        (None, &[0, 500], true, 2, None),
     ];
-    for (reported, looked, modified, presses, let_go) in cases {
+    for (repeat, reported, modified, presses, let_go) in cases {
+        let case = format!("{repeat:?} {reported:?} {modified}");
         let mut down = DownKeys::default();
-        let pressed = reported
-            .iter()
-            .filter(|ms| down.pressed(0, at(**ms)))
-            .count();
-        assert_eq!(pressed, presses, "{reported:?}");
-        let quiet = down.take_quiet(at(looked), |_| modified);
-        assert_eq!(quiet.len(), usize::from(let_go), "{reported:?} at {looked}");
+        let mut pressed = 0;
+        for at in reported {
+            let (at, now) = (ms(*at), start + ms(*at));
+            if !down.repeated(0, at, now) {
+                down.0.insert(0, DownKey::new(at, now, repeat));
+                pressed += 1;
+            }
+        }
+        assert_eq!(pressed, presses, "{case}");
+        let mut quiet = |at| down.take_quiet(start + ms(at), |_| modified).len();
+        match let_go {
+            Some(at) => assert_eq!((quiet(at - 1), quiet(at)), (0, 1), "{case}"),
+            None => assert_eq!(quiet(60_000), 0, "{case}"),
+        }
+    }
+}
+
+#[test]
+fn how_keys_repeat_comes_from_gnomes_settings() {
+    let set = |repeat, delay| {
+        Ok(format!(
+            "org.gnome.desktop.peripherals.keyboard delay uint32 {delay}\n\
+             org.gnome.desktop.peripherals.keyboard numlock-state true\n\
+             org.gnome.desktop.peripherals.keyboard repeat {repeat}\n\
+             org.gnome.desktop.peripherals.keyboard repeat-interval uint32 40\n"
+        ))
+    };
+    let slow = KeyRepeat {
+        delay: Duration::from_millis(900),
+        interval: Duration::from_millis(40),
+    };
+    for (settings, read) in [
+        (set("true", 900), Some(slow)),
+        (set("false", 900), None),
+        (
+            Err(CommandError::NotInstalled("gsettings".to_owned())),
+            Some(KeyRepeat::DEFAULT),
+        ),
+    ] {
+        let run = FakeRunner::new(move |_, _| settings.clone());
+        assert_eq!(KeyRepeat::read(&run), read);
     }
 }
 
