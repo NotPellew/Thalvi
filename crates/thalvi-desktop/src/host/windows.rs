@@ -3,6 +3,7 @@
 mod announce;
 mod clipboard;
 mod field;
+mod helper;
 mod keyring;
 mod keys;
 mod menu;
@@ -25,6 +26,7 @@ use crate::hold::{HoldChange, KeyBind, KeyName, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
 pub use announce::status_announcer;
 use clipboard::dictation;
+pub(crate) use helper::spawn_helper;
 pub use keys::KeyEvent;
 use keys::{paste_events, releases, shortcut_events};
 pub use overlay::{OverlayPlan, OverlaySurface, OverlayWaker};

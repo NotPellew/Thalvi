@@ -30,11 +30,15 @@ pub use line::refusal;
 /// The title of the status overlay window, by which a desktop recognises it.
 pub const OVERLAY_TITLE: &str = "Thalvi overlay";
 
+#[cfg(target_os = "linux")]
+pub(crate) use linux::spawn_helper;
 /// The host for the desktop Thalvi runs on, and its status overlay's own surface and waker.
 #[cfg(target_os = "linux")]
 pub use linux::{
     Desktop, OverlayPlan, OverlaySurface, OverlayWaker, Session, pid_running, status_announcer,
 };
+#[cfg(target_os = "windows")]
+pub(crate) use windows::spawn_helper;
 /// The host for the desktop Thalvi runs on, and its status overlay's own surface and waker.
 #[cfg(target_os = "windows")]
 pub use windows::{

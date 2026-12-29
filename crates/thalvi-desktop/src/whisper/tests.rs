@@ -18,6 +18,8 @@ use crate::frame::FRAME_SAMPLES;
 use crate::metrics::{RecordKinds, Recorder};
 use crate::models::{Asset, ModelKind};
 
+mod app_end;
+
 const WAIT: Duration = Duration::from_secs(5);
 
 const MODEL: &[u8] = b"model-bytes";
@@ -102,20 +104,22 @@ fn helper_process_fixture() {
     std::process::exit(7);
 }
 
+/// What the test binary is started with to run [`helper_process_fixture`].
+const HELPER_FIXTURE: [&str; 4] = [
+    "--exact",
+    "whisper::tests::helper_process_fixture",
+    "--ignored",
+    "--nocapture",
+];
+
 fn helper_command(address: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args([
-            "--exact",
-            "whisper::tests::helper_process_fixture",
-            "--ignored",
-            "--nocapture",
-        ])
+        .args(HELPER_FIXTURE)
         .env("THALVI_WHISPER_TEST_CHILD", address)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    native::prepare(&mut command);
     command
 }
 
@@ -123,10 +127,8 @@ async fn helper_child() -> (Child, tokio::net::TcpStream, u32) {
     let listener = within(tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
         .await
         .unwrap();
-    let child = helper_command(&listener.local_addr().unwrap().to_string())
-        .spawn()
-        .unwrap();
-    native::bind(&child).unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let child = spawn_helper(&mut helper_command(&address)).unwrap();
     let (mut stream, _) = within(listener.accept()).await.unwrap();
     let pid = within(stream.read_u32_le()).await.unwrap();
     assert_eq!(pid, child.id());
@@ -217,34 +219,6 @@ async fn a_helpers_exit_waits_for_its_last_output_to_be_read() {
     );
     assert_eq!(ended, Some(Exit(Some(7))));
     assert_eq!(process.output(), ["last message"]);
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn a_helper_is_killed_when_the_thread_that_started_it_ends() {
-    use std::os::unix::process::ExitStatusExt;
-
-    let listener = within(tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
-        .await
-        .unwrap();
-    let address = listener.local_addr().unwrap().to_string();
-    let mut child = std::thread::spawn(move || helper_command(&address).spawn().unwrap())
-        .join()
-        .unwrap();
-    let ended = tokio::time::timeout(WAIT, async {
-        loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    if ended.is_err() {
-        child.kill().unwrap();
-    }
-    let status = ended.expect("the helper ended with the thread that started it");
-    assert_eq!(status.signal(), Some(9), "SIGKILL, not {status}");
 }
 
 #[tokio::test]
@@ -1142,7 +1116,6 @@ async fn a_helper_that_is_not_in_the_build_is_a_message_the_user_can_act_on() {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        native::prepare(&mut command);
         let mut child = tokio::process::Command::from(command)
             .kill_on_drop(true)
             .spawn()

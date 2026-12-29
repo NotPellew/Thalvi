@@ -1,6 +1,7 @@
 //! The Linux desktop host: picks Hyprland or GNOME Wayland at startup and forwards every call to it.
 
 mod announce;
+mod helper;
 mod hyprland;
 mod keyring;
 mod layer;
@@ -24,6 +25,7 @@ use super::{
 use crate::hold::{HoldChange, KeyBind, KeyName, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
 pub use announce::status_announcer;
+pub(crate) use helper::spawn_helper;
 
 /// The desktop session Thalvi runs in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

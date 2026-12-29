@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
+use crate::host::spawn_helper;
 use crate::models::{Asset, ModelError, ModelKind, ModelStore, SpeechProgress};
 use crate::writing::{Endpoint, WritingError};
 
@@ -446,10 +447,9 @@ impl Launch for Spawn {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        no_window(&mut command);
         let client = local_client()?;
         Ok(Box::new(Child {
-            process: command.spawn()?,
+            process: spawn_helper(&mut command)?,
             health: format!("http://127.0.0.1:{port}/health"),
             client,
         }))
@@ -523,7 +523,7 @@ enum Selection {
 }
 
 /// The model on this computer: its files, and the one server process that runs it. The process
-/// starts when writing first needs it and ends when this is dropped.
+/// starts when writing first needs it and ends when this is dropped or the app ends, however it ends.
 pub struct Chat {
     selection: Selection,
     store: ModelStore,
