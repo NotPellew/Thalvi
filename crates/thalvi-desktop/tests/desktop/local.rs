@@ -646,11 +646,16 @@ async fn an_audio_preview_loads_a_model_that_was_unloaded_to_free_memory_for_the
     let before = rig.recognizer.source().started.load(Ordering::SeqCst);
 
     assert!(rig.recognizer.audio_preview().is_none(), "still to load");
-    rig.recognizer.load().await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        while rig.recognizer.device().is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the preview began no load");
     assert_eq!(
         rig.recognizer.source().started.load(Ordering::SeqCst),
-        before + 1,
-        "the preview's own load is the one that was waited for"
+        before + 1
     );
     assert!(rig.recognizer.audio_preview().is_some());
 }

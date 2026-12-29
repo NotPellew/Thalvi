@@ -903,12 +903,9 @@ impl<L: Launcher> Recognizer for WhisperRecognizer<L> {
         let reload = self.unloaded().map(|_| Instant::now());
         let running = self.shared.running().await;
         if let Some(asked) = reload {
-            self.shared.metrics.metric(
-                Event::ReloadWait,
-                if running.is_ok() { "ok" } else { "error" },
-                Some(asked.elapsed()),
-                json!({"model": self.shared.name}),
-            );
+            self.shared
+                .metrics
+                .reload_wait(&self.shared.name, asked.elapsed(), running.is_ok());
         }
         let running = running?;
         Ok(WhisperSession {

@@ -449,9 +449,7 @@ impl Metrics {
             Message::Metric(finish_line(line, fields)),
         );
     }
-}
 
-impl Metrics {
     /// Records that `model` was unloaded, which `took` this long, and the memory in bytes that the process with
     /// the model held `before` and `after`.
     pub(crate) fn unloaded(
@@ -466,6 +464,16 @@ impl Metrics {
             "ok",
             Some(took),
             json!({"model": model, "memory_before_bytes": before, "memory_after_bytes": after}),
+        );
+    }
+
+    /// Records how long a dictation `waited` for `model` to load again, and whether it did.
+    pub(crate) fn reload_wait(&self, model: &str, waited: Duration, ok: bool) {
+        self.metric(
+            Event::ReloadWait,
+            if ok { "ok" } else { "error" },
+            Some(waited),
+            json!({"model": model}),
         );
     }
 }
