@@ -132,6 +132,7 @@ function Start-LockHelper([string]$Helper, [string]$Started, [string]$Acquired, 
       -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Helper,
         '-TryScript', $tryScript, '-Started', $Started, '-Acquired', $Acquired) `
       -PassThru -WindowStyle Hidden -RedirectStandardError $ErrorFile -RedirectStandardOutput $OutFile
+    $null = $process.Handle
     $script:Processes += $process
     return $process
   } finally {
@@ -203,6 +204,8 @@ function Test-CheckMarker {
     $process = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') `
       -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $tryScript, 'check') `
       -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+    # Windows PowerShell 5.1 reports a null ExitCode for redirected processes unless the handle is cached first.
+    $null = $process.Handle
     $null = $process.WaitForExit(60000)
     $errorText = ''
     if (Test-Path -LiteralPath $stderrFile) { $errorText = [System.IO.File]::ReadAllText($stderrFile) }
