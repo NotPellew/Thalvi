@@ -38,6 +38,11 @@ exclude_re = [
     # Spins: a microphone that stops is taken for a finished clip and never closed, so step reads its error again without yielding and a_microphone_that_stops_while_listening_is_closed_and_reported_not_taken_for_a_clip hangs.
     "^crates/thalvi-app/src/runner/microphone.rs:\\d+:\\d+: replace Runner<S>::feed_only -> bool with true$",
     "^crates/thalvi-app/src/runner/microphone.rs:\\d+:\\d+: replace && with \\|\\| in Runner<S>::feed_only$",
+    # Spins: the idle time is over again as soon as it was acted on, so the runner frees memory again and again without yielding and an_idle_model_is_unloaded_after_the_chosen_time_and_the_next_hold_keeps_its_first_words hangs.
+    "^crates/thalvi-app/src/runner/run.rs:\\d+:\\d+: replace Runner<S>::free_memory with \\(\\)$",
+    "^crates/thalvi-app/src/runner/run.rs:\\d+:\\d+: replace \\+ with - in Runner<S>::idle_at$",
+    # Spins: the idle time is over even when it is off, so random_controls_leave_the_runner_responsive_and_deliver_each_uncancelled_capture_once hangs.
+    "^crates/thalvi-app/src/runner/run.rs:\\d+:\\d+: replace until with \\(\\)$",
     # Each caller has input frames, which pause clears, and step returns before any caller when stopping.
     "^crates/thalvi-app/src/runner/microphone.rs:\\d+:\\d+: replace \\|\\| with && in Runner<S>::end_unopened_feed$",
     # The native output adapter's drop hook calls CueEngine::stop, which is tested with a fake speaker.

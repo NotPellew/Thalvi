@@ -316,7 +316,7 @@ async fn an_idle_model_is_unloaded_after_the_chosen_time_and_the_next_hold_keeps
                 ..RecordKinds::default()
             };
             let mut idle = Idle::start(Recorder::in_dir(kinds, &dir).unwrap());
-            let unloaded = idle.link.unloaded_updates();
+            let mut unloaded = idle.link.unloaded_updates();
             idle.shows("listening never started", |shown| {
                 matches!(shown, Status::Listening)
             })
@@ -338,10 +338,15 @@ async fn an_idle_model_is_unloaded_after_the_chosen_time_and_the_next_hold_keeps
                 idle.loaded(),
                 "the capture did not start the idle time again"
             );
+            assert!(
+                !unloaded.has_changed().unwrap(),
+                "there is nothing to tell yet"
+            );
             assert_eq!(*unloaded.borrow(), None);
             tokio::time::sleep(Duration::from_secs(20)).await;
             assert!(!idle.loaded(), "still loaded after the idle time");
-            assert!(unloaded.borrow().is_some(), "nobody is told");
+            assert!(unloaded.has_changed().unwrap(), "nobody is told");
+            assert!(unloaded.borrow_and_update().is_some());
             idle.shows("an unload is no failure", |shown| {
                 matches!(shown, Status::Done { .. })
             })
@@ -353,7 +358,11 @@ async fn an_idle_model_is_unloaded_after_the_chosen_time_and_the_next_hold_keeps
                 matches!(shown, Status::Starting { loading: true, .. })
             })
             .await;
-            assert_eq!(*unloaded.borrow(), None, "it loads again");
+            assert!(
+                unloaded.has_changed().unwrap(),
+                "nobody is told of the load"
+            );
+            assert_eq!(*unloaded.borrow_and_update(), None, "it loads again");
             for sample in [2, 3, 4] {
                 idle.say(sample);
             }
