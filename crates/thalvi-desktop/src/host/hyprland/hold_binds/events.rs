@@ -5,6 +5,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
+use super::bind::ENTER;
 use super::{CommandRunner, Shared, latest};
 use crate::hold::{HoldChange, ListKey};
 
@@ -53,6 +54,7 @@ impl Events {
 pub(super) struct Picker {
     change: Box<dyn Fn(usize, HoldChange) + Send>,
     key: Box<dyn Fn(ListKey) + Send>,
+    enter: Box<dyn Fn() + Send>,
 }
 
 impl Events {
@@ -60,10 +62,12 @@ impl Events {
         mut self,
         change: impl Fn(usize, HoldChange) + Send + 'static,
         key: impl Fn(ListKey) + Send + 'static,
+        enter: impl Fn() + Send + 'static,
     ) -> Self {
         self.picker = Some(Picker {
             change: Box::new(change),
             key: Box::new(key),
+            enter: Box::new(enter),
         });
         self
     }
@@ -80,6 +84,8 @@ impl Picker {
             && let Some(key) = ListKey::ALL.into_iter().find(|key| key.name() == name)
         {
             (self.key)(key);
+        } else if event == ENTER {
+            (self.enter)();
         }
     }
 }

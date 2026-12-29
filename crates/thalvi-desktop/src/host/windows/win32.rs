@@ -46,7 +46,7 @@ use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VSC_TO_VK, MAPVK_VSC_TO_VK_EX,
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MapVirtualKeyW, RegisterHotKey,
-    SendInput, UnregisterHotKey, VIRTUAL_KEY,
+    SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_RETURN,
 };
 use ::windows::Win32::UI::Shell::ShellExecuteW;
 use ::windows::Win32::UI::WindowsAndMessaging::{
@@ -250,6 +250,7 @@ const MASK_KEY: u16 = 0xE8;
 
 type OnChange = Box<dyn Fn(usize, HoldChange) + Send>;
 type OnListKey = Box<dyn Fn(ListKey) + Send>;
+type OnEnter = Box<dyn Fn() + Send>;
 
 /// Whether the list of recent dictations is open, so the hook takes its keys.
 static LIST_OPEN: AtomicBool = AtomicBool::new(false);
@@ -261,6 +262,7 @@ struct Rules {
     on_change: OnChange,
     list: ListHook,
     on_list_key: OnListKey,
+    on_enter: OnEnter,
 }
 
 mod switch;
@@ -343,11 +345,15 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
                 if let Some(key) = key {
                     (rules.on_list_key)(key);
                 }
-                Some(if listed == Verdict::Swallow {
+                let verdict = if listed == Verdict::Swallow {
                     listed
                 } else {
                     verdict
-                })
+                };
+                if down && event.vk == VK_RETURN.0 && verdict != Verdict::Swallow {
+                    (rules.on_enter)();
+                }
+                Some(verdict)
             });
             match decision {
                 Some(Verdict::Swallow) => return LRESULT(1),
@@ -381,11 +387,12 @@ impl Drop for MessageThread {
 }
 
 /// Starts the keyboard hook for `keys` on a thread of its own, reporting each change to `on_change`
-/// and each key of the open list to `on_list_key`.
+/// each key of the open list to `on_list_key`, and each Enter an app gets to `on_enter`.
 pub(super) fn watch_hold_keys(
     keys: Vec<KeyBind>,
     on_change: OnChange,
     on_list_key: OnListKey,
+    on_enter: OnEnter,
 ) -> Result<HoldWatch, HostError> {
     let (ready_tx, ready) = std::sync::mpsc::channel();
     let join = std::thread::Builder::new()
@@ -399,6 +406,7 @@ pub(super) fn watch_hold_keys(
                     on_change,
                     list: ListHook::default(),
                     on_list_key,
+                    on_enter,
                 });
             });
             // SAFETY: `keyboard_hook` has the signature the hook requires and, as a low-level

@@ -236,7 +236,8 @@ impl Desktop {
     }
 
     /// Reports the hold keys as the desktop allows: through binds Thalvi adds to Hyprland, not at
-    /// all on GNOME. Problems found after this returns go to `on_problem`.
+    /// all on GNOME. `on_enter` hears each press of Enter that reaches an app. Problems found after
+    /// this returns go to `on_problem`.
     ///
     /// # Errors
     /// [`HostError::Unsupported`] when this desktop cannot detect a key's release, or is none
@@ -245,13 +246,16 @@ impl Desktop {
         keys: &[KeyBind],
         on_change: impl Fn(usize, HoldChange) + Send + 'static,
         on_list_key: impl Fn(ListKey) + Send + 'static,
+        on_enter: impl Fn() + Send + 'static,
         on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         match Session::detect()? {
             Session::Hyprland => {
-                Hyprland::watch_hold_keys(keys, on_change, on_list_key, on_problem)
+                Hyprland::watch_hold_keys(keys, on_change, on_list_key, on_enter, on_problem)
             }
-            Session::Gnome => Gnome::watch_hold_keys(keys, on_change, on_list_key, on_problem),
+            Session::Gnome => {
+                Gnome::watch_hold_keys(keys, on_change, on_list_key, on_enter, on_problem)
+            }
         }
     }
 
