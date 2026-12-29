@@ -215,6 +215,15 @@ async fn key_problem_rows_keep_their_own_and_show_both() {
             ],
             Shown::Both("Hyprland refused F9.", "Hyprland refused F11."),
         ),
+        (
+            "both fail then hold notice refreshes",
+            vec![
+                Control::HoldKeyFailed("Hyprland refused F9.".to_owned()),
+                Control::CommandKeyFailed("Hyprland refused F11.".to_owned()),
+                Control::HoldKeyFailed("Hyprland refused F8.".to_owned()),
+            ],
+            Shown::Both("Hyprland refused F8.", "Hyprland refused F11."),
+        ),
     ];
     for (name, controls, shown) in cases {
         let (_link, publisher, mut runner) = notice_runner();
