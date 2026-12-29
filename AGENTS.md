@@ -1,6 +1,10 @@
 # AGENTS.md
 
-Thalvi dictates and drives apps. Read matching `decisions/` first.
+Thalvi aims to help people do everyday work by voice in the apps they already use.
+Dictation and app control should work with local models or ones their organization
+hosts, without requiring a personal AI subscription.
+
+Read matching `decisions/` first.
 
 <!-- agent-docs-routing-table -->
 | Area | Code | Decisions |
