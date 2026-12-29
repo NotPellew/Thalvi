@@ -352,16 +352,16 @@ fn detected_language(answer: &Value) -> Option<Language> {
 }
 
 /// Reads the optional `lengthStop` flag; another type is ignored and said once.
-fn length_stop_flag(answer: &Value, warned: &mut bool) -> Option<bool> {
+fn length_stop_flag(answer: &Value, warned: &mut bool) -> bool {
     match answer.get("lengthStop") {
-        None => None,
-        Some(Value::Bool(flag)) => Some(*flag),
+        None => false,
+        Some(Value::Bool(flag)) => *flag,
         Some(_) => {
             if !*warned {
                 *warned = true;
                 tracing::warn!("ignored a lengthStop field that was not a boolean");
             }
-            None
+            false
         }
     }
 }
@@ -457,7 +457,7 @@ async fn read_transcription(
         return Ok(Transcript {
             text,
             language: detected_language(&answer),
-            length_stop: length_stop_flag(&answer, &mut warned).unwrap_or(false),
+            length_stop: length_stop_flag(&answer, &mut warned),
         });
     }
     let mut stream = response.bytes_stream();
@@ -491,9 +491,7 @@ async fn read_transcription(
                 if let Some(detected) = detected_language(&value) {
                     language = Some(detected);
                 }
-                if length_stop_flag(&value, &mut length_stop_warned) == Some(true) {
-                    length_stop = true;
-                }
+                length_stop |= length_stop_flag(&value, &mut length_stop_warned);
                 match value.get("type").and_then(Value::as_str) {
                     Some("transcript.text.delta") => {
                         if let Some(delta) = value.get("delta").and_then(Value::as_str) {
@@ -588,7 +586,7 @@ async fn transcribe_chat(
         Ok(Transcript {
             text,
             language: detected_language(&answer),
-            length_stop: length_stop_flag(&answer, &mut warned).unwrap_or(false),
+            length_stop: length_stop_flag(&answer, &mut warned),
         })
     };
     tokio::time::timeout(request_timeout(frames.len()), exchange)
