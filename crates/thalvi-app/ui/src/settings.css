@@ -29,7 +29,7 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
 input[type="number"] { width: var(--field-number-width); font-family: var(--mono); }
 button { background: var(--button-bg); border: var(--hairline) solid var(--button-edge); border-radius: var(--radius-button); padding: var(--button-pad-y) var(--button-pad-x); cursor: pointer; }
 button:hover { border-color: var(--button-hover-edge); background: var(--button-hover-bg); }
-button:disabled, button[aria-disabled="true"], input:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
+button:disabled, button[aria-disabled="true"], input:disabled, input[aria-disabled="true"], select:disabled { opacity: 0.55; cursor: not-allowed; }
 button.primary { background: var(--neon); border-color: var(--primary-edge); color: var(--on-accent); font-weight: var(--weight-label); box-shadow: var(--primary-shadow); }
 button.quiet { color: var(--button-quiet); }
 
@@ -116,6 +116,14 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 .trow.add:has(> :nth-child(3)) > input { flex: 1 1 9em; }
 .trow.replacement { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; }
 .trow.replacement input { min-width: 0; max-width: none; }
+/* The app sits under the phrases when narrow and before the button when there is room for one line. */
+.trow.replacement > button { grid-area: 1 / 4; }
+.trow.replacement select, .trow.replacement .supporting { grid-column: 1 / -1; min-width: 0; max-width: 100%; }
+@media (min-width: 700px) {
+  .trow.replacement { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) minmax(0, 9em) auto; }
+  .trow.replacement > button { grid-area: auto; }
+  .trow.replacement select, .trow.replacement .supporting { grid-column: auto; overflow-wrap: anywhere; }
+}
 .trow.replacement .phrase { white-space: pre-wrap; overflow-wrap: anywhere; }
 .trow.check input { flex: 1; }
 .card { border: var(--hairline) solid var(--card-edge); border-radius: var(--radius-card); padding: var(--card-pad-y) var(--card-pad-x); margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--card-gap-y) var(--card-gap-x); background: var(--card-bg); box-shadow: var(--card-shadow); }
@@ -137,6 +145,7 @@ input[type="checkbox"]:is(:checked:not([data-pending]), [data-pending="true"])::
 .trow.server .phrase { flex: 1 1 var(--phrase-basis); white-space: normal; overflow-wrap: anywhere; }
 .supporting { color: var(--mut); font: var(--fs-12)/1.4 var(--sans); }
 .trow.server > .supporting { flex-basis: 100%; overflow-wrap: anywhere; }
+.trow.server > .banner { flex-basis: 100%; }
 .badge[data-saved="false"] { color: var(--amber); border-color: var(--amber); }
 .editor { display: flex; flex-direction: column; }
 .editor[hidden] { display: none; }

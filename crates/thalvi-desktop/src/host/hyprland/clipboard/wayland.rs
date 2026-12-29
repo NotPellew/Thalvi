@@ -39,8 +39,9 @@ use super::{Format, Offer, Raw, Set, Why};
 /// How long a command may wait for the connection thread before it is given up.
 const ASK_TIME: Duration = Duration::from_secs(2);
 
-/// How long one format's bytes may take to be written to the program that pastes them.
-const WRITE_TIME: Duration = Duration::from_secs(1);
+/// How long a program that pastes may take no bytes before it is given up on. What it got by then
+/// looks complete to it, so a slow or late one is waited for.
+const STALL_TIME: Duration = Duration::from_secs(10);
 
 /// How much is read from a transfer at once.
 const CHUNK: usize = 8192;
@@ -938,7 +939,7 @@ fn serve(served: &Served, mime: &str, fd: OwnedFd) {
         .name("thalvi-clipboard-send".to_owned())
         .spawn(move || {
             let Some(bytes) = bytes else { return };
-            let deadline = Instant::now() + WRITE_TIME;
+            let mut deadline = Instant::now() + STALL_TIME;
             let mut written = 0;
             while written < bytes.len() {
                 let left = deadline.saturating_duration_since(Instant::now());
@@ -956,10 +957,16 @@ fn serve(served: &Served, mime: &str, fd: OwnedFd) {
                 let end = bytes.len().min(written + rustix::pipe::PIPE_BUF);
                 match rustix::io::write(&fd, &bytes[written..end]) {
                     Ok(0) => return,
-                    Ok(count) => written += count,
+                    Ok(count) => {
+                        written += count;
+                        deadline = Instant::now() + STALL_TIME;
+                    }
                     Err(Errno::AGAIN) => {}
                     Err(_) => return,
                 }
             }
         });
 }
+
+#[cfg(test)]
+mod tests;

@@ -110,6 +110,15 @@ const FINAL_TEXT_ROUTES: &[FinalTextRoute] = &[
         None,
     ),
     (
+        "a hashtag before a number by default",
+        "{}",
+        CaptureRoute::Paste,
+        "paste that",
+        "see hashtag 1195 please",
+        "see #1195 please",
+        None,
+    ),
+    (
         "spoken commands between replacements and numbers",
         r#"{"stt":{"replacements":[{"heard":"get hub","written":"GitHub"},{"heard":"alias","written":"two comma"}]},"writing":{"spoken_formatting":true,"spoken_symbols":true}}"#,
         CaptureRoute::Paste,
@@ -143,6 +152,15 @@ const FINAL_TEXT_ROUTES: &[FinalTextRoute] = &[
         "do that",
         "open tab three",
         "open tab three",
+        None,
+    ),
+    (
+        "a task keeps its hashtag",
+        r#"{"scripts":[{"phrase":"open hashtag 3","action":"open_url","destination":"https://example.com/"}]}"#,
+        CaptureRoute::Task,
+        "do that",
+        "open hashtag 3",
+        "open hashtag 3",
         None,
     ),
     (
@@ -210,6 +228,71 @@ async fn paste_applies_replacements_with_or_without_digits_and_tasks_keep_the_or
         .await;
 }
 
+/// An app-scoped replacement applies on paste, submit and write only in its own app.
+#[tokio::test(start_paused = true)]
+async fn an_app_replacement_applies_on_paste_submit_and_write_only_in_its_app() {
+    LocalSet::new()
+        .run_until(async {
+            let config = r#"{
+                "apps": {"t3code": {"classes": ["t3code"]}, "other": {"classes": ["other"]}},
+                "stt": {"replacements": [
+                    {"heard": "neon", "written": "Global Neon"},
+                    {"heard": "neon", "written": "T3 Neon", "app": "t3code"}
+                ]}
+            }"#;
+            // (window, said, expected paste)
+            let cases = [
+                (
+                    Some(WindowApp::new("t3code", "title")),
+                    "say neon",
+                    "say T3 Neon",
+                ),
+                (
+                    Some(WindowApp::new("other", "title")),
+                    "say neon",
+                    "say Global Neon",
+                ),
+                (None, "say neon", "say Global Neon"),
+            ];
+            for (window, said, expected) in cases {
+                let label = format!("window={window:?} said={said:?}");
+                let (mut rig, engine, frames) = Rig::new(config);
+                let task = capture_in(engine, frames, WakeTrigger::Capture, window);
+                rig.open().await;
+                rig.feed_until(1000, Kind::Quiet).await;
+                rig.finals(&format!("{said} paste that")).await;
+                rig.feed_until(3499, Kind::Quiet).await;
+                rig.at(3600).await;
+                assert_eq!(
+                    finished(task).await,
+                    accepted(CaptureRoute::Paste, expected),
+                    "{label}"
+                );
+            }
+
+            // A submit shows the app-scoped replacement in its confirmation.
+            let (mut rig, engine, frames) = Rig::new(config);
+            let task = capture_in(
+                engine,
+                frames,
+                WakeTrigger::Capture,
+                Some(WindowApp::new("t3code", "title")),
+            );
+            rig.open().await;
+            rig.feed_until(1000, Kind::Quiet).await;
+            rig.finals("say neon submit").await;
+            rig.live_submit_preview("say T3 Neon", false).await.shown();
+            settle().await;
+            rig.feed_until(3499, Kind::Quiet).await;
+            rig.at(3600).await;
+            assert_eq!(
+                finished(task).await,
+                accepted(CaptureRoute::Submit, "say T3 Neon")
+            );
+        })
+        .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_write_sends_the_formatted_text_to_the_writing_model() {
     LocalSet::new()
@@ -229,6 +312,13 @@ async fn a_write_sends_the_formatted_text_to_the_writing_model() {
                     None,
                     "there are fifteen get hub issues",
                     "there are 15 GitHub issues",
+                ),
+                (
+                    None,
+                    false,
+                    None,
+                    "see hashtag eleven ninety five",
+                    "see #1195",
                 ),
                 (
                     None,
@@ -285,6 +375,7 @@ async fn a_submit_confirms_the_formatted_text_that_is_then_accepted() {
         .run_until(async {
             for (config, said, expected) in [
                 ("{}", "I have fifteen open issues submit", "I have 15 open issues"),
+                ("{}", "look at PR hashtag eleven ninety five submit", "look at PR #1195"),
                 (
                     r#"{"stt":{"replacements":[{"heard":"get hub","written":"GitHub"},{"heard":"GitHub","written":"Changed twice"}]}}"#,
                     "push two fixes to get hub submit",
@@ -528,6 +619,15 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                     Some("Tell Anna I'm late."),
                     Some("Cleanup failed: The writing model failed with status 500. — pasted as said"),
                     "raw: The writing model failed with status 500.",
+                ),
+                (
+                    "a reply cut off at the length limit pastes the raw words",
+                    CaptureRoute::Paste,
+                    None,
+                    Chat::Stream("data: {\"choices\":[{\"delta\":{\"content\":\"Tell Anna I am\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n"),
+                    Some(WORDS),
+                    Some("Cleanup failed: The writing model cut the reply off at its length limit. — pasted as said"),
+                    "raw: The writing model cut the reply off at its length limit.",
                 ),
             ];
             for (name, route, style, reply, delivered, notice, cleanup) in cases {

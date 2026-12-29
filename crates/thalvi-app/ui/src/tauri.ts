@@ -74,7 +74,7 @@ export function tauriBackend(): Backend {
     },
     editDraft: (text) => invoke<undefined>("edit_draft", { text }),
     copyText: (text) => invoke<undefined>("copy_text", { text }),
-    discardDraft: () => invoke<undefined>("discard_draft"),
+    deleteDraft: (id) => invoke<undefined>("delete_draft", { id }),
     onOpenPage: (listener) => {
       void listen<string>("thalvi://open-page", (event) => {
         listener(event.payload);

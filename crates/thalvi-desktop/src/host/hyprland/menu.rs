@@ -1,7 +1,9 @@
 //! Picks a pull request from an app's open menu over AT-SPI, only once the menu shows it selected.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use xkbcommon::xkb::Keysym;
@@ -21,6 +23,7 @@ pub(super) struct Unreadable;
 /// Reads apps' menus.
 pub(super) trait Menus: Send + Sync {
     /// The name of the selected item in the list named `list`, in the app that owns process `pid`.
+    /// Never returns while the app is frozen.
     ///
     /// # Errors
     /// [`Unreadable`] when the accessibility bus or the app's tree can't be reached.
@@ -66,10 +69,15 @@ impl AtSpi {
     }
 
     fn bus(&self) -> Result<Connection, Unreadable> {
-        let mut bus = self.bus.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(connection) = bus.as_ref() {
-            return Ok(connection.clone());
+        let cached = self
+            .bus
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(connection) = cached {
+            return Ok(connection);
         }
+        // Connect without the lock: a service that does not answer must not block later reads.
         let session = Connection::session().map_err(|_| Unreadable)?;
         let address: String = Proxy::new(&session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus")
             .and_then(|a11y| a11y.call("GetAddress", &()))
@@ -77,7 +85,7 @@ impl AtSpi {
         let connection = ConnectionBuilder::address(address.as_str())
             .and_then(ConnectionBuilder::build)
             .map_err(|_| Unreadable)?;
-        *bus = Some(connection.clone());
+        *self.bus.lock().unwrap_or_else(PoisonError::into_inner) = Some(connection.clone());
         Ok(connection)
     }
 
@@ -139,6 +147,19 @@ fn bit(index: u32, words: usize) -> Vec<i32> {
     set
 }
 
+/// Runs `read` on its own thread and gives up waiting after `timeout`; a read that never answers
+/// blocks only its own thread, never the caller.
+fn within<T: Send + 'static>(
+    timeout: Duration,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(read());
+    });
+    rx.recv_timeout(timeout).ok()
+}
+
 impl Menus for AtSpi {
     fn selected(&self, pid: u32, list: &str) -> Result<Option<String>, Unreadable> {
         let bus = self.bus()?;
@@ -180,10 +201,15 @@ impl<R: CommandRunner> Hyprland<R> {
         &self,
         target: &Window,
         reference: Reference,
+        locked: &dyn Fn() -> bool,
     ) -> Result<Linking, HostError> {
         let found = offered(
             reference,
-            |list| self.menus.selected(target.pid, list),
+            locked,
+            |list, remaining| {
+                let (menus, pid, list) = (Arc::clone(&self.menus), target.pid, list.to_owned());
+                within(remaining, move || menus.selected(pid, &list)).unwrap_or(Err(Unreadable))
+            },
             |pause| self.menus.pause(pause),
         )
         .map_err(|Unreadable| {
@@ -239,6 +265,24 @@ impl Menus for FakeMenu {
     fn pause(&self, _pause: Duration) {}
 }
 
+/// A menu whose app never answers its first read, as a frozen app's would, and answers the next.
+#[cfg(test)]
+pub(super) struct FrozenMenu(AtomicUsize);
+
+#[cfg(test)]
+impl Menus for FrozenMenu {
+    fn selected(&self, pid: u32, list: &str) -> Result<Option<String>, Unreadable> {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            loop {
+                std::thread::park();
+            }
+        }
+        Ok((pid == 7 && list == "Pull requests").then(|| "Open #1114 title".to_owned()))
+    }
+
+    fn pause(&self, _pause: Duration) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{commands, desktop, row, window};
@@ -251,13 +295,15 @@ mod tests {
         let unreadable = Err(HostError::Unsupported(format!(
             "Thalvi can't read this app's pull request menu, so the number stays as text. {HINT}"
         )));
-        for (shows, active, linked, pressed) in [
-            (Ok(Some(7)), "0x1", Ok(Linking::Linked), true),
-            (Ok(Some(8)), "0x1", Ok(Linking::NotOffered), false),
-            (Err(Unreadable), "0x1", unreadable, false),
+        for (shows, active, locked, linked, pressed) in [
+            (Ok(Some(7)), "0x1", false, Ok(Linking::Linked), true),
+            (Ok(Some(8)), "0x1", false, Ok(Linking::NotOffered), false),
+            (Ok(Some(7)), "0x1", true, Ok(Linking::NotOffered), false),
+            (Err(Unreadable), "0x1", false, unreadable, false),
             (
                 Ok(Some(7)),
                 "0x2",
+                false,
                 Err(HostError::NothingTyped(
                     "The window changed before Thalvi could link the pull request.".to_owned(),
                 )),
@@ -269,20 +315,64 @@ mod tests {
                 active,
                 active,
             );
-            host.menus = Box::new(FakeMenu(
+            host.menus = Arc::new(FakeMenu(
                 shows.map(|owner| owner.map(|pid| (pid, "Open #1114 title"))),
             ));
             let reference = Reference {
                 kind: References::T3PullRequest,
                 number: 1114,
             };
-            let picked = host.pick_reference(&window("0x1", 7, "t3"), reference);
-            assert_eq!(picked, linked, "{shows:?}");
+            let picked = host.pick_reference(&window("0x1", 7, "t3"), reference, &|| locked);
+            assert_eq!(picked, linked, "{shows:?}, locked {locked}");
             assert_eq!(
                 commands(&host).iter().any(|c| c == tab),
                 pressed,
                 "{shows:?}"
             );
         }
+    }
+
+    /// Runs one paste on its own thread, failing when it does not end within `limit`; returns the
+    /// host for the next paste.
+    fn paste_within(
+        host: Hyprland<super::super::super::command::fakes::FakeRunner>,
+        target: Window,
+        limit: Duration,
+    ) -> (
+        Hyprland<super::super::super::command::fakes::FakeRunner>,
+        Result<Linking, HostError>,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let picked = host.pick_reference(
+                &target,
+                Reference {
+                    kind: References::T3PullRequest,
+                    number: 1114,
+                },
+                &|| false,
+            );
+            let _ = tx.send((host, picked));
+        });
+        rx.recv_timeout(limit)
+            .expect("paste did not end within the limit")
+    }
+
+    #[test]
+    fn a_frozen_app_ends_the_paste_within_the_limit_and_the_next_paste_works() {
+        let mut host = desktop(vec![row("0x1", 7, "t3", 0)], "0x1", "0x1");
+        host.menus = Arc::new(FrozenMenu(AtomicUsize::new(0)));
+        let target = window("0x1", 7, "t3");
+
+        let (host, picked) = paste_within(host, target.clone(), Duration::from_secs(4));
+        assert_eq!(
+            picked,
+            Err(HostError::Unsupported(format!(
+                "Thalvi can't read this app's pull request menu, so the number stays as text. {HINT}"
+            )))
+        );
+
+        let (_host, picked) = paste_within(host, target, Duration::from_secs(4));
+        assert_eq!(picked, Ok(Linking::Linked));
     }
 }

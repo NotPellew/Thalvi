@@ -1,5 +1,5 @@
 // Dev-only backend for `?fake`. `at` pins status, `look` picks the look, `long` lengthens user content,
-// and `fail` and `slow` take comma-separated Settings operations.
+// `lists` puts at least two items in each Settings list, and `fail` and `slow` take comma-separated Settings operations.
 
 import { DownloadFailure } from "./contract.ts";
 import { OVERLAY_PREVIEW_STATES, type AudioStatus, type Backend, type BuildInfo, type ChatModelInfo, type Draft, type HistoryEntry, type Learning, type OverlayPreviewState, type PendingModel, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
@@ -112,6 +112,23 @@ const SETTINGS: Settings = {
   gnome_paste: false,
 };
 
+/** `base` with two items in each list that has fewer, so a removal leaves a neighbour. */
+function fillLists(base: Settings): Settings {
+  return {
+    ...base,
+    stt: { ...base.stt, phrases: ["Cybrex2", "Thalvi"], replacements: [{ heard: "get hub", written: "GitHub" }, { heard: "open ai", written: "OpenAI" }] },
+    audio: { ...base.audio, skip: ["Slack.exe", "firefox"] },
+    apps: { ...base.apps, firefox: { classes: ["firefox"], executables: [], input_keys: [] } },
+    scripts: [...base.scripts, { phrase: "open the news", action: "open_url", destination: "https://news.example", label: "news" }],
+    writing: {
+      url: "http://127.0.0.1:8000/v1",
+      model: "writer",
+      openings: [{ phrase: "write one", prompt: "One." }, { phrase: "write two", prompt: "Two." }],
+      apps: [{ app: "firefox", prompt: "One." }, { app: "kitty", prompt: "Two." }],
+    },
+  };
+}
+
 /** The settings as the desktop holds them, with every string a person or a model can supply made long. */
 function lengthenSettings(base: Settings): Settings {
   const settings = structuredClone(base);
@@ -160,7 +177,7 @@ function lengthenSettings(base: Settings): Settings {
 
 const SENTENCE = "Hey, I'm running a few minutes late, can we push the call to half past?";
 const SLOW_MS = 2000;
-type Operation = "wake-list" | "wake-download" | "speech-download" | "save" | "update-check";
+type Operation = "wake-list" | "wake-download" | "speech-download" | "save" | "update-check" | "switch";
 
 function script(text: (value: string) => string): Status[] {
   const words = SENTENCE.split(" ");
@@ -314,6 +331,8 @@ export function fakeBackend(params: URLSearchParams): Backend {
     { id: 2, timestamp_ms: now - 3_600_000, text: text("Thalvi could not reach the window that was open when you started."), target: null, outcome: "failed" },
     { id: 1, timestamp_ms: now - 86_400_000, text: text("Hey, I'm running a few minutes late"), target: text("Firefox"), outcome: "cancelled" },
   ];
+  /** The entry of the dictation that is also the draft. */
+  const DRAFT_ENTRY = 3;
   let draft: Draft | null = {
     id: 1,
     original: text("Remind me to call the dentist tomorow morning."),
@@ -345,7 +364,8 @@ export function fakeBackend(params: URLSearchParams): Backend {
   };
   const hyprland = params.has("hyprland");
   const installer = params.has("installer");
-  let saved = { ...(long ? lengthenSettings(SETTINGS) : structuredClone(SETTINGS)), look };
+  const base = params.has("lists") ? fillLists(SETTINGS) : SETTINGS;
+  let saved = { ...(long ? lengthenSettings(base) : structuredClone(base)), look };
   return {
     getStatus: () => Promise.resolve(status),
     onStatus: (listener) => statusListeners.push(listener),
@@ -399,10 +419,12 @@ export function fakeBackend(params: URLSearchParams): Backend {
     getHistory: () => Promise.resolve(structuredClone(history)),
     deleteHistoryEntry: (id) => {
       history = history.filter((entry) => entry.id !== id);
+      if (id === DRAFT_ENTRY) draft = null;
       return Promise.resolve();
     },
     clearHistory: () => {
       history = [];
+      draft = null;
       return Promise.resolve();
     },
     getDraft: () => Promise.resolve(structuredClone(draft)),
@@ -424,8 +446,9 @@ export function fakeBackend(params: URLSearchParams): Backend {
       return Promise.resolve();
     },
     copyText: () => Promise.resolve(),
-    discardDraft: () => {
+    deleteDraft: () => {
       draft = null;
+      history = history.filter((entry) => entry.id !== DRAFT_ENTRY);
       return Promise.resolve();
     },
     onOpenPage: () => undefined,
@@ -449,10 +472,10 @@ export function fakeBackend(params: URLSearchParams): Backend {
             }
           : { kind: "available", on: startAtLogin, problem: null },
       ),
-    setStartAtLogin: (on) => {
+    setStartAtLogin: (on) => complete("switch", () => {
       startAtLogin = on;
       return Promise.resolve();
-    },
+    }),
     getMenuEntry: () =>
       Promise.resolve(
         installer
@@ -465,10 +488,10 @@ export function fakeBackend(params: URLSearchParams): Backend {
           ? { kind: "offered", problem: params.has("gnome-problem") ? text("GNOME refused Thalvi's request to press keys.") : null }
           : { kind: "not_offered" },
       ),
-    setMenuEntry: (on) => {
+    setMenuEntry: (on) => complete("switch", () => {
       menuEntry = on;
       return Promise.resolve();
-    },
+    }),
     copyLoginLine: () => Promise.resolve(),
     validateSpeechModelFolder: (path) =>
       path.includes("missing") ? Promise.reject(new Error(text("Missing required file: tokens.txt"))) : Promise.resolve(),

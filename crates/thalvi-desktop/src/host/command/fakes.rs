@@ -54,4 +54,17 @@ impl CommandRunner for FakeRunner {
             .push((command, stdin.map(str::to_owned)));
         reply
     }
+
+    fn spawn_detached(&self, program: &str, args: &[&str]) -> Result<(), CommandError> {
+        let command: Vec<String> = std::iter::once(program)
+            .chain(args.iter().copied())
+            .map(str::to_owned)
+            .collect();
+        let reply = (self.reply)(&command, None);
+        // Record detached starts with a marker, so a test can tell them apart from `run`.
+        let mut recorded = vec!["detached".to_owned()];
+        recorded.extend(command);
+        self.calls.lock().unwrap().push((recorded, None));
+        reply.map(|_| ())
+    }
 }

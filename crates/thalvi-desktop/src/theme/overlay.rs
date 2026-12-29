@@ -72,7 +72,7 @@ pub const TARGET: TextStyle = text(12.0, 15.0, 400, true, 0.0);
 pub const NEON_CANCEL: TextStyle = text(16.0, 20.0, 400, false, 0.0);
 
 /// One look's typography and border width, used to place the artwork.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Measures {
     pub font_scale: f32,
     pub spacing: f32,
@@ -104,7 +104,7 @@ impl Measures {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StateColors {
     pub live: Rgba,
     pub quiet: Rgba,
@@ -215,7 +215,7 @@ impl Module {
 }
 
 /// Colours and measures for Neon and Plain in the requested system scheme.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Neon {
     pub recording: [Rgba; 4],
     pub dictation: [Rgba; 4],
@@ -235,6 +235,7 @@ pub struct Neon {
 impl Neon {
     #[must_use]
     pub fn resolve(style: &Style, dark: bool) -> Self {
+        let dark = style.is_dark(dark);
         let scheme = style.scheme(dark);
         let line = Rgba::from(scheme.palette.border);
         let plain = style.look() == Look::Plain;
@@ -295,6 +296,7 @@ pub mod module {
 
     use super::{BLACK, Rgba, WHITE};
 
+    pub const LIST_SIDE: f32 = 12.0;
     pub const SHOULDER: f32 = 16.0;
     pub const SLANT: f32 = 13.0;
     pub const SLOT_X: f32 = 14.0;
@@ -382,6 +384,7 @@ pub mod neon {
     //! The pill, draft card and microphone marks at the built-in scale.
 
     pub const TOP: f32 = 26.0;
+    pub const LIST_TOP: f32 = 2.0;
     pub const SIDE: f32 = 12.0;
     pub const GAP: f32 = 6.0;
     pub const PART_GAP: f32 = 10.0;

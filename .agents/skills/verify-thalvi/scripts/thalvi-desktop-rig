@@ -10,6 +10,7 @@ GNOME_HELPER=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/thalvi-gnome-rig.py
 
 usage() {
   cat <<'EOF'
+preflight                  check desktop prerequisites without starting a session
 up [--size WxH] [--gnome] [--mic] [--offline] [--software] [--models NAME,...]
                            start the compositors (or headless GNOME Shell); prints RUN_DIR=<R> last. A --gnome run also
                            starts the real xdg-desktop-portal and xdg-desktop-portal-gnome when they are installed
@@ -44,7 +45,7 @@ sound-restart R [SECONDS]  `up --mic` runs: stop the run's own PipeWire, keep it
 play R WAV                 `up --mic` runs: play WAV into the run's speaker, in real time; returns when it has played
 leak R on DB | off         `up --mic` runs: let the microphone hear the speaker at DB (such as -20), 50 ms late;
                            on makes rig-room the default microphone, off makes it rig-mic again
-gnome R ARGS...            --gnome runs: windows | focus | key NAME | down NAME | up NAME | type TEXT | clip | clip-set TEXT | victim LOG |
+gnome R ARGS...            --gnome runs: windows | focus | key NAME | down NAME | up NAME | type TEXT | lock | unlock | clip | clip-set TEXT | victim LOG |
                            portal-introspect | portal-flow TOKEN (the portal-* verbs run in the compositor's own
                            sandbox and drive the real org.freedesktop.portal.RemoteDesktop; portal-flow does
                            CreateSession -> SelectDevices(types=1, persist_mode=2) -> Start, answers GNOME's
@@ -164,6 +165,27 @@ launch_held() {
   local log=$1 pidfile=$2; shift 2
   LOG=$log setsid bash -c 'exec > >(while IFS= read -r line; do t=$EPOCHREALTIME; f=${t#*[.,]}; printf "%(%T)T.%s %s\n" "${t%[.,]*}" "${f:0:3}" "$line"; done > "$LOG") 2>&1; "$@"; echo "[exited $?]"' _ "$@" > /dev/null 2>&1 &
   echo $! > "$pidfile"
+}
+
+# Whether PID is still the holder of run R: once a holder has ended, another process can get its number.
+# Every holder's command line binds the run's runtime directory.
+holds() {
+  local name; name=$(realpath -- "$1")
+  grep -qF -- "/${name##*/}/rt" "/proc/$2/cmdline" 2>/dev/null
+}
+
+# Stops the holder of run R recorded in PIDFILE. The record stays while the holder does, so it can be retried.
+# Liveness is `holds`, not `kill -0`, which also fails for a holder this shell may not signal.
+stop_holder() {
+  local r=$1 pidfile=$2 pid
+  [ -s "$pidfile" ] || return 0
+  IFS= read -r pid < "$pidfile"
+  if holds "$r" "$pid"; then
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 50); do holds "$r" "$pid" || break; sleep 0.1; done
+    ! holds "$r" "$pid" || die "could not stop process $pid of $r"
+  fi
+  : > "$pidfile"
 }
 
 # The sockets in the run's private runtime dir: the outer (kwin) and inner (Hyprland) displays.
@@ -310,7 +332,9 @@ wait_until() {
 }
 stage 'the private buses'
 bus_config session "$RUN/bus"
-bus_config system /run/dbus/system_bus_socket
+# In the shared runtime directory, so an app in another sandbox can be pointed at it; clients here use the usual path.
+bus_config system "$RUN/rig-system-bus"
+ln -s "$RUN/rig-system-bus" /run/dbus/system_bus_socket
 dbus-daemon --config-file=/home/rig/dbus-session.conf --nofork --nopidfile > /tmp/out/dbus.log 2>&1 &
 dbus-daemon --config-file=/home/rig/dbus-system.conf --nofork --nopidfile > /tmp/out/dbus-system.log 2>&1 &
 wait_until test -S /run/dbus/system_bus_socket
@@ -325,7 +349,7 @@ wireplumber > /tmp/out/wireplumber.log 2>&1 &
 # A keyfile settings backend is shared by every process; the shell would otherwise start in its overview.
 mkdir -p /home/rig/.config/glib-2.0/settings
 printf '[org/gnome/shell]\nstart-in-overview=false\n[org/gnome/desktop/interface]\nenable-animations=false\n' > /home/rig/.config/glib-2.0/settings/keyfile
-export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland GSETTINGS_BACKEND=keyfile
+export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland XDG_SESSION_ID=1 GSETTINGS_BACKEND=keyfile
 stage 'the GNOME Shell start-up message'
 gnome-shell --headless --wayland --virtual-monitor "${RIG_W}x${RIG_H}" --wayland-display rig-gnome > /tmp/out/gnome-shell.log 2>&1 &
 shell=$!
@@ -376,7 +400,10 @@ EOF
   chmod +x "$r/xwayland"
   local -a args
   mapfile -d '' args < <(sandbox_args "$r")
-  start_supervised "$r" "$startup_timeout" gnome bwrap "${args[@]}" --setenv RIG_W "${size%x*}" --setenv RIG_H "${size#*x}" \
+  # The compositor's sandbox gets its own network namespace: Xwayland's abstract socket stays there
+  # instead of colliding with the host's :0, while app sandboxes keep the host network for downloads.
+  start_supervised "$r" "$startup_timeout" gnome bwrap "${args[@]}" --unshare-net \
+    --setenv RIG_W "${size%x*}" --setenv RIG_H "${size#*x}" \
     --ro-bind /usr/bin/Xwayland /tmp/xwayland --ro-bind "$r/xwayland" /usr/bin/Xwayland \
     --bind "$r/supervisor.sh" /tmp/supervisor.sh /tmp/supervisor.sh
   cp "$r/out/inner.display" "$r/inner.display"; cp "$r/out/x11.number" "$r/x11.number"; cp "$r/out/x11.auth" "$r/x11.auth"
@@ -426,7 +453,45 @@ link_models() {
   done
 }
 
+check_account() {
+  # A developer whose desktop an agent must not be able to end writes this file, saying where runs go instead.
+  local home=${HOME:-$(getent passwd "$UID_NUM" | cut -d: -f6)}
+  local refusal=$home/.config/thalvi-rig/refuse
+  [ ! -e "$refusal" ] || die "$1: this account refuses rig runs ($refusal): $(cat "$refusal")"
+}
+
+has_tools() {
+  local tool
+  for tool; do command -v "$tool" >/dev/null || return 1; done
+}
+
+cmd_preflight() {
+  case $OSTYPE in
+    msys*|cygwin*)
+      powershell.exe -NoProfile -NonInteractive -Command 'if ((Get-Process -Id $PID).SessionId -eq 0) { throw "Thalvi needs an interactive Windows test session" }'
+      return ;;
+  esac
+  check_account preflight
+  local dir=$BASE tool node
+  while [ ! -e "$dir" ]; do dir=$(dirname "$dir"); done
+  [ -d "$dir" ] && [ -w "$dir" ] && [ -x "$dir" ] || die "set THALVI_RIG_BASE to a writable directory ($dir is unavailable)"
+  for tool in bwrap dbus-daemon python3; do
+    command -v "$tool" >/dev/null || die "missing $tool"
+  done
+  python3 -c 'from PIL import Image' || die "image checks need Python Pillow"
+  if [ -x /usr/bin/Xwayland ] && has_tools gnome-shell pipewire wireplumber ffmpeg xdpyinfo &&
+    /usr/bin/python3 -I -c 'import gi; gi.require_version("Gdk", "3.0")' 2>/dev/null; then
+    return 0
+  fi
+  has_tools kwin_wayland Hyprland hyprctl wayland-info grim wtype ||
+    die "no complete GNOME or Hyprland setup (see verify-thalvi/desktop.md)"
+  node=${THALVI_RIG_VGEM:-}
+  if [ -z "$node" ]; then node=$(render_node); node=$(render_source "$node"); fi
+  [ -r "$node" ] && [ -w "$node" ] || die "cannot open $node"
+}
+
 cmd_up() {
+  check_account up
   local size=1920x1080 gnome=0 mic=0 offline=0 software=0 models=
   while [ $# -gt 0 ]; do
     case $1 in
@@ -656,11 +721,7 @@ cmd_app_stop() {
   local r=$1
   # Only a process of the compositor's PID namespace can signal the hosted app, so Hyprland runs the pkill.
   [ ! -e "$r/app.hosted" ] || { run_hypr "$r" dispatch exec "pkill -x app-bin" > /dev/null; rm -f "$r/app.hosted"; sleep 2; }
-  [ -s "$r/app.pid" ] || return 0
-  local pid; pid=$(cat "$r/app.pid")
-  kill "$pid" 2>/dev/null || true
-  for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-  : > "$r/app.pid"
+  stop_holder "$r" "$r/app.pid"
 }
 
 # A terminal that stores every byte typed into it, so what dictation typed can be read back. Hyprland starts it,
@@ -676,12 +737,7 @@ cmd_down() {
   local r=$1
   # A hosted app shares the compositor's PID namespace and stops with it.
   [ -e "$r/app.hosted" ] || cmd_app_stop "$r"
-  if [ -s "$r/compositor.pid" ]; then
-    local pid; pid=$(cat "$r/compositor.pid")
-    kill "$pid" 2>/dev/null || true
-    for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-    : > "$r/compositor.pid"
-  fi
+  stop_holder "$r" "$r/compositor.pid"
   echo "down: $r (evidence stays in $r/out)"
 }
 
@@ -696,8 +752,22 @@ cmd_hosted() {
 }
 
 cmd_proof() {
-  local r=$1
-  run_inner "$r" bash -c '
+  local r=$1 host_net net=""
+  host_net=$(readlink /proc/self/ns/net)
+  if [ -e "$r/gnome" ]; then
+    net=$(cmd_hosted "$r" readlink /proc/self/ns/net | sed -n 1p)
+    case $net in net:\[*) ;; *) die "proof: could not read the compositor's network namespace (see $r/out)" ;; esac
+  fi
+  {
+    if [ -e "$r/gnome" ]; then
+      echo "--- GNOME compositor network namespace (checked from the host):"
+      if [ "$net" != "$host_net" ]; then
+        echo "    ok: $net differs from the host's $host_net; its Xwayland abstract socket is not visible to the host"
+      else
+        echo "    FAIL: $net equals the host's $host_net; the run's Xwayland abstract socket is reachable from the host"
+      fi
+    fi
+    run_inner "$r" bash -c '
     echo "pid namespace: $(readlink /proc/self/ns/pid) here, '"$(readlink /proc/self/ns/pid)"' on the host; this shell is pid $$ and sees $(ls /proc | grep -c "^[0-9]") processes"
     echo "host pid 1 comm: $(cat /proc/1/comm) (a sandbox sees bwrap or its child, not systemd)"
     echo "--- /dev/snd: $(ls /dev/snd 2>&1 | head -1)"
@@ -723,11 +793,14 @@ cmd_proof() {
       echo "--- portal: $([ -e /tmp/out/portal.ready ] && echo run-local-xdg-desktop-portal-up || echo not-started-no-portal-binaries)"
       echo "--- X on the host'"'"'s abstract :0 without the run'"'"'s cookie: $(env -u XAUTHORITY DISPLAY=:0 timeout 5 xdpyinfo 2>&1 | head -1)"
       echo "--- X on the run'"'"'s socket $DISPLAY with its cookie: $(timeout 5 xdpyinfo 2>&1 | grep -m1 "^name of display")"
-      echo "--- unless the run is --offline, abstract unix sockets share the host network namespace; DISPLAY names the socket file so the host'"'"'s X is not tried"
     else
       echo "--- unless the run is --offline, abstract unix sockets share the host network namespace; X11 is off (no DISPLAY, xwayland disabled)"
     fi
-  ' | tee "$r/out/isolation.txt"
+  '
+  } | tee "$r/out/isolation.txt"
+  if [ -e "$r/gnome" ] && [ "$net" = "$host_net" ]; then
+    die "proof: the GNOME compositor shares the host's network namespace; its Xwayland abstract socket is reachable from the host (see $r/out/isolation.txt)"
+  fi
 }
 
 # rig-mic can't be played into, so rig-room mixes it with the speaker's delayed sound.
@@ -799,6 +872,7 @@ cmd_sound_restart() {
 main() {
   local cmd=${1:-help}; shift || true
   case $cmd in
+    preflight) cmd_preflight ;;
     up) cmd_up "$@" ;;
     bind) [ $# -eq 3 ] || die "bind: usage: bind R SRC DST"; cmd_bind "$@" ;;
     app-start) cmd_app_start "$@" ;;

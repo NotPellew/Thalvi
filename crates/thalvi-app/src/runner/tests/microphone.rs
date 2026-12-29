@@ -301,6 +301,137 @@ fn recorded_run(
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_idle_tap_is_not_reported_again_when_the_microphone_is_lost() {
+    LocalSet::new()
+        .run_until(async {
+            let (dir, mut script) = recorded_run("idle-tap-mic-lost", false, feed_config(), false);
+            yield_until("listening never started", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            let key = script.link.hold_input();
+            key.set(true);
+            key.set(false);
+            status_until(
+                &mut script.status,
+                "the idle tap was not reported",
+                |status| {
+                    matches!(
+                        status,
+                        Status::Failed { notice, headline, .. }
+                            if notice == Refusal::TooQuick.notice()
+                                && headline == Refusal::TooQuick.headline()
+                    )
+                },
+            )
+            .await;
+            script.status.borrow_and_update();
+            let (release_open, held) = oneshot::channel();
+            *script.held_open.borrow_mut() = Some(held);
+            script.fail_microphone(thalvi_desktop::audio::AudioError::DeviceLost);
+            tokio::time::timeout(WAIT, script.audio.wait_for(|audio| audio.active.is_none()))
+                .await
+                .expect("the lost microphone was not closed")
+                .unwrap();
+            let repeated = script.status.has_changed().unwrap();
+            let status = script.status.borrow().clone();
+            let _ = release_open.send(());
+            script.stop().await;
+            let refused: Vec<_> = recorded_events(&dir, Event::HoldStart)
+                .into_iter()
+                .filter(|metric| metric["outcome"] == "refused")
+                .map(|metric| {
+                    (
+                        metric["reason"].as_str().unwrap().to_owned(),
+                        metric["count"].as_u64().unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(refused, [("too_quick".to_owned(), 1)]);
+            assert!(!repeated, "the old tap notice was shown again: {status:?}");
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_during_delivery_is_not_refused_again_when_the_microphone_is_lost_while_locked() {
+    use std::sync::mpsc;
+    use thalvi_desktop::audio::AudioError;
+    use thalvi_desktop::recognizer::RecognizerEvent;
+
+    LocalSet::new()
+        .run_until(async {
+            let (dir, mut script) =
+                recorded_run("delivering-lock-mic-lost", false, feed_config(), false);
+            yield_until("listening never started", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            let key = script.link.hold_input();
+            let screen = script.link.screen_lock();
+            script.server.ready();
+            key.set(true);
+            status_until(&mut script.status, "the capture did not start", |status| {
+                matches!(status, Status::Capturing { .. })
+            })
+            .await;
+            script
+                .server
+                .emit(Ok(RecognizerEvent::Final("Hello".to_owned())));
+            status_until(
+                &mut script.status,
+                "the words were not heard",
+                |status| match status {
+                    Status::Capturing { committed, .. } => committed == "Hello",
+                    Status::Pending { .. } => true,
+                    _ => false,
+                },
+            )
+            .await;
+            tokio::time::advance(Duration::from_millis(400)).await;
+            let (entered, entered_rx) = oneshot::channel();
+            let (release, release_rx) = mpsc::channel();
+            *script.deliver_gate.lock().unwrap() = Some(DeliverGate {
+                entered,
+                release: release_rx,
+            });
+            key.set(false);
+            tokio::time::timeout(WAIT, entered_rx)
+                .await
+                .expect("the delivery did not start")
+                .unwrap();
+            key.set(true);
+            key.set(false);
+            screen(true);
+            let _ = release.send(());
+            status_until(
+                &mut script.status,
+                "the screen lock did not hide the delivery",
+                |status| matches!(status, Status::Listening),
+            )
+            .await;
+            script.fail_microphone(AudioError::DeviceLost);
+            tokio::time::timeout(WAIT, script.audio.wait_for(|audio| audio.active.is_none()))
+                .await
+                .expect("the lost microphone was not closed")
+                .unwrap();
+            script.stop().await;
+            let refused: Vec<_> = recorded_events(&dir, Event::HoldStart)
+                .into_iter()
+                .filter(|metric| metric["outcome"] == "refused")
+                .map(|metric| {
+                    (
+                        metric["reason"].as_str().unwrap().to_owned(),
+                        metric["count"].as_u64().unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(refused, [("delivering".to_owned(), 1)]);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn startup_honors_a_queued_quit_before_opening_the_microphone() {
     LocalSet::new()
         .run_until(async {
@@ -629,6 +760,56 @@ async fn a_replacement_that_hangs_is_reported_refuses_the_press_and_is_retried()
         .await;
 }
 
+/// The microphone that was open is lost with the task that crashes while opening the next one.
+#[tokio::test(start_paused = true)]
+async fn a_switch_that_crashes_shows_the_failure_and_reopens_the_microphone_on_schedule() {
+    LocalSet::new()
+        .run_until(async {
+            let mut script = FedRun::start(false, false);
+            yield_until("listening never started", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            let (crash, held) = oneshot::channel();
+            *script.held_open.borrow_mut() = Some(held);
+            script.link.send(Control::Apply(Box::new(DesktopConfig {
+                microphone: Some("USB Mic".to_owned()),
+                ..feed_config()
+            })));
+            yield_until("the switch did not open the microphone", || {
+                script.held_open.borrow().is_none()
+            })
+            .await;
+            let crashed = tokio::time::Instant::now();
+            drop(crash);
+            status_until(
+                &mut script.status,
+                "a crashed switch still showed listening",
+                |status| {
+                    matches!(status, Status::Failed { headline, .. }
+                        if headline == "Microphone crashed — restart Thalvi")
+                },
+            )
+            .await;
+            assert_eq!(script.audio.borrow().active, None);
+
+            pump_until("the microphone was not reopened", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            assert!(
+                crashed.elapsed() >= Duration::from_secs(1),
+                "the microphone was reopened at once instead of on schedule"
+            );
+            assert_eq!(script.opens.get(), 2);
+            assert_eq!(script.audio.borrow().active.as_deref(), Some("USB Mic"));
+            press_audio(&mut script, true).await;
+            script.link.send(Control::Cancel);
+            script.stop().await;
+        })
+        .await;
+}
+
 /// ALSA reports nothing when `PipeWire` restarts: the stream stays open and silent.
 #[tokio::test(start_paused = true)]
 async fn a_microphone_that_goes_silent_in_a_capture_is_reopened_and_works_again() {
@@ -709,7 +890,10 @@ fn assert_single_frame_wav(path: &std::path::Path, sample: i16) {
 }
 
 /// Presses the audio key and waits until the recording shows whether it will be pasted.
-async fn press_audio(script: &mut FedRun, pastes: bool) -> thalvi_desktop::hold::KeyBind {
+pub(super) async fn press_audio(
+    script: &mut FedRun,
+    pastes: bool,
+) -> thalvi_desktop::hold::KeyBind {
     use thalvi_desktop::hold::{Action, KeyBind, KeyMode, KeyName};
 
     let audio = KeyBind::new(Action::Audio, KeyMode::Hold, KeyName::f9());
@@ -1066,6 +1250,65 @@ async fn the_audio_key_copies_a_temporary_wav_and_cancel_leaves_the_clipboard_al
             );
             script.stop().await;
             assert!(copied.iter().all(|path| !path.exists()));
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_recording_that_loses_its_microphone_is_copied_but_not_pasted_unless_cancelled() {
+    use thalvi_desktop::audio::AudioError;
+    use thalvi_desktop::frame::FRAME_SAMPLES;
+
+    LocalSet::new()
+        .run_until(async {
+            let mut script = FedRun::start(false, false);
+            yield_until("waiting for the microphone", || script.wake.resets() > 0).await;
+            let key = script.link.hold_input();
+            for (cancel, busy) in [(true, false), (false, true), (false, false)] {
+                let audio = press_audio(&mut script, true).await;
+                script.send_frame(&[1234; FRAME_SAMPLES]);
+                tokio::time::advance(Duration::from_millis(400)).await;
+                let (send, _rejected) = oneshot::channel();
+                if busy {
+                    *script.audio_fault.lock().unwrap() = Some(AudioFault::Busy(send));
+                }
+                let opens = script.opens.get();
+                script.fail_microphone(AudioError::DeviceLost);
+                if cancel {
+                    script.link.send(Control::Cancel);
+                } else {
+                    let (headline, notice, kind) = if busy {
+                        ("Could not copy audio", "The clipboard is busy.", FailureKind::Other)
+                    } else {
+                        (
+                            "Microphone disconnected",
+                            "The microphone was disconnected. Capture stopped without delivery. The recording is on the clipboard.",
+                            FailureKind::Delivery,
+                        )
+                    };
+                    status_until(&mut script.status, "lost microphone notice", |status| {
+                        matches!(status, Status::Failed { headline: h, notice: n, kind: k, .. }
+                            if h == headline && n == notice && *k == kind)
+                    })
+                    .await;
+                }
+                pump_until("the lost microphone was not reopened", || {
+                    script.opens.get() > opens && script.audio.borrow().active.is_some()
+                })
+                .await;
+                key.key(0, &audio, false);
+                script.checkpoint().await;
+                if cancel || busy {
+                    assert_eq!(script.pasted(), Vec::<String>::new());
+                }
+            }
+            let kept = script.pasted().pop().unwrap();
+            assert_single_frame_wav(std::path::Path::new(&kept), 1234);
+            assert_eq!(
+                *script.host_calls.lock().unwrap(),
+                ["audio_target", "audio_target", "copy_audio", "audio_target", "copy_audio"]
+            );
+            script.stop().await;
         })
         .await;
 }

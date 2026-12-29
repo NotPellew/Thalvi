@@ -45,6 +45,7 @@ while read -r soname _ path _; do
 done < <(LD_LIBRARY_PATH=$WGPU/lib ldd "$stage/thalvi" "$stage/thalvi-settings" | sed -n 's/^\t//p' | sort -u)
 ((missing == 0)) || exit 1
 # Found beside the programs, without a variable that every program they start would inherit.
+# shellcheck disable=SC2016 # the loader expands $ORIGIN
 patchelf --set-rpath '$ORIGIN/lib' "$stage/thalvi" "$stage/thalvi-settings"
 
 cp "$here/linux/install" "$here/linux/uninstall" "$here/linux/switch" "$stage/"

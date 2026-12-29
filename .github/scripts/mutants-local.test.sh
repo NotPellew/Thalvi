@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # mutants-local runs cargo mutants on git diff BASE...HEAD (default origin/main) with CI's capped
 # runner, isolated from the caller's session: the eight display/DBus/XDG variables unset, HOME a
-# fresh empty temp folder that is removed afterwards even on failure, and CARGO_HOME and RUSTUP_HOME
-# pinned to the caller's values. A fake cargo records what it sees; non-Linux is refused.
+# fresh empty temp folder that is removed afterwards even on failure, CARGO_HOME and RUSTUP_HOME
+# pinned to the caller's values, and RUST_TEST_THREADS defaulted to 4 (a caller's value wins).
+# A fake cargo records what it sees; non-Linux is refused.
 set -euo pipefail
 
 script="$(cd "$(dirname "$0")" && pwd)/mutants-local"
@@ -44,7 +45,8 @@ cat > "$bin/cargo" << 'EOF'
     prev=$a
   done
   for v in WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR \
-    XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME HOME CARGO_HOME RUSTUP_HOME; do
+    XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME HOME CARGO_HOME RUSTUP_HOME \
+    RUST_TEST_THREADS; do
     if [[ -n ${!v+x} ]]; then echo "$v=${!v}"; else echo "$v=<unset>"; fi
   done
   echo "home-entry-count: $(ls -A "$HOME" | wc -l)"
@@ -127,12 +129,28 @@ else
   fail "explicit base: exited $?"
 fi
 
+# 4. RUST_TEST_THREADS defaults to 4, as on CI's 4-core runners (block 1, the default-base run).
+block=$(awk '/^args: /{ n++ } n == 1 ' "$CARGO_LOG" 2>/dev/null || true)
+grep -Fxq "RUST_TEST_THREADS=4" <<< "$block" ||
+  fail "default threads: expected RUST_TEST_THREADS=4, got $(sed -n 's/^RUST_TEST_THREADS=//p' <<< "$block")"
+
+# 5. A caller's own RUST_TEST_THREADS wins over the default.
+export RUST_TEST_THREADS=8
+if "$script" > "$scratch/out5" 2>&1; then
+  block=$(awk '/^args: /{ n++ } n == 4 ' "$CARGO_LOG" 2>/dev/null || true)
+  grep -Fxq "RUST_TEST_THREADS=8" <<< "$block" ||
+    fail "caller threads: expected RUST_TEST_THREADS=8, got $(sed -n 's/^RUST_TEST_THREADS=//p' <<< "$block")"
+else
+  fail "caller threads: exited $?"
+fi
+unset RUST_TEST_THREADS
+
 # With its own process group, fake Cargo can send the same interrupt as Ctrl+C.
 interrupted=0
 setsid --wait bash -c 'export CARGO_INTERRUPT_GROUP=$$; exec "$@"' bash "$script" > "$scratch/interrupt" 2>&1 ||
   interrupted=$?
 [[ $interrupted == 130 ]] || fail "interrupt: exited $interrupted instead of 130"
-check_isolated_env 'interrupt' 4
+check_isolated_env 'interrupt' 5
 
 # Non-Linux is refused with the reason.
 mkdir "$scratch/darwin"

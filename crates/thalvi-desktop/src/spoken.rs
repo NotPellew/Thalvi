@@ -6,6 +6,8 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::numbers::Grammar;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Options {
     pub(crate) formatting: bool,
@@ -18,9 +20,8 @@ impl Options {
     }
 }
 
-#[derive(Clone, Copy)]
 struct Mark {
-    text: &'static str,
+    text: Cow<'static, str>,
     space_before: bool,
     space_after: bool,
 }
@@ -28,7 +29,7 @@ struct Mark {
 impl Mark {
     const fn prefix(text: &'static str) -> Self {
         Self {
-            text,
+            text: Cow::Borrowed(text),
             space_before: true,
             space_after: false,
         }
@@ -36,7 +37,7 @@ impl Mark {
 
     const fn suffix(text: &'static str) -> Self {
         Self {
-            text,
+            text: Cow::Borrowed(text),
             space_before: false,
             space_after: true,
         }
@@ -44,7 +45,7 @@ impl Mark {
 
     const fn joined(text: &'static str) -> Self {
         Self {
-            text,
+            text: Cow::Borrowed(text),
             space_before: false,
             space_after: false,
         }
@@ -71,23 +72,27 @@ struct Edit {
     mark: Mark,
 }
 
-/// Rewrites commands, carrying opaque replacement ranges to their new byte offsets.
+/// Rewrites commands, carrying opaque replacement ranges to their new byte offsets. A hashtag
+/// directly before a number needs no option: together they are one reference, "#1195".
 pub(crate) fn format(
     text: String,
     protected: Vec<Range<usize>>,
     options: Options,
+    numbers: &Grammar,
 ) -> (String, Vec<Range<usize>>) {
-    if !options.enabled() {
-        return (text, protected);
-    }
-    let edits = find_edits(&text, &protected, options);
+    let edits = find_edits(&text, &protected, options, numbers);
     if edits.is_empty() {
         return (text, protected);
     }
     render(&text, protected, edits)
 }
 
-fn find_edits(text: &str, protected: &[Range<usize>], options: Options) -> Vec<Edit> {
+fn find_edits(
+    text: &str,
+    protected: &[Range<usize>],
+    options: Options,
+    numbers: &Grammar,
+) -> Vec<Edit> {
     let mut edits = Vec::new();
     let mut words = text.unicode_word_indices().enumerate().peekable();
     let mut opening = None;
@@ -101,6 +106,18 @@ fn find_edits(text: &str, protected: &[Range<usize>], options: Options) -> Vec<E
             continue;
         }
         let word = lower(word);
+        if let Some((length, digits)) = numbered_hashtag(&text[start..ceiling], &word, numbers) {
+            let end = start + length;
+            edits.push(Edit {
+                range: start..end,
+                mark: Mark {
+                    text: Cow::Owned(format!("#{digits}")),
+                    ..Mark::prefix("#")
+                },
+            });
+            while words.next_if(|&(_, (at, _))| at < end).is_some() {}
+            continue;
+        }
         let pair = words.peek().and_then(|&(_, (at, following))| {
             let pair_end = at + following.len();
             if pair_end > ceiling {
@@ -140,6 +157,29 @@ fn find_edits(text: &str, protected: &[Range<usize>], options: Options) -> Vec<E
     }
     edits.sort_unstable_by_key(|edit| edit.range.start);
     edits
+}
+
+/// The length and digits of a hashtag and the number directly after it, at the start of `text`,
+/// whose first word is `word`. A comma or colon between them is the recognizer's; the end of a
+/// sentence separates them.
+fn numbered_hashtag(text: &str, word: &str, numbers: &Grammar) -> Option<(usize, String)> {
+    let after = match word {
+        "hashtag" => &text[word.len()..],
+        "hash" => {
+            let sign = text[word.len()..].trim_start_matches(char::is_whitespace);
+            let (_, second) = sign
+                .unicode_word_indices()
+                .next()
+                .filter(|(at, _)| *at == 0)?;
+            (lower(second) == "sign").then(|| &sign[second.len()..])?
+        }
+        _ => return None,
+    };
+    let number = after.trim_start_matches(|character: char| {
+        character.is_whitespace() || matches!(character, ',' | ':' | ';')
+    });
+    let (end, digits) = numbers.reference(number)?;
+    Some((text.len() - number.len() + end, digits))
 }
 
 fn lower(word: &str) -> Cow<'_, str> {
@@ -283,7 +323,7 @@ fn render(
             out.text.push(' ');
         }
         let start = out.text.len();
-        out.text.push_str(mark.text);
+        out.text.push_str(&mark.text);
         out.protected.push(start..out.text.len());
         space_after = mark.space_after;
         copied = copied.max(range.end);
@@ -298,6 +338,7 @@ mod tests {
 
     #[test]
     fn spoken_commands_use_whole_phrases_and_their_written_spacing() {
+        let numbers = Grammar::new(None, &[], true);
         let both = Options {
             formatting: true,
             symbols: true,
@@ -375,7 +416,7 @@ mod tests {
         let mismatches: Vec<_> = cases
             .into_iter()
             .filter_map(|(said, expected)| {
-                let (actual, _) = format(said.to_owned(), Vec::new(), both);
+                let (actual, _) = format(said.to_owned(), Vec::new(), both, &numbers);
                 (actual != expected).then_some((said, expected, actual))
             })
             .collect();
@@ -387,6 +428,7 @@ mod tests {
 
     #[test]
     fn spoken_toggles_are_independent_and_replacements_stay_verbatim() {
+        let numbers = Grammar::new(None, &[], true);
         let said = "first new line protected comma next";
         let mismatches: Vec<_> = [
             (Options::default(), said, std::iter::once(15..24).collect()),
@@ -409,8 +451,12 @@ mod tests {
         ]
         .into_iter()
         .filter_map(|(options, expected, expected_span)| {
-            let (actual, spans) =
-                format(said.to_owned(), std::iter::once(15..24).collect(), options);
+            let (actual, spans) = format(
+                said.to_owned(),
+                std::iter::once(15..24).collect(),
+                options,
+                &numbers,
+            );
             (actual != expected || spans != expected_span).then_some((
                 options,
                 expected,
@@ -431,6 +477,7 @@ mod tests {
                 formatting: true,
                 symbols: true,
             },
+            &numbers,
         );
         assert_eq!(actual, "\"comma  \"");
         assert_eq!(spans, [0..1, 1..8, 8..9]);

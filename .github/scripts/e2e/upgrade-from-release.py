@@ -5,17 +5,16 @@ Regression tests: python3 .github/scripts/e2e/upgrade-from-release.test.py
 """
 
 import argparse
-from copy import deepcopy
 import hashlib
 import importlib.util
 import json
 import math
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-import time
+from copy import deepcopy
+from pathlib import Path
 
 E2E = Path(__file__).resolve().parent
 ROOT = E2E.parents[2]
@@ -133,7 +132,7 @@ def differences(actual, expected, at=""):
     if isinstance(expected, list):
         require(isinstance(actual, list) and len(actual) == len(expected),
                 f"{at} became {actual!r}")
-        return [item for index, (got, want) in enumerate(zip(actual, expected))
+        return [item for index, (got, want) in enumerate(zip(actual, expected, strict=False))
                 for item in differences(got, want, f"{at}[{index}]")]
     if isinstance(expected, float) and isinstance(actual, (int, float)):
         return [] if math.isclose(actual, expected, abs_tol=1e-5) else [f"{at}={actual!r}, wanted {expected!r}"]
@@ -147,8 +146,21 @@ def compare_settings(before, after):
     return differences(after, expected), retired
 
 
-def require_unchanged_config(before, after):
-    require(before.read_bytes() == after.read_bytes(), "The current package changed desktop.json on upgrade")
+def require_only_keys_moved(before, after):
+    """Whether the API keys moved to the credential store; nothing else in the file may change.
+
+    Windows always has a store. The Linux rig may have none, and then the file stays byte for byte.
+    """
+    if not WINDOWS and before.read_bytes() == after.read_bytes():
+        return False
+    expected = json.loads(before.read_text(encoding="utf-8"))
+    for holder in [*expected["stt"]["entries"], expected["writing"]]:
+        if holder.get("api_key"):
+            del holder["api_key"]
+            holder["key"] = "keyring"
+    require(json.loads(after.read_text(encoding="utf-8")) == expected,
+            "The current package changed more than the API keys in desktop.json on upgrade")
+    return True
 
 
 def subset(actual, expected):
@@ -163,7 +175,7 @@ def subset(actual, expected):
         )
     if isinstance(expected, list):
         return (isinstance(actual, list) and len(actual) == len(expected)
-                and all(subset(got, value) for got, value in zip(actual, expected)))
+                and all(subset(got, value) for got, value in zip(actual, expected, strict=False)))
     if isinstance(expected, float):
         return isinstance(actual, (int, float)) and math.isclose(actual, expected, abs_tol=1e-5)
     return actual == expected
@@ -269,13 +281,13 @@ def drive(old, current, out, tag=""):
         write_json(out / "current-settings.json", after)
         lost, retired = compare_settings(before, after)
         require(not lost, "The current package lost settings the release wrote: " + ", ".join(lost))
-        require_unchanged_config(out / "release-desktop.json", desktop.config)
+        keys_moved = require_only_keys_moved(out / "release-desktop.json", desktop.config)
         receipt = {
             "extra_keys_in_current": sorted(set(after) - set(before)),
             "cleanup": {},
             "retired_settings": retired,
             "settings_kept": not lost,
-            "file_unchanged": True,
+            "keys_moved": keys_moved,
         }
         # The current package must quit cleanly within the same budget before this reports success.
         receipt["current_exit_code"] = desktop.stop("current")

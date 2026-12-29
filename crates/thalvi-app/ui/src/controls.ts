@@ -42,8 +42,11 @@ function around(control: HTMLElement, { applied, problem }: Verdict): HTMLElemen
   return el("span", { class: "stack" }, control, applied, problem);
 }
 
-/** `confirmation` is the text a control shows once its value is applied; `atOnce` is for a setting the running capture takes up too. */
-export function createControls(confirmation: (atOnce?: boolean) => string) {
+/** `confirmation` is the text a control shows once its value is applied; `atOnce` is for a setting the running capture takes up too. `canSave` is false while the page is being replaced. */
+export function createControls(confirmation: (atOnce?: boolean) => string, canSave: () => boolean) {
+  /** The text each typed field is saving right now: the value a save is running for, so blur does not save twice and a reload knows it is not unsaved text. */
+  const saving = new WeakMap<HTMLElement, string>();
+
   /** Runs one attempt to apply; on a refusal shows the reason and calls `revert`. */
   async function attempt({ applied, problem }: Verdict, apply: Promise<void>, revert: () => void, atOnce = false): Promise<void> {
     applied.textContent = "";
@@ -58,7 +61,20 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     }
   }
 
-  function escapable(input: HTMLElement & { value: string }, shown: Verdict, appliedValue: () => string): void {
+  /** Wires a typed field: saves on change and blur (WebKitGTK sends blur without change when the window hides), Escape restores the applied value. `commit` takes the typed string and resolves once the value is applied. */
+  function typed(input: HTMLElement & { value: string }, shown: Verdict, appliedValue: () => string, commit: (wanted: string) => Promise<void>): void {
+    function save(): void {
+      if (!canSave() || input.value === appliedValue() || input.value === saving.get(input)) return;
+      const wanted = input.value;
+      saving.set(input, wanted);
+      void attempt(shown, commit(wanted), () => {
+        input.setAttribute("aria-invalid", "true");
+      }).finally(() => {
+        if (saving.get(input) === wanted) saving.delete(input);
+      });
+    }
+    input.addEventListener("change", save);
+    input.addEventListener("blur", save);
     input.addEventListener("keydown", (event) => {
       if (event.key !== "Escape") return;
       input.value = appliedValue();
@@ -81,24 +97,18 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     if (options.placeholder) input.placeholder = options.placeholder;
     if (options.list) input.setAttribute("list", options.list);
     if (options.label) input.setAttribute("aria-label", options.label);
+    // The applied value is the field's default, so a reload can tell typed text from it. It is read back as the field holds it.
     input.value = value;
-    let kept = value;
+    input.defaultValue = input.value;
     const shown = verdict();
     function acknowledge(saved: string): void {
-      kept = saved;
+      input.defaultValue = saved;
       if (input.value === saved) {
         input.setAttribute("aria-invalid", "false");
         shown.problem.hidden = true;
       }
     }
-    input.addEventListener("change", () => {
-      if (input.value === kept) return;
-      const wanted = input.value;
-      void attempt(shown, commit(wanted).then(() => { acknowledge(wanted); }), () => {
-        input.setAttribute("aria-invalid", "true");
-      });
-    });
-    escapable(input, shown, () => kept);
+    typed(input, shown, () => input.defaultValue, (wanted) => commit(wanted).then(() => { acknowledge(wanted); }));
     return { node: around(input, shown), field: input, acknowledge };
   }
 
@@ -112,22 +122,17 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
       step: String(range.step),
     });
     input.value = String(value);
-    let kept = String(value);
+    input.defaultValue = input.value;
     const shown = verdict();
-    input.addEventListener("change", () => {
+    typed(input, shown, () => input.defaultValue, (typedValue) => {
       const wanted = input.valueAsNumber;
-      if (input.value === kept) return;
       const unit = range.unit ? ` ${range.unit}` : "";
       const result =
         Number.isFinite(wanted) && wanted >= range.min && wanted <= range.max
           ? commit(wanted)
           : Promise.reject(new Error(`Enter a number from ${String(range.min)} to ${String(range.max)}${unit}.`));
-      const typedValue = input.value;
-      void attempt(shown, result.then(() => { kept = typedValue; input.setAttribute("aria-invalid", "false"); }), () => {
-        input.setAttribute("aria-invalid", "true");
-      });
+      return result.then(() => { input.defaultValue = typedValue; input.setAttribute("aria-invalid", "false"); });
     });
-    escapable(input, shown, () => kept);
     const unit = range.unit ? el("span", { class: "unit" }, range.unit) : "";
     return { node: around(el("span", { class: "num" }, input, unit), shown), field: input };
   }
@@ -207,11 +212,11 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     return { node: input, field: input };
   }
 
-  /** A choice: applied as it is made, and put back when refused. */
+  /** A choice: applied as it is made, and put back when refused. `commit` returns null when the choice saves nothing yet. */
   function select<T extends string>(
     options: readonly (readonly [T, string])[],
     value: T,
-    commit: Commit<T>,
+    commit: (value: T) => Promise<void> | null,
     label?: string,
     atOnce = false,
   ): Field {
@@ -227,7 +232,14 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     input.addEventListener("change", () => {
       const chosen = options.find(([optionValue]) => optionValue === input.value);
       if (!chosen) return;
-      void attempt(shown, commit(chosen[0]).then(() => { kept = chosen[0]; }), () => {
+      const applying = commit(chosen[0]);
+      if (applying === null) {
+        kept = chosen[0];
+        shown.applied.textContent = "";
+        shown.problem.hidden = true;
+        return;
+      }
+      void attempt(shown, applying.then(() => { kept = chosen[0]; }), () => {
         input.value = kept;
       }, atOnce);
     });
@@ -277,7 +289,7 @@ export function createControls(confirmation: (atOnce?: boolean) => string) {
     return { node: input, field: input };
   }
 
-  return { text, number, slider, toggle, select, bareToggle, draftText, draftSelect, confirmation };
+  return { text, number, slider, toggle, select, bareToggle, draftText, draftSelect, confirmation, saving };
 }
 
 export type Controls = ReturnType<typeof createControls>;

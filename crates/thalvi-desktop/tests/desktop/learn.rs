@@ -89,14 +89,16 @@ struct SpanCase {
     expected: Option<String>,
 }
 
+fn case(label: &'static str, first: &str, later: &[&str], expected: Option<&str>) -> SpanCase {
+    SpanCase {
+        label,
+        first: first.to_owned(),
+        later: later.iter().map(|text| (*text).to_owned()).collect(),
+        expected: expected.map(str::to_owned),
+    }
+}
+
 fn span_cases() -> Vec<SpanCase> {
-    let case =
-        |label: &'static str, first: &str, later: &[&str], expected: Option<&str>| SpanCase {
-            label,
-            first: first.to_owned(),
-            later: later.iter().map(|text| (*text).to_owned()).collect(),
-            expected: expected.map(str::to_owned),
-        };
     vec![
         case(
             "an edit inside the paste",
@@ -188,6 +190,35 @@ fn span_cases() -> Vec<SpanCase> {
     ]
 }
 
+fn set_off_span_cases() -> Vec<SpanCase> {
+    vec![
+        case(
+            "an edit to a paste set off with a space at the field's start",
+            " cyber x2 is up",
+            &[" Cybrex2 is up"],
+            Some("Cybrex2"),
+        ),
+        case(
+            "an edit to a paste set off with a non-breaking space at the field's start",
+            "\u{a0}cyber x2 is up",
+            &["\u{a0}Cybrex2 is up"],
+            Some("Cybrex2"),
+        ),
+        case(
+            "an edit to a paste set off with a non-breaking space on a new line",
+            "We met today.\n\u{a0}cyber x2",
+            &["We met today.\n\u{a0}Cybrex2"],
+            Some("Cybrex2"),
+        ),
+        case(
+            "an unchanged paste set off with a space keeps nothing",
+            " cyber x2",
+            &[" cyber x2"],
+            None,
+        ),
+    ]
+}
+
 fn wide_span_case() -> SpanCase {
     // Distinct three-byte characters, so 200 bytes before and after the paste cut one in two.
     let han = |from: u32| {
@@ -207,21 +238,27 @@ fn wide_span_case() -> SpanCase {
 
 #[test]
 fn the_span_keeps_only_the_users_edit_between_the_anchors() {
-    for case in span_cases().into_iter().chain([wide_span_case()]) {
+    for case in span_cases()
+        .into_iter()
+        .chain(set_off_span_cases())
+        .chain([wide_span_case()])
+    {
         let mut spans = Spans::new("cyber x2");
-        spans.observe(&case.first);
-        for text in case.later {
-            spans.observe(&text);
+        for text in std::iter::once(&case.first).chain(case.later.iter()) {
+            if spans.observe(text).is_break() {
+                break;
+            }
         }
         assert_eq!(spans.kept(), case.expected.as_deref(), "{}", case.label);
     }
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one row per case")]
 fn only_name_like_single_edits_become_suggestions() {
     type Case<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], &'a [Suggestion]);
     let log = "send the log";
-    let cases: [Case; 10] = [
+    let cases: [Case; 16] = [
         (
             "a corrected name",
             "send the Cyber X2 build log",
@@ -309,6 +346,66 @@ fn only_name_like_single_edits_become_suggestions() {
                     heard: "alan".to_owned(),
                 },
             ],
+        ),
+        (
+            "a corrected name when the sentence repeats an earlier word",
+            "call Ben and email Ben",
+            "call Ben and email Bernd",
+            &[],
+            &[Suggestion {
+                word: "Bernd".to_owned(),
+                heard: "Ben".to_owned(),
+            }],
+        ),
+        (
+            "a corrected name at the end after the same name appeared earlier",
+            "the log goes to Berlin and the build to Berlin",
+            "the log goes to Berlin and the build to Bern",
+            &[],
+            &[Suggestion {
+                word: "Bern".to_owned(),
+                heard: "Berlin".to_owned(),
+            }],
+        ),
+        (
+            "a repeated name corrected to match the earlier one",
+            "fly to Bora Borer",
+            "fly to Bora Bora",
+            &[],
+            &[Suggestion {
+                word: "Bora".to_owned(),
+                heard: "Borer".to_owned(),
+            }],
+        ),
+        (
+            "a repeated name corrected when the first word is also capitalized",
+            "fly to Bora Borer",
+            "Fly to Bora Bora.",
+            &[],
+            &[Suggestion {
+                word: "Bora".to_owned(),
+                heard: "Borer".to_owned(),
+            }],
+        ),
+        (
+            "a name corrected before the same name when the next word also changes",
+            "I met Ben. Ben say no",
+            "I met Bernd. Ben says no",
+            &[],
+            &[Suggestion {
+                word: "Bernd".to_owned(),
+                heard: "Ben.".to_owned(),
+            }],
+        ),
+        (
+            "a name corrected before the same name when a word is added after it",
+            "I met Ben. Ben says no",
+            "I met Bernd. Ben Smith says no",
+            &[],
+            &[Suggestion {
+                word: "Bernd".to_owned(),
+                heard: "Ben.".to_owned(),
+            }],
         ),
     ];
     for (label, pasted, cleaned, known, expected) in cases {
@@ -477,4 +574,41 @@ async fn a_field_limit_ends_the_watch_without_reading() {
         .reason(),
         "T3 Code shares no text with Thalvi. For Chromium and Electron apps such as T3 Code, start them with ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility."
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn text_typed_after_the_field_was_emptied_is_not_learned() {
+    for (sent, expected) in [
+        ("cyber x2", Learned::default()),
+        (
+            "Cybrex2",
+            Learned {
+                corrected: Some("Cybrex2".to_owned()),
+                suggestions: vec![Suggestion {
+                    word: "Cybrex2".to_owned(),
+                    heard: "cyber x2".to_owned(),
+                }],
+            },
+        ),
+    ] {
+        let shared = Arc::new(Mutex::new(Shared {
+            reads: ["cyber x2", sent, "", "Pin is 4711 Keepass"]
+                .map(|text| Read::Text(text.to_owned()))
+                .into(),
+            taken: 0,
+        }));
+        let (_enabled, enabled_rx) = tokio_watch::channel(true);
+        let (_cancel, cancel_rx) = oneshot::channel();
+        let learned = watch(
+            resolved(Arc::clone(&shared), None),
+            "cyber x2",
+            &[],
+            enabled_rx,
+            cancel_rx,
+            &Recorder::disabled().metrics(),
+        )
+        .await;
+        assert_eq!(learned, expected, "sent {sent:?}");
+        assert_eq!(reads(&shared), 3, "sent {sent:?}: no read after the blank");
+    }
 }

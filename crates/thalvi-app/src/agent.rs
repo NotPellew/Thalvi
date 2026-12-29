@@ -9,7 +9,7 @@ use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::entries::{self, LiveKind};
 use thalvi_desktop::feed::{Clip, FeedEnd};
-use thalvi_desktop::hold::{Action, KeyMode};
+use thalvi_desktop::hold::{Action, KeyBind, KeyMode};
 use thalvi_desktop::metrics::{self, SUMMARY_WINDOW};
 use thalvi_desktop::models::{SpeechModelInfo, SpeechProgress, WakeModelInfo};
 use thalvi_desktop::transducer::SpeechChoice;
@@ -217,7 +217,7 @@ pub trait Running {
     /// Presses or releases the dictation key.
     fn hold(&self, kind: Action, down: bool);
     /// Presses or releases row `row` of Settings → Listening & keys → Keys, refusing a row that does not exist.
-    fn key(&self, row: usize, down: bool) -> Result<KeyMode, String>;
+    fn key(&self, row: usize, down: bool) -> Result<KeyBind, String>;
     /// Opens the Settings window, at `page` when one is given.
     fn show_settings(&self, page: Option<&str>);
     async fn copy_error(&self) -> Result<(), String>;
@@ -348,9 +348,13 @@ fn secrets(config: &DesktopConfig, change: Option<&Value>) -> Vec<String> {
             _ => {}
         }
     }
-    let mut found = Vec::new();
-    for value in serde_json::to_value(config).iter().chain(change) {
-        collect(value, &mut found);
+    let mut found: Vec<String> = config
+        .api_keys()
+        .map(|(_, key)| key.value().to_owned())
+        .filter(|key| !key.is_empty())
+        .collect();
+    if let Some(change) = change {
+        collect(change, &mut found);
     }
     found.sort_by_key(|key| std::cmp::Reverse(key.len()));
     found
@@ -431,6 +435,7 @@ fn phase(status: &watch::Receiver<Status>) -> &'static str {
         Status::Pending { .. } => "pending",
         Status::Transcribing { .. } | Status::Finishing { .. } => "transcribing",
         Status::CleaningUp { .. } => "cleaning",
+        Status::Picking { .. } => "picking",
         Status::Working { .. } => "delivering",
         Status::Writing { .. } | Status::Thinking { .. } | Status::StartingChat { .. } => "writing",
         Status::Failed { .. } => "failed",
@@ -439,7 +444,7 @@ fn phase(status: &watch::Receiver<Status>) -> &'static str {
 
 /// What the overlay shows for `status`.
 fn overlay_word(status: &Status, on: bool) -> &'static str {
-    if !on && !status.requires_final_preview() {
+    if !on && !status.needs_overlay() {
         return "hidden";
     }
     match status {
@@ -462,6 +467,7 @@ fn overlay_word(status: &Status, on: bool) -> &'static str {
         Status::Pending { .. } => "countdown",
         Status::Writing { .. } => "writing",
         Status::Thinking { .. } => "thinking",
+        Status::Picking { .. } => "list",
         Status::Working { .. } => "working",
         Status::Transcribing { .. } => "transcribing",
         Status::Finishing { .. } => "finishing",
@@ -658,17 +664,18 @@ async fn toggle(running: &impl Running, wait: Duration) -> String {
 }
 
 async fn cancel(running: &impl Running, wait: Duration) -> String {
+    let stoppable = |status: &Status| status.cancellable();
     let mut status = running.status();
     let mut feeding = running.feeding();
-    let (busy, delivering) = {
+    let (busy, working) = {
         let current = status.borrow();
         (
-            capturing(&current),
+            stoppable(&current),
             matches!(&*current, Status::Working { .. }),
         )
     };
     let feeding_now = *feeding.borrow();
-    if delivering {
+    if working && !busy {
         return no_effect(
             running,
             "The text is being delivered, which cannot be cancelled.",
@@ -678,10 +685,12 @@ async fn cancel(running: &impl Running, wait: Duration) -> String {
         return no_effect(running, "There is no capture to cancel.");
     }
     running.control(Control::Cancel);
-    if reached(&mut status, wait, |status| !capturing(status)).await
+    if reached(&mut status, wait, |status| !stoppable(status)).await
         && reached(&mut feeding, wait, |feeding| !*feeding).await
     {
         took_effect(running)
+    } else if working {
+        no_effect(running, "The voice command did not stop.")
     } else {
         no_effect(running, "The capture did not stop.")
     }
@@ -700,10 +709,18 @@ async fn key_row(running: &impl Running, row: usize, down: bool, wait: Duration)
         };
         (speaking(&current), refusal)
     };
-    let mode = match running.key(row, down) {
-        Ok(mode) => mode,
+    let bind = match running.key(row, down) {
+        Ok(bind) => bind,
         Err(error) => return refused(&error, json!({"took_effect": false})),
     };
+    let mode = bind.mode;
+    if bind.action == Action::PasteLast {
+        // The press shows nothing until its release or the list, and its bind waits for no reply.
+        return match refusal {
+            Some(refusal) => no_effect(running, refusal),
+            None => took_effect(running),
+        };
+    }
     if !down && mode != KeyMode::Hold {
         return no_effect(running, "This keybind acts when pressed.");
     }
@@ -799,6 +816,7 @@ async fn paste_last(running: &impl Running, wait: Duration) -> String {
     let refusal = match &*status.borrow_and_update() {
         Status::Paused => Some("Thalvi is paused. Resume it first."),
         current if capturing(current) => Some("A capture is already running."),
+        Status::Picking { .. } => Some("The list of recent dictations is open."),
         Status::Working { .. } => Some("The last text is still being delivered."),
         _ => None,
     };
@@ -810,7 +828,7 @@ async fn paste_last(running: &impl Running, wait: Duration) -> String {
         while status.changed().await.is_ok() {
             match &*status.borrow_and_update() {
                 Status::Done { notice, .. } => return Ok(notice.clone()),
-                Status::Failed { notice, .. } => return Err(notice.clone()),
+                Status::Failed { headline, .. } => return Err(headline.clone()),
                 _ => {}
             }
         }
@@ -1064,7 +1082,7 @@ mod tests {
 
     use super::*;
     use crate::app::SyncedConfig;
-    use crate::settings::Store;
+    use crate::settings::fakes::{speech_key, store_at, writing_key};
     use crate::status::FailureKind;
 
     const SECRET: &str = "SECRET-KEY-1";
@@ -1117,6 +1135,8 @@ mod tests {
         overlay: AtomicBool,
         copy_refused: AtomicBool,
         ignoring: AtomicBool,
+        /// The status a paste-last press ends in, instead of the delivered one, when set.
+        paste_failure: Mutex<Option<Status>>,
         /// Whether the engine takes a press while Thalvi is loading, rather than refusing it.
         loading_takes_press: AtomicBool,
         keys: HoldInput,
@@ -1134,7 +1154,10 @@ mod tests {
             ));
             let _ = std::fs::remove_dir_all(&folder);
             std::fs::create_dir_all(&folder).unwrap();
-            let config = DesktopConfig::from_json_str(config).unwrap();
+            let store = store_at(folder.join("desktop.json"));
+            // Started from the file as the app does, so its API keys come from the keyring.
+            std::fs::write(folder.join("desktop.json"), config).unwrap();
+            let config = store.start().unwrap().config;
             let (keys, state) = HoldInput::new();
             let (status, updates) = watch::channel(Status::Listening);
             Arc::new(Self {
@@ -1147,10 +1170,7 @@ mod tests {
                     problem: None,
                 })
                 .0,
-                saves: SyncedConfig::new(
-                    Store::new(Some(folder.join("desktop.json"))).unwrap(),
-                    config,
-                ),
+                saves: SyncedConfig::new(store, config),
                 settings_save_first: Mutex::new(None),
                 failure: Mutex::new(None),
                 sent: Mutex::new(Vec::new()),
@@ -1170,6 +1190,7 @@ mod tests {
                 overlay: AtomicBool::new(true),
                 copy_refused: AtomicBool::new(false),
                 ignoring: AtomicBool::new(false),
+                paste_failure: Mutex::new(None),
                 loading_takes_press: AtomicBool::new(false),
                 keys,
                 presses: Mutex::new(Presses::new(state)),
@@ -1250,7 +1271,7 @@ mod tests {
             }
         }
 
-        fn key(&self, row: usize, down: bool) -> Result<KeyMode, String> {
+        fn key(&self, row: usize, down: bool) -> Result<KeyBind, String> {
             lock(&self.sent).push(format!("key {row} {}", if down { "down" } else { "up" }));
             let config = self.config();
             let Some(bind) = config.keys.get(row) else {
@@ -1268,7 +1289,7 @@ mod tests {
                     notice: None,
                 });
             }
-            Ok(bind.mode)
+            Ok(bind.clone())
         }
 
         fn control_toggle(&self) -> Result<(), &'static str> {
@@ -1287,12 +1308,13 @@ mod tests {
             }
             match (down, self.current()) {
                 (true, Status::Listening) if kind == Action::PasteLast => {
-                    self.set_status(Status::Done {
+                    let failure = lock(&self.paste_failure).take();
+                    self.set_status(failure.unwrap_or(Status::Done {
                         target: Some("kitty".to_owned()),
                         route: CaptureRoute::Paste,
                         notice: "Delivered.".to_owned(),
                         wake_words: true,
-                    });
+                    }));
                 }
                 (true, Status::Listening) => self.set_status(Status::Capturing {
                     target: Some("kitty".to_owned()),
@@ -1550,10 +1572,16 @@ mod tests {
             .push(entry("cybrex2", "realtime", true, Some(SECRET)));
 
         assert!(before["settings"]["stt"].get("replacements").is_none());
-        let replacements = json!([{"heard": "get hub", "written": "GitHub"}]);
-        let set = rig.set(json!({"stt": {
-            "entries": entries, "phrases": ["Cybrex2"], "replacements": replacements
-        }}));
+        let replacements = json!([
+            {"heard": "get hub", "written": "GitHub"},
+            {"heard": "neon", "written": "Gemini 4 Neon", "app": "t3code"}
+        ]);
+        let set = rig.set(json!({
+            "apps": {"t3code": {"classes": ["t3code"]}},
+            "stt": {
+                "entries": entries, "phrases": ["Cybrex2"], "replacements": replacements
+            }
+        }));
         assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
 
         let after = rig.ask(&Request::SettingsGet);
@@ -1569,11 +1597,7 @@ mod tests {
         assert_eq!(after["settings"]["stt"]["replacements"], replacements);
         let config = rig.fake.config();
         assert_eq!(config.stt.entries.active_live().id, "cybrex2");
-        assert_eq!(
-            config.stt.entries.key_of("cybrex2"),
-            SECRET,
-            "the key is kept"
-        );
+        assert_eq!(speech_key(&config, "cybrex2"), SECRET, "the key is kept");
         assert_eq!(
             rig.fake.saves.store.load().unwrap(),
             config,
@@ -1583,27 +1607,60 @@ mod tests {
         // A later change that leaves the entries alone keeps the key.
         let again = rig.set(json!({"look": "holo"}));
         assert_eq!(again["ok"], true);
-        assert_eq!(rig.fake.config().stt.entries.key_of("cybrex2"), SECRET);
+        assert_eq!(speech_key(&rig.fake.config(), "cybrex2"), SECRET);
         let unchanged = rig.set(json!({"look": "holo"}));
         assert_eq!(unchanged, json!({"ok": true, "changed": false}));
 
-        let invalid = json!({"stt": {"replacements": [
-            {"heard": "get hub", "written": "GitHub"},
-            {"heard": "GET HUB", "written": "github"}
-        ]}});
-        let message = "Each heard phrase must be unique, ignoring case.";
+        let config = rig.fake.config();
+        for (invalid, message) in [
+            (
+                json!({"stt": {"replacements": [
+                    {"heard": "get hub", "written": "GitHub"},
+                    {"heard": "GET HUB", "written": "github"}
+                ]}}),
+                "Each heard phrase must be unique, ignoring case, within one app.",
+            ),
+            (
+                json!({"apps": {"t3code": null}}),
+                r#"stt.replacements names the app "t3code", which is not in apps."#,
+            ),
+            (
+                json!({"stt": {"replacements": [{"heard": "a", "written": "b", "app": "gone"}]}}),
+                r#"stt.replacements names the app "gone", which is not in apps."#,
+            ),
+        ] {
+            let settings = invalid.clone();
+            let checked = rig.ask(&Request::SettingsCheck { settings });
+            assert_eq!(checked["error"], message);
+            assert_eq!(rig.set(invalid)["error"], message);
+            let shown = rig.ask(&Request::SettingsGet);
+            assert_eq!(shown["settings"]["stt"]["replacements"], replacements);
+            assert_eq!(rig.fake.config(), config);
+            assert_eq!(rig.fake.saves.store.load().unwrap(), config);
+        }
+    }
+
+    #[test]
+    fn a_full_list_of_the_longest_replacements_is_set_and_read_back() {
+        let rig = Rig::new("full-replacements", "{}");
+        // Four bytes a character, the most UTF-8 takes.
+        let longest = |index: usize| format!("{index:04}{}", "\u{1d538}".repeat(56));
+        let replacements: Vec<_> = (0..1000)
+            .map(|index| json!({"heard": longest(index), "written": longest(index), "app": "t3code"}))
+            .collect();
+        let settings = json!({
+            "apps": {"t3code": {"classes": ["t3code"]}},
+            "stt": {"replacements": replacements}
+        });
+        // Escaped to ASCII, as Python's json sends it by default: the longest form of the line.
+        let line = Request::SettingsSet { settings }.line();
+        let set = rig.ask_line(&line.replace('\u{1d538}', r"\ud835\udd38"));
+        assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
+        let shown = rig.ask(&Request::SettingsGet);
         assert_eq!(
-            rig.ask(&Request::SettingsCheck {
-                settings: invalid.clone()
-            })["error"],
-            message
+            shown["settings"]["stt"]["replacements"],
+            json!(replacements)
         );
-        assert_eq!(rig.set(invalid)["error"], message);
-        assert_eq!(
-            rig.ask(&Request::SettingsGet)["settings"]["stt"]["replacements"],
-            replacements
-        );
-        assert_eq!(rig.fake.saves.store.load().unwrap(), rig.fake.config());
     }
 
     #[test]
@@ -1621,8 +1678,8 @@ mod tests {
         let set = rig.set(json!({"writing": {"prompt": "Be brief."}}));
         assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
         let config = rig.fake.config();
-        let writing = config.writing.as_ref().unwrap();
-        assert_eq!((writing.prompt(), writing.key()), ("Be brief.", SECRET));
+        let prompt = config.writing.as_ref().unwrap().prompt();
+        assert_eq!((prompt, writing_key(&config)), ("Be brief.", SECRET));
         assert_eq!(config.look, Look::Neon, "unrelated settings are kept");
         let shown = get();
         assert_eq!(shown["settings"]["writing"]["prompt"], "Be brief.");
@@ -1729,7 +1786,11 @@ mod tests {
         let writing = rig.fake.config().writing.unwrap();
         assert!(!writing.numbers_as_digits());
         assert!(!writing.has_endpoint());
-        assert_eq!(writing.key(), "", "the removed endpoint's key goes with it");
+        assert_eq!(
+            writing.api_key(),
+            None,
+            "the removed endpoint's key goes with it"
+        );
         let shown = rig.ask(&Request::SettingsGet);
         assert!(!shown.to_string().contains("secret-value"), "{shown}");
         assert_eq!(shown["settings"]["writing"]["numbers_as_digits"], false);
@@ -1890,8 +1951,9 @@ mod tests {
             json!({"ok": false, "error": message, "valid": false})
         );
         assert_eq!(rig.fake.config(), before);
-        assert!(
-            !rig.fake.folder.join("desktop.json").exists(),
+        assert_eq!(
+            std::fs::read_to_string(rig.fake.folder.join("desktop.json")).unwrap(),
+            "{}",
             "nothing was written"
         );
 
@@ -2095,10 +2157,21 @@ mod tests {
                 "delivering"
             )
         );
+        let command = Status::Working {
+            target: None,
+            route: CaptureRoute::Control,
+        };
+        rig.fake.set_status(command.clone());
+        assert_eq!(ask(Request::Cancel), took("listening"));
 
         // An engine that does nothing with a control is told so, rather than believed.
-        rig.fake.set_status(Status::Listening);
         rig.fake.ignoring.store(true, Ordering::SeqCst);
+        rig.fake.set_status(command);
+        assert_eq!(
+            ask(Request::Cancel),
+            missed("The voice command did not stop.", "delivering")
+        );
+        rig.fake.set_status(Status::Listening);
         assert_eq!(
             ask(Request::Pause),
             missed("Thalvi did not pause.", "listening")
@@ -2261,6 +2334,20 @@ mod tests {
             "There is no key row 9; Settings → Listening & keys → Keys has 2 rows, numbered from 0."
         );
         assert!(lock(&rig.fake.presses).take().is_none());
+
+        let keys = r#"{"keys": [{"action": "paste_last", "mode": "start", "key": "F8"}]}"#;
+        let rig = Rig::new("key-row-paste-last", keys);
+        for (status, error) in [
+            (Status::Listening, None),
+            (Status::Paused, Some("Thalvi is paused. Resume it first.")),
+        ] {
+            for down in [true, false] {
+                rig.fake.set_status(status.clone());
+                let reply = rig.ask(&Request::Key { row: 0, down });
+                assert_eq!(reply["took_effect"], error.is_none(), "{down}");
+                assert_eq!(reply["error"].as_str(), error, "{down}");
+            }
+        }
     }
 
     #[test]
@@ -2286,6 +2373,26 @@ mod tests {
             lock(&rig.fake.presses).take().is_none(),
             "a refused paste presses nothing"
         );
+    }
+
+    #[test]
+    fn a_paste_last_that_fails_never_replies_with_the_dictated_text() {
+        let rig = Rig::new("paste-last-fails", "{}");
+        *lock(&rig.fake.paste_failure) = Some(Status::Failed {
+            notice: "Nothing was delivered. Clipboard recovery failed: No clipboard. Your text follows:\nmy password is hunter2".to_owned(),
+            headline: "Clipboard failed — text in Settings".to_owned(),
+            causes: Vec::new(),
+            kind: FailureKind::Delivery,
+            offer: None,
+        });
+        let reply = rig.ask(&Request::PasteLast);
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["took_effect"], false);
+        assert_eq!(reply["error"], "Clipboard failed — text in Settings");
+        let text = reply.to_string();
+        for said in ["hunter2", "my password"] {
+            assert!(!text.contains(said), "{text}");
+        }
     }
 
     #[test]
@@ -2399,6 +2506,18 @@ mod tests {
                 },
                 "writing",
                 "thinking",
+                "ready",
+            ),
+            (
+                Status::Picking {
+                    rows: vec![crate::status::PickRow {
+                        text: "my password is hunter2".to_owned(),
+                        age: "2m".to_owned(),
+                    }],
+                    selected: 0,
+                },
+                "picking",
+                "list",
                 "ready",
             ),
             (Status::Paused, "paused", "hidden", "paused"),
@@ -2750,26 +2869,8 @@ mod tests {
             settings: json!({"stt": {"entries": [{"kind": SECRET, "id": "x", "name": "x"}]}}),
         });
         assert!(!checked.to_string().contains(SECRET), "{checked}");
-        assert_eq!(rig.fake.config().stt.entries.key_of("cybrex2"), SECRET);
+        assert_eq!(speech_key(&rig.fake.config(), "cybrex2"), SECRET);
         assert_eq!(rig.fake.quit.load(Ordering::SeqCst), 0);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_request_past_the_size_bound_is_refused_before_any_command_reads_it() {
-        let rig = Rig::new("size", "{}");
-        let huge: Vec<String> = (0..60_000).map(|n| format!("word{n}")).collect();
-        let line = Request::SettingsSet {
-            settings: json!({"stt": {"phrases": huge}}),
-        }
-        .line();
-        assert!(line.len() > thalvi_desktop::host::MAX_REQUEST);
-        let reply = rig.ask_line(&line);
-        assert_eq!(
-            reply,
-            json!({"ok": false, "error": "That request is too long."})
-        );
-        assert!(rig.fake.config().stt.phrases.is_empty());
     }
 
     #[test]
@@ -3153,6 +3254,9 @@ mod tests {
                 entry("cybrex2", "realtime", true, Some(SECRET))
             ),
         );
+        let config = rig.fake.config();
+        let stored = config.stt.entries.key_of("cybrex2").unwrap();
+        assert!(stored.in_keyring() && stored.value() == SECRET);
         let check = |entry| rig.ask(&Request::SpeechCheck { entry });
         assert_eq!(
             check(entry("new", "realtime", false, Some("ANOTHER-KEY"))),

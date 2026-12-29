@@ -8,10 +8,18 @@ use thalvi_desktop::config::{ConfigError, DesktopConfig, IgnoredSetting, LoadedC
 use thalvi_desktop::entries::{self, LiveKind};
 use thalvi_desktop::hold::KeyBind;
 use thalvi_desktop::host::{Desktop, HostError};
+use thalvi_desktop::keyring::{ApiKey, Keyring, KeyringError};
 use thalvi_desktop::models::CatalogSpeech;
 use thalvi_desktop::transducer::{SpeechChoice, check_folder};
 use thalvi_desktop::wake::validate_wake_model;
 use thalvi_desktop::writing::{DEFAULT_PROMPT, Writing};
+
+#[cfg(test)]
+pub(crate) mod fakes;
+mod keys;
+
+pub use keys::KeyNotice;
+use keys::{show_key, unmask_keys};
 
 /// Where the config lives.
 #[derive(Clone, Debug)]
@@ -19,6 +27,7 @@ pub struct Store {
     path: PathBuf,
     /// Whether the file must exist: a path given on the command line does.
     required: bool,
+    keyring: Keyring,
 }
 
 /// The effective configuration and diagnostics from starting with a saved file.
@@ -28,14 +37,16 @@ pub struct StartedSettings {
     pub first_start: bool,
     pub ignored: Option<Ignored>,
     pub unknown: Vec<String>,
+    /// What the user is told about their API keys.
+    pub keys: Vec<KeyNotice>,
 }
 
 impl Store {
-    /// The config at `path`, or at the per-user default when `None`.
+    /// The config at `path`, or at the per-user default when `None`, with its API keys in `keyring`.
     ///
     /// # Errors
     /// Fails when the platform has no per-user config directory.
-    pub fn new(path: Option<PathBuf>) -> Result<Self, String> {
+    pub fn new(path: Option<PathBuf>, keyring: Keyring) -> Result<Self, String> {
         let required = path.is_some();
         let path = match path {
             Some(path) => path,
@@ -44,7 +55,11 @@ impl Store {
                 .join("thalvi")
                 .join("desktop.json"),
         };
-        Ok(Self { path, required })
+        Ok(Self {
+            path,
+            required,
+            keyring,
+        })
     }
 
     /// A file named `name` beside the config.
@@ -97,16 +112,31 @@ impl Store {
     /// Why the file cannot be read or is invalid, or why the defaults or a backup cannot be written.
     pub fn start(&self) -> Result<StartedSettings, String> {
         let first_start = !self.path.exists();
-        let original = if first_start {
+        let mut original = if first_start {
             None
         } else {
             std::fs::read_to_string(&self.path).ok()
         };
+        // Before the backup below, so that it holds no key that moved.
+        let mut keys: Vec<KeyNotice> = original
+            .as_mut()
+            .and_then(|text| self.move_keys(text))
+            .into_iter()
+            .collect();
+        let (loaded, read) = self.load_lenient()?;
         let LoadedConfig {
-            config,
+            mut config,
             unreadable: reasons,
             unknown,
-        } = self.load_lenient()?;
+        } = loaded;
+        if keys.iter().any(|notice| notice.failed) {
+            for (_, key) in config.api_keys_mut() {
+                if let ApiKey::Plain { refused, .. } = key {
+                    *refused = true;
+                }
+            }
+        }
+        keys.extend(read.err().as_ref().map(KeyNotice::unread));
         let ignored = if reasons.is_empty() {
             None
         } else {
@@ -126,6 +156,7 @@ impl Store {
             first_start,
             ignored,
             unknown,
+            keys,
         })
     }
 
@@ -135,11 +166,12 @@ impl Store {
     /// Fails when the file cannot be read or is not valid.
     #[cfg(test)]
     pub(crate) fn load(&self) -> Result<DesktopConfig, String> {
-        self.load_lenient().map(|loaded| loaded.config)
+        self.load_lenient().map(|(loaded, _)| loaded.config)
     }
 
-    fn load_lenient(&self) -> Result<LoadedConfig, String> {
-        if self.required || self.path.exists() {
+    /// The file's config with its keys from the keyring, and why one of them could not be read.
+    fn load_lenient(&self) -> Result<(LoadedConfig, Result<(), KeyringError>), String> {
+        let mut loaded = if self.required || self.path.exists() {
             DesktopConfig::load(&self.path)
         } else {
             DesktopConfig::from_json_str("{}").map(|config| LoadedConfig {
@@ -148,7 +180,9 @@ impl Store {
                 unknown: Vec::new(),
             })
         }
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        let read = self.keyring.fill(&mut loaded.config);
+        Ok((loaded, read))
     }
 
     /// Validates `settings` as the loader does at startup, then replaces the file in one step.
@@ -160,8 +194,7 @@ impl Store {
     /// why the file could not be written.
     pub fn save(&self, settings: Value, current: &DesktopConfig) -> Result<DesktopConfig, String> {
         let config = Self::check(settings, current)?;
-        self.write(&config)?;
-        Ok(config)
+        self.replace(config, current, |_, write| write())
     }
 
     /// Validates `settings` as [`Store::save`] does, without writing anything.
@@ -171,7 +204,7 @@ impl Store {
     pub fn check(mut settings: Value, current: &DesktopConfig) -> Result<DesktopConfig, String> {
         prepare(&mut settings, current);
         check_keys(&settings, current, Desktop::check_hold_keys)?;
-        load(&settings)
+        load(&settings, current)
     }
 
     /// Replaces the file with `config` in one step.
@@ -247,7 +280,7 @@ impl Ignored {
 }
 
 /// Fills in what the form never carries: the OS switches' preferences are `current`'s, and each
-/// speech entry without an `api_key` keeps the one saved for its id. What the form only shows,
+/// endpoint without an `api_key` keeps the one saved for it. What the form only shows,
 /// the default writing prompt, is dropped.
 fn prepare(settings: &mut Value, current: &DesktopConfig) {
     if let Some(settings) = settings.as_object_mut() {
@@ -293,17 +326,20 @@ fn writing_has_endpoint(writing: &serde_json::Map<String, Value>) -> bool {
     filled("url") && filled("model")
 }
 
-/// Validates `settings` as the loader does at startup.
-fn load(settings: &Value) -> Result<DesktopConfig, String> {
-    DesktopConfig::from_json_str(&settings.to_string()).map_err(|error| match error {
-        // The window writes this JSON itself, so a line and column would mean nothing.
-        ConfigError::Invalid(error) => {
-            let text = error.to_string();
-            let position = format!(" at line {} column {}", error.line(), error.column());
-            text.strip_suffix(&position).unwrap_or(&text).to_owned()
-        }
-        error => error.to_string(),
-    })
+/// Validates `settings` as the loader does at startup, with the unchanged keys of `current`.
+fn load(settings: &Value, current: &DesktopConfig) -> Result<DesktopConfig, String> {
+    let mut config =
+        DesktopConfig::from_json_str(&settings.to_string()).map_err(|error| match error {
+            // The window writes this JSON itself, so a line and column would mean nothing.
+            ConfigError::Invalid(error) => {
+                let text = error.to_string();
+                let position = format!(" at line {} column {}", error.line(), error.column());
+                text.strip_suffix(&position).unwrap_or(&text).to_owned()
+            }
+            error => error.to_string(),
+        })?;
+    keys::keep_saved(&mut config, current);
+    Ok(config)
 }
 
 /// `patch` merged over the form of `current`: how every change to the settings is built, so that
@@ -351,7 +387,7 @@ pub fn merge_patch(target: &mut Value, patch: &Value) {
 pub fn judge(mut settings: Value, current: &DesktopConfig) -> Result<DesktopConfig, String> {
     prepare(&mut settings, current);
     check_keys(&settings, current, Desktop::check_hold_keys)?;
-    let config = load(&settings)?;
+    let config = load(&settings, current)?;
     let mut before = serde_json::to_value(current).map_err(|error| error.to_string())?;
     let known: Vec<Value> = entries_of(&mut before)
         .map(|entry| Value::Object(entry.clone()))
@@ -385,7 +421,7 @@ pub fn judge(mut settings: Value, current: &DesktopConfig) -> Result<DesktopConf
 }
 
 /// The settings window's form of `config`: the file form, without the OS switches, with API keys
-/// replaced by whether the entry has one, the writing prompt in effect, and the default prompt
+/// replaced by whether the entry has one and what to warn about, the writing prompt in effect, and the default prompt
 /// the window offers to restore.
 ///
 /// # Errors
@@ -420,19 +456,17 @@ pub fn settings_json(config: &DesktopConfig) -> Result<Value, String> {
         );
     }
     for entry in entries_of(&mut settings) {
-        if let Some(key) = entry.remove("api_key") {
-            entry.insert(
-                "has_key".to_owned(),
-                Value::Bool(key != Value::String(String::new())),
-            );
+        let saved = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| config.stt.entries.key_of(id));
+        if let Some(key) = saved {
+            show_key(entry, key);
         }
     }
     if let Some(writing) = settings.get_mut("writing").and_then(Value::as_object_mut) {
-        let key = writing.remove("api_key").unwrap_or(Value::Null);
-        writing.insert(
-            "has_key".to_owned(),
-            Value::Bool(key.as_str().is_some_and(|key| !key.is_empty())),
-        );
+        let saved = config.writing.as_ref().and_then(Writing::api_key);
+        show_key(writing, saved.unwrap_or(&ApiKey::None));
         writing.insert(
             "prompt".to_owned(),
             Value::String(
@@ -528,33 +562,6 @@ fn entries_of(settings: &mut Value) -> impl Iterator<Item = &mut serde_json::Map
         .filter_map(Value::as_object_mut)
 }
 
-/// Gives each entry without an `api_key` the one saved for its id: the form only carries a key it
-/// replaces or clears.
-fn unmask_keys(settings: &mut Value, current: &DesktopConfig) {
-    for entry in entries_of(settings) {
-        entry.remove("has_key");
-        let keyed = matches!(
-            entry.get("kind").and_then(Value::as_str),
-            Some("realtime" | "open_ai")
-        );
-        if keyed && !entry.contains_key("api_key") {
-            let saved = entry
-                .get("id")
-                .and_then(Value::as_str)
-                .map_or("", |id| current.stt.entries.key_of(id));
-            entry.insert("api_key".to_owned(), Value::String(saved.to_owned()));
-        }
-    }
-    if let Some(writing) = settings.get_mut("writing").and_then(Value::as_object_mut) {
-        writing.remove("has_key");
-        // A key belongs to an endpoint, so it goes when only local formatting is left.
-        if writing_has_endpoint(writing) && !writing.contains_key("api_key") {
-            let saved = current.writing.as_ref().map_or("", Writing::key);
-            writing.insert("api_key".to_owned(), Value::String(saved.to_owned()));
-        }
-    }
-}
-
 pub(crate) fn write_atomically(path: &Path, contents: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -570,6 +577,7 @@ mod tests {
     use thalvi_desktop::hold::{Action, KeyMode, KeyName};
     use thalvi_desktop::transducer::SpeechChoice;
 
+    use super::fakes::{FakeKeyring, speech_key, store_at, store_with, writing_key};
     use super::*;
 
     #[test]
@@ -589,7 +597,7 @@ mod tests {
             current.stt.entries.live().len()
         );
         assert_eq!(
-            saved.stt.entries.key_of("server"),
+            speech_key(&saved, "server"),
             "saved",
             "a server's key survives the switch"
         );
@@ -623,10 +631,7 @@ mod tests {
     }
 
     fn store(name: &str) -> (Store, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("thalvi-app-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("nested").join("desktop.json");
-        (Store::new(Some(path)).unwrap(), dir)
+        store_with(name, &FakeKeyring::default())
     }
 
     #[test]
@@ -646,7 +651,7 @@ mod tests {
         assert!(!format!("{:?}", config.writing).contains("test-secret"));
         let manual = merged(&config, &json!({"writing":{"local":false}})).unwrap();
         let config = judge(manual, &config).unwrap();
-        assert_eq!(config.writing.as_ref().unwrap().key(), "test-secret");
+        assert_eq!(writing_key(&config), "test-secret");
         assert_eq!(
             config.writing.as_ref().unwrap().chat_build(),
             Some(thalvi_desktop::chat::Build::Cpu)
@@ -924,6 +929,7 @@ mod tests {
         let store = Store {
             path: path.clone(),
             required: false,
+            keyring: FakeKeyring::default().keyring(),
         };
 
         let StartedSettings {
@@ -968,6 +974,7 @@ mod tests {
         let required = Store {
             path: dir.join("missing.json"),
             required: true,
+            keyring: FakeKeyring::default().keyring(),
         };
         assert!(
             required.start().is_err(),
@@ -988,7 +995,7 @@ mod tests {
         let named = ignored.expect("a bad key must be reported").backup;
         std::fs::write(&named, original).unwrap();
 
-        let from_backup = Store::new(Some(named.clone())).unwrap();
+        let from_backup = store_at(named.clone());
         let StartedSettings {
             config: restored,
             ignored,
@@ -1026,7 +1033,7 @@ mod tests {
         std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
         let path = store.sibling("desktop.json.ignored.tmp");
         std::fs::write(&path, original).unwrap();
-        let from_temporary = Store::new(Some(path.clone())).unwrap();
+        let from_temporary = store_at(path.clone());
         let StartedSettings { ignored, .. } = from_temporary.start().unwrap_or_else(|error| {
             panic!("a config at a backup's temp name should start: {error}")
         });
@@ -1433,63 +1440,6 @@ mod tests {
     }
 
     #[test]
-    fn keys_never_reach_the_form_and_stay_unless_replaced_or_cleared() {
-        let (store, dir) = store("keys");
-        let entry = |id: &str, kind: &str, address: &str, key: Option<&str>| {
-            let mut entry = json!({"kind": kind, "id": id, "name": id, "active": id == "live",
-                "address": address, "model": "m"});
-            if let Some(key) = key {
-                entry["api_key"] = json!(key);
-            }
-            entry
-        };
-        let mut settings = settings_json(&store_defaults()).unwrap();
-        settings["stt"] = json!({"entries": [
-            entry("live", "realtime", "ws://127.0.0.1:8012", Some("live-secret")),
-            entry("open-ai", "open_ai", "http://127.0.0.1:9/v1", Some("open-ai-secret")),
-            entry("second", "realtime", "ws://127.0.0.1:8013", Some("second-secret")),
-            entry("blank", "open_ai", "http://127.0.0.1:9/v2", None),
-        ]});
-        store.save(settings, &store_defaults()).unwrap();
-        let saved = store.load().unwrap();
-        assert_eq!(saved.stt.entries.key_of("open-ai"), "open-ai-secret");
-
-        let form = settings_json(&saved).unwrap();
-        assert!(!form.to_string().contains("secret"), "{form}");
-        let has: Vec<_> = form["stt"]["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| entry["has_key"].clone())
-            .collect();
-        assert_eq!(has, [json!(true), json!(true), json!(true), json!(false)]);
-        for shown in form["stt"]["entries"].as_array().unwrap() {
-            let mut sent = shown.clone();
-            sent.as_object_mut().unwrap().remove("has_key");
-            entries::check(&sent).unwrap();
-        }
-
-        // An untouched form keeps both keys; a replaced key changes and a cleared one empties.
-        let keys = |config: &DesktopConfig| {
-            ["live", "open-ai", "second", "blank"]
-                .map(|id| config.stt.entries.key_of(id).to_owned())
-        };
-        let after_untouched = store.save(form.clone(), &saved).unwrap();
-        let mut edited = form;
-        edited["stt"]["entries"][0]["api_key"] = json!("replaced");
-        edited["stt"]["entries"][1]["api_key"] = json!("open-ai-replaced");
-        edited["stt"]["entries"][2]["api_key"] = json!("");
-        let after_edit = store.save(edited, &after_untouched).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-
-        assert_eq!(
-            keys(&after_untouched),
-            ["live-secret", "open-ai-secret", "second-secret", ""]
-        );
-        assert_eq!(keys(&after_edit), ["replaced", "open-ai-replaced", "", ""]);
-    }
-
-    #[test]
     fn the_writing_prompt_is_shown_as_in_effect_saved_when_changed_and_refused_when_blank() {
         let (store, dir) = store("prompt");
         let endpoint = json!({"url": "http://127.0.0.1:8000/v1", "model": "m", "api_key": "k"});
@@ -1606,7 +1556,7 @@ mod tests {
             assert!(shown["writing"].get("api_key").is_none());
             assert_eq!(
                 shown["writing"]["has_key"],
-                !current.writing.as_ref().unwrap().key().is_empty()
+                !writing_key(&current).is_empty()
             );
             shown["writing"]["model"] = json!("updated");
             let expected = replacement.unwrap_or("k");
@@ -1614,7 +1564,7 @@ mod tests {
                 shown["writing"]["api_key"] = json!(key);
             }
             current = store.save(shown, &current).unwrap();
-            assert_eq!(current.writing.as_ref().unwrap().key(), expected);
+            assert_eq!(writing_key(&current), expected);
             assert_eq!(store.load().unwrap(), current);
         }
         std::fs::remove_dir_all(dir).unwrap();
@@ -1733,7 +1683,7 @@ mod tests {
             refused.contains("could not be loaded") && refused.contains("missing.onnx"),
             "{refused}"
         );
-        let saved = load(&patch).unwrap();
+        let saved = load(&patch, &defaults).unwrap();
         assert!(judged(&saved, &json!({"look": "neon"})).is_ok());
     }
 

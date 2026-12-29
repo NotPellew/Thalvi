@@ -1,6 +1,6 @@
 // The settings window: sidebar, search, pages, and the one way a change is applied.
 
-import type { AudioStatus, Backend, Look, Settings, Status } from "./contract.ts";
+import type { AudioStatus, Backend, Look, OpenAiEntry, RealtimeEntry, Settings, SpeechEntry, Status, WritingSettings } from "./contract.ts";
 import { errorText } from "./contract.ts";
 import { createControls } from "./controls.ts";
 import { banner, el } from "./dom.ts";
@@ -9,26 +9,38 @@ import { settingsPatch } from "./patch.ts";
 import {
   APPLIED_LATER_TEXT,
   APPLIED_TEXT,
+  appStyleIndex,
   type ApplyOptions,
   buildPages,
   DURING_CAPTURE,
+  DroppedTextError,
   type Page,
   type PageContext,
   type PasteKeysRead,
+  scriptIndex,
+  showDroppedText,
+  showsDroppedText,
   type SwitchRead,
 } from "./settings-pages.ts";
 
 export { APPLIED_LATER_TEXT, APPLIED_TEXT };
 
-/** Where the user was typing, so a refresh from outside leaves the text and the caret alone. */
+/** The focused field, so a refresh from outside keeps the focus, the caret and any typed, unsaved text. */
 interface Typing {
   page: string;
   row: string;
+  /** The field's number among those in the same entry card, or among the row's fields outside any card. */
   index: number;
-  value: string;
+  /** The script or app style's position in the row, or null when the field is not in one. */
+  entry: number | null;
+  /** The typed, unsaved text; null when the field shows what is applied. */
+  typed: string | null;
   start: number | null;
   end: number | null;
 }
+
+/** What can hold an API key. */
+type KeyHolder = RealtimeEntry | OpenAiEntry | WritingSettings;
 
 type PageInputs = Pick<PageContext, "microphones" | "holdKeyUnavailable" | "appStylesUnavailable" | "keyDefaults" | "startAtLogin" | "menuEntry" | "pasteKeys">;
 
@@ -176,6 +188,8 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
   let copyNote = "";
   let audio: AudioStatus = { selected: null, active: null, paused: false, problem: null };
   let status: Status = { state: "listening" };
+  /** True while the pages are being replaced, when the old focused field's removal events must not save into the new settings. */
+  let replacingPages = false;
   // Applies run one after another, each on top of the one before.
   let queue: Promise<unknown> = Promise.resolve();
   const live: PageContext["live"] = {
@@ -190,7 +204,10 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     words: () => undefined,
     update: () => undefined,
   };
-  const controls = createControls((atOnce = false) => (!atOnce && DURING_CAPTURE.includes(status.state) ? APPLIED_LATER_TEXT : APPLIED_TEXT));
+  const controls = createControls(
+    (atOnce = false) => (!atOnce && DURING_CAPTURE.includes(status.state) ? APPLIED_LATER_TEXT : APPLIED_TEXT),
+    () => !replacingPages,
+  );
 
   /** A row, a nested field, or its hint matches. Only the row's own hint, so a nested row matches on its own. */
   function matchesQuery(node: HTMLElement, query: string): boolean {
@@ -345,36 +362,64 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     feedback();
   }
 
+  /** The row's fields in one entry card, or those outside every card, so an entry added or removed elsewhere shifts neither. */
+  function fieldsIn(row: HTMLElement, card: HTMLElement | null): (HTMLInputElement | HTMLTextAreaElement)[] {
+    return Array.from(row.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")).filter((field) => field.closest("[data-entry]") === card);
+  }
+
   function typingNow(): Typing | null {
     const active = document.activeElement;
     if (!(active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) || !pagesNode.contains(active)) return null;
     const row = active.closest<HTMLElement>(".row");
     const page = active.closest<HTMLElement>("section[data-page]");
     if (!row || !page) return null;
-    const inputs = Array.from(row.querySelectorAll("input, textarea"));
+    const card = active.closest<HTMLElement>("[data-entry]");
     return {
       page: page.dataset["page"] ?? "",
       row: row.dataset["label"] ?? "",
-      index: inputs.indexOf(active),
-      value: active.value,
+      index: fieldsIn(row, card).indexOf(active),
+      entry: card === null ? null : Array.from(row.querySelectorAll<HTMLElement>("[data-entry]")).indexOf(card),
+      // A slider is not typed in, and writing a value back would leave its thumb and its number apart.
+      // Text being saved right now is not unsaved text either.
+      typed: active.type === "range" || active.value === active.defaultValue || active.value === controls.saving.get(active) ? null : active.value,
       start: active.selectionStart,
       end: active.selectionEnd,
     };
   }
 
-  function typeAgain(typing: Typing): void {
+  function typeAgain(typing: Typing, previous: Settings, loaded: Settings, keepEntryPositions = false): void {
     const page = pages.find((known) => known.id === typing.page);
     const row = Array.from(page?.node.querySelectorAll<HTMLElement>(".row") ?? []).find((known) => known.dataset["label"] === typing.row);
-    const field = row?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")[typing.index];
+    if (!row) return;
+    let card: HTMLElement | null = null;
+    if (typing.entry !== null) {
+      // This window's own save may have renamed the entry, so a same-length list keeps each card at its position.
+      let at: number | null;
+      if (typing.row === "scripts") {
+        at = keepEntryPositions && previous.scripts.length === loaded.scripts.length
+          ? typing.entry
+          : scriptIndex(previous.scripts, typing.entry, loaded.scripts);
+      } else {
+        const before = previous.writing?.apps ?? [];
+        const after = loaded.writing?.apps ?? [];
+        at = keepEntryPositions && before.length === after.length
+          ? typing.entry
+          : appStyleIndex(before, typing.entry, after);
+      }
+      if (at === null) {
+        if (typing.typed !== null) showDroppedText(row);
+        return;
+      }
+      card = row.querySelectorAll<HTMLElement>("[data-entry]")[at] ?? null;
+    }
+    const field = fieldsIn(row, card)[typing.index];
     if (!field) return;
-    field.value = typing.value;
+    if (typing.typed !== null) field.value = typing.typed;
+    const fold = field.closest<HTMLDetailsElement>("details");
+    if (fold !== null) fold.open = true;
     field.focus();
     // A number field has no caret.
     if (typing.start !== null && typing.end !== null) field.setSelectionRange(typing.start, typing.end);
-    // Setting a value from code is not an edit, so leaving the field would not apply it unless it is told.
-    field.addEventListener("blur", () => {
-      field.dispatchEvent(new Event("change", { bubbles: true }));
-    }, { once: true });
   }
 
   /** Shows a look at once; its stylesheet is already on the page. */
@@ -414,9 +459,9 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     });
   }
 
-  function load(typing: Typing | null = null): void {
+  function load(): void {
     const request = ++loadRequest;
-    void loadSettings(request, typing).catch((error: unknown) => {
+    void loadSettings(request).catch((error: unknown) => {
       if (request !== loadRequest) return;
       loadFailure = errorText(error);
       feedback();
@@ -430,12 +475,10 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     });
   }
 
-  async function loadSettings(request: number, typing: Typing | null): Promise<void> {
+  async function loadSettings(request: number): Promise<void> {
     loadFailure = "";
     feedback();
     await queue;
-    if (request !== loadRequest) return;
-    const loaded = await backend.getSettings();
     if (request !== loadRequest) return;
     const microphones = await backend.listMicrophones().catch((error: unknown) => ({ error: errorText(error) }));
     const holdKeyUnavailable = await backend.getHoldKeyUnavailable();
@@ -444,15 +487,27 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     const startAtLogin = await backend.getStartAtLogin().catch((error: unknown): SwitchRead => ({ kind: "unreadable", message: errorText(error) }));
     const menuEntry = await backend.getMenuEntry().catch((error: unknown): SwitchRead => ({ kind: "unreadable", message: errorText(error) }));
     const pasteKeys = await backend.getPasteKeysSwitch().catch((error: unknown): PasteKeysRead => ({ kind: "unreadable", message: errorText(error) }));
-    const loadedAudio = await backend.getAudio().catch(() => ({
-      selected: loaded.microphone,
-      active: null,
-      paused: false,
-      problem: null,
-    }));
-    if (request !== loadRequest) return;
-    audio = loadedAudio;
     const nextInputs: PageInputs = { microphones, holdKeyUnavailable, appStylesUnavailable, keyDefaults, startAtLogin, menuEntry, pasteKeys };
+    // The settings are read and shown in the queue's turn, so no save lands between the two and gets lost.
+    // The audio status is read after them, so an audio event during the reload is not overwritten by an older value.
+    const shown = queue.then(async () => {
+      if (request !== loadRequest) return;
+      const loaded = await backend.getSettings();
+      const loadedAudio = await backend.getAudio().catch(() => ({
+        selected: loaded.microphone,
+        active: null,
+        paused: false,
+        problem: null,
+      }));
+      if (request !== loadRequest) return;
+      audio = loadedAudio;
+      showSettings(loaded, nextInputs);
+    });
+    queue = shown.catch(() => undefined);
+    await shown;
+  }
+
+  function showSettings(loaded: Settings, nextInputs: PageInputs, fromOwnSave = false): void {
     if (settings !== null && pageInputs !== null && modelSwitchedOnly(settings, loaded) && Object.keys(settingsPatch(pageInputs, nextInputs)).length === 0) {
       // Pages keep their controls and any open draft through a model-only reload.
       settings.stt.entries = loaded.stt.entries;
@@ -460,6 +515,9 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       refresh();
       return;
     }
+    // Read as the pages are replaced: a save may have finished, or more been typed, while the settings were read.
+    const previous = settings;
+    const typing = typingNow();
     settings = loaded;
     pageInputs = nextInputs;
     root.dataset["colorScheme"] = loaded.color_scheme;
@@ -467,9 +525,24 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     live.opened = () => undefined;
     live.refresh = () => undefined;
     pages = buildPages({
-      ...nextInputs, settings: loaded, backend, open, focusSearch: () => { search.focus({ preventScroll: true }); }, controls, audio, live, apply, reloadWordList, showLook,
+      ...nextInputs,
+      settings: loaded,
+      backend,
+      open,
+      focusSearch: () => { search.focus({ preventScroll: true }); },
+      controls,
+      audio,
+      live,
+      apply: (change, options) => apply(loaded, change, options),
+      reloadWordList,
+      showLook: (look) => {
+        if (loaded === settings) showLook(look);
+      },
     });
+    // After this window's own save, a save fired by the removal would build the pages again without end: a typed key never equals its saved value.
+    replacingPages = typing !== null && (fromOwnSave || typing.entry !== null);
     pagesNode.replaceChildren(...pages.map((page) => page.node));
+    replacingPages = false;
     // Keep the fixed sidebar attached so its buttons never lose focus during a reload.
     if (navButtons.length === 0) {
       navButtons = pages.map((page) => {
@@ -486,27 +559,73 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     showAudio(audio);
     feedback();
     applyView();
-    if (typing) typeAgain(typing);
+    if (typing && previous !== null) typeAgain(typing, previous, loaded, fromOwnSave);
     live.opened(current);
   }
 
+  /** Replaces each key just saved in `next` with what the desktop says about it now: that there is one, and any warning. */
+  async function readKeys(next: Settings): Promise<void> {
+    const typed = (holder: SpeechEntry | WritingSettings | null | undefined): holder is KeyHolder => holder !== null && holder !== undefined && "api_key" in holder;
+    if (![...next.stt.entries, next.writing].some(typed)) return;
+    // The save went through; should this read fail, the window goes on with what it sent.
+    const loaded = await backend.getSettings().catch(() => null);
+    if (loaded === null) return;
+    const take = (holder: SpeechEntry | WritingSettings | null, saved: SpeechEntry | WritingSettings | null | undefined): void => {
+      if (!typed(holder) || saved === null || saved === undefined || !("has_key" in saved)) return;
+      delete holder.api_key;
+      holder.has_key = saved.has_key;
+      if (saved.key_warning === undefined) delete holder.key_warning;
+      else holder.key_warning = saved.key_warning;
+    };
+    for (const entry of next.stt.entries) take(entry, loaded.stt.entries.find((saved) => saved.id === entry.id));
+    take(next.writing, loaded.writing);
+  }
+
+  /** The rows that currently show that their entry's typed text was dropped. */
+  function droppedTextRows(): string[] {
+    return Array.from(pagesNode.querySelectorAll<HTMLElement>(".row"))
+      .filter((row) => showsDroppedText(row))
+      .map((row) => row.dataset["label"] ?? "");
+  }
+
+  /** Shows the dropped-text notices again after a page build that replaced the rows they were on. */
+  function restoreDroppedText(labels: readonly string[]): void {
+    const rows = Array.from(pagesNode.querySelectorAll<HTMLElement>(".row"));
+    for (const label of labels) showDroppedText(rows.find((row) => row.dataset["label"] === label));
+  }
+
   /** Applies one change on top of what the desktop holds; rejects with the plain reason it was refused, and then nothing changed. */
-  function apply(change: (settings: Settings) => void, options: ApplyOptions = {}): Promise<void> {
+  function apply(built: Settings, change: (settings: Settings) => void, options: ApplyOptions = {}): Promise<void> {
     const run = async (): Promise<void> => {
-      if (settings === null) throw new Error("The settings are not loaded.");
-      const next = structuredClone(settings);
-      change(next);
-      const patch = settingsPatch(settings, next);
-      if (Object.keys(patch).length === 0) return;
+      if (settings === null || pageInputs === null) throw new Error("The settings are not loaded.");
       try {
-        await backend.saveSettings(patch);
+        const next = structuredClone(settings);
+        change(next);
+        const patch = settingsPatch(settings, next);
+        if (Object.keys(patch).length === 0) return;
+        try {
+          await backend.saveSettings(patch);
+        } catch (error) {
+          const reason = errorText(error);
+          throw new Error(options.explain ? options.explain(reason) : reason);
+        }
+        await readKeys(next);
+        if (built !== settings) {
+          const dropped = droppedTextRows();
+          showSettings(next, pageInputs, true);
+          restoreDroppedText(dropped);
+          return;
+        }
+        for (const key of Object.keys(settings)) Reflect.deleteProperty(settings, key);
+        Object.assign(settings, next);
+        if ("color_scheme" in patch) root.dataset["colorScheme"] = next.color_scheme;
       } catch (error) {
-        const reason = errorText(error);
-        throw new Error(options.explain ? options.explain(reason) : reason);
+        if (built !== settings && !(error instanceof DroppedTextError)) {
+          loadFailure = errorText(error);
+          feedback();
+        }
+        throw error;
       }
-      for (const key of Object.keys(settings)) Reflect.deleteProperty(settings, key);
-      Object.assign(settings, next);
-      if ("color_scheme" in patch) root.dataset["colorScheme"] = next.color_scheme;
     };
     const result = queue.then(run);
     queue = result.catch(() => undefined);
@@ -590,7 +709,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
   });
   backend.onThemeChanged((dark) => { void backend.setDark(dark); });
   backend.onSettingsChangedElsewhere(() => {
-    load(typingNow());
+    load();
   });
   backend.onStatus(showStatus);
   backend.getStatus().then(showStatus).catch((error: unknown) => {

@@ -11,7 +11,7 @@ CONSTANTS FormSaves, SwitchFlips, MainThread,
           RenameBeforeWrite
 
 Ops == FormSaves \cup SwitchFlips
-MaxInode == 1 + 3          \* the file at start, then at most one temporary per writer
+MaxInode == 1 + 3 + 2      \* the file at start, one temporary per writer, one put back per form save
 \* The form has one field per form writer; a form save sets its own field and carries the
 \* others over from the config it read (settings.rs `merged`, used by commands.rs `settings_patch`
 \* and agent.rs `plan_over`).
@@ -167,6 +167,19 @@ Rename(o) ==
             /\ UNCHANGED <<pc, path, tmp>>
     /\ UNCHANGED <<mem, engine, inodes, nextInode, fd, content, lastField, lastSwitch>>
 
+\* Store::replace: the item of a removed API key could not be deleted after the rename, so `write`
+\* puts the config in use back and the save fails. A switch removes no key. The second
+\* write_atomically is one step, because its writer still holds the lock.
+PutBack(o) ==
+    /\ MayRun(o)
+    /\ o \in FormSaves
+    /\ Step(o) \in {"apply", "unlock"} /\ Flow(o)[pc[o] - 1] \in {"rename", "write"}
+    /\ inodes' = [inodes EXCEPT ![nextInode] = mem]
+    /\ path' = nextInode
+    /\ nextInode' = nextInode + 1
+    /\ Fail(o)
+    /\ UNCHANGED <<pc, mem, engine, tmp, fd, content, lastField, lastSwitch>>
+
 \* AppState::apply (form saves) or AppState::remember: `*config = ...` under its lock.
 \* Resolving and sending the overlay style adds no file or config write and takes no save lock.
 \* A save that gets here returns Ok.
@@ -200,6 +213,7 @@ Next ==
     \/ \E o \in Ops : Create(o)
     \/ \E o \in Ops : Write(o)
     \/ \E o \in Ops : Rename(o)
+    \/ \E o \in Ops : PutBack(o)
     \/ \E o \in Ops : Apply(o)
     \/ \E o \in Ops : Send(o)
     \/ Done

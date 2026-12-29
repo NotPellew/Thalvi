@@ -1,25 +1,27 @@
 //! Every bounded sequence of two key rows' events, in order and with overtaken taps, against the
-//! real `HoldInput` and `Presses`, for each of the four modes; and every bounded sequence of events
-//! of an AltGr key that waits to be told from a chord, beside a plain Hold key.
+//! real `HoldInput` and `Presses`, for each of the four modes and the paste-last key; and every
+//! bounded sequence of events of an AltGr key that waits to be told from a chord, beside a plain
+//! Hold key; and every such row sequence with the screen locked for any part of it.
 
-use thalvi_desktop::hold::{Action, HoldChange, HoldInput, KeyBind, KeyMode, KeyName, Presses};
+use thalvi_desktop::hold::{Action, Cutoff, HoldChange, HoldInput, KeyBind, KeyMode, KeyName, Presses};
 
 /// Longest physical sequence looked at after every arrival, as the engine's `scan` does.
 const EAGER_EVENTS: usize = 8;
 /// Longest physical sequence looked at after any subset of arrivals.
 const LATE_EVENTS: usize = 7;
-/// The modes a row can work in, each checked with the same event bounds.
-const MODES: [KeyMode; 4] = [
-    KeyMode::Hold,
-    KeyMode::Toggle,
-    KeyMode::Start,
-    KeyMode::Stop,
+/// The action and mode the first row can have, each checked with the same event bounds.
+const FIRST: [(Action, KeyMode); 5] = [
+    (Action::Dictate, KeyMode::Hold),
+    (Action::Dictate, KeyMode::Toggle),
+    (Action::Dictate, KeyMode::Start),
+    (Action::Dictate, KeyMode::Stop),
+    (Action::PasteLast, KeyMode::Start),
 ];
 
-/// The two rows every family drives: the dictate row in `mode`, and a second Hold row.
-fn binds(mode: KeyMode, second: Action) -> [KeyBind; 2] {
+/// The two rows every family drives: the `first` row, and a second Hold row.
+fn binds(first: (Action, KeyMode), second: Action) -> [KeyBind; 2] {
     [
-        KeyBind::new(Action::Dictate, mode, KeyName::f9()),
+        KeyBind::new(first.0, first.1, KeyName::f9()),
         KeyBind::new(second, KeyMode::Hold, KeyName::f10()),
     ]
 }
@@ -32,8 +34,8 @@ enum Key {
 
 fn key_of(action: Action) -> Key {
     match action {
-        Action::Dictate => Key::Hold,
-        Action::Write | Action::Audio | Action::PasteLast => Key::Other,
+        Action::Dictate | Action::PasteLast => Key::Hold,
+        Action::Write | Action::Audio => Key::Other,
     }
 }
 
@@ -84,12 +86,12 @@ fn arrivals(history: &[Event]) -> Vec<Vec<usize>> {
         .collect()
 }
 
-fn describe(history: &[Event], order: &[usize], looks: u32, upto: usize, mode: KeyMode) -> String {
-    let mut text = format!("the dictate row is {mode:?}");
+fn describe(history: &[Event], order: &[usize], looks: u32, upto: usize, (action, mode): (Action, KeyMode)) -> String {
+    let mut text = format!("the first row is {action:?} {mode:?}");
     for (step, &at) in order[..=upto].iter().enumerate() {
         let event = history[at];
         let key = match event.key {
-            Key::Hold => "dictate key",
+            Key::Hold => "first key",
             Key::Other => "other key",
         };
         let moved = if event.down { "down" } else { "up" };
@@ -102,20 +104,22 @@ fn describe(history: &[Event], order: &[usize], looks: u32, upto: usize, mode: K
 
 /// Plays one arrival order, looking where `looks` says; the first broken property and its step.
 fn play(
-    mode: KeyMode,
+    first: (Action, KeyMode),
     second: Action,
     history: &[Event],
     order: &[usize],
     looks: u32,
     eager: bool,
 ) -> Option<(&'static str, usize, String)> {
-    let rows = binds(mode, second);
+    let mode = first.1;
+    let rows = binds(first, second);
     let (input, state) = HoldInput::new();
     let counted = state.clone();
     let mut presses = Presses::new(state);
     let mut happened = 0;
     let (mut taken, mut lost) = (0u64, 0u64);
     let mut hold: Option<(Key, u64)> = None;
+    let mut pastes: Vec<Cutoff> = Vec::new();
     for (step, &at) in order.iter().enumerate() {
         let event = history[at];
         let row = event.key as usize;
@@ -144,7 +148,20 @@ fn play(
                 return Some(("FreeKeyStartsCapture", step, "the press changed action".to_owned()));
             }
             taken += 1;
+            if press.action == Action::PasteLast {
+                pastes.push(press.release.clone());
+            }
             waiting.push(press);
+        }
+        // The nth press taken is the key's nth, and its release is the key's next change.
+        let changes = (0..history.len()).filter(|&at| history[at].key == Key::Hold);
+        for (nth, release) in pastes.iter().enumerate() {
+            let up = changes.clone().nth(2 * nth + 1);
+            let arrived = up.is_some_and(|up| order[..=step].contains(&up));
+            if release.passed() != arrived {
+                let what = if arrived { "a paste-last press missed its own release" } else { "a paste-last press ended while its key was down" };
+                return Some(("PasteFollowsItsKey", step, what.to_owned()));
+            }
         }
         let press = waiting.into_iter().next();
         let refused = presses.take_lost();
@@ -297,8 +314,8 @@ fn step_histories(events: usize) -> Vec<Vec<Step>> {
     all
 }
 
-fn describe_steps(history: &[Step], looks: u32, upto: usize, mode: KeyMode) -> String {
-    let mut text = format!("the dictate row is {mode:?}");
+fn describe_steps(history: &[Step], looks: u32, upto: usize, (action, mode): (Action, KeyMode)) -> String {
+    let mut text = format!("the first row is {action:?} {mode:?}");
     for (step, event) in history[..=upto].iter().enumerate() {
         let what = match event {
             Step::Press => "AltGr down alone, the hook reports Maybe",
@@ -317,13 +334,14 @@ fn describe_steps(history: &[Step], looks: u32, upto: usize, mode: KeyMode) -> S
 
 /// Plays one sequence of the AltGr family; the first broken property and its step.
 fn play_alone(
-    mode: KeyMode,
+    first: (Action, KeyMode),
     second: Action,
     history: &[Step],
     looks: u32,
     eager: bool,
 ) -> Option<(&'static str, usize, String)> {
-    let rows = binds(mode, second);
+    let mode = first.1;
+    let rows = binds(first, second);
     let altgr = &rows[0];
     let (input, state) = HoldInput::new();
     let counted = state.clone();
@@ -427,16 +445,122 @@ fn play_alone(
     None
 }
 
+/// Plays `history` in order with the screen locked just before its event `locked.start` and unlocked
+/// just before `locked.end`. `heard` says whether the keys between still reach Thalvi, and `alone`
+/// makes the first key AltGr, whose wait runs out at once. Looked at after every arrival.
+fn play_locked(
+    first: (Action, KeyMode),
+    second: Action,
+    history: &[Event],
+    locked: &std::ops::Range<usize>,
+    heard: bool,
+    alone: bool,
+) -> Option<(&'static str, usize, String)> {
+    let rows = binds(first, second);
+    let (input, state) = HoldInput::new();
+    let counted = state.clone();
+    let mut presses = Presses::new(state);
+    let (mut taken, mut lost) = (0u64, 0u64);
+    let mut hold: Option<(Key, u64)> = None;
+    // Whether Thalvi takes each key as down.
+    let mut known = [false, false];
+    // A release whose press was never heard reads as one that overtook the next press.
+    let mut credited = [false, false];
+    for step in 0..=history.len() {
+        if step == locked.start {
+            input.set_locked(true);
+        }
+        if step == locked.end {
+            input.set_locked(false);
+            if let Some((_, number)) = hold.take()
+                && !presses.is_over(number)
+            {
+                return Some(("LockStopsKeys", step, "the unlock left a hold open".to_owned()));
+            }
+        }
+        let Some(event) = history.get(step) else { break };
+        let behind = locked.contains(&step);
+        if behind && !heard {
+            continue;
+        }
+        let row = event.key as usize;
+        let judged = !credited[row];
+        credited[row] = !event.down && !known[row];
+        known[row] = event.down && judged;
+        match (row, event.down) {
+            (0, true) if alone => {
+                let wait = input.press_alone(0);
+                input.confirm_alone(0, &rows[0], wait);
+            }
+            (0, false) if alone => input.apply(0, &rows[0], HoldChange::Up),
+            _ => input.key(row, &rows[row], event.down),
+        }
+        if let Some((key, number)) = hold {
+            let over = presses.is_over(number);
+            if over == known[key as usize] {
+                return Some(("HoldFollowsItsKey", step, format!("over is {over} after the key moved")));
+            }
+            if over {
+                hold = None;
+            }
+        }
+        let free = hold.is_none();
+        let mut started = None;
+        while let Some(press) = presses.take() {
+            taken += 1;
+            started = started.or(Some(key_of(press.action)));
+            if press.mode == KeyMode::Hold {
+                if !free || !known[press.row] {
+                    return Some(("HoldFollowsItsKey", step, "a hold started that its key does not hold".to_owned()));
+                }
+                hold = Some((key_of(press.action), press.number));
+            }
+        }
+        if behind && started.is_some() {
+            return Some(("LockStopsKeys", step, format!("{started:?} was pressed behind the lock screen")));
+        }
+        lost += presses.take_lost();
+        let total = counted.borrow().presses;
+        if taken + lost != total {
+            return Some(("EachPressCountedOnce", step, format!("{total} presses, but {taken} taken and {lost} refused")));
+        }
+        let acts = free || (event.key == Key::Hold && first.1 != KeyMode::Hold);
+        if event.down && !behind && judged && acts && started != Some(event.key) {
+            return Some(("FreeKeyStartsCapture", step, format!("the key went down and the engine got {started:?}")));
+        }
+    }
+    None
+}
+
+fn describe_locked(history: &[Event], locked: &std::ops::Range<usize>, heard: bool, alone: bool, upto: usize, first: (Action, KeyMode)) -> String {
+    let key = if alone { "AltGr" } else { "a plain key" };
+    let lost = if heard { "reach Thalvi" } else { "are lost" };
+    let mut text = format!("the first row is {first:?} on {key}; keys behind the lock screen {lost}");
+    for step in 0..=upto {
+        if step == locked.start {
+            text.push_str("\n- the screen locks");
+        }
+        if step == locked.end {
+            text.push_str("\n- the screen unlocks");
+        }
+        if let Some(event) = history.get(step) {
+            let moved = if event.down { "down" } else { "up" };
+            text.push_str(&format!("\n{}. {:?} key {moved}", step + 1, event.key));
+        }
+    }
+    text
+}
+
 #[test]
 fn hold_keys_keep_their_promises_for_every_bounded_sequence() {
     let mut found: Vec<(&'static str, String)> = Vec::new();
     let mut scenarios = 0u64;
-    for (mode, second) in MODES.into_iter().flat_map(|mode| [Action::Write, Action::Audio].map(|action| (mode, action))) {
+    for (first, second) in FIRST.into_iter().flat_map(|first| [Action::Write, Action::Audio].map(|action| (first, action))) {
         let record = |found: &mut Vec<(&'static str, String)>, history: &[Event], order: &[usize], looks: u32, eager: bool| {
-            if let Some((property, step, what)) = play(mode, second, history, order, looks, eager)
+            if let Some((property, step, what)) = play(first, second, history, order, looks, eager)
                 && !found.iter().any(|(known, _)| *known == property)
             {
-                found.push((property, format!("second row {second:?}\n{}\n=> {what}", describe(history, order, looks, step, mode))));
+                found.push((property, format!("second row {second:?}\n{}\n=> {what}", describe(history, order, looks, step, first))));
             }
         };
         for history in histories(EAGER_EVENTS) {
@@ -453,27 +577,52 @@ fn hold_keys_keep_their_promises_for_every_bounded_sequence() {
                 }
             }
         }
+        if first.0 == Action::PasteLast {
+            // `validate_keys` refuses AltGr for this row.
+            continue;
+        }
         for history in step_histories(EAGER_EVENTS) {
             scenarios += 1;
-            if let Some((property, step, what)) = play_alone(mode, second, &history, u32::MAX, true)
+            if let Some((property, step, what)) = play_alone(first, second, &history, u32::MAX, true)
                 && !found.iter().any(|(known, _)| *known == property)
             {
-                found.push((property, format!("second row {second:?}\n{}\n=> {what}", describe_steps(&history, u32::MAX, step, mode))));
+                found.push((property, format!("second row {second:?}\n{}\n=> {what}", describe_steps(&history, u32::MAX, step, first))));
             }
         }
         for history in step_histories(LATE_EVENTS) {
             for looks in 0..(1u32 << history.len()) {
                 scenarios += 1;
-                if let Some((property, step, what)) = play_alone(mode, second, &history, looks, false)
+                if let Some((property, step, what)) = play_alone(first, second, &history, looks, false)
                     && !found.iter().any(|(known, _)| *known == property)
                 {
-                    found.push((property, format!("second row {second:?}\n{}\n=> {what}", describe_steps(&history, looks, step, mode))));
+                    found.push((property, format!("second row {second:?}\n{}\n=> {what}", describe_steps(&history, looks, step, first))));
+                }
+            }
+        }
+    }
+    for (first, second) in FIRST.into_iter().flat_map(|first| [Action::Write, Action::Audio].map(|action| (first, action))) {
+        for history in histories(LATE_EVENTS) {
+            for start in 0..=history.len() {
+                for end in start..=history.len() {
+                    for (heard, alone) in [(true, true), (true, false), (false, true), (false, false)] {
+                        if alone && first.0 == Action::PasteLast {
+                            // `validate_keys` refuses AltGr for this row.
+                            continue;
+                        }
+                        scenarios += 1;
+                        let locked = start..end;
+                        if let Some((property, step, what)) = play_locked(first, second, &history, &locked, heard, alone)
+                            && !found.iter().any(|(known, _)| *known == property)
+                        {
+                            found.push((property, format!("second row {second:?}\n{}\n=> {what}", describe_locked(&history, &locked, heard, alone, step, first))));
+                        }
+                    }
                 }
             }
         }
     }
     println!("SCENARIOS {scenarios}");
-    for property in ["EachPressCountedOnce", "HoldFollowsItsKey", "FreeKeyStartsCapture", "ChordNeverHolds"] {
+    for property in ["EachPressCountedOnce", "HoldFollowsItsKey", "FreeKeyStartsCapture", "ChordNeverHolds", "PasteFollowsItsKey", "LockStopsKeys"] {
         match found.iter().find(|(known, _)| *known == property) {
             Some((_, trace)) => println!("COUNTEREXAMPLE {property}\n{trace}"),
             None => println!("HOLDS {property}"),

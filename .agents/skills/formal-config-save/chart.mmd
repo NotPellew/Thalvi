@@ -15,11 +15,15 @@ stateDiagram-v2
   state "no save in progress" as s14
   [*] --> s14
   s1 --> s3: merges its change over the config
+  s2 --> s9: puts the old file back, because a removed key stayed in the keyring
+  s2 --> s14: puts the old file back, because a removed key stayed in the keyring
   s2 --> s4: sets the running config
   s3 --> s2: renames the new file over desktop.json
   s4 --> s9: unlocks
   s4 --> s14: unlocks
   s5 --> s7: merges its change over the config
+  s6 --> s9: puts the old file back, because a removed key stayed in the keyring
+  s6 --> s14: puts the old file back, because a removed key stayed in the keyring
   s6 --> s8: sets the running config
   s7 --> s6: renames the new file over desktop.json
   s8 --> s9: unlocks

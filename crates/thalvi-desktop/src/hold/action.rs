@@ -15,7 +15,8 @@ pub enum Action {
     Write,
     /// Record while held, then copy the WAV and paste it where [`AudioConfig`](crate::delivery::AudioConfig) allows.
     Audio,
-    /// Paste the last dictation again into the window in front; a press acts, the release does nothing.
+    /// Paste the last dictation again into the window in front on the key's release, or pick one of
+    /// the recent ones first by holding it.
     #[serde(rename = "paste_last")]
     PasteLast,
 }
@@ -66,11 +67,11 @@ pub(crate) fn validate_keys(keys: &[KeyBind]) -> Result<(), String> {
         }
         if bind.action == Action::PasteLast && bind.mode != KeyMode::Start {
             return Err(format!(
-                "{} requires Start mode. A press pastes; the release does nothing.",
+                "{} requires Start mode. A tap pastes; holding the key lists recent dictations.",
                 bind.action.label()
             ));
         }
-        // The paste goes out while the key is still down, so a held modifier would join Ctrl+V.
+        // Enter pastes from the list while the key is still down, so a held modifier would join Ctrl+V.
         if bind.action == Action::PasteLast
             && (!bind.key.modifiers().is_empty() || bind.key.is_altgr())
         {

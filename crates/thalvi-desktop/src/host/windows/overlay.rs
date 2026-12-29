@@ -35,6 +35,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 };
 use ::windows::core::{HSTRING, w};
 
+use super::Windows;
 use crate::host::{HostError, OVERLAY_TITLE, OverlayEvent, OverlayFrame};
 
 /// Posted by an [`OverlayWaker`].
@@ -56,6 +57,21 @@ fn failed(cause: impl std::fmt::Display) -> HostError {
 /// Where the overlay goes on Windows: the top of the work area of the monitor under the cursor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OverlayPlan;
+
+impl Windows {
+    /// Where the status overlay's window goes.
+    ///
+    /// # Errors
+    /// Never on Windows; the signature matches the Linux desktops'.
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "one signature for every desktop's host"
+    )]
+    pub fn overlay_plan(&self) -> Result<OverlayPlan, HostError> {
+        Ok(OverlayPlan)
+    }
+}
 
 impl OverlayPlan {
     /// Opens the hidden window, `width` × `height` points; the calling thread then owns it and

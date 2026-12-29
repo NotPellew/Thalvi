@@ -6,6 +6,8 @@ rig=$(cd "$(dirname "$0")" && pwd)/thalvi-desktop-rig
 scratch=$(mktemp -d)
 status=0
 stubs=()
+# The developer's own refusal file must not decide these cases.
+export HOME=$scratch/home
 
 pass() { printf 'PASS %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1" >&2; status=1; }
@@ -136,6 +138,14 @@ test_hyprland_startup() {
   if [ "$monitor_delay" != never ] && [ "$pause" = 0 ]; then
     if [ "$rc" = 0 ] && [ "$elapsed" -ge 11000 ] && grep -q '^RUN_DIR=' "$THALVI_RIG_BASE/stdout"; then
       pass 'Hyprland up waits for a monitor that appears after the old 10 s limit'
+      local run pid
+      run=$(sed -n 's/^RUN_DIR=//p' "$THALVI_RIG_BASE/stdout")
+      IFS= read -r pid < "$run/compositor.pid"
+      if "$rig" down "$run/." > /dev/null && timeout 2s tail --pid="$pid" -s 0.1 -f /dev/null; then
+        pass 'down stops the holder of a live run'
+      else
+        fail 'down left the holder of a live run running'
+      fi
     else
       cat "$THALVI_RIG_BASE/stderr" >&2
       fail "Hyprland up did not wait for the late monitor (exit $rc in ${elapsed}ms)"
@@ -150,10 +160,11 @@ test_hyprland_startup() {
   fi
 }
 
-# shell: seconds until GNOME Shell logs its start-up message, or never (it hangs) or exit (it crashes);
+# shell: seconds until GNOME Shell logs its start-up message, or never (it hangs) or exit (it crashes). 16 passes on
+# a fake clock, so host load cannot decide that case: sleeps return at once, and probe 151 moves the clock on;
 # shm: 1 when its Xwayland still offers MIT-SHM.
 test_gnome_startup() {
-  local shell=$1 deadline=$2 shm=${3:-0} fixture stub start elapsed rc=0 pid=
+  local shell=$1 deadline=$2 shm=${3:-0} fixture stub start elapsed rc=0 gnome_rig=$rig pid=
   fixture=$(mktemp -d "$scratch/case.XXXXXX")
   stub=$fixture/stubs
   mkdir "$stub"
@@ -171,7 +182,6 @@ bind() {
 socket.socket(socket.AF_UNIX).bind(sys.argv[1])
 signal.pause()' "$(basename "$1")"
 }
-monotonic_ms() { read -r uptime _ < /proc/uptime; echo "$(( 10#${uptime/./} * 10 ))"; }
 case ${0##*/} in
   dbus-daemon) bind "$(sed -n 's|.*<listen>unix:path=\([^<]*\)</listen>.*|\1|p' "${1#--config-file=}")" ;;
   pipewire) mkfifo "$RIG_TEST_RUN/home/mic.fifo"; bind "$RUN/rig-pipewire" ;;
@@ -185,10 +195,13 @@ case ${0##*/} in
       probes=0
       [ ! -e "$RUN/gnome-probes" ] || read -r probes < "$RUN/gnome-probes"
       printf '%s\n' "$(( probes + 1 ))" > "$RUN/gnome-probes"
-      # The old 150 probes and final check must miss even when the runner is slow.
+      # The old limit was 150 probes and a final check, which must all miss.
       (( probes >= 151 )) || exit 1
+      echo 1016.00 > "$RIG_TEST_CLOCK.new"
+      mv "$RIG_TEST_CLOCK.new" "$RIG_TEST_CLOCK"
     fi
     exec /bin/grep "$@" ;;
+  sleep) [ "$RIG_TEST_SHELL" = 16 ] || exec /bin/sleep "$@" ;;
   helper)
     case $1 in
       input) bind "$RUN/rig-input.sock" ;;
@@ -196,12 +209,10 @@ case ${0##*/} in
       *) hold ;;
     esac ;;
   gnome-shell)
-    start=$(monotonic_ms)
     case $RIG_TEST_SHELL in
       never) for i in $(seq 25); do echo "gnome-shell log line $i"; done; hold ;;
       exit) echo "gnome-shell log line crash"; exit 1 ;;
     esac
-    while (( $(monotonic_ms) - start < RIG_TEST_SHELL * 1000 )); do sleep 0.1; done
     touch "$RUN/.mutter-Xwaylandauth.fixture"
     echo 'Using public X11 display :0, (using :1 for managed X11 display)'
     echo 'GNOME Shell started at fixture'
@@ -210,13 +221,20 @@ esac
 STUB
   chmod +x "$stub/bwrap" "$stub/gnome-fixture"
   local command
-  for command in dbus-daemon pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-gnome gdbus xdpyinfo grep helper gnome-shell; do
+  for command in dbus-daemon pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-gnome gdbus xdpyinfo grep sleep helper gnome-shell; do
     ln -s gnome-fixture "$stub/$command"
   done
+  if [ "$shell" = 16 ]; then
+    gnome_rig=$fixture/rig
+    echo 1000.00 > "$fixture/clock"
+    sed "s|/proc/uptime|$fixture/clock|g" "$rig" > "$gnome_rig"
+    chmod +x "$gnome_rig"
+  fi
 
   start=$(monotonic_ms)
+  # The rig's own deadline (60 s by default) ends a failed start; the outer timeout only stops a rig that hangs.
   env PATH="$stub:$PATH" THALVI_RIG_STARTUP_TIMEOUT="$deadline" RIG_TEST_SHELL="$shell" RIG_TEST_SHM="$shm" RIG_TEST_PAUSE=0 \
-    timeout --kill-after=1s 30s "$rig" up --gnome --software \
+    RIG_TEST_CLOCK="$fixture/clock" timeout --kill-after=1s 120s "$gnome_rig" up --gnome --software \
     > "$THALVI_RIG_BASE/stdout" 2> "$THALVI_RIG_BASE/stderr" || rc=$?
   elapsed=$(( $(monotonic_ms) - start ))
   [ ! -s "$stub/compositor.pid" ] || IFS= read -r pid < "$stub/compositor.pid"
@@ -230,9 +248,13 @@ STUB
     fi
     return
   fi
-  local description='GNOME up waits for a shell that starts after the old 15 s limit and returns RUN_DIR'
+  local description='GNOME up waits for a shell that starts after the old 15 s limit, returns RUN_DIR and unshares the compositor network namespace'
   if [ "$shell" != never ] && [ "$shell" != exit ]; then
-    if [ "$rc" = 0 ] && [ "$elapsed" -ge 16000 ] && grep -q '^RUN_DIR=' "$THALVI_RIG_BASE/stdout"; then
+    local run
+    run=$(sed -n 's/^RUN_DIR=//p' "$THALVI_RIG_BASE/stdout")
+    if [ "$rc" = 0 ] && [ -n "$run" ] &&
+        grep -qx 1016.00 "$run/out/ready.at" &&
+        tr '\0' '\n' < "$run/bwrap-args" | grep -qx -- '--unshare-net'; then
       pass "$description"
     else
       cat "$THALVI_RIG_BASE/stderr" >&2
@@ -255,6 +277,46 @@ STUB
   else
     cat "$THALVI_RIG_BASE/stderr" >&2
     fail "$description (exit $rc in ${elapsed}ms)"
+  fi
+}
+
+# proof compares the GNOME compositor's network namespace with the host's: equal namespaces fail,
+# different ones pass. The stubbed exec client answers readlink, and the stubbed bwrap runs the
+# sandbox-side proof shell as a no-op since only the host-side check is under test.
+test_proof_gnome_netns() {
+  local fixture stub run host_net rc=0
+  fixture=$(mktemp -d "$scratch/case.XXXXXX")
+  stub=$fixture/stubs
+  mkdir "$stub"
+  stub_bwrap "$stub"
+  chmod +x "$stub/bwrap"
+  cat > "$stub/python3" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$RIG_TEST_NETNS"
+STUB
+  chmod +x "$stub/python3"
+  run=$fixture/run-proof
+  mkdir -p "$run/out" "$run/rt"
+  touch "$run/gnome" "$run/software"
+  python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$run/rt/rig-exec.sock"
+  host_net=$(readlink /proc/self/ns/net)
+
+  PATH="$stub:$PATH" RIG_TEST_NETNS="$host_net" "$rig" proof "$run" > /dev/null 2> "$fixture/shared.err" || rc=$?
+  if [ "$rc" = 1 ] && grep -Fq "shares the host's network namespace" "$fixture/shared.err" &&
+      grep -Fq 'FAIL:' "$run/out/isolation.txt"; then
+    pass 'proof fails when the GNOME compositor shares the host network namespace'
+  else
+    cat "$fixture/shared.err" >&2
+    fail "proof accepted a compositor sharing the host network namespace (exit $rc)"
+  fi
+
+  rc=0
+  PATH="$stub:$PATH" RIG_TEST_NETNS='net:[999999999]' "$rig" proof "$run" > /dev/null 2> "$fixture/private.err" || rc=$?
+  if [ "$rc" = 0 ] && grep -Fq 'ok:' "$run/out/isolation.txt"; then
+    pass 'proof passes when the GNOME compositor has its own network namespace'
+  else
+    cat "$fixture/private.err" >&2
+    fail "proof rejected a compositor with its own network namespace (exit $rc)"
   fi
 }
 
@@ -345,6 +407,87 @@ test_render_node_choice() {
   esac
 }
 
+# A stale PID file whose number now belongs to another process: here a sleep this test started.
+test_down_stale_pid() {
+  local run other
+  run=$(mktemp -d "$scratch/run-XXXXXX")
+  sleep 60 &
+  other=$!
+  echo "$other" > "$run/compositor.pid"
+  echo "$other" > "$run/app.pid"
+  "$rig" app-stop "$run"
+  echo "$other" > "$run/app.pid"
+  "$rig" down "$run" > /dev/null
+  if kill -0 "$other" 2>/dev/null; then
+    pass 'app-stop and down leave a process that is not the run'"'"'s holder running'
+  else
+    fail 'app-stop or down signalled a process that is not the run'"'"'s holder'
+  fi
+  kill "$other" 2>/dev/null || true
+}
+
+# A holder that does not end: a sleep that ignores SIGTERM and carries the run's name, as a holder does.
+test_down_unstopped() {
+  local run holder rc=0
+  run=$(mktemp -d "$scratch/run-XXXXXX")
+  bash -c 'trap "" TERM; exec -a "$0" sleep 60' "$run/rt" &
+  holder=$!
+  echo "$holder" > "$run/compositor.pid"
+  # shellcheck disable=SC2016 # $0 and $1 expand in the inner bash, not here
+  timeout 2s bash -c 'until grep -qF "$0" "/proc/$1/cmdline"; do sleep 0.05; done' "$run/rt" "$holder"
+  "$rig" down "$run" > /dev/null 2>&1 || rc=$?
+  if [ "$rc" != 0 ] && [ "$(cat "$run/compositor.pid")" = "$holder" ]; then
+    pass 'down fails and keeps the record while the holder is still running'
+  else
+    fail "down reported a running holder as stopped (exit $rc)"
+  fi
+  kill -KILL "$holder"
+}
+
+test_up_refused() {
+  local cmd=$1 base=$scratch/refused home=$scratch/refusing-home stub=$scratch/refusing-stubs rc=0
+  mkdir -p "$home/.config/thalvi-rig" "$stub"
+  echo 'run it in the test account' > "$home/.config/thalvi-rig/refuse"
+  # An `up` that wrongly goes ahead must not start real compositors.
+  printf '#!/bin/sh\nexit 1\n' > "$stub/bwrap"
+  chmod +x "$stub/bwrap"
+  HOME=$home THALVI_RIG_BASE=$base PATH="$stub:$PATH" THALVI_RIG_RENDER=hardware \
+    "$rig" "$cmd" > /dev/null 2> "$scratch/refused.err" || rc=$?
+  if [ "$rc" = 1 ] && grep -Fq 'run it in the test account' "$scratch/refused.err" && [ ! -e "$base" ]; then
+    pass "$cmd starts nothing in an account that refuses rig runs and says why"
+  else
+    cat "$scratch/refused.err" >&2
+    fail "$cmd in a refusing account (exit $rc)"
+  fi
+}
+
+test_preflight() {
+  local bin=$scratch/tools base=$scratch/new-base tool
+  mkdir "$bin"
+  for tool in bash id readlink dirname; do ln -s "$(command -v "$tool")" "$bin/$tool"; done
+  for tool in bwrap dbus-daemon python3 kwin_wayland Hyprland hyprctl wayland-info grim wtype; do
+    ln -s /bin/true "$bin/$tool"
+  done
+  if PATH=$bin THALVI_RIG_BASE=$base THALVI_RIG_VGEM=/dev/null "$rig" preflight && [ ! -e "$base" ]; then
+    pass 'preflight accepts a Hyprland-only host and creates no run directory'
+  else
+    fail 'preflight on a Hyprland-only host'
+  fi
+  rm "$bin/bwrap"
+  if PATH=$bin THALVI_RIG_BASE=$base THALVI_RIG_VGEM=/dev/null "$rig" preflight 2>"$scratch/missing.err"; then
+    fail 'preflight accepted a missing sandbox tool'
+  elif grep -q bwrap "$scratch/missing.err"; then
+    pass 'preflight names the missing sandbox tool'
+  else
+    fail 'preflight did not explain the missing tool'
+  fi
+}
+
+test_down_stale_pid
+test_down_unstopped
+test_up_refused up
+test_up_refused preflight
+test_preflight
 test_hyprland_startup 11000 60
 test_hyprland_startup never 3
 test_hyprland_startup 4000 3 1
@@ -352,6 +495,7 @@ test_gnome_startup 16 ''
 test_gnome_startup never 3
 test_gnome_startup exit ''
 test_gnome_startup 0 '' 1
+test_proof_gnome_netns
 test_render_node_choice render-node
 test_render_node_choice vgem
 test_render_node_choice primary-only

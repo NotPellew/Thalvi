@@ -2,17 +2,23 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
-use super::{Delivery, call_host};
-use crate::engine::AudioClip;
-use crate::host::{AudioDelivery, Host, HostError};
-use crate::metrics::{Metrics, Recorder, wav};
+use super::{Delivery, Lock, call_host};
+use crate::engine::{AudioClip, Screen};
+use crate::host::{AudioDelivery, Host, HostError, Restored};
+use crate::metrics::{Event, Metrics, Recorder, wav};
 use crate::private;
+use tokio::sync::watch;
 
 const LIFETIME: Duration = Duration::from_secs(300);
+
+/// How long after the last key of a paste the clipboard gets back what it held.
+pub(super) const RESTORE_AFTER: Duration = Duration::from_millis(500);
 
 /// Where a recording is pasted: the window bound at key-down, unless paste is off, its app is
 /// skipped or it is a terminal. Every app by default.
@@ -113,6 +119,12 @@ fn remove_expired(dir: &Path) {
     }
 }
 
+/// A lock before the clipboard handoff leaves the clip with the runner for the next unlock.
+pub enum AudioCopy {
+    Published(AudioFile, AudioDelivery),
+    Deferred(AudioClip),
+}
+
 /// The private recording is removed on expiry, failed handoff or shutdown.
 pub struct AudioFile(PathBuf);
 
@@ -152,6 +164,34 @@ impl Drop for AudioFile {
 }
 
 impl<H: Host + 'static> Delivery<H> {
+    /// Asks the host to put the clipboard back [`RESTORE_AFTER`] from now, instead of after an
+    /// earlier paste.
+    pub(super) fn restore_later(&self, metrics: Metrics) {
+        let host = Arc::clone(&self.host);
+        let clipboard = Arc::clone(&self.clipboard);
+        let due = tokio::time::Instant::now() + RESTORE_AFTER;
+        let restore = tokio::spawn(async move {
+            tokio::time::sleep_until(due).await;
+            // A new paste can abort this task while it waits here, before host work starts.
+            let _clipboard = clipboard.lock().await;
+            match call_host(host, &metrics, "restore_clipboard", H::restore_clipboard).await {
+                Ok(restored) => record_restore(&metrics, restored),
+                Err(HostError::Unsupported(_)) => {}
+                Err(error) => {
+                    tracing::warn!("The clipboard was not put back after a paste: {error}");
+                }
+            }
+        });
+        let earlier = self
+            .restore
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(restore);
+        if let Some(earlier) = earlier {
+            earlier.abort();
+        }
+    }
+
     /// Puts `text` on the clipboard.
     ///
     /// # Errors
@@ -170,7 +210,7 @@ impl<H: Host + 'static> Delivery<H> {
         }
         let config = config.clone();
         call_host(
-            std::sync::Arc::clone(&self.host),
+            Arc::clone(&self.host),
             &metrics,
             "audio_target",
             move |host| {
@@ -196,7 +236,9 @@ impl<H: Host + 'static> Delivery<H> {
         recorder: &Recorder,
         clip: AudioClip,
         target: Option<H::Target>,
-    ) -> Result<(AudioFile, AudioDelivery), HostError> {
+        screen: &watch::Receiver<Screen>,
+    ) -> Result<AudioCopy, HostError> {
+        let lock = Lock::watch(screen);
         let _clipboard = self.clipboard.lock().await;
         let call = if target.is_some() {
             "paste_audio"
@@ -204,16 +246,42 @@ impl<H: Host + 'static> Delivery<H> {
             "copy_audio"
         };
         self.call(recorder, call, move |host| {
+            if lock.stopped() {
+                return Ok(AudioCopy::Deferred(clip));
+            }
             let file = AudioFile::create(&clip).map_err(|error| {
                 HostError::NothingTyped(format!(
                     "Thalvi could not make a temporary WAV file: {error}"
                 ))
             })?;
+            if lock.stopped() {
+                return Ok(AudioCopy::Deferred(clip));
+            }
             let outcome = host.copy_audio(&file.0, target.as_ref())?;
-            Ok((file, outcome))
+            Ok(AudioCopy::Published(file, outcome))
         })
         .await
     }
+}
+
+/// Records what a clipboard restore did, as counts and the snapshot's latency, never contents.
+fn record_restore(metrics: &Metrics, restored: Restored) {
+    let (outcome, snapshot, fields) = match restored {
+        Restored::Back {
+            formats,
+            bytes,
+            skipped_formats,
+            snapshot,
+        } => (
+            "restored",
+            Some(snapshot),
+            json!({"formats": formats, "bytes": bytes, "skipped_formats": skipped_formats}),
+        ),
+        Restored::Newer => ("newer", None, json!({})),
+        Restored::Kept { why, snapshot } => ("kept", Some(snapshot), json!({"why": why})),
+        Restored::Nothing => ("nothing", None, json!({})),
+    };
+    metrics.metric(Event::ClipboardRestore, outcome, snapshot, fields);
 }
 
 #[test]
@@ -259,7 +327,7 @@ fn cleanup_only_removes_expired_audio_copies_and_interrupted_writes() {
 mod tests {
     use serde_json::json;
 
-    use super::AudioConfig;
+    use super::{AudioClip, AudioConfig, AudioCopy, Screen, watch};
     use crate::delivery::Delivery;
     use crate::delivery::fakes::FakeHost;
     use crate::host::HostError;
@@ -299,6 +367,28 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_lock_while_waiting_for_the_clipboard_keeps_audio_for_unlock_without_pasting() {
+        let delivery = Delivery::new(FakeHost::default());
+        let recorder = Recorder::disabled();
+        let target = delivery
+            .audio_target(recorder.metrics(), &AudioConfig::default())
+            .await;
+        let (sender, screen) = watch::channel(Screen::default());
+        let busy = delivery.clipboard.lock().await;
+        let clip = AudioClip::test_clip(vec![123, 456]);
+        let mut copy = std::pin::pin!(delivery.copy_audio(&recorder, clip, target, &screen));
+        assert!(futures_util::poll!(&mut copy).is_pending());
+        sender.send_modify(|state| state.set(true));
+        sender.send_modify(|state| state.set(false));
+        drop(busy);
+        let AudioCopy::Deferred(clip) = copy.await.unwrap() else {
+            panic!("published the recording after a lock");
+        };
+        assert_eq!(clip.samples(), [123, 456]);
+        assert_eq!(delivery.host.calls(), ["audio_target"]);
     }
 
     #[tokio::test]
