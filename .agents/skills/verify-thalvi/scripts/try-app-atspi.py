@@ -117,13 +117,12 @@ def text_value(acc):
     return None
 
 
-
 OPTION_ROLES = {"table cell", "menu item", "list item", "option", "tree item"}
 
 
-def option_nodes(combo):
+def option_nodes(root):
     result = []
-    for node in walk(combo):
+    for node in walk(root):
         if role(node) not in OPTION_ROLES:
             continue
         states = state_names(node)
@@ -154,22 +153,7 @@ def inside_combo(node):
 
 
 def popup_option_nodes(app):
-    result = []
-    for node in walk(app):
-        if role(node) not in OPTION_ROLES:
-            continue
-        if inside_combo(node):
-            continue
-        states = state_names(node)
-        parent = None
-        try:
-            parent = node.get_parent()
-        except Exception:
-            pass
-        parent_role = role(parent) if parent is not None else ""
-        if "transient" in states or parent_role in ("tree table", "menu", "list box"):
-            result.append(node)
-    return result
+    return [node for node in option_nodes(app) if not inside_combo(node)]
 
 
 def selected_option(nodes):
@@ -219,13 +203,6 @@ def scoped_options_ready(nodes):
         if parent_role != "menu":
             return True
     return False
-
-
-def live_option_nodes(app, combo):
-    popup = popup_option_nodes(app)
-    if popup:
-        return popup
-    return option_nodes(combo)
 
 
 def wait_options(app, combo, seconds, need_selected=False, opened=False):

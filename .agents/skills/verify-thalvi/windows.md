@@ -20,11 +20,12 @@ bash .agents/skills/verify-thalvi/scripts/try-app down
 `try-app.ps1` runs in Windows PowerShell 5.1 (keep it ASCII). It refuses to run
 without the marker, when the session is locked, or from session 0. `up` builds
 the checkout when stale, quits a running Thalvi, moves `%LOCALAPPDATA%\thalvi`
-aside, creates a marked test folder with the models hard-linked and starts the
+aside, puts a marked test folder in its place with the models hard-linked and starts the
 test build with a copy of the test config. One run at a time holds a journal
-lock; a second `up` waits up to 20 minutes and names the holder. `down` quits
-any Thalvi, restores the original data folder when the saved one exists (it
-deletes only a folder carrying its marker), restores the `Run` and
+lock; a second `up` waits up to 20 minutes and names the holder. `down` ends an
+`up` that still runs, quits any Thalvi, restores the original data folder when
+the saved one exists (it replaces only a folder carrying its marker, and can be
+run again if it was cut off), restores the `Run` and
 `StartupApproved\Run` values including absent ones, restores the clipboard from
 a user-only folder it then deletes, and restarts the resident app from its
 recorded path with `--login`, paused again if it was paused. It does not

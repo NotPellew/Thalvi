@@ -19,7 +19,7 @@ services.
 - `try-look` prints state and the Settings controls as kind, name, value and on/off, and saves a window-only picture.
 - `try-controls` presses a control by its exact name and types into a text field or drop-down; no or several matches exit 1 listing names.
 - `try-feed` plays a WAV into a scratch window and prints the arrived text (sending Ctrl+V on GNOME).
-- `try-down` stops everything the run started, including after a failed or interrupted up, and restores Windows state.
+- `try-down` stops everything the run started, including an `up` that still builds or was interrupted, and restores Windows state.
 
 ## How to get to it (user POV)
 
@@ -40,6 +40,7 @@ rig base; Windows needs an unlocked opted-in desktop session.
 5. `press "History & privacy"`, `type "Entries to keep" 50`, `look`: the field shows 50, not 20050.
 6. `feed .github/scripts/e2e/fixtures/dictation-feed.wav`: prints `The blue umbrella`; GNOME notes that it sent Ctrl+V into the scratch window.
 7. `down` twice: the second is a no-op; then `check` still exits 0.
+8. `up` in the background after a source changed, then `down` while it builds: `down` prints `stopped the up that was still running`, the build ends and no app starts.
 
 Run on Hyprland and GNOME. **Not run on Windows**: no opted-in PC was online. Only
 `up` as far as reading the controls, and `down`, were tried there, under Wine with a stub app.

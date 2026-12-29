@@ -380,6 +380,68 @@ function Test-RestorePartial {
     (-not (Test-Path -LiteralPath $backupDir)) -and (-not (Test-Path -LiteralPath $script:JournalPath))) 'down restores a run cut off after moving the data folder aside'
 }
 
+function Test-DownDuringBuild {
+  Clear-TestState
+  New-Item -ItemType Directory -Force -Path $script:DataDir | Out-Null
+  [System.IO.File]::WriteAllText((Join-Path $script:DataDir 'history.json'), 'original')
+  $helper = Join-Path $scratch 'up-helper.ps1'
+  $building = Join-Path $scratch 'building'
+  @'
+param([string]$TryScript, [string]$Building)
+. $TryScript
+function Get-CheckMissing {}
+function Ensure-Built {
+  $compiler = Start-Process (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile', '-Command', 'Start-Sleep -Seconds 120' -PassThru -WindowStyle Hidden
+  [System.IO.File]::WriteAllText($Building, [string]$compiler.Id)
+  $compiler.WaitForExit()
+  throw 'the build ended'
+}
+Invoke-Up
+'@ | Set-Content -LiteralPath $helper -Encoding ascii
+  $up = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') `
+    -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $helper, '-TryScript', $tryScript, '-Building', $building) `
+    -PassThru -WindowStyle Hidden
+  $script:Processes += $up
+  $reached = Wait-ForFile $building 30000
+  $out = (Invoke-Down) -join ' '
+  $compiler = Get-Process -Id ([int][System.IO.File]::ReadAllText($building)) -ErrorAction SilentlyContinue
+  $script:Processes += $compiler
+  $buildEnded = $null -eq $compiler -or $compiler.WaitForExit(10000)
+  Check ($reached -and $out -match 'stopped the up' -and $up.HasExited -and $buildEnded -and
+    [System.IO.File]::ReadAllText((Join-Path $script:DataDir 'history.json')) -eq 'original' -and
+    -not (Test-Path -LiteralPath $script:JournalPath)) 'down during a build ends up and its build, and nothing is taken over' "$out, up exited $($up.HasExited), build ended $buildEnded"
+}
+
+function Test-LostLock {
+  Clear-TestState
+  $mine = New-JournalObject 'build'
+  $other = New-JournalObject 'build'
+  Write-JsonFileAtomic $script:JournalPath $other
+  $refused = $false
+  try { Update-JournalFields $mine @{ stage = 'takeover' } } catch { $refused = $_.Exception.Message -match 'no longer holds' }
+  Check ($refused -and (Read-JsonFile $script:JournalPath).runId -eq $other.runId) 'a run that lost the lock cannot take it back'
+  Remove-Item -LiteralPath $script:JournalPath -Force
+}
+
+function Test-RestoreCutOffDelete {
+  # down was cut off while it deleted the test folder, before or after the original was back in its place.
+  foreach ($restored in @($false, $true)) {
+    Clear-TestState
+    $journal = New-JournalObject 'down'
+    $journal.takeover = $true
+    $journal.originalPresent = $true
+    $original = if ($restored) { $script:DataDir } else { $journal.backupDir }
+    New-Item -ItemType Directory -Force -Path $original, $journal.testDir | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $original 'history.json'), 'original')
+    [System.IO.File]::WriteAllText((Join-Path $journal.testDir 'half-deleted.txt'), 'test')
+    Write-JsonFileAtomic $script:JournalPath $journal
+    Invoke-Down
+    Check ([System.IO.File]::ReadAllText((Join-Path $script:DataDir 'history.json')) -eq 'original' -and
+      -not (Test-Path -LiteralPath $journal.testDir) -and -not (Test-Path -LiteralPath $journal.backupDir) -and
+      -not (Test-Path -LiteralPath $script:JournalPath)) "down finishes a down cut off while deleting (original back: $restored)"
+  }
+}
+
 function Test-RestoreNoOriginal {
   Clear-TestState
   New-Item -ItemType Directory -Force -Path $script:RunKey | Out-Null
@@ -554,7 +616,7 @@ try {
   # Never the Thalvi of whoever runs these tests.
   function Stop-AllThalvi {}
   foreach ($case in @('Test-Arguments', 'Test-CheckMarker', 'Test-LockAndJournal', 'Test-RestoreNormal',
-      'Test-DownOtherWorktree', 'Test-RestorePartial', 'Test-RestoreNoOriginal', 'Test-RestoreMarkerSafety',
+      'Test-DownOtherWorktree', 'Test-DownDuringBuild', 'Test-LostLock', 'Test-RestorePartial', 'Test-RestoreCutOffDelete', 'Test-RestoreNoOriginal', 'Test-RestoreMarkerSafety',
       'Test-ClipboardFormats', 'Test-ClipboardRestore', 'Test-PrivateDir', 'Test-BuildLog', 'Test-StartReleasesOutput',
       'Test-CutOffBeforeTakeover')) {
     try { & $case } catch { Fail "$case stopped: $($_.Exception.Message) $($_.ScriptStackTrace)" }

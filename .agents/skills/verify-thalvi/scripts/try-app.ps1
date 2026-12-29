@@ -399,6 +399,8 @@ function Ensure-Forms {
 function Get-ProcessStart([int]$ProcessId) {
   try {
     $p = Get-Process -Id $ProcessId -ErrorAction Stop
+    # An ended process can still be listed while another program holds a handle to it.
+    if ($p.HasExited) { return $null }
     return $p.StartTime.ToUniversalTime().ToString('o')
   } catch {
     return $null
@@ -513,7 +515,6 @@ function New-JournalObject([string]$Stage) {
   $dataParent = Split-Path -Parent $script:DataDir
   $dataName = Split-Path -Leaf $script:DataDir
   return [pscustomobject]@{
-    version = 1
     runId = $runId
     worktree = $script:Root
     stage = $Stage
@@ -527,6 +528,7 @@ function New-JournalObject([string]$Stage) {
     originalPresent = $false
     dataDir = $script:DataDir
     backupDir = (Join-Path $dataParent ($dataName + '.try-app-saved-' + $runId.Substring(0, 8)))
+    testDir = (Join-Path $dataParent ($dataName + '.try-app-test-' + $runId.Substring(0, 8)))
     resident = $null
     appExe = $null
     appConfig = $null
@@ -536,8 +538,15 @@ function New-JournalObject([string]$Stage) {
 }
 
 function Update-JournalFields($Journal, [hashtable]$Fields) {
-  foreach ($key in $Fields.Keys) { $Journal.$key = $Fields[$key] }
-  Write-JsonFileAtomic $script:JournalPath $Journal
+  $mutex = Lock-Journal
+  try {
+    $current = Read-JsonFile $script:JournalPath
+    if ($null -eq $current -or $current.runId -ne $Journal.runId -or $current.holderPid -ne $Journal.holderPid) {
+      throw 'this run no longer holds the machine'
+    }
+    foreach ($key in $Fields.Keys) { $Journal.$key = $Fields[$key] }
+    Write-JsonFileAtomic $script:JournalPath $Journal
+  } finally { Unlock-Journal $mutex }
 }
 
 function Test-JournalHolderAlive($Journal) {
@@ -900,7 +909,6 @@ function ConvertTo-ClipboardSnapshot($Data) {
   Ensure-Forms
   Add-Type -AssemblyName System.Drawing
   $empty = [pscustomobject]@{
-    formats = @()
     empty = $true
     text = $null
     html = $null
@@ -987,7 +995,6 @@ function ConvertTo-ClipboardSnapshot($Data) {
     throw "the clipboard holds a format try-app cannot restore ($($formats -join ', ')); copy text, a picture or files, or clear the clipboard, then run try-app up"
   }
   return [pscustomobject]@{
-    formats = $formats
     empty = $false
     text = $text
     html = $html
@@ -1602,9 +1609,25 @@ function Stop-RecordedHelpers($Journal) {
   }
 }
 
+# Ends an `up` of this worktree that still runs, whether it builds, waits for the machine or starts the app.
+function Stop-RunningUp {
+  $up = Read-JsonFile (Join-Path (Get-WorktreeDir) 'up.json')
+  if ($null -eq $up -or -not (Test-ProcessIdentity ([int]$up.pid) $up.start)) { return $false }
+  Stop-ProcessTree ([int]$up.pid)
+  $deadline = [DateTime]::UtcNow.AddSeconds(10)
+  while (Test-ProcessIdentity ([int]$up.pid) $up.start) {
+    if ([DateTime]::UtcNow -ge $deadline) { throw "could not stop the running up (pid $($up.pid))" }
+    Start-Sleep -Milliseconds 100
+  }
+  return $true
+}
+
+# The test folder leaves the data folder's place in one rename, so a down that is cut off while deleting it can be
+# run again. Invoke-DownJournal deletes it.
 function Restore-DataDir($Journal) {
   $dataDir = [string]$Journal.dataDir
   $backupDir = [string]$Journal.backupDir
+  $testDir = [string]$Journal.testDir
   $markerPath = Join-Path $dataDir '.try-app-test'
   $originalPresent = $Journal.originalPresent -eq $true
   $hasMarker = Test-Path -LiteralPath $markerPath -PathType Leaf
@@ -1614,7 +1637,7 @@ function Restore-DataDir($Journal) {
         if (-not $hasMarker) {
           throw "refusing to replace ${dataDir}: it has no try-app marker and the saved folder is still at $backupDir"
         }
-        Remove-Item -LiteralPath $dataDir -Recurse -Force
+        Move-Item -LiteralPath $dataDir -Destination $testDir
       }
       Move-Item -LiteralPath $backupDir -Destination $dataDir
       return
@@ -1628,7 +1651,7 @@ function Restore-DataDir($Journal) {
     throw "both the original data folder $dataDir and its saved copy $backupDir are missing"
   }
   if (Test-Path -LiteralPath $dataDir) {
-    if ($hasMarker) { Remove-Item -LiteralPath $dataDir -Recurse -Force }
+    if ($hasMarker) { Move-Item -LiteralPath $dataDir -Destination $testDir }
   }
 }
 
@@ -1679,6 +1702,8 @@ function Invoke-DownJournal($Journal, [string]$JournalPath) {
         [void](Invoke-AppCommandRaw $residentPath @('pause') 5000)
       }
     }
+    $testDir = [string]$Journal.testDir
+    if (Test-Path -LiteralPath $testDir) { Remove-Item -LiteralPath $testDir -Recurse -Force }
   }
   if (Test-Path -LiteralPath $script:PrivateDir) {
     Remove-Item -LiteralPath $script:PrivateDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -1693,21 +1718,24 @@ function Invoke-DownJournal($Journal, [string]$JournalPath) {
 
 function Invoke-Down {
   $journalPath = $script:JournalPath
+  $stoppedUp = Stop-RunningUp
+  if ($stoppedUp) { Write-Output 'down: stopped the up that was still running' }
   if (-not (Test-Path -LiteralPath $journalPath)) {
-    Write-Output 'down: nothing to stop'
+    if (-not $stoppedUp) { Write-Output 'down: nothing to stop' }
     return
   }
   $mutex = Lock-Journal
   $journal = $null
   try {
     if (-not (Test-Path -LiteralPath $journalPath)) {
-      Write-Output 'down: nothing to stop'
+      if (-not $stoppedUp) { Write-Output 'down: nothing to stop' }
       return
     }
     $journal = Read-JsonFile $journalPath
     if ($null -eq $journal) { throw "the journal $journalPath is unreadable" }
     if (Test-JournalHolderAlive $journal) {
       if ((Normalize-Path $journal.worktree) -ne (Normalize-Path $script:Root)) {
+        if ($stoppedUp) { return }
         throw "another worktree holds this machine: $($journal.worktree) (pid $($journal.holderPid), stage $($journal.stage)); run try-app down there"
       }
     }
@@ -1721,7 +1749,7 @@ function Invoke-Down {
   Invoke-DownJournal $journal $journalPath
   if (($journal.takeover) -eq $true) {
     Write-Output 'down: restored the machine'
-  } else {
+  } elseif (-not $stoppedUp) {
     Write-Output 'down: nothing to stop'
   }
 }
@@ -1772,8 +1800,7 @@ try { [System.Windows.Forms.Application]::Run($form) } finally { $form.Dispose()
   if ($null -ne $rawHelpers) { $helpers = @($rawHelpers) }
   if ($null -ne $helperStart) {
     $helpers += [pscustomobject]@{ pid = $helperPid; start = $helperStart }
-    $journal.helperPids = $helpers
-    Write-JsonFileAtomic $script:JournalPath $journal
+    Update-JournalFields $journal @{ helperPids = $helpers }
   }
   $hwnd = [IntPtr]::Zero
   try {
@@ -1850,6 +1877,9 @@ function Invoke-Up {
   }
   $journal = $null
   try {
+    [void](Stop-RunningUp)
+    $up = [pscustomobject]@{ pid = $PID; start = (Get-OwnProcessStart) }
+    Write-JsonFileAtomic (Join-Path (Get-WorktreeDir) 'up.json') $up
     $journal = Enter-TryAppLock 'build'
     $missing = @(Get-CheckMissing)
     if ($missing.Count -gt 0) {
@@ -1914,8 +1944,11 @@ function Invoke-Up {
       Move-Item -LiteralPath $dataDir -Destination $backupDir
     }
     Update-JournalFields $journal @{ stage = 'creating-test-data' }
-    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
-    [System.IO.File]::WriteAllText((Join-Path $dataDir '.try-app-test'), ([string]$journal.runId + "`n" + $script:Root + "`n"), (New-Object System.Text.UTF8Encoding $false))
+    # The marker is in the folder before the folder takes the data folder's place.
+    $testDir = [string]$journal.testDir
+    New-Item -ItemType Directory -Force -Path $testDir | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $testDir '.try-app-test'), ([string]$journal.runId + "`n" + $script:Root + "`n"), (New-Object System.Text.UTF8Encoding $false))
+    Move-Item -LiteralPath $testDir -Destination $dataDir
     $modelsSource = if ($originalPresent) { Join-Path $backupDir 'models' } else { '' }
     if (-not $modelsSource -or -not (Test-Path -LiteralPath $modelsSource)) {
       throw "the models folder is missing at $modelsSource; run try-app check"
@@ -1968,11 +2001,12 @@ function Invoke-Up {
       throw "the app exited at once: $(Get-LogTail $appLog 8)"
     }
     $appPids = @([pscustomobject]@{ pid = $appPid; start = $appStart })
-    $journal.appPids = $appPids
-    $journal.holderPid = $appPid
-    $journal.holderStart = $appStart
-    $journal.stage = 'app-started'
-    Write-JsonFileAtomic $script:JournalPath $journal
+    Update-JournalFields $journal @{
+      appPids = $appPids
+      holderPid = $appPid
+      holderStart = $appStart
+      stage = 'app-started'
+    }
     $state = $null
     $deadline = [DateTime]::UtcNow.AddSeconds(90)
     while ([DateTime]::UtcNow -lt $deadline) {
@@ -2049,15 +2083,12 @@ function Invoke-Up {
     if ($null -eq $journal) {
       Stop-TryApp $message "$($script:Self) up"
     }
-    $fresh = $null
-    if (Test-Path -LiteralPath $script:JournalPath) { $fresh = Read-JsonFile $script:JournalPath }
-    if ($null -eq $fresh -or ($fresh.takeover) -ne $true) {
-      if (Test-Path -LiteralPath $script:JournalPath) {
-        $current = Read-JsonFile $script:JournalPath
-        if ($null -eq $current -or [string]$current.runId -eq [string]$journal.runId) {
-          Remove-Item -LiteralPath $script:JournalPath -Force -ErrorAction SilentlyContinue
-        }
-      }
+    $fresh = Read-JsonFile $script:JournalPath
+    if ($null -eq $fresh -or $fresh.runId -ne $journal.runId) {
+      Stop-TryApp $message "$($script:Self) up"
+    }
+    if ($fresh.takeover -ne $true) {
+      Remove-Item -LiteralPath $script:JournalPath -Force -ErrorAction SilentlyContinue
       if (Test-Path -LiteralPath $script:PrivateDir) {
         Remove-Item -LiteralPath $script:PrivateDir -Recurse -Force -ErrorAction SilentlyContinue
       }

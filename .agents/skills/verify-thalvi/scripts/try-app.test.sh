@@ -482,6 +482,10 @@ count=0
 if [ -f "${CARGO_TEST_COUNT:?}" ]; then read -r count < "$CARGO_TEST_COUNT"; fi
 count=$((count + 1))
 printf '%s\n' "$count" > "$CARGO_TEST_COUNT"
+if [ -n "${CARGO_TEST_HOLD_FILE:-}" ]; then
+  printf '%s\n' "$$" > "$CARGO_TEST_HOLD_FILE"
+  sleep 60
+fi
 mkdir -p target/debug
 printf 'fake-app-%s\n' "$count" > target/debug/thalvi-desktop
 chmod +x target/debug/thalvi-desktop
@@ -633,6 +637,33 @@ test_cut_off_up() {
   fi
 }
 
+test_down_during_build() {
+  local repo=$1 base=$2
+  local try="$repo/.agents/skills/verify-thalvi/scripts/try-app"
+  local rig_log="$scratch/build-rig.log" hold="$scratch/build-hold"
+  local -a env_args=(PATH="$stubs_test_path" HOME="$scratch/home" THALVI_RIG_BASE="$base" THALVI_RIG_VGEM="$scratch/vgem" CARGO_TEST_LOG="$scratch/cargo.log" CARGO_TEST_COUNT="$scratch/cargo.count" RIG_TEST_LOG="$rig_log")
+  local up_pid cargo_pid out rc _
+  : > "$rig_log"
+  touch "$repo/crates/thalvi-app/src/main.rs"
+  env "${env_args[@]}" CARGO_TEST_HOLD_FILE="$hold" bash "$try" up > "$scratch/build-up.out" 2>&1 &
+  up_pid=$!
+  background+=("$up_pid")
+  for _ in $(seq 1 200); do
+    [ -s "$hold" ] && break
+    sleep 0.05
+  done
+  cargo_pid=$(cat "$hold")
+  background+=("$cargo_pid")
+  out=$(env "${env_args[@]}" bash "$try" down 2>&1) && rc=0 || rc=$?
+  if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'stopped the up' && ! kill -0 "$up_pid" 2>/dev/null &&
+    ! kill -0 "$cargo_pid" 2>/dev/null && ! grep -q '^up ' "$rig_log"; then
+    pass 'down during a build ends up and its build, and no rig starts'
+  else
+    printf '%s\n' "$out" >&2
+    fail "down during a build (exit $rc)"
+  fi
+}
+
 test_arguments
 test_atspi_matching
 
@@ -651,4 +682,5 @@ done
 test_check_failures "$fake_repo" "$stubs_test_path" "$base"
 test_up_stale_and_down "$fake_repo" "$base"
 test_cut_off_up "$fake_repo" "$base"
+test_down_during_build "$fake_repo" "$base"
 exit "$status"
