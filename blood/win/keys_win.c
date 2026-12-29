@@ -3,7 +3,7 @@
 #include <windows.h>
 #include <stdint.h>
 
-enum { ROWS = 32, EVENTS = 64 };
+enum { ROWS = 32, EVENTS = 64, ENTERED = 16 };
 enum { CTRL = 1, SHIFT = 2, ALT = 4, LOGO = 8 };
 enum { ALT_RIGHT = 0x38 };
 // How long AltGr must be down alone to count: it also types characters such as `@` together with another key.
@@ -40,6 +40,11 @@ static struct {
     HANDLE thread, ready;
     DWORD thread_id, error;
 } keys;
+// Where Enter was pressed lately, and when. It outlives a change of the keys.
+static struct {
+    HWND window;
+    ULONGLONG time;
+} entered[ENTERED];
 static SRWLOCK lock = SRWLOCK_INIT;
 
 static bool is_down(int vk) {
@@ -155,11 +160,30 @@ static verdict_t on_altgr(uint32_t at, const KBDLLHOOKSTRUCT *event, bool down) 
     return PASS;
 }
 
+// Notes that Enter was pressed in the window in front, in place of the oldest press.
+static void note_enter(void) {
+    HWND front = GetForegroundWindow();
+    uint32_t at = 0;
+    AcquireSRWLockExclusive(&lock);
+    for (uint32_t i = 0; i < ENTERED; i++) {
+        if (entered[i].window == front) {
+            at = i;
+            break;
+        }
+        if (entered[i].time < entered[at].time) at = i;
+    }
+    entered[at].window = front;
+    entered[at].time = GetTickCount64();
+    ReleaseSRWLockExclusive(&lock);
+}
+
 static LRESULT CALLBACK hook(int code, WPARAM message, LPARAM at) {
     const KBDLLHOOKSTRUCT *event = (const KBDLLHOOKSTRUCT *)at;
+    bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+    // One that a program sends, such as the on-screen keyboard, starts a line as well.
+    if (code == HC_ACTION && down && event->vkCode == VK_RETURN) note_enter();
     // What programs send, this one's pasting included, is no key press.
     if (code != HC_ACTION || (event->flags & LLKHF_INJECTED)) return CallNextHookEx(nullptr, code, message, at);
-    bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
     verdict_t verdict = PASS;
     AcquireSRWLockExclusive(&lock);
     for (uint32_t i = 0; i < keys.count; i++) {
@@ -244,6 +268,17 @@ int32_t thalvi_key_next(void) {
 // How many milliseconds ago the last event of `thalvi_key_next` happened; negative when nobody knows.
 int32_t thalvi_key_age(void) {
     return (int32_t)(GetTickCount64() - keys.last);
+}
+
+// How many milliseconds ago Enter was last pressed in `window`; negative when nobody saw it.
+int32_t thalvi_key_entered(uint64_t window) {
+    int32_t age = -1;
+    AcquireSRWLockExclusive(&lock);
+    for (uint32_t i = 0; i < ENTERED; i++) {
+        if (window != 0 && (uint64_t)(uintptr_t)entered[i].window == window) age = (int32_t)(GetTickCount64() - entered[i].time);
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return age;
 }
 
 // Gives all keys back and forgets them.

@@ -457,7 +457,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         }
         let bound = std.sys.Clock.now()
         let window = DesktopSys.window_front()
-        let start = Start { window, name: name_of(window), title: title_of(window), key: .None, follows: recent.has(window, std.sys.Clock.now()) }
+        let start = Start { window, name: name_of(window), title: title_of(window), key: .None, pasted: recent.last(window, std.sys.Clock.now()) }
         host_call("capture_target", if window == 0 { "unsupported" } else { "ok" }, bound)
         if pressed is .Some(event) {
             if event.action == .PasteLast {
@@ -650,9 +650,17 @@ priv fn heard_wake(mut detector: Option<Wake>, mut framer: Framer, mut stats: Wa
 /// The windows pasted into lately, and when.
 pub struct Recent { priv pastes: Vec<(u64, u64)> = [] }
 
-pub fn Recent.has(r: Recent, window: u64, now: u64) -> bool {
-    for (known, at) in r.pastes { if known == window && now - at < CONTINUES_MS * 1_000_000 { return true } }
-    false
+/// When the last paste into `window` was that the next one there may continue.
+pub fn Recent.last(r: Recent, window: u64, now: u64) -> Option<u64> {
+    for (known, at) in r.pastes { if known == window && now - at < CONTINUES_MS * 1_000_000 { return .Some(at) } }
+    .None
+}
+
+/// Whether a text goes on after the paste at `pasted`. It starts a line or a message when Enter was pressed `entered` milliseconds
+/// ago and thus after that paste; negative when it was not pressed.
+pub fn goes_on(pasted: Option<u64>, now: u64, entered: i32) -> bool {
+    let .Some(at) = pasted else { return false }
+    entered < 0 || now - std.num.min(entered.to_u64() * 1_000_000, now) < at
 }
 
 /// Notes a paste, and forgets the windows whose time is up.
@@ -711,8 +719,8 @@ priv struct Start {
     title: str
     /// The press that started it; without one it was the wake word.
     key: Option<KeyEvent>
-    /// Right after another dictation into the same window.
-    follows: bool
+    /// When the last paste into the same window was, for as long as this one may continue it.
+    pasted: Option<u64>
 }
 
 /// Where the text ended up.
@@ -1134,12 +1142,12 @@ priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hand
 /// Pastes `text` where the dictation started, with Enter after it when wanted, and says what became of it. While that takes long,
 /// `turn` hears again and again whether the desktop asks the user for permission.
 priv fn deliver(start: Start, text: str, enter: bool, settings: Settings, links: bool, learns: bool, mut learning: Learning, turn: |bool|) -> (Landed, str)
-    needs { DesktopSys, Fields, Pasting, Recording, std.sys.Clock } {
+    needs { DesktopSys, Fields, Pasting, KeySys, Recording, std.sys.Clock } {
     if !enter && text.contains("\n") && DesktopSys.window_terminal(start.window) != 0 {
         let copied = copy_text(text)
         return (.Nowhere, if copied { "Copied, not pasted: line breaks can run commands in a terminal" } else { "Not pasted: line breaks can run commands in a terminal" })
     }
-    let spaced = if start.follows { continued(text) } else { text.clone() }
+    let spaced = if goes_on(start.pasted, std.sys.Clock.now(), KeySys.key_entered(start.window)) { continued(text) } else { text.clone() }
     let unlinked = ""
     if links && settings.references.any() {
         let cut = cut_references(spaced)

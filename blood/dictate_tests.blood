@@ -3,13 +3,13 @@ namespace thalvi
 test "each window remembers its last paste for five minutes" {
     let minute: u64 = 60_000_000_000
     let r = Recent {}
-    assert !r.has(1, minute)
+    assert r.last(1, minute) is .None
     r.add(1, minute)
     r.add(2, 3 * minute)
-    assert r.has(1, 5 * minute) && r.has(2, 5 * minute) && !r.has(3, 5 * minute)
-    assert !r.has(1, 6 * minute) && r.has(2, 6 * minute)
+    assert r.last(1, 5 * minute) is .Some(_) && r.last(2, 5 * minute) is .Some(_) && r.last(3, 5 * minute) is .None
+    assert r.last(1, 6 * minute) is .None && r.last(2, 6 * minute) is .Some(_)
     r.add(1, 7 * minute)
-    assert r.has(1, 11 * minute) && !r.has(2, 11 * minute)
+    assert r.last(1, 11 * minute) is .Some(_) && r.last(2, 11 * minute) is .None
 }
 
 test "after sending a window's text off, the next one there starts afresh" {
@@ -17,7 +17,13 @@ test "after sending a window's text off, the next one there starts afresh" {
     r.add(1, 5)
     r.add(2, 5)
     r.forget(1)
-    assert !r.has(1, 6) && r.has(2, 6)
+    assert r.last(1, 6) is .None && r.last(2, 6) is .Some(_)
+}
+
+test "a dictation goes on after the last paste unless Enter was pressed since" {
+    let ms: u64 = 1_000_000
+    assert !goes_on(.None, 900 * ms, -1) && goes_on(.Some(500 * ms), 900 * ms, -1)
+    assert goes_on(.Some(500 * ms), 900 * ms, 401) && !goes_on(.Some(500 * ms), 900 * ms, 399)
 }
 
 priv fn waits(s: Settings, text: str) -> str {

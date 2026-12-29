@@ -3,6 +3,7 @@
 #include "desktop.h"
 #include "hyprland.h"
 #include "overlay_linux.h"
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -18,13 +19,13 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { ROWS = 32, EVENTS = 64 };
+enum { ROWS = 32, EVENTS = 64, ENTERS = 2, ENTERED = 16 };
 enum { WORKS = 0, IN_USE = 1, IMPOSSIBLE = 2 };
 enum { SCAN_F1 = 0x3B, SCAN_F10 = 0x44, SCAN_F11 = 0x57, SCAN_F12 = 0x58 };
 
 typedef struct {
     uint32_t keycode;
-    char name[4];  // As Hyprland names the key.
+    char name[12]; // As Hyprland names the key.
     bool hold;     // Its release matters too.
     int32_t refused;
     bool down;     // Its release was not reported yet.
@@ -33,6 +34,8 @@ typedef struct {
 static struct {
     row_t rows[ROWS];
     uint32_t count;
+    row_t enters[ENTERS];  // Both Enter keys, which the app in front gets too.
+    uint64_t front;        // The window in front when the event being handled came.
     struct {
         int32_t event;  // A row's number from 1 on when it went down, and minus that when it came up.
         int64_t time;
@@ -48,6 +51,12 @@ static struct {
     size_t filled;
 } keys = {.socket = -1, .events = -1, .guard = -1};
 
+// Where Enter was pressed lately, and when. It outlives a change of the keys.
+static struct {
+    uint64_t window;
+    int64_t time;
+} entered[ENTERED];
+
 // How a bind can spell a key. `unbind` removes every bind with one spelling, so ours get one that no other bind has: the
 // user's own bind on the key then works beside ours and stays when ours goes.
 enum { CODE, UPPER, LOWER, SPELLINGS };
@@ -61,7 +70,8 @@ typedef struct {
 
 static const char *spelling(const row_t *row, int as, char out[16]) {
     if (as == CODE) snprintf(out, 16, "code:%u", row->keycode);
-    else snprintf(out, 16, "%c%s", as == UPPER ? 'F' : 'f', row->name + 1);
+    else snprintf(out, 16, "%s", row->name);
+    for (char *c = out; as == LOWER && *c; c++) *c = (char)tolower((unsigned char)*c);
     return out;
 }
 
@@ -167,6 +177,37 @@ static int32_t bind_row(uint32_t at) {
     return IMPOSSIBLE;
 }
 
+// Has Hyprland announce an Enter key whichever modifiers are held, and still give it to the app in front.
+static void bind_enter(row_t *row) {
+    owners_t owners;
+    char request[96], key[16];
+    int as = 0;
+    row->refused = IMPOSSIBLE;
+    if (find_owners(row, &owners)) {
+        unbind(row, &owners);
+        while (as < SPELLINGS && owners.others[as]) as++;
+        if (as < SPELLINGS) {
+            snprintf(request, sizeof request, "keyword bindni , %s, event, %senter", spelling(row, as, key), keys.prefix);
+            if (hyprland_command(request)) row->refused = WORKS;
+        }
+    }
+    if (row->refused != WORKS) fprintf(stderr, "Hyprland does not report %s, so a dictation after it may start with a space.\n", row->name);
+}
+
+// Notes that Enter was pressed in the window in front, in place of the oldest press.
+static void note_enter(void) {
+    uint32_t at = 0;
+    for (uint32_t i = 0; i < ENTERED; i++) {
+        if (entered[i].window == keys.front) {
+            at = i;
+            break;
+        }
+        if (entered[i].time < entered[at].time) at = i;
+    }
+    entered[at].window = keys.front;
+    entered[at].time = keys.now;
+}
+
 // Hyprland keeps a bind after its program ends, however that happens, so a process that outlives this
 // one removes them: it waits until this process closes the pipe or dies.
 static bool start_guard(void) {
@@ -185,6 +226,7 @@ static bool start_guard(void) {
         char byte;
         while (read(STDIN_FILENO, &byte, 1) < 0 && errno == EINTR) {}
         for (uint32_t i = 0; i < keys.count; i++) give_back(&keys.rows[i]);
+        for (uint32_t i = 0; i < ENTERS; i++) give_back(&keys.enters[i]);
         _exit(0);
     }
     close(ends[0]);
@@ -214,6 +256,9 @@ static void release_all(void) {
     }
 }
 
+// How Hyprland announces that another window is in front, followed by its address.
+static const char FRONT[] = "activewindowv2>>";
+
 static void handle(const char *event) {
     if (strcmp(event, "configreloaded>>") == 0) {
         release_all();
@@ -224,11 +269,20 @@ static void handle(const char *event) {
             row->refused = bind_row(i);
             if (row->refused != WORKS) fprintf(stderr, "%s stopped working when Hyprland reloaded its config.\n", row->name);
         }
+        for (uint32_t i = 0; i < ENTERS; i++) bind_enter(&keys.enters[i]);
+        return;
+    }
+    if (starts_with(event, FRONT)) {
+        keys.front = strtoull(event + strlen(FRONT), nullptr, 16);
         return;
     }
     uint32_t at;
     char what[8];
     if (!starts_with(event, "custom>>") || !starts_with(event + 8, keys.prefix)) return;
+    if (strcmp(event + 8 + strlen(keys.prefix), "enter") == 0) {
+        note_enter();
+        return;
+    }
     if (sscanf(event + 8 + strlen(keys.prefix), "%u-%7s", &at, what) != 2 || at >= keys.count) return;
     row_t *row = &keys.rows[at];
     if (strcmp(what, "down") == 0) {
@@ -240,8 +294,8 @@ static void handle(const char *event) {
     }
 }
 
-// Reads Hyprland's events as they come and passes on those about the keys, each behind the time it came: Hyprland does not say
-// when a key moved, and the app may be busy for a second, such as while it connects to a server.
+// Reads Hyprland's events as they come and passes on those about the keys and the window in front, each behind the time it
+// came: Hyprland does not say when a key moved, and the app may be busy for a second, such as while it connects to a server.
 static void *listen_to_hyprland(void *out) {
     int pipe_end = (int)(intptr_t)out;
     static char buffer[8192];
@@ -258,7 +312,8 @@ static void *listen_to_hyprland(void *out) {
         char *line = buffer;
         for (char *end; (end = strchr(line, '\n')); line = end + 1) {
             *end = 0;
-            if (strcmp(line, "configreloaded>>") == 0 || (starts_with(line, "custom>>") && starts_with(line + 8, keys.prefix)))
+            if (strcmp(line, "configreloaded>>") == 0 || starts_with(line, FRONT)
+                || (starts_with(line, "custom>>") && starts_with(line + 8, keys.prefix)))
                 dprintf(pipe_end, "%" PRId64 " %s\n", now, line);
         }
         filled -= (size_t)(line - buffer);
@@ -341,6 +396,10 @@ int32_t hyprland_key_start(void) {
     snprintf(keys.prefix, sizeof keys.prefix, "thalvi-blood-%d-", getpid());
     keys.socket = hyprland_connect(".socket2.sock");
     if (keys.socket < 0) return 1;
+    keys.enters[0] = (row_t){.keycode = 36, .name = "Return"};
+    keys.enters[1] = (row_t){.keycode = 104, .name = "KP_Enter"};
+    // Changes from here on arrive as events.
+    keys.front = hyprland_window_front();
     // The guard starts before the binds, so it must try every key that may get one.
     for (uint32_t i = 0; i < keys.count; i++) keys.rows[i].refused = keys.rows[i].keycode ? WORKS : IMPOSSIBLE;
     if (!hyprland_ask("binds") || !start_guard() || !start_listener()) {
@@ -358,6 +417,7 @@ int32_t hyprland_key_start(void) {
         }
         if (row->refused == WORKS) row->refused = bind_row(i);
     }
+    for (uint32_t i = 0; i < ENTERS; i++) bind_enter(&keys.enters[i]);
     return 0;
 }
 
@@ -383,6 +443,15 @@ int32_t hyprland_key_next(void) {
 // How many milliseconds ago the last event of `hyprland_key_next` happened.
 int32_t hyprland_key_age(void) {
     return (int32_t)(now_ms() - keys.last);
+}
+
+// How many milliseconds ago Enter was last pressed in `window`; negative when nobody saw it.
+int32_t hyprland_key_entered(uint64_t window) {
+    take_events();
+    for (uint32_t i = 0; i < ENTERED; i++) {
+        if (window != 0 && entered[i].window == window) return (int32_t)(now_ms() - entered[i].time);
+    }
+    return -1;
 }
 
 // Gives all keys back and forgets them.

@@ -49,8 +49,9 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - **Microphone:** the one chosen in Thalvi's settings, or the default one. When it goes away, Blood opens it again as soon as it
   is back. Only one Blood runs at a time.
 - Changed settings count from the next dictation on, without a restart.
-- A dictation into a window that got one in the last five minutes starts with a space. No app is asked what stands
-  before the cursor, so after Enter or a click elsewhere the space is one too many.
+- A dictation into a window that got one in the last five minutes starts with a space. Not after
+  Enter, with or without Shift: the keyboard hook sees it on Windows, and on Hyprland a bind that leaves the key to the app. No app
+  is asked what stands before the cursor, so after a click elsewhere the space is one too many, and after Enter and typed words it is missing.
 - **Your corrections:** with Thalvi's switch on, the text field of a paste is read for up to five minutes. What the user made of
   the pasted text goes beside the dictation in the history; nothing around it is kept or logged (`learn.blood`, `field.blood`).
   A window that hangs delays nothing.
