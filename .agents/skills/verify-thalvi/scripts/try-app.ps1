@@ -89,6 +89,11 @@ public static class TryAppWin32 {
     public IntPtr hStdError;
   }
   [StructLayout(LayoutKind.Sequential)]
+  private struct STARTUPINFOEX {
+    public STARTUPINFO StartupInfo;
+    public IntPtr lpAttributeList;
+  }
+  [StructLayout(LayoutKind.Sequential)]
   private struct PROCESS_INFORMATION {
     public IntPtr hProcess;
     public IntPtr hThread;
@@ -106,7 +111,14 @@ public static class TryAppWin32 {
   [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
   private static extern bool CreateProcessW(string app, StringBuilder commandLine, IntPtr processAttributes,
     IntPtr threadAttributes, bool inheritHandles, uint creationFlags, IntPtr environment, string currentDirectory,
-    ref STARTUPINFO startupInfo, out PROCESS_INFORMATION processInformation);
+    ref STARTUPINFOEX startupInfo, out PROCESS_INFORMATION processInformation);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, uint flags, ref IntPtr size);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute, IntPtr value,
+    IntPtr size, IntPtr previousValue, IntPtr returnSize);
+  [DllImport("kernel32.dll")]
+  private static extern void DeleteProcThreadAttributeList(IntPtr list);
   [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
   private static extern IntPtr CreateFileW(string name, uint access, uint share, ref SECURITY_ATTRIBUTES attributes,
     uint disposition, uint flags, IntPtr template);
@@ -199,17 +211,32 @@ public static class TryAppWin32 {
       CloseHandle(log);
       throw new Win32Exception(Marshal.GetLastWin32Error(), "could not open NUL");
     }
-    STARTUPINFO si = new STARTUPINFO();
-    si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
-    si.dwFlags = 0x100;
-    si.hStdInput = nul;
-    si.hStdOutput = log;
-    si.hStdError = log;
-    PROCESS_INFORMATION pi;
+    STARTUPINFOEX si = new STARTUPINFOEX();
+    si.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
+    si.StartupInfo.dwFlags = 0x100;
+    si.StartupInfo.hStdInput = nul;
+    si.StartupInfo.hStdOutput = log;
+    si.StartupInfo.hStdError = log;
+    PROCESS_INFORMATION pi = new PROCESS_INFORMATION();
     StringBuilder cmd = new StringBuilder(CommandLine(app, args));
-    uint flags = 0x08000000 | 0x00000200;
-    bool ok = CreateProcessW(app, cmd, IntPtr.Zero, IntPtr.Zero, true, flags, IntPtr.Zero, cwd, ref si, out pi);
+    uint flags = 0x08000000 | 0x00000200 | 0x00080000;
+    // Only these two handles go to the child. It would otherwise keep the caller's output pipe open, and an agent
+    // reading that pipe would wait until the app quits.
+    IntPtr handles = Marshal.AllocHGlobal(2 * IntPtr.Size);
+    Marshal.WriteIntPtr(handles, 0, log);
+    Marshal.WriteIntPtr(handles, IntPtr.Size, nul);
+    IntPtr size = IntPtr.Zero;
+    InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+    si.lpAttributeList = Marshal.AllocHGlobal(size);
+    bool listed = InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, ref size);
+    bool ok = listed
+      && UpdateProcThreadAttribute(si.lpAttributeList, 0, new IntPtr(0x00020002), handles, new IntPtr(2 * IntPtr.Size),
+        IntPtr.Zero, IntPtr.Zero)
+      && CreateProcessW(app, cmd, IntPtr.Zero, IntPtr.Zero, true, flags, IntPtr.Zero, cwd, ref si, out pi);
     int error = Marshal.GetLastWin32Error();
+    if (listed) DeleteProcThreadAttributeList(si.lpAttributeList);
+    Marshal.FreeHGlobal(si.lpAttributeList);
+    Marshal.FreeHGlobal(handles);
     CloseHandle(log);
     CloseHandle(nul);
     if (!ok) throw new Win32Exception(error, "could not start " + app);
@@ -421,22 +448,26 @@ function Write-JsonFileAtomic([string]$Path, $Value) {
     [System.IO.File]::Move($tmp, $Path)
     return
   }
-  $moved = $false
-  for ($i = 0; $i -lt 50; $i++) {
-    try {
-      [System.IO.File]::Replace($tmp, $Path, [NullString]::Value)
-      $moved = $true
-      break
-    } catch [System.IO.IOException] {
-      Start-Sleep -Milliseconds 20
-    } catch [System.UnauthorizedAccessException] {
-      Start-Sleep -Milliseconds 20
+  # The path is missing for a moment, and a waiting run must not take that for a free machine.
+  $mutex = Lock-Journal
+  try {
+    $moved = $false
+    for ($i = 0; $i -lt 50; $i++) {
+      try {
+        [System.IO.File]::Replace($tmp, $Path, [NullString]::Value)
+        $moved = $true
+        break
+      } catch [System.IO.IOException] {
+        Start-Sleep -Milliseconds 20
+      } catch [System.UnauthorizedAccessException] {
+        Start-Sleep -Milliseconds 20
+      }
     }
-  }
-  if (-not $moved) {
-    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
-    [System.IO.File]::Move($tmp, $Path)
-  }
+    if (-not $moved) {
+      Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+      [System.IO.File]::Move($tmp, $Path)
+    }
+  } finally { Unlock-Journal $mutex }
 }
 
 function Save-NewJournalExclusive([string]$Path, $Journal) {
@@ -534,7 +565,9 @@ function Enter-TryAppLock([string]$Stage) {
         $journal = Read-JsonFile $journalPath
         if ($null -eq $journal) {
           $action = 'retry'
-        } elseif (Test-JournalHolderAlive $journal) {
+        } elseif ((Test-JournalHolderAlive $journal) -and -not ([string]$journal.stage -eq 'app-started' -and
+            (Normalize-Path $journal.worktree) -eq (Normalize-Path $script:Root))) {
+          # This worktree's own running app is replaced, as on Linux; waiting for it would never end.
           $action = 'wait'
         } else {
           $journal.holderPid = $PID
@@ -563,7 +596,7 @@ function Enter-TryAppLock([string]$Stage) {
       continue
     }
     if ($action -eq 'cleanup') {
-      [Console]::Out.WriteLine("try-app: cleaning up the interrupted run in $($journal.worktree)")
+      [Console]::Out.WriteLine("try-app: cleaning up the earlier run in $($journal.worktree)")
       Invoke-DownJournal $journal $journalPath
       continue
     }
@@ -670,17 +703,13 @@ function Write-CheckMissing([string[]]$Missing, [string]$Desktop) {
   [Console]::Error.WriteLine("next: install the missing items, then run $($script:Self) check")
 }
 
-function Assert-CheckReady([string]$Desktop) {
+function Invoke-Check {
+  param([string]$Desktop = 'windows')
   $missing = @(Get-CheckMissing)
   if ($missing.Count -gt 0) {
     Write-CheckMissing $missing $Desktop
     exit 1
   }
-}
-
-function Invoke-Check {
-  param([string]$Desktop = 'windows')
-  Assert-CheckReady $Desktop
   Write-Output "check: ready ($Desktop)"
 }
 
@@ -713,18 +742,18 @@ function Test-StateSettled($State) {
   return 2
 }
 
-function Get-LogTail([string]$Path, [int]$Lines = 10) {
+function Get-LogTail([string]$Path, [int]$Count = 10) {
   if (-not (Test-Path -LiteralPath $Path)) { return '' }
   $text = ''
   try { $text = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8) } catch { return '' }
   $lines = @($text -split "`r?`n" | Where-Object { $_.Trim().Length -gt 0 })
   if ($lines.Count -eq 0) { return '' }
-  return (($lines | Select-Object -Last $Lines) -join ' | ')
+  return (($lines | Select-Object -Last $Count) -join ' | ')
 }
 
 function Stop-ProcessTree([int]$ProcessId) {
   if ($ProcessId -le 0) { return }
-  try { & taskkill.exe /PID $ProcessId /T /F 2>&1 | Out-Null } catch {}
+  & cmd.exe /d /c "taskkill.exe /PID $ProcessId /T /F >nul 2>&1"
 }
 
 function Test-ForbiddenConfig($Node) {
@@ -745,6 +774,13 @@ function Test-ForbiddenConfig($Node) {
     }
   }
   return $null
+}
+
+# cmd.exe redirects, because Windows PowerShell 5.1 turns redirected stderr, such as cargo's progress, into an
+# error that stops the script.
+function Invoke-Logged([string]$CommandLine, [string]$Log) {
+  & cmd.exe /d /s /c "$CommandLine >> `"$Log`" 2>&1"
+  return $LASTEXITCODE
 }
 
 function Ensure-Built {
@@ -780,18 +816,15 @@ function Ensure-Built {
     Push-Location $ui
     try {
       if (-not (Test-Path -LiteralPath (Join-Path $ui 'node_modules'))) {
-        & npm.cmd ci *>&1 | Out-File -FilePath $log -Append -Encoding utf8
-        if ($LASTEXITCODE -ne 0) { throw "the UI build failed (log: $log)" }
+        if ((Invoke-Logged 'npm.cmd ci' $log) -ne 0) { throw "the UI build failed (log: $log)" }
       }
-      & npm.cmd run build *>&1 | Out-File -FilePath $log -Append -Encoding utf8
-      if ($LASTEXITCODE -ne 0) { throw "the UI build failed (log: $log)" }
+      if ((Invoke-Logged 'npm.cmd run build' $log) -ne 0) { throw "the UI build failed (log: $log)" }
     } finally { Pop-Location }
   }
   [Console]::Out.WriteLine('try-app: building the app...')
   Push-Location $script:Root
   try {
-    & cargo build -p thalvi-app --locked --target-dir target *>&1 | Out-File -FilePath $log -Append -Encoding utf8
-    if ($LASTEXITCODE -ne 0) {
+    if ((Invoke-Logged 'cargo build -p thalvi-app --locked --target-dir target' $log) -ne 0) {
       $tail = Get-LogTail $log 12
       [Console]::Error.WriteLine($tail)
       throw "the app build failed (log: $log)"
@@ -886,12 +919,13 @@ function ConvertTo-ClipboardSnapshot($Data) {
     [System.Windows.Forms.DataFormats]::Html,
     [System.Windows.Forms.DataFormats]::Rtf,
     [System.Windows.Forms.DataFormats]::FileDrop,
-    [System.Windows.Forms.DataFormats]::FileName,
-    [System.Windows.Forms.DataFormats]::FileNameW,
+    'FileName',
+    'FileNameW',
     [System.Windows.Forms.DataFormats]::StringFormat,
     [System.Windows.Forms.DataFormats]::Bitmap,
     [System.Drawing.Bitmap].FullName,
-    [System.Windows.Forms.DataFormats]::Dib
+    [System.Windows.Forms.DataFormats]::Dib,
+    'Format17' # CF_DIBV5, which Windows adds to every picture
   )
   $unsupported = @($formats | Where-Object { $allowed -notcontains $_ })
   if ($unsupported.Count -gt 0) {
@@ -1045,7 +1079,7 @@ function New-PrivateDir([string]$Path) {
     [System.Security.AccessControl.PropagationFlags]::None,
     [System.Security.AccessControl.AccessControlType]::Allow)
   $acl.SetAccessRule($rule)
-  Set-Acl -LiteralPath $Path -AclObject $acl
+  [System.IO.Directory]::SetAccessControl($Path, $acl)
 }
 
 function Get-SettingsWindow([int]$ProcessId) {
@@ -1185,6 +1219,9 @@ function Get-Controls($Root, [switch]$ReadCombos) {
           try { $toggle = $element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern) } catch {}
         }
       } elseif ($kind -eq 'button') {
+        # Minimize, Maximize and Close belong to the window, and are there before the page is.
+        $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($element)
+        if ($null -ne $parent -and $parent.Current.ControlType.ProgrammaticName -eq 'ControlType.TitleBar') { continue }
         try { $toggle = $element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern) } catch {}
         if ($null -ne $toggle) { $kind = 'switch' }
         else {
@@ -1617,8 +1654,7 @@ function Invoke-DownJournal($Journal, [string]$JournalPath) {
     if (($Journal.clipboardSaved) -eq $true) {
       $clipboardFile = [string]($Journal.clipboardFile)
       if ($clipboardFile -and (Test-Path -LiteralPath $clipboardFile)) {
-        $snapshot = Read-JsonFile $clipboardFile
-        if ($null -ne $snapshot) { Set-ClipboardSnapshot $snapshot }
+        Set-ClipboardSnapshot (Import-Clixml -LiteralPath $clipboardFile)
       }
     }
     $resident = $Journal.resident
@@ -1815,7 +1851,12 @@ function Invoke-Up {
   $journal = $null
   try {
     $journal = Enter-TryAppLock 'build'
-    Assert-CheckReady 'windows'
+    $missing = @(Get-CheckMissing)
+    if ($missing.Count -gt 0) {
+      Remove-Item -LiteralPath $script:JournalPath -Force
+      Write-CheckMissing $missing 'windows'
+      exit 1
+    }
     $exe = Ensure-Built
     Update-JournalFields $journal @{ stage = 'build-done'; appExe = $exe }
     $resident = [pscustomobject]@{ ran = $false; path = ''; paused = $false }
@@ -1841,9 +1882,9 @@ function Invoke-Up {
     New-Item -ItemType Directory -Force -Path $script:PrivateDir | Out-Null
     New-PrivateDir $script:PrivateDir
     $startupSaved = Save-StartupRegistry
-    $clipboardFile = Join-Path $script:PrivateDir ('clipboard-' + $journal.runId + '.json')
-    $clipboard = Get-ClipboardSnapshot
-    Write-JsonFileAtomic $clipboardFile $clipboard
+    $clipboardFile = Join-Path $script:PrivateDir ('clipboard-' + $journal.runId + '.xml')
+    # ConvertFrom-Json in Windows PowerShell 5.1 refuses text over 2 MB, which a picture can reach.
+    Get-ClipboardSnapshot | Export-Clixml -LiteralPath $clipboardFile
     Update-JournalFields $journal @{
       takeover = $true
       stage = 'takeover'

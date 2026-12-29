@@ -48,6 +48,11 @@ driver and helper `.ps1` files ASCII. One that needs other characters is saved
 as UTF-8 with a BOM (`Set-Content -Encoding UTF8` in 5.1 writes one) and run
 with `powershell -NoProfile -File <path>`, never piped or passed to `-Command`.
 
+With `$ErrorActionPreference = 'Stop'`, 5.1 also ends a script at the first line
+a program writes to a redirected stderr (`2>&1`, `*>&1`), such as `cargo`'s
+progress. Let `cmd.exe` redirect to a file, as `Invoke-Logged` in `try-app.ps1`
+does. PowerShell 7.2 and later don't, so a pass there proves nothing about it.
+
 ## Build identity and isolation
 
 Record the executable's SHA256 and version. An existing installed release

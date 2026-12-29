@@ -8,7 +8,8 @@ $OutputEncoding = [Console]::OutputEncoding
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $tryScript = Join-Path $here 'try-app.ps1'
-$scratch = Join-Path ([System.IO.Path]::GetTempPath()) ('thalvi-try-app-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+# Not %TEMP%: on a GitHub machine it is a short path (RUNNER~1), which Remove-Item in 5.1 can fail to find.
+$scratch = Join-Path (Join-Path $env:LOCALAPPDATA 'Temp') ('thalvi-try-app-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $scratch | Out-Null
 
 $env:THALVI_TRY_APP_STATE_DIR = Join-Path $scratch 'state'
@@ -32,10 +33,12 @@ function Pass([string]$Name) {
 function Fail([string]$Name) {
   $script:Failures++
   Write-Output "FAIL $Name"
+  # An annotation, because the job's log needs a GitHub login and the annotations of a public run do not.
+  if ($env:GITHUB_ACTIONS) { Write-Output ('::error::try-app.test.ps1: ' + ($Name -replace '\r?\n', ' ')) }
 }
 
-function Check([bool]$Condition, [string]$Name) {
-  if ($Condition) { Pass $Name } else { Fail $Name }
+function Check([bool]$Condition, [string]$Name, [string]$Detail = '') {
+  if ($Condition) { Pass $Name } elseif ($Detail) { Fail "$Name ($Detail)" } else { Fail $Name }
 }
 
 function Stop-TrackedProcesses {
@@ -169,8 +172,10 @@ class Stub {
 '@ | Set-Content -LiteralPath $source -Encoding ascii
   New-Item -ItemType Directory -Force -Path $script:StubDir | Out-Null
   $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-  $output = & $csc /nologo /target:exe "/out:$($script:StubExe)" $source 2>&1
-  if ($LASTEXITCODE -ne 0) { throw "could not build the stub app: $($output -join ' ')" }
+  $log = Join-Path $scratch 'stub.log'
+  if ((Invoke-Logged "`"$csc`" /nologo /target:exe `"/out:$($script:StubExe)`" `"$source`"" $log) -ne 0) {
+    throw "could not build the stub app: $(Get-LogTail $log)"
+  }
   $env:TRY_APP_TEST_STUB_DIR = $script:StubDir
   $script:StubBuilt = $true
 }
@@ -185,12 +190,14 @@ function Check-RegValue($Actual, [bool]$Exists, [string]$Kind, [string]$Data) {
 }
 
 function Test-Arguments {
+  # With Stop, Windows PowerShell 5.1 ends the script at the first line a program writes to a redirected stderr.
+  $ErrorActionPreference = 'Continue'
   $out = & (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $tryScript 2>&1
-  Check ([int]$LASTEXITCODE -eq 2 -and ($out -join "`n") -match 'usage: try-app') 'try-app.ps1 with no command prints usage and exits 2'
+  Check ([int]$LASTEXITCODE -eq 2 -and ($out -join "`n") -match 'usage: try-app') 'try-app.ps1 with no command prints usage and exits 2' "exit $LASTEXITCODE, $out"
   $out = & (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $tryScript check --desktop hyprland 2>&1
-  Check ([int]$LASTEXITCODE -eq 1 -and ($out -join "`n") -match 'Windows has one desktop') 'check rejects a Linux desktop on Windows'
+  Check ([int]$LASTEXITCODE -eq 1 -and ($out -join "`n") -match 'Windows has one desktop') 'check rejects a Linux desktop on Windows' "exit $LASTEXITCODE, $out"
   $out = & (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $tryScript press 2>&1
-  Check ([int]$LASTEXITCODE -eq 1 -and ($out -join "`n") -match 'press takes one control name') 'press without a name fails'
+  Check ([int]$LASTEXITCODE -eq 1 -and ($out -join "`n") -match 'press takes one control name') 'press without a name fails' "exit $LASTEXITCODE, $out"
 }
 
 function Test-CheckMarker {
@@ -210,7 +217,7 @@ function Test-CheckMarker {
     $errorText = ''
     if (Test-Path -LiteralPath $stderrFile) { $errorText = [System.IO.File]::ReadAllText($stderrFile) }
     $code = $process.ExitCode
-    Check ($code -eq 1 -and $errorText -match [regex]::Escape($marker) -and $errorText -match 'New-Item') 'check without the opt-in marker exits 1 and names the marker fix'
+    Check ($code -eq 1 -and $errorText -match [regex]::Escape($marker) -and $errorText -match 'New-Item') 'check without the opt-in marker exits 1 and names the marker fix' "exit $code, $errorText"
   } finally {
     $env:THALVI_TRY_APP_STATE_DIR = $savedState
   }
@@ -224,8 +231,8 @@ function Test-LockAndJournal {
   $acquired = Join-Path $scratch 'lock-acquired'
   $err = Join-Path $scratch 'lock-wait.err'
   $out = Join-Path $scratch 'lock-wait.out'
-  $waiter = Start-LockHelper $helper $started $acquired $err $out '15'
-  $startedOk = Wait-ForFile $started 5000
+  $waiter = Start-LockHelper $helper $started $acquired $err $out '60'
+  $startedOk = Wait-ForFile $started 30000
   $waited = $startedOk
   if ($startedOk) {
     for ($i = 0; $i -lt 10; $i++) {
@@ -234,8 +241,8 @@ function Test-LockAndJournal {
     }
   }
   Remove-Item -LiteralPath $script:JournalPath -Force
-  $finished = $waiter.WaitForExit(10000)
-  Check ($waited -and $finished -and $waiter.ExitCode -eq 0 -and (Test-Path -LiteralPath $acquired)) 'a second lock waits for the holder and then acquires'
+  $finished = $waiter.WaitForExit(30000)
+  Check ($waited -and $finished -and $waiter.ExitCode -eq 0 -and (Test-Path -LiteralPath $acquired)) 'a second lock waits for the holder and then acquires' "started $startedOk, waited $waited, finished $finished, $(Get-LogTail $err)"
   Remove-Item -LiteralPath $script:JournalPath -Force -ErrorAction SilentlyContinue
 
   $holder2 = Get-LiveProcess
@@ -245,11 +252,23 @@ function Test-LockAndJournal {
   $err2 = Join-Path $scratch 'lock-timeout.err'
   $out2 = Join-Path $scratch 'lock-timeout.out'
   $timed = Start-LockHelper $helper $started2 $acquired2 $err2 $out2 '1'
-  $null = $timed.WaitForExit(10000)
+  $null = $timed.WaitForExit(30000)
   $errorText = ''
   if (Test-Path -LiteralPath $err2) { $errorText = [System.IO.File]::ReadAllText($err2) }
   Check ($timed.ExitCode -eq 1 -and $errorText -match 'another run holds this machine' -and
-    $errorText -match 'pid' -and -not (Test-Path -LiteralPath $acquired2)) 'a lock wait times out and names the holder'
+    $errorText -match 'pid' -and -not (Test-Path -LiteralPath $acquired2)) 'a lock wait times out and names the holder' "exit $($timed.ExitCode), $errorText"
+  Remove-Item -LiteralPath $script:JournalPath -Force -ErrorAction SilentlyContinue
+
+  $holder3 = Get-LiveProcess
+  $own = New-JournalObject 'app-started'
+  $own.holderPid = $holder3.Process.Id
+  $own.holderStart = $holder3.Start
+  Write-JsonFileAtomic $script:JournalPath $own
+  $acquired4 = Join-Path $scratch 'lock-acquired4'
+  $err4 = Join-Path $scratch 'lock-own.err'
+  $restarted = Start-LockHelper $helper (Join-Path $scratch 'lock-started4') $acquired4 $err4 (Join-Path $scratch 'lock-own.out') '1'
+  $null = $restarted.WaitForExit(30000)
+  Check ($restarted.ExitCode -eq 0 -and (Test-Path -LiteralPath $acquired4)) 'up replaces the app that runs from the same worktree' "exit $($restarted.ExitCode), $(Get-LogTail $err4)"
   Remove-Item -LiteralPath $script:JournalPath -Force -ErrorAction SilentlyContinue
 
   $deadPid = 2147483000
@@ -263,11 +282,11 @@ function Test-LockAndJournal {
   $err3 = Join-Path $scratch 'lock-dead.err'
   $out3 = Join-Path $scratch 'lock-dead.out'
   $cleaner = Start-LockHelper $helper $started3 $acquired3 $err3 $out3 '5'
-  $null = $cleaner.WaitForExit(10000)
+  $null = $cleaner.WaitForExit(30000)
   $newJournal = $null
   if (Test-Path -LiteralPath $script:JournalPath) { $newJournal = Read-JsonFile $script:JournalPath }
   Check ($cleaner.ExitCode -eq 0 -and (Test-Path -LiteralPath $acquired3) -and $null -ne $newJournal -and
-    [string]$newJournal.runId -ne [string]$stale.runId) 'a dead holder does not block a new lock'
+    [string]$newJournal.runId -ne [string]$stale.runId) 'a dead holder does not block a new lock' "exit $($cleaner.ExitCode), $(Get-LogTail $err3)"
   Remove-Item -LiteralPath $script:JournalPath -Force -ErrorAction SilentlyContinue
 }
 
@@ -318,7 +337,7 @@ function Test-RestoreNormal {
   $approvedAfter = Get-RegValue $script:ApprovedKey 'Thalvi'
   Check ((Check-RegValue $runAfter $true 'String' '"C:\Thalvi\thalvi-desktop.exe" --login') -and
     (Check-RegValue $approvedAfter ([bool]$approvedBefore.exists) ([string]$approvedBefore.kind) ([string]$approvedBefore.data))) 'down restores the Run and StartupApproved values, including absent'
-  $startedOk = (Test-Path -LiteralPath $startedFile) -and
+  $startedOk = (Wait-ForFile $startedFile) -and
     ([System.IO.File]::ReadAllText($startedFile) -match '--login')
   $pausedOk = (Test-Path -LiteralPath $pausedFile) -and
     ([System.IO.File]::ReadAllText($pausedFile) -match 'pause')
@@ -426,9 +445,9 @@ function Test-ClipboardFormats {
   [void]$collection.Add('C:\two.txt')
   $data.SetFileDropList($collection)
   $snapshot = ConvertTo-ClipboardSnapshot $data
-  $json = ConvertTo-Json -InputObject $snapshot -Depth 8
-  $round = $json | ConvertFrom-Json
-  $restored = New-ClipboardDataObject $round
+  $file = Join-Path $scratch 'clipboard.xml'
+  $snapshot | Export-Clixml -LiteralPath $file
+  $restored = New-ClipboardDataObject (Import-Clixml -LiteralPath $file)
   $image = $restored.GetImage()
   $fileList = $restored.GetFileDropList()
   $files = @()
@@ -449,6 +468,57 @@ function Test-ClipboardFormats {
   $emptySnapshot = ConvertTo-ClipboardSnapshot $null
   $emptyData = New-ClipboardDataObject $emptySnapshot
   Check (($emptySnapshot.empty -eq $true) -and ($null -eq $emptyData)) 'empty clipboard snapshot clears rather than storing contents'
+}
+
+function Test-ClipboardRestore {
+  $held = Get-ClipboardSnapshot
+  try {
+    $data = New-Object System.Windows.Forms.DataObject
+    $data.SetData([System.Windows.Forms.DataFormats]::Html, '<b>before up</b>')
+    $data.SetData([System.Windows.Forms.DataFormats]::UnicodeText, 'before up')
+    [System.Windows.Forms.Clipboard]::SetDataObject($data, $true, 10, 100)
+    $saved = Get-ClipboardSnapshot
+    [System.Windows.Forms.Clipboard]::SetDataObject('left by the run', $true, 10, 100)
+    Set-ClipboardSnapshot $saved
+    $after = Get-ClipboardSnapshot
+    Check ($after.text -eq 'before up' -and $after.html -match '<b>before up</b>') 'the clipboard holds its text and HTML again after a run' "$($after.text), $($after.html)"
+  } finally { Set-ClipboardSnapshot $held }
+}
+
+function Test-PrivateDir {
+  $dir = Join-Path $scratch 'private-dir'
+  New-PrivateDir $dir
+  [System.IO.File]::WriteAllText((Join-Path $dir 'held.txt'), 'held')
+  $users = @((Get-Acl -LiteralPath $dir).Access | ForEach-Object { [string]$_.IdentityReference })
+  $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+  Check ($users.Count -eq 1 -and $users[0] -eq $me -and
+    [System.IO.File]::ReadAllText((Join-Path $dir 'held.txt')) -eq 'held') 'only this user can read the folder with the saved clipboard' ($users -join ', ')
+}
+
+function Test-BuildLog {
+  $command = Join-Path $scratch 'noisy build.cmd'
+  [System.IO.File]::WriteAllText($command, "@echo off`r`n>&2 echo Compiling thalvi-app`r`nexit /b 3`r`n")
+  $log = Join-Path $scratch 'noisy build.log'
+  $code = Invoke-Logged "`"$command`"" $log
+  Check ($code -eq 3 -and (Get-LogTail $log) -eq 'Compiling thalvi-app') 'a build that writes to stderr runs to its end, with its exit code and output' "exit $code, $(Get-LogTail $log)"
+}
+
+function Test-StartReleasesOutput {
+  $starter = Join-Path $scratch 'starter.ps1'
+  @'
+param([string]$TryScript, [string]$Log)
+. $TryScript
+Ensure-Win32
+$app = Join-Path $PSHOME 'powershell.exe'
+[TryAppWin32]::StartHidden($app, @('-NoProfile', '-Command', 'Start-Sleep -Seconds 60'), $PSHOME, $Log)
+'@ | Set-Content -LiteralPath $starter -Encoding ascii
+  $out = & (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $starter `
+    -TryScript $tryScript -Log (Join-Path $scratch 'starter.log')
+  # Reading the output ends only when nobody holds the pipe, so a child that holds it has exited by now.
+  $app = $null
+  if ("$out" -match '^\d+$') { $app = Get-Process -Id ([int]"$out") -ErrorAction SilentlyContinue }
+  $script:Processes += $app
+  Check ($null -ne $app) 'the started app does not keep the output of up open' "pid $out"
 }
 
 function Test-CutOffBeforeTakeover {
@@ -481,18 +551,14 @@ try {
   New-Item -ItemType Directory -Force -Path $scratch | Out-Null
   New-Item -ItemType Directory -Force -Path (Join-Path $scratch 'state') | Out-Null
   . $tryScript
-  Test-Arguments
-  Test-CheckMarker
-  Test-LockAndJournal
-  Test-RestoreNormal
-  Test-DownOtherWorktree
-  Test-RestorePartial
-  Test-RestoreNoOriginal
-  Test-RestoreMarkerSafety
-  Test-ClipboardFormats
-  Test-CutOffBeforeTakeover
-} catch {
-  Fail ("unexpected error: " + $_.Exception.Message)
+  # Never the Thalvi of whoever runs these tests.
+  function Stop-AllThalvi {}
+  foreach ($case in @('Test-Arguments', 'Test-CheckMarker', 'Test-LockAndJournal', 'Test-RestoreNormal',
+      'Test-DownOtherWorktree', 'Test-RestorePartial', 'Test-RestoreNoOriginal', 'Test-RestoreMarkerSafety',
+      'Test-ClipboardFormats', 'Test-ClipboardRestore', 'Test-PrivateDir', 'Test-BuildLog', 'Test-StartReleasesOutput',
+      'Test-CutOffBeforeTakeover')) {
+    try { & $case } catch { Fail "$case stopped: $($_.Exception.Message) $($_.ScriptStackTrace)" }
+  }
 } finally {
   Cleanup
 }

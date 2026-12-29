@@ -6,7 +6,8 @@ Hyprland, GNOME and an opted-in Windows desktop.
 
 Spec: `try-app.test.sh` covers arguments, AT-SPI control matching, check
 failures, stale builds and down after an interrupted up with stubs;
-`try-app.test.ps1` covers the Windows journal, lock and restore with a stub app.
+`try-app.test.ps1` covers the Windows journal, lock, clipboard, build log and
+restore with a stub app.
 Real desktop runs (Settings toggle, feed, Windows restore and the two-up lock)
 remain manual on the rigs; this suite leaves out physical microphone and paid
 services.
@@ -54,5 +55,6 @@ Settings window (GNOME `ScreenshotWindow`) or its client rectangle (Hyprland
 - `feed` needs a WAV that starts with the wake phrase (`Hey Thalvi`) and ends with an ending phrase such as `Finish dictation.`
 - On Windows `down` restores settings, history, recordings, metrics, models, the startup entry, clipboard and the resident app, but not WebView2 data in `%LOCALAPPDATA%\dev.thalvi.desktop`.
 - `up --config FILE` refuses Windows files with `api_key` or `"key": "keyring"`; the app writes beside its config, so `try-app` passes a copy.
+- A second `up` in the same worktree replaces its running app; on Windows one from another worktree waits.
 - On Windows `up` refuses a clipboard holding a format it cannot restore (pictures, files, RTF, text and HTML are restored).
 - `look` opens a drop-down briefly to read its selected option and closes it; `type` selects the named option and exits 1 listing the options when there is no match.
