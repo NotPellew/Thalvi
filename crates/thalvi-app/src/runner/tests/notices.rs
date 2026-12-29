@@ -175,6 +175,130 @@ async fn control_key_and_hold_key_problems_clear_only_their_own() {
     assert_eq!(publisher.view().mode, Mode::Idle);
 }
 
+#[tokio::test]
+async fn key_problem_rows_keep_their_own_and_show_both() {
+    enum Shown {
+        Hold(&'static str),
+        Command(&'static str),
+        Both(&'static str, &'static str),
+    }
+    let cases = [
+        (
+            "hold keys fail then Control works",
+            vec![
+                Control::HoldKeyFailed("Hyprland refused F9.".to_owned()),
+                Control::CommandKeyWorks,
+            ],
+            Shown::Hold("Hyprland refused F9."),
+        ),
+        (
+            "Control fails then hold keys work",
+            vec![
+                Control::CommandKeyFailed("Hyprland refused F11.".to_owned()),
+                Control::HoldKeyWorks,
+            ],
+            Shown::Command("Hyprland refused F11."),
+        ),
+        (
+            "both fail",
+            vec![
+                Control::HoldKeyFailed("Hyprland refused F9.".to_owned()),
+                Control::CommandKeyFailed("Hyprland refused F11.".to_owned()),
+            ],
+            Shown::Both("Hyprland refused F9.", "Hyprland refused F11."),
+        ),
+        (
+            "both fail, Control first",
+            vec![
+                Control::CommandKeyFailed("Hyprland refused F11.".to_owned()),
+                Control::HoldKeyFailed("Hyprland refused F9.".to_owned()),
+            ],
+            Shown::Both("Hyprland refused F9.", "Hyprland refused F11."),
+        ),
+        (
+            "both fail then hold notice refreshes",
+            vec![
+                Control::HoldKeyFailed("Hyprland refused F9.".to_owned()),
+                Control::CommandKeyFailed("Hyprland refused F11.".to_owned()),
+                Control::HoldKeyFailed("Hyprland refused F8.".to_owned()),
+            ],
+            Shown::Both("Hyprland refused F8.", "Hyprland refused F11."),
+        ),
+    ];
+    for (name, controls, shown) in cases {
+        let (_link, publisher, mut runner) = notice_runner();
+        for control in controls {
+            Box::pin(runner.handle(control)).await;
+            runner.show_hold_problem();
+        }
+        let Mode::Failed(failure) = &publisher.view().mode else {
+            panic!("{name}: no failure shown");
+        };
+        match shown {
+            Shown::Hold(notice) => {
+                assert_eq!(failure.headline, "Hold key unavailable", "{name}");
+                assert_eq!(failure.notice, notice, "{name}");
+            }
+            Shown::Command(notice) => {
+                assert_eq!(failure.headline, "Control key unavailable", "{name}");
+                assert_eq!(failure.notice, notice, "{name}");
+            }
+            Shown::Both(hold, command) => {
+                assert_eq!(
+                    failure.headline, "Hold keys and Control key unavailable",
+                    "{name}"
+                );
+                assert!(
+                    failure.notice.contains(hold) && failure.notice.contains(command),
+                    "{name}: both notices are shown: {}",
+                    failure.notice
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn both_key_problems_clear_one_at_a_time_in_either_order() {
+    for hold_first in [true, false] {
+        let (_link, publisher, mut runner) = notice_runner();
+        Box::pin(runner.handle(Control::HoldKeyFailed("F9 is taken.".to_owned()))).await;
+        Box::pin(runner.handle(Control::CommandKeyFailed("F11 is taken.".to_owned()))).await;
+        runner.show_hold_problem();
+        assert!(
+            matches!(
+                &publisher.view().mode,
+                Mode::Failed(f) if f.headline == "Hold keys and Control key unavailable"
+            ),
+            "hold_first={hold_first}"
+        );
+        let (first, second, remaining) = if hold_first {
+            (
+                Control::HoldKeyWorks,
+                Control::CommandKeyWorks,
+                ("Control key unavailable", "F11 is taken."),
+            )
+        } else {
+            (
+                Control::CommandKeyWorks,
+                Control::HoldKeyWorks,
+                ("Hold key unavailable", "F9 is taken."),
+            )
+        };
+        Box::pin(runner.handle(first)).await;
+        assert!(
+            matches!(
+                &publisher.view().mode,
+                Mode::Failed(f) if f.headline == remaining.0 && f.notice == remaining.1
+            ),
+            "hold_first={hold_first}: {:?}",
+            publisher.view().mode
+        );
+        Box::pin(runner.handle(second)).await;
+        assert_eq!(publisher.view().mode, Mode::Idle, "hold_first={hold_first}");
+    }
+}
+
 /// Reports a problem when it is dropped, as a watch does that cannot remove its bind.
 struct Stuck<F: Fn(HoldReport)>(F);
 
