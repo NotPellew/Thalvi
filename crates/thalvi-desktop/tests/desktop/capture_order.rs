@@ -572,6 +572,9 @@ fn owed(case: &Case, one: &Seen, rig: &Rig) -> Option<Vec<i16>> {
                 .iter()
                 .filter(|said| said.spoken_before_release == said.frames)
         };
+        if case.shape != Shape::Server {
+            return complete().map(|said| said.id).collect();
+        }
         // Known bug (unfiled; no GitHub auth here): a server session never says behind(), so
         // a released hold ends at the first final after the release and loses later complete
         // stretches. It reproduces with pauses >= 600 ms (ENDPOINT_MS in
