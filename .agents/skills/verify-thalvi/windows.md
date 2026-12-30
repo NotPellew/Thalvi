@@ -1,45 +1,11 @@
 # Native Windows checks
 
-Run the checked-out commit with `try-app` from Git Bash on a PC opted in with a
-marker file outside the repository:
-
-```powershell
-New-Item -ItemType File -Force (Join-Path $env:LOCALAPPDATA 'thalvi-try-app\opt-in')
-```
-
-```sh
-bash .agents/skills/verify-thalvi/scripts/try-app check
-bash .agents/skills/verify-thalvi/scripts/try-app up
-bash .agents/skills/verify-thalvi/scripts/try-app look
-bash .agents/skills/verify-thalvi/scripts/try-app press "Overlay & sounds"
-bash .agents/skills/verify-thalvi/scripts/try-app type "Entries to keep" 50
-bash .agents/skills/verify-thalvi/scripts/try-app feed hello.wav
-bash .agents/skills/verify-thalvi/scripts/try-app down
-```
-
-`try-app.ps1` runs in Windows PowerShell 5.1 (keep it ASCII). It refuses to run
-without the marker, when the session is locked, or from session 0. `up` builds
-the checkout when stale, quits a running Thalvi, moves `%LOCALAPPDATA%\thalvi`
-aside, puts a marked test folder in its place with the models hard-linked and starts the
-test build with a copy of the test config. One run at a time holds a journal
-lock; a second `up` waits up to 20 minutes and names the holder. `down` ends an
-`up` that still runs, quits any Thalvi, restores the original data folder when
-the saved one exists (it replaces only a folder carrying its marker, and can be
-run again if it was cut off), restores the `Run` and
-`StartupApproved\Run` values including absent ones, restores the clipboard from
-a user-only folder it then deletes, and restarts the resident app from its
-recorded path with `--login`, paused again if it was paused. It does not
-restore WebView2 data in `%LOCALAPPDATA%\dev.thalvi.desktop`. Up refuses a
-clipboard holding a format it cannot restore, and a `--config` file with
-`api_key` or `"key": "keyring"` (it would use the real Credential Manager).
-
-Without the marker, use an active, unlocked desktop in the designated test
-account. SSH access or a headless agent in session 0 is not an interactive
-desktop. Check `query user` and the session IDs of the app and driver before
-sending input; do not drive another account's app. From SSH, an interactive task
-with that account's `InteractiveToken` can launch the GUI driver. A task running
-in session 0 cannot establish desktop use. Retain and remove only this run's
-task names.
+Use an active, unlocked desktop in the designated test account. SSH access or
+a headless agent in session 0 is not an interactive desktop. Check `query user`
+and the session IDs of the app and driver before sending input; do not drive
+another account's app. From SSH, an interactive task with that account's
+`InteractiveToken` can launch the GUI driver. A task running in session 0
+cannot establish desktop use. Retain and remove only this run's task names.
 
 ## Driver scripts
 
@@ -48,11 +14,6 @@ one em dash or curly quote can break the parse before any window opens. Keep
 driver and helper `.ps1` files ASCII. One that needs other characters is saved
 as UTF-8 with a BOM (`Set-Content -Encoding UTF8` in 5.1 writes one) and run
 with `powershell -NoProfile -File <path>`, never piped or passed to `-Command`.
-
-With `$ErrorActionPreference = 'Stop'`, 5.1 also ends a script at the first line
-a program writes to a redirected stderr (`2>&1`, `*>&1`), such as `cargo`'s
-progress. Let `cmd.exe` redirect to a file, as `Invoke-Logged` in `try-app.ps1`
-does. PowerShell 7.2 and later don't, so a pass there proves nothing about it.
 
 ## Build identity and isolation
 

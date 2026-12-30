@@ -128,7 +128,6 @@ gate_desktop_windows() {
   step cargo fmt --all -- --check
   step cargo lint
   PATH="${CARGO_TARGET_DIR:-$PWD/target}/debug:$PATH" tests "-p thalvi-desktop -p thalvi-app"
-  step powershell.exe -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify-thalvi/scripts/try-app.test.ps1
   # Last, because it leaves the session locked; never on a developer's PC.
   if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
     PATH="${CARGO_TARGET_DIR:-$PWD/target}/debug:$PATH" tests "-p thalvi-desktop -p thalvi-app" \

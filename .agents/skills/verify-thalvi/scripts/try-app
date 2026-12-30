@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Starts the checked-out Thalvi with test settings, reads and presses its real Settings controls, feeds a WAV
-# and puts everything back. Linux runs use thalvi-desktop-rig; Git Bash on Windows hands over to try-app.ps1.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -10,15 +8,10 @@ atspi_helper="$script_dir/try-app-atspi.py"
 models_helper="$root/.github/scripts/e2e/gnome/models-ready"
 SELF="bash $0"
 
-case $(uname -s 2>/dev/null || echo unknown) in
-  MINGW* | MSYS* | CYGWIN*)
-    windows_script="$script_dir/try-app.ps1"
-    if command -v cygpath >/dev/null 2>&1; then
-      windows_script=$(cygpath -w "$windows_script")
-    fi
-    exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$windows_script" "$@"
-    ;;
-esac
+if [ "$(uname -s)" != Linux ]; then
+  echo "try-app requires Linux. For Windows, see .agents/skills/verify-thalvi/windows.md." >&2
+  exit 1
+fi
 
 usage() {
   cat <<'EOF'
