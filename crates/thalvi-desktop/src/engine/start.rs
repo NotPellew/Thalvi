@@ -26,6 +26,7 @@ use super::{EngineHandle, WakeTrigger};
 use crate::capture::{CaptureRoute, CaptureSession};
 use crate::cues::{Cue, Mic};
 use crate::frame::Queued;
+use crate::hold::Cutoff;
 use crate::metrics::Event;
 use crate::recognizer::{Recognizer, RecognizerSession};
 use crate::vad::VadDetector;
@@ -308,9 +309,9 @@ where
 
     /// Plays the wake cue while the recognizer connects, then returns the open recognition, the
     /// frames that arrived meanwhile (after the cue for a wake word, from the press for a hold, which
-    /// the user talks over), and when the hold's key
-    /// came up in the meantime, if speech was already waiting. A recognizer that loads a model on
-    /// this computer is waited for as long as the load reads from disk, and refused as soon as it
+    /// the user talks over), and when the hold's key came up in the meantime, if speech was already
+    /// waiting and no Stop or Toggle press came first. A recognizer that loads a model on this
+    /// computer is waited for as long as the load reads from disk, and refused as soon as it
     /// downloads.
     #[expect(
         clippy::too_many_lines,
@@ -438,6 +439,11 @@ where
         let Some(session) = session else {
             return Err((Done::Failed(self.not_ready()), decided));
         };
+        // The capture loop takes this press first; until then its place already cuts the backlog.
+        let ending = held.and_then(|held| self.ending_press(held));
+        if ending.is_some() {
+            released = None;
+        }
         self.language = self.final_text_rules.language_hint;
         let buffers_audio = session.buffers_audio();
         let live = Live {
@@ -468,7 +474,9 @@ where
             heard: Heard::default(),
             cues: FuturesUnordered::new(),
             release: held.map_or(Release::Over, |_| Release::Down),
-            cutoff: held.map(|held| held.end.clone()),
+            cutoff: ending
+                .map(Cutoff::at)
+                .or_else(|| held.map(|held| held.end.clone())),
             hold_route: held.map(|held| held.route),
             notice: None,
             submit_preview: None,
