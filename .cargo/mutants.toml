@@ -1,5 +1,5 @@
 # Mutation testing examines only the high-risk state, delivery, hold-key and config-save files;
-# a survivor or timeout fails its shard in PR CI or Heavy. Add the missing test, or record one of
+# the nightly scan reports survivors and timeouts as test gaps. Add the missing test, or record one of
 # three exclusions below with a one-line reason: a proven equivalent, OS-only wiring, or a mutant
 # that makes a loop spin without yielding, so the tests that cover it can only hang (name one).
 examine_globs = [
