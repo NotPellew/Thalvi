@@ -7,7 +7,7 @@ use thalvi_desktop::engine::{AudioClip, CaptureError, CaptureOutcome, Screen};
 use thalvi_desktop::report::UserError;
 
 use super::rig::Rig;
-use super::run::{Flow, Runner};
+use super::run::{Flow, Runner, until};
 use super::settle::copy_recording;
 use super::{Control, EngineLink};
 use crate::status::{Failure, FailureKind, LighterModel, Mode};
@@ -74,6 +74,7 @@ impl<S: Rig> Runner<S> {
             self.apply(config).await;
             return Flow::Continue;
         }
+        let idle_at = self.idle_at();
         let frames = self.session.as_mut().and_then(|session| {
             session.feeder.cancel();
             session.frames.as_mut()
@@ -102,6 +103,10 @@ impl<S: Rig> Runner<S> {
                 Some(control) => self.handle(control).await,
                 None => Flow::Quit,
             },
+            () = until(idle_at) => {
+                self.free_memory();
+                Flow::Continue
+            }
             error = lost => self.stopped_listening(error.into(), false).await,
         }
     }

@@ -253,6 +253,7 @@ fn desktop_only_settings_and_the_wake_switch_do_not_rebuild_the_engine() {
         (r#"{"desktop_control": true, "control_key": "F8"}"#, false),
         (r#"{"history": {"enabled": false}}"#, false),
         (r#"{"look": "neon"}"#, false),
+        (r#"{"stt": {"unload_after_minutes": 15}}"#, false),
         (r#"{"start_at_login": true}"#, false),
         (r#"{"show_in_menu": true}"#, false),
         (r#"{"color_scheme": "dark"}"#, false),

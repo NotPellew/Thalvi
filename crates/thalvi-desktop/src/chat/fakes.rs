@@ -88,6 +88,10 @@ impl Process for FakeProcess {
         self.0.exited.get()
     }
 
+    fn memory_held(&self) -> Option<u64> {
+        None
+    }
+
     fn healthy(&self) -> Pin<Box<dyn Future<Output = bool> + '_>> {
         Box::pin(async {
             let delay = self.0.delay.get();

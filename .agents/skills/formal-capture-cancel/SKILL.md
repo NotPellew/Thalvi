@@ -32,6 +32,7 @@ deferred reload after download, and waiting for an on-device load. Their mapped 
 switching, and closing one that went silent, happen after capture; notices, metrics and endpoint payload changes
 add no delivery path. `Control::Overlay` and `Control::OfferFailed` only keep a failure to show
 later: they return false from `Requests::ends` and leave `ended` alone, so the model omits them.
+`Control::ModelsUsed`, which only puts off freeing idle models' memory between captures, is omitted for the same reason.
 `Control::ListKey`, a key of the open list of recent dictations, also leaves `ended` unchanged during a capture.
 That list and its paste (`runner/pick.rs`) belong to no capture, so they are outside this model;
 `runner/tests/pick.rs` checks that Cancel, pause and a screen lock close it without a paste.

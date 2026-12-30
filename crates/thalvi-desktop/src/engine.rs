@@ -605,6 +605,18 @@ where
         crate::chat::remove_model(&store, &crate::chat::Build::Cpu.files()).await
     }
 
+    /// Unloads the speech model and stops the local chat child between captures; the next capture and the next
+    /// write start them again. Says whether there was anything to free.
+    pub fn free_memory(&mut self) -> bool {
+        let speech = self.recognizer.unload();
+        let metrics = self.recorder.metrics();
+        // A locked child is being started to finish some words, so it is not idle.
+        let chat = (self.chat.as_ref())
+            .and_then(|chat| chat.try_lock().ok())
+            .is_some_and(|mut chat| chat.stop(&metrics));
+        speech || chat
+    }
+
     /// The recorder the engine writes to, for the caller's own events.
     #[must_use]
     pub fn recorder(&self) -> &Recorder {
