@@ -575,12 +575,13 @@ fn owed(case: &Case, one: &Seen, rig: &Rig) -> Option<Vec<i16>> {
         if case.shape != Shape::Server {
             return complete().map(|said| said.id).collect();
         }
-        // Known bug (unfiled; no GitHub auth here): a server session never says behind(), so
-        // a released hold ends at the first final after the release and loses later complete
-        // stretches. It reproduces with pauses >= 600 ms (ENDPOINT_MS in
-        // speech/asr/thalvi_asr.py; stop_history_eou in speech/asr/pipeline.yaml): connect
-        // 2817 ms, lag 1 ms, release 1744 ms -> Accepted "w1". Scope rule 4 to the first late
-        // final until it is fixed.
+        // Known bug: a server session never says behind(), so a released hold ends at the first
+        // final after the release and loses the complete stretches behind it, also when the pause
+        // between them is longer than the server's own 600 ms (ENDPOINT_MS in
+        // speech/asr/thalvi_asr.py, stop_history_eou in speech/asr/pipeline.yaml). Connect 1200 ms,
+        // lag 45 ms, press at 1 ms, speak 240 ms at 80 ms, pause 640 ms, speak 240 ms at 960 ms,
+        // release at 1131 ms: accepted "w1". Until it is fixed, rule 4 owes only the first of the
+        // late finals.
         let calls = rig.echo.calls();
         // Finals come in speaking order, so the first late stretch is the earliest late final.
         let mut late = false;
