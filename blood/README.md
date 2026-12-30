@@ -173,12 +173,12 @@ to an `extern service` changes both C files, and a change that was tried on only
 
 `thalvi-settings` finds `thalvi` beside itself or one folder up. Without it, the window edits settings and nothing else.
 
-Both systems use the [v0.0.26 release](https://github.com/anomalyco/blood/releases/tag/v0.0.26) of Blood, and `package.blood`
-pins Blood's packages to its commit, `5e39bf1d`. Move the compiler and the pins together, on both systems.
+Both systems use the [v0.0.28 release](https://github.com/anomalyco/blood/releases/tag/v0.0.28) of Blood, and `package.blood`
+pins Blood's packages to its commit, `c3b7430d`. Move the compiler and the pins together, on both systems.
 
 ### Windows
 
-Install `blood-0.0.26-windows-x86_64.zip` with `tools/install/install.ps1 -ArchivePath … -ChecksumsPath …` from Blood's source at
+Install `blood-0.0.28-windows-x86_64.zip` with `tools/install/install.ps1 -ArchivePath … -ChecksumsPath …` from Blood's source at
 that tag, and `-NoPathUpdate` to leave the user's `PATH` alone. It also needs LLVM 21 (`clang`, `lld-link`) on `PATH` and the Visual Studio C++ build tools.
 
 ```sh
@@ -194,7 +194,7 @@ Needs Clang 18 or newer, the ALSA headers (`libasound2-dev`), the Wayland client
 of XCB (`libxcb1-dev`) and systemd (`libsystemd-dev`) and, to dictate, Hyprland or GNOME with XWayland. The tray icon needs a panel with a tray, such as Waybar. The overlay takes its fonts from fixed paths listed in `overlay.blood`: Noto Sans, Liberation Sans or
 DejaVu Sans, and DejaVu Sans Mono or Liberation Mono, and for Chinese, Japanese and Korean Noto Sans CJK. Without them it shows no text; dictation still works.
 
-Unpack `blood-0.0.26-linux-x86_64.tar.gz` of the release, for example in `~/.local/opt/blood-0.0.26`.
+Unpack `blood-0.0.28-linux-x86_64.tar.gz` of the release, for example in `~/.local/opt/blood-0.0.28`.
 
 Then, in this folder with that `blood` on `PATH`:
 

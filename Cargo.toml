@@ -66,7 +66,7 @@ wayland-protocols = "0.32"
 wayland-protocols-wlr = "0.3"
 wayland-scanner = "0.31"
 x11rb = { version = "0.14", features = ["randr", "shape"] }
-zbus = "5.19.1"
+zbus = "5.19.2"
 # The 1.x store shares zbus 5 with the rest of the app; 2.x needs zbus 6.
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
 tokio = { version = "1", features = ["full"] }
