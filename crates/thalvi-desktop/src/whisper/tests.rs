@@ -254,6 +254,10 @@ fn dropping_a_running_helper_ends_a_process_that_has_no_destructor() {
             None
         }
 
+        fn memory_held(&self) -> Option<u64> {
+            None
+        }
+
         fn kill(&self) {
             self.0.store(true, Ordering::SeqCst);
         }
@@ -265,6 +269,7 @@ fn dropping_a_running_helper_ends_a_process_that_has_no_destructor() {
         port: 1234,
         device: Device::Cpu(Fallback::CpuChoice),
         client: reqwest::Client::new(),
+        ready_in: Duration::ZERO,
     };
     drop(running);
     assert!(killed.load(Ordering::SeqCst));
@@ -556,6 +561,10 @@ impl Process for FakeProcess {
 
     fn exit(&self) -> Option<Exit> {
         *locked(&self.exit)
+    }
+
+    fn memory_held(&self) -> Option<u64> {
+        None
     }
 
     fn kill(&self) {
@@ -1587,6 +1596,34 @@ async fn a_request_that_never_answers_ends_as_a_timeout() {
 }
 
 #[tokio::test]
+async fn a_helper_ended_to_free_memory_is_started_again_for_the_next_capture() {
+    let scratch = Scratch::with_files("idle");
+    let fake = Fake::new([
+        Plan::default(),
+        Plan {
+            replies: vec![Reply::Text("Hello")],
+            ..Plan::default()
+        },
+    ]);
+    let recognizer = recognizer(&fake, WhisperBackend::Cpu, &scratch);
+    assert!(!Preload::unload(&recognizer), "no helper runs yet");
+    assert!(Preload::missing(&recognizer));
+
+    within(recognizer.load()).await.unwrap();
+    assert!(Preload::unload(&recognizer));
+    assert!(fake.helper(0).killed.load(Ordering::SeqCst));
+    assert_eq!(recognizer.device(), None);
+    assert!(Preload::unloaded(&recognizer).is_some());
+    assert!(!Preload::missing(&recognizer), "it was given up on purpose");
+
+    assert_eq!(
+        dictate(&recognizer, &[frame(1)]).await,
+        Ok(the_final("Hello"))
+    );
+    assert_eq!(Preload::unloaded(&recognizer), None);
+}
+
+#[tokio::test]
 async fn dropping_the_recognizer_ends_its_helper() {
     let scratch = Scratch::with_files("drop");
     let fake = Fake::new([]);
@@ -2311,7 +2348,9 @@ mod real {
     fn pid(recognizer: &WhisperRecognizer) -> u32 {
         match &*locked(&recognizer.shared.slot) {
             Slot::Ready(running) => running.process.id(),
-            Slot::Idle | Slot::Starting(_) => panic!("the helper is not running"),
+            Slot::Idle | Slot::Starting(_) | Slot::Unloaded(_) => {
+                panic!("the helper is not running")
+            }
         }
     }
 

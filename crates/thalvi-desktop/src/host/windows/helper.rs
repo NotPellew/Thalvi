@@ -1,4 +1,4 @@
-//! Windows: hides a helper's console window and ties its life to the app's through a job object.
+//! Windows: hides a helper's console window, ties its life to the app's through a job object, and reads a process's memory.
 
 #![expect(
     unsafe_code,
@@ -19,6 +19,9 @@ use ::windows::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
+use ::windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use ::windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use ::windows::core::Owned;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -65,3 +68,21 @@ fn bind(child: &Child) -> io::Result<()> {
     // process handle through the call.
     unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())) }.map_err(io::Error::from)
 }
+
+/// The bytes of memory process `pid` holds, its working set; `None` when it is gone.
+pub(crate) fn memory_held(pid: u32) -> Option<u64> {
+    let mut counters = PROCESS_MEMORY_COUNTERS::default();
+    let size = u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS>()).ok()?;
+    // SAFETY: OpenProcess takes plain values and `process` closes the handle it returns; the call writes at most
+    // `size` bytes, the size of `counters`.
+    unsafe {
+        let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
+        K32GetProcessMemoryInfo(*process, &raw mut counters, size)
+            .ok()
+            .ok()?;
+    }
+    u64::try_from(counters.WorkingSetSize).ok()
+}
+
+/// Nothing is left to give back: the Windows heap returns large blocks as they are freed.
+pub(crate) fn return_freed_memory() {}

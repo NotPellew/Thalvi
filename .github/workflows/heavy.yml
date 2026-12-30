@@ -1,7 +1,6 @@
 name: Heavy
 
-# Every gate with no path detection, fuzzing nightly and by hand (not on pushes), plus mutation testing over the
-# high-risk Rust changed since the `verified` tag. A green full run on main moves `verified`; a failed one files a ci-regression issue per failing job.
+# A green full run on main moves `verified`; a failed one files a ci-regression issue per failing job.
 on:
   push:
     branches: [main]
@@ -82,134 +81,6 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       scope: ${{ inputs.scope || 'all' }}
-
-  # Keeps the `-p thalvi-app` Rust cache warm on main so PR `mutants` shards for `thalvi-app`
-  # avoid recompiling dependencies due to workspace vs per-package feature unification.
-  mutants-app-cache:
-    name: mutants-app-cache
-    needs: start
-    if: needs.start.outputs.superseded == 'false' && github.ref == 'refs/heads/main' && (inputs.scope || 'all') == 'all'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          prefix-key: v1-rust
-          shared-key: linux-app
-          save-if: true
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ort.pyke.io
-          key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ort-binaries-${{ runner.os }}-
-      - run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: crates/thalvi-app/ui/package-lock.json
-      - run: npm ci --prefix crates/thalvi-app/ui && npm run build --prefix crates/thalvi-app/ui
-      - run: cargo test --no-run --locked -p thalvi-app
-
-  mutants:
-    name: mutants (${{ matrix.shard }})
-    needs: start
-    if: needs.start.outputs.superseded == 'false' && !contains(fromJSON('["desktop-ui", "update-ab", "e2e-linux", "upgrade-from-release"]'), inputs.scope || 'all')
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: diff
-        env:
-          BASE: ${{ needs.start.outputs.base }}
-        run: |
-          git diff "$BASE" "$GITHUB_SHA" -- '*.rs' > "$RUNNER_TEMP/changed.diff"
-          if [[ -s $RUNNER_TEMP/changed.diff ]]; then
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "rust=false" >> "$GITHUB_OUTPUT"
-            echo "No Rust changed since $BASE, so shard ${{ matrix.shard }} has no mutants to test."
-          fi
-      - if: steps.diff.outputs.rust == 'true'
-        uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
-      - if: steps.diff.outputs.rust == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          prefix-key: v1-rust
-          shared-key: linux
-          save-if: false
-      # The per-package build reruns ort-sys's build script; its download from cdn.pyke.io drops on parallel shards.
-      - if: steps.diff.outputs.rust == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ort.pyke.io
-          key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ort-binaries-${{ runner.os }}-
-      # The wake tests' pinned models, saved by the desktop jobs; without them an outage of their host fails a shard.
-      - if: steps.diff.outputs.rust == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/tmp/models
-          key: test-models-${{ runner.os }}-${{ hashFiles('crates/thalvi-desktop/src/models.rs', 'crates/thalvi-desktop/tests/desktop/wake_parity.rs') }}
-      - if: steps.diff.outputs.rust == 'true'
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
-        with:
-          tool: cargo-mutants@27.1.0
-      - if: steps.diff.outputs.rust == 'true'
-        run: sudo .github/scripts/apt-install libasound2-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
-      - if: steps.diff.outputs.rust == 'true'
-        # Ubuntu's AppArmor blocks the unprivileged user namespaces the sandboxed socket test runs in.
-        run: unshare --user --map-current-user true || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - if: steps.diff.outputs.rust == 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: crates/thalvi-app/ui/package-lock.json
-      - if: steps.diff.outputs.rust == 'true'
-        run: npm ci --prefix crates/thalvi-app/ui && npm run build --prefix crates/thalvi-app/ui
-      - if: steps.diff.outputs.rust == 'true'
-        timeout-minutes: 60
-        run: |
-          # Bound mutants that allocate forever before their test timeout.
-          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$PWD/.github/scripts/capped
-          source .github/scripts/mutants-timeout
-          packages=()
-          if [[ $SCOPE != all ]]; then packages=(--package "$SCOPE"); fi
-          status=0
-          # Round-robin, so one file's slow survivors don't all land on one shard and overrun the step.
-          cargo mutants --in-place --colors never --in-diff "$RUNNER_TEMP/changed.diff" --timeout "$MUTANTS_TIMEOUT" "${packages[@]}" --shard ${{ matrix.shard }}/8 --sharding round-robin || status=$?
-          {
-            for outcome in missed timeout; do
-              if [[ -s mutants.out/$outcome.txt ]]; then
-                echo "### Shard ${{ matrix.shard }}: $(wc -l < "mutants.out/$outcome.txt") $outcome"
-                sed 's/^/- /' "mutants.out/$outcome.txt"
-              fi
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
-          case "$status" in
-            0) ;;
-            2) echo "::error::Some mutants survived; they are listed in the step summary."; exit "$status" ;;
-            3) echo "::error::Some mutants timed out; they are listed in the step summary."; exit "$status" ;;
-            *) echo "::error::cargo mutants exited with $status, so this shard's results can't be trusted."; exit "$status" ;;
-          esac
-      - if: always() && steps.diff.outputs.rust == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mutants-${{ matrix.shard }}
-          path: mutants.out/
-          retention-days: 7
 
   explore:
     name: explore
@@ -536,14 +407,12 @@ jobs:
 
   verified:
     name: verified
-    needs: [start, ci, mutants-app-cache, mutants, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
+    needs: [start, ci, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
     if: >-
       !cancelled() &&
       github.ref == 'refs/heads/main' &&
       (inputs.scope || 'all') == 'all' &&
       needs.ci.result == 'success' &&
-      (needs.mutants-app-cache.result == 'success' || needs.mutants-app-cache.result == 'skipped') &&
-      needs.mutants.result == 'success' &&
       needs.explore.result == 'success' &&
       (needs.fuzz.result == 'success' || needs.fuzz.result == 'skipped') &&
       needs.update-ab.result == 'success' &&
@@ -575,7 +444,7 @@ jobs:
 
   report:
     name: report
-    needs: [start, ci, mutants-app-cache, mutants, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
+    needs: [start, ci, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
     # A job that hits its time limit ends as cancelled, which failure() ignores.
     if: >-
       always() &&

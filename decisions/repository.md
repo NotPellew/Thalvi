@@ -49,10 +49,10 @@ Branches, CI, checks and releases.
 - **Dependencies build optimized in tests.** `[profile.dev.package."*"]` sets `opt-level = 2`; workspace crates stay unoptimized.
   Why: rendering and audio dominated the tests: 34 s became 14 s, for a cold build of 167 s, not 145 s.
   Rejected: a list of chosen crates to keep in step with the lockfile; `debug = "line-tables-only"`, which built no faster.
-- **Mutation testing gates six high-risk desktop modules.** PR and Heavy CI fail on survivors and timeouts in `examine_globs`.
-  PR CI shards its diff, Heavy the diff since `verified`; a mutant gets 120 s (`mutants-timeout`).
-  Why: they hold state, capture, delivery and settings; one limit makes both agree.
-  Rejected: advisory workspace-wide sweeps, Windows runs, local runs by default, a baseline-derived limit.
+- **Audit changed high-risk Rust nightly on main.** Scan changes since the last completed, reported run.
+  Record survivors and timed-out mutants once as test work. Incomplete runs leave the range pending.
+  Why: these findings concern test strength. Rejected: gating PRs, releases or recovery on them and
+  using `verified` as the base (one finding kept the same range in every subsequent run).
 - **Property tests only where event order is the rule.** The hold hook, runner controls across captures, one
   engine capture (`tests/desktop/capture_order.rs`) and Settings (`crates/thalvi-app/ui/explore`, fast-check).
   Why: random orders find bugs beyond the bounded models and handwritten tests. Rejected: properties everywhere.

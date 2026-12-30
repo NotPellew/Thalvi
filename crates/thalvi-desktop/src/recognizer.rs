@@ -408,6 +408,12 @@ pub trait Recognizer: Send + Sync {
         None
     }
 
+    /// Drops every model loaded on this computer to free its memory; the next [`connect`](Self::connect) loads it
+    /// again. Says whether there was one.
+    fn unload(&self) -> bool {
+        false
+    }
+
     /// Applies settings that did not rebuild the engine, so a recognizer can prepare work they
     /// enabled; most recognizers ignore them.
     fn retune(&mut self, _config: &DesktopConfig) -> impl Future<Output = ()> + Send {

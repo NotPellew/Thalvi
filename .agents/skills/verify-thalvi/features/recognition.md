@@ -4,7 +4,7 @@ The **Speech & spelling** page lists every recognizer once, On this computer fir
 a radio for the one in use; when the chosen server cannot be reached, a capture
 fails at once and says so in plain words with where to fix it.
 
-Spec: none — the packaged checks cover successful recognition. The refused connection, server-reported stream error and provider editor below remain manual.
+Spec: none — the packaged checks cover successful recognition. The refused connection, server-reported stream error, provider editor and idle unload below remain manual.
 
 ## Sub-features
 
@@ -15,6 +15,7 @@ Spec: none — the packaged checks cover successful recognition. The refused con
 - `recognition-editor` On **Providers**, each server shows its host and model. **Add a speech server** starts with **Kind**; **Edit** opens **Editing “NAME”** with **Name**, **Address**, **API key**, **Model**, **Cancel** and **Save**; fields are drafts until **Save**.
 - `recognition-unreachable` a capture through an unreachable server fails with **FAILED — Can't reach speech server — Settings**.
 - `recognition-stream-error` a server that reports an error inside a successful streaming answer fails the capture with **FAILED — Speech server error — Settings** and pastes nothing.
+- `recognition-idle-memory` **Free memory when idle** (Off, 5, 15, 30 or 60 minutes) unloads the speech model and stops the local chat server when no dictation, command, Settings check or download used them for that long. The row then says **Speech model: unloaded to free memory — loads on your next dictation (about N s)**, which is no failure. The next dictation shows the loading overlay and keeps its first words.
 
 ## How to get to it (user POV)
 
@@ -71,6 +72,18 @@ Choose Unified again and press **Use anyway**. Check download progress,
 then verify all four Unified files and the saved model. The row now reads
 **Likely too slow on this CPU · audio stays here**.
 
+### Free memory when idle
+
+An `--offline` Hyprland run with the [dictation](dictation.md) target focused. Set 5 minutes, the shortest choice, in the `--config` file: `"stt":{"entries":[<the on-device entry>],"unload_after_minutes":5}`. With the local chat model, also set `"writing":{"local":true,"clean_dictation":true}`; its files come from `ctl model-download chat chat` in a run without `--offline`.
+
+`P` is the app's process, `app-bin`, whose `/proc/P/mountinfo` names the run. Read `VmRSS` **and** `VmSwap` in `/proc/P/status`: a busy PC swaps an idle model out, and `VmRSS` alone then falls without an unload.
+
+- **Dictate once.** Feed `.github/scripts/e2e/fixtures/dictation-feed.wav` (copied under `/var/tmp`) and wait for the text in `$R/out/typed.txt`. Note both memory numbers.
+- **Wait past the time.** Poll the log for `Unloaded the idle models to free memory.` for up to 6 minutes. It comes 5 minutes after the delivery. `ctl state` must not count as a use.
+- **Proof of the unload.** `ctl state` has recognizer `status: unloaded` and state `listening`. `VmRSS` and `VmSwap` together fell by about the model's size. No `llama-server` is left below `P`. `$MET` has one `desktop_model_unload` `ok` for each model, whose `memory_before_bytes` and `memory_after_bytes` agree.
+- **See the row.** `ctl show recognition`: under **Memory**, the choice and the unloaded line.
+- **Dictate again.** Start `$H burst $R reload 60 0.1`, then feed the same clip. A frame shows the loading overlay; `typed.txt` gets the same sentence, with its first word. `$MET` has `desktop_reload_wait` `ok`, apart from `desktop_local_stt`, and `ctl state` says `ready`.
+
 ## Layout and timing
 
 Window sizes 400×680, 780×680 and 1280×900, with `settings-boxes` (README,
@@ -79,9 +92,11 @@ Layout checks) and a real-window screenshot at 400×680.
 | Screen (checked when it first appears) | Layout: elements checked | Wait: action → awaited element, normal, limit | Fallback signal |
 |---|---|---|---|
 | Speech & spelling (See the page) | `radiogroup=Recognizer`, `radio=On this computer`, `combobox=Model for On this computer`, `radio=Realtime transcription (WebSocket)` (names from the fake backend). At 400 px check the page picker for the page name. At wider sizes check the heading. | none: the page is already loaded when Settings is | none |
+| Memory row (See the row) | `combobox=Free memory when idle` | none: the page is already loaded when Settings is | none |
 | Error overlay (Capture) | the overlay lies wholly inside the screen at top centre, by screenshot, at 1920×1080 only | `ctl hold-start` → red **FAILED** in the overlay (more than 30 pixels with red > 180, green and blue < 120 in x 760–1160, y 0–110), 0.16 s, 0.65 s | none: this is itself the failure path; a capture that stays `capturing` instead is the defect |
 
-Measured 2026-11-20: error overlay 0.16, 0.10, 0.08 s. Layout: `npm run layout`
+Measured 2026-11-20: error overlay 0.16, 0.10, 0.08 s. 2026-12-29, debug build on a
+Ryzen 9800X3D: reload wait 3.3, 2.6, 2.6 s. Layout: `npm run layout`
 also checks the recognizer list at 613×858 and 1000×760 in every look: radios,
 and row details share one x, nothing leaves the card, nothing
 scrolls sideways. At 720 px and below a row's drop-down or server details move
