@@ -83,6 +83,57 @@ async fn a_stop_key_ends_a_capture_started_by_another_rows_action_and_delivers_t
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_press_that_ends_a_capture_while_the_recognizer_connects_cuts_the_audio_there() {
+    // (the starting key's mode, the ending key's row and mode, whether the starting key comes up
+    // after it while the recognizer still connects)
+    let cases = [
+        (KeyMode::Toggle, 0, KeyMode::Toggle, false),
+        (KeyMode::Hold, 1, KeyMode::Stop, false),
+        (KeyMode::Hold, 1, KeyMode::Stop, true),
+    ];
+    LocalSet::new()
+        .run_until(async {
+            for (mode, row, ends, comes_up) in cases {
+                let label = format!("{mode:?} ended by {ends:?}, key up after it: {comes_up}");
+                let (mut rig, engine, frames) = Rig::new("{}");
+                let start = bind(Action::Dictate, mode, "F9");
+                let end = bind(Action::Dictate, ends, "F7");
+                let task = capture_in(engine, frames, WakeTrigger::Key, None);
+                settle().await;
+                rig.press_row(0, &start).await;
+                rig.at(600).await;
+                let before: Vec<Frame> = (3..8).map(voiced).collect();
+                for frame in &before {
+                    rig.feed.send(*frame);
+                }
+                rig.press_row(row, &end).await;
+                for id in 8..13 {
+                    rig.feed.send(voiced(id));
+                }
+                if comes_up {
+                    rig.key.key(0, &start, false);
+                }
+                settle().await;
+                rig.at(1000).await;
+                rig.server.ready();
+                settle().await;
+                let mut expected = tags(&before);
+                expected.extend([0; 10]);
+                assert_eq!(tags(&rig.sent()), expected, "{label}: frames sent");
+                rig.partial("hello world").await;
+                rig.at(1500).await;
+                assert_eq!(
+                    finished(task).await,
+                    accepted(CaptureRoute::Paste, "hello world"),
+                    "{label}"
+                );
+                assert_eq!(rig.notices(), Vec::<String>::new(), "{label}");
+            }
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_stop_key_with_nothing_running_is_refused_visibly_and_the_next_key_still_starts() {
     LocalSet::new()
         .run_until(async {
