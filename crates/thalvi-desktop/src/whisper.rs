@@ -16,10 +16,10 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, OnceCell, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::chosen::Preload;
+use crate::chosen::{Preload, Unloaded};
 use crate::device::{self, Device, Download, Export, Fallback, Gpu, Step};
 use crate::frame::Frame;
-use crate::host::spawn_helper;
+use crate::host::{memory_held, spawn_helper};
 use crate::metrics::{Event, Metrics};
 use crate::models::{ModelStore, WHISPER_TURBO, WhisperAssets};
 use crate::phrases::WordList;
@@ -243,6 +243,9 @@ pub trait Process: Send + Sync + 'static {
     /// How it ended, once it has, with all it wrote readable.
     fn exit(&self) -> Option<Exit>;
 
+    /// The bytes of memory it holds, when the system tells.
+    fn memory_held(&self) -> Option<u64>;
+
     /// Ends it now and waits until it is gone.
     fn kill(&self);
 }
@@ -347,6 +350,10 @@ impl Process for HelperProcess {
         Some(Exit(status.code()))
     }
 
+    fn memory_held(&self) -> Option<u64> {
+        memory_held(self.id())
+    }
+
     fn kill(&self) {
         let mut child = locked(&self.child);
         let _ = child.kill();
@@ -370,6 +377,8 @@ struct Running<P: Process> {
     port: u16,
     device: Device,
     client: reqwest::Client,
+    /// How long it took to become ready once its files were on disk.
+    ready_in: Duration,
 }
 
 impl<P: Process> Running<P> {
@@ -544,6 +553,8 @@ enum Slot<P: Process> {
     /// A start is under way, which every caller that needs the helper waits for.
     Starting(watch::Receiver<Outcome<P>>),
     Ready(Arc<Running<P>>),
+    /// The helper was ended to free its memory.
+    Unloaded(Unloaded),
 }
 
 struct Shared<L: Launcher> {
@@ -642,7 +653,7 @@ impl<L: Launcher> Shared<L> {
             Slot::Ready(running) if running.alive() => {
                 return watch::channel(Some(Ok(Arc::clone(running)))).1;
             }
-            Slot::Idle | Slot::Ready(_) => {}
+            Slot::Idle | Slot::Ready(_) | Slot::Unloaded(_) => {}
         }
         let (done, outcome) = watch::channel(None);
         if *self.closed.borrow() {
@@ -775,8 +786,8 @@ impl<L: Launcher> Shared<L> {
         launch: &Launch,
         client: &reqwest::Client,
     ) -> Result<Running<L::Process>, HelperError> {
-        let process = self.launcher.launch(launch)?;
         let began = tokio::time::Instant::now();
+        let process = self.launcher.launch(launch)?;
         loop {
             if let Some(exit) = process.exit() {
                 let output = process.output();
@@ -813,6 +824,7 @@ impl<L: Launcher> Shared<L> {
             process,
             port: launch.port,
             client: client.clone(),
+            ready_in: began.elapsed(),
         })
     }
 }
@@ -845,12 +857,42 @@ impl<L: Launcher> Preload for WhisperRecognizer<L> {
     fn device(&self) -> Option<Device> {
         match &*locked(&self.shared.slot) {
             Slot::Ready(running) if running.alive() => Some(running.device.clone()),
-            Slot::Idle | Slot::Starting(_) | Slot::Ready(_) => None,
+            Slot::Idle | Slot::Starting(_) | Slot::Ready(_) | Slot::Unloaded(_) => None,
         }
     }
 
     fn load(&self) -> Pin<Box<dyn Future<Output = Result<(), RecognizerError>> + Send + '_>> {
         Box::pin(async { self.shared.running().await.map(|_| ()) })
+    }
+
+    fn unloaded(&self) -> Option<Unloaded> {
+        match &*locked(&self.shared.slot) {
+            Slot::Unloaded(unloaded) => Some(*unloaded),
+            Slot::Idle | Slot::Starting(_) | Slot::Ready(_) => None,
+        }
+    }
+
+    fn unload(&self) -> bool {
+        let started = Instant::now();
+        let running = {
+            let mut slot = locked(&self.shared.slot);
+            let running = match &*slot {
+                Slot::Ready(running) if running.alive() => Arc::clone(running),
+                Slot::Idle | Slot::Starting(_) | Slot::Ready(_) | Slot::Unloaded(_) => {
+                    return false;
+                }
+            };
+            *slot = Slot::Unloaded(Unloaded {
+                reload: running.ready_in,
+            });
+            running
+        };
+        let before = running.process.memory_held();
+        running.process.kill();
+        self.shared
+            .metrics
+            .unloaded(&self.shared.name, started.elapsed(), before, Some(0));
+        true
     }
 }
 
@@ -858,7 +900,14 @@ impl<L: Launcher> Recognizer for WhisperRecognizer<L> {
     type Session = WhisperSession<L>;
 
     async fn connect(&self) -> Result<WhisperSession<L>, RecognizerError> {
-        let running = self.shared.running().await?;
+        let reload = self.unloaded().map(|_| Instant::now());
+        let running = self.shared.running().await;
+        if let Some(asked) = reload {
+            self.shared
+                .metrics
+                .reload_wait(&self.shared.name, asked.elapsed(), running.is_ok());
+        }
+        let running = running?;
         Ok(WhisperSession {
             shared: Arc::clone(&self.shared),
             running,
@@ -875,6 +924,10 @@ impl<L: Launcher> Recognizer for WhisperRecognizer<L> {
 
     fn loading(&self) -> Option<watch::Receiver<Step>> {
         Some(self.shared.steps.subscribe())
+    }
+
+    fn unload(&self) -> bool {
+        Preload::unload(self)
     }
 }
 

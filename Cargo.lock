@@ -5459,6 +5459,7 @@ dependencies = [
  "gtk",
  "jiff 1.0.3",
  "keyring-core",
+ "libc",
  "nix 0.32.0",
  "ort",
  "proptest",

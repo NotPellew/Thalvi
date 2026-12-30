@@ -107,7 +107,8 @@ impl Requests {
                 self.unshown = Some(switch_failure(notice));
                 false
             }
-            Some(Control::ListKey(_) | Control::DismissError) => false,
+            // The end of the capture puts off freeing memory too.
+            Some(Control::ListKey(_) | Control::DismissError | Control::ModelsUsed) => false,
             Some(Control::RemoveChat(reply)) => {
                 let _ = reply.send(Err(
                     "Wait for the current dictation to finish before removing the chat model."

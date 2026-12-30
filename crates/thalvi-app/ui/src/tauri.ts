@@ -41,6 +41,12 @@ export function tauriBackend(): Backend {
         listener(event.payload);
       });
     },
+    getUnloaded: () => invoke<string | null>("get_unloaded"),
+    onUnloaded: (listener) => {
+      void listen<string | null>("thalvi://unloaded", (event) => {
+        listener(event.payload);
+      });
+    },
     onSettingsChangedElsewhere: (listener) => {
       void listen("thalvi://settings-elsewhere", () => {
         listener();
