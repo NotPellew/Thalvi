@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::Serialize;
+use thalvi_desktop::chosen::Unloaded;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::Delivery;
 use thalvi_desktop::draft::Drafts;
@@ -87,6 +88,8 @@ pub enum Control {
     RestartIfIdle(Restart),
     /// A download of this catalog model finished; load it if the active entry uses it and it is not loaded.
     ReloadSpeechModel(ListedSpeech),
+    /// Settings checks or downloads a model, which puts off freeing the memory of idle ones.
+    ModelsUsed,
     /// Stops the local chat child and removes its model between captures.
     RemoveChat(oneshot::Sender<Result<(), String>>),
     /// Takes the lighter-model offer off a failure without hiding the failure itself.
@@ -304,6 +307,12 @@ impl EngineLink {
     #[must_use]
     pub fn rebuilding_updates(&self) -> watch::Receiver<bool> {
         self.publisher.rebuilding.subscribe()
+    }
+
+    /// That the speech model was unloaded to free memory, until something loads it again.
+    #[must_use]
+    pub fn unloaded_updates(&self) -> watch::Receiver<Option<Unloaded>> {
+        self.publisher.unloaded.subscribe()
     }
 
     /// Where the hold key's presses and releases come in.

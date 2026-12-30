@@ -36,6 +36,7 @@ webrtc-vad.workspace = true
 accesskit.workspace = true
 accesskit_unix.workspace = true
 gtk.workspace = true
+libc.workspace = true
 nix.workspace = true
 rustix.workspace = true
 smithay-client-toolkit.workspace = true

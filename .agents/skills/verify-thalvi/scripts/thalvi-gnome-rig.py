@@ -554,6 +554,9 @@ def main(argv):
     elif verb == "shot" and len(argv) == 3:
         print(shell_call("/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", "Screenshot",
                          (False, False, argv[2]), "(bbs)"))
+    elif verb == "shot-window" and len(argv) == 3:
+        print(shell_call("/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", "ScreenshotWindow",
+                         (False, False, False, argv[2]), "(bbbs)"))
     elif verb == "windows":
         for w in windows().values():
             print("%s\t%s\t%sx%s\t%s" % ("focus" if w.get("has-focus") else "-", w.get("wm-class"), w.get("width"),
@@ -575,7 +578,7 @@ def main(argv):
     elif verb == "portal-flow" and len(argv) == 3:
         run_portal_flow(argv[2])
     else:
-        sys.exit("usage: thalvi-gnome-rig.py logind|input|execd|exec SOCKET CMD...|mic FIFO QUEUE|shot FILE|windows|focus|key NAME|down NAME|up NAME|type TEXT|clip|clip-set TEXT|victim LOG|victim-x11 LOG|portal-introspect|portal-flow TOKEN")
+        sys.exit("usage: thalvi-gnome-rig.py logind|input|execd|exec SOCKET CMD...|mic FIFO QUEUE|shot FILE|shot-window FILE|windows|focus|key NAME|down NAME|up NAME|type TEXT|clip|clip-set TEXT|victim LOG|victim-x11 LOG|portal-introspect|portal-flow TOKEN")
 
 
 main(sys.argv)

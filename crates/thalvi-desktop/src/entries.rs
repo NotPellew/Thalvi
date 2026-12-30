@@ -5,7 +5,7 @@ use std::{fmt, path::PathBuf};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
-use crate::config::SttConfig;
+use crate::config::{SttConfig, UnloadAfter};
 use crate::keyring::{ApiKey, Place};
 use crate::models::CatalogSpeech;
 use crate::phrases::WordList;
@@ -421,6 +421,8 @@ pub(crate) struct RawStt {
     phrases: WordList,
     #[serde(default)]
     replacements: Replacements,
+    #[serde(default)]
+    unload_after_minutes: Option<UnloadAfter>,
 }
 
 impl RawStt {
@@ -435,6 +437,7 @@ impl RawStt {
             phrases: self.phrases,
             replacements: self.replacements,
             learn_from_corrections,
+            unload_after: self.unload_after_minutes,
         })
     }
 }

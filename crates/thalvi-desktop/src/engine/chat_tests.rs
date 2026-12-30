@@ -222,3 +222,39 @@ async fn writing_uses_the_owned_runtime_and_a_second_crash_stays_failed() {
     http.abort();
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn a_runtime_stopped_to_free_memory_starts_on_the_next_write_and_a_later_crash_gets_its_restart()
+ {
+    let (port, _, http) = endpoint().await;
+    let (launch, child) = FakeLaunch::new();
+    child.listen_on(port);
+    let (dir, chat) = installed("idle", Box::new(launch));
+    let mut engine = engine(r#"{"writing":{"local":true}}"#, Some(chat), <_>::default());
+    assert!(!engine.free_memory(), "nothing was loaded");
+    let written = async |engine: &mut Engine<_, _, _>| {
+        matches!(
+            engine.write("hello".to_owned()).await,
+            CaptureOutcome::Accepted(_)
+        )
+    };
+
+    assert!(written(&mut engine).await);
+    assert!(engine.free_memory());
+    assert!(child.killed(0), "the child still holds its memory");
+    assert!(written(&mut engine).await, "the next write starts it again");
+    assert_eq!(child.spawns(), 2);
+
+    child.exit(1);
+    assert!(written(&mut engine).await, "its first crash is restarted");
+    child.exit(2);
+    assert!(!engine.free_memory(), "a crashed child holds no memory");
+    assert!(
+        !written(&mut engine).await,
+        "a second crash stays failed, also after an idle time"
+    );
+    assert_eq!(child.spawns(), 3);
+    drop(engine);
+    http.abort();
+    std::fs::remove_dir_all(dir).unwrap();
+}

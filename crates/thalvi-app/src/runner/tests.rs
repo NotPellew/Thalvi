@@ -27,6 +27,7 @@ use crate::status::{Failure, FailureKind, Status};
 use crate::update::Stop;
 
 mod fed;
+mod idle;
 mod loading;
 mod lock;
 mod microphone;

@@ -318,6 +318,7 @@ fn recognizer_line(recognizer: &Value) -> String {
     let name = recognizer["name"].as_str().unwrap_or("None");
     let status = match recognizer["status"].as_str() {
         Some("ready") => "Ready",
+        Some("unloaded") => "Unloaded to free memory",
         Some("loading") => "Loading",
         Some("failed") => "Failed",
         Some("paused") => "Paused",
