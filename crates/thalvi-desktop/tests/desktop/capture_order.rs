@@ -572,26 +572,28 @@ fn owed(case: &Case, one: &Seen, rig: &Rig) -> Option<Vec<i16>> {
                 .iter()
                 .filter(|said| said.spoken_before_release == said.frames)
         };
-        // A server session never says behind(), so a released hold ends at the first final
-        // after the release and can lose a later stretch. Known bug: scope rule 4 to what the
-        // engine keeps, leaving out only those later late finals until it is fixed.
+        // Known bug (unfiled; no GitHub auth here): a server session never says behind(), so
+        // a released hold ends at the first final after the release and loses later complete
+        // stretches. It reproduces with pauses >= 600 ms (ENDPOINT_MS in
+        // speech/asr/thalvi_asr.py; stop_history_eou in speech/asr/pipeline.yaml): connect
+        // 2817 ms, lag 1 ms, release 1744 ms -> Accepted "w1". Scope rule 4 to the first late
+        // final until it is fixed.
         let calls = rig.echo.calls();
-        let mut owed = Vec::new();
-        let mut first_after: Option<(u64, i16)> = None;
-        for said in complete() {
-            match final_at(said.id, &calls, rig.origin, case.lag_ms) {
-                Some(at) if at <= released => owed.push(said.id),
-                Some(at) if first_after.is_none_or(|(first, _)| at < first) => {
-                    first_after = Some((at, said.id));
-                }
-                Some(_) => {}
-                None => owed.push(said.id),
-            }
-        }
-        if let Some((_, id)) = first_after {
-            owed.push(id);
-        }
-        owed
+        // Finals come in speaking order, so the first late stretch is the earliest late final.
+        let mut late = false;
+        complete()
+            .filter(
+                |said| match final_at(said.id, &calls, rig.origin, case.lag_ms) {
+                    Some(at) if at > released => {
+                        let first = !late;
+                        late = true;
+                        first
+                    }
+                    _ => true,
+                },
+            )
+            .map(|said| said.id)
+            .collect()
     })
 }
 
