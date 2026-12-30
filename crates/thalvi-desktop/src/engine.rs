@@ -8,6 +8,7 @@ mod conclude;
 pub mod control;
 mod drive;
 pub mod fakes;
+mod finish;
 mod frames;
 mod interrupt;
 mod listen;
@@ -19,13 +20,14 @@ mod start;
 mod submit_preview;
 mod write;
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::future::{Future, pending};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -48,6 +50,7 @@ use crate::vad::VadDetector;
 use crate::wake::{WakeEngine, WakeError, WakeFrame};
 use crate::writing::Writing;
 pub use audio_hold::{AudioClip, AudioHold, AudioHoldOutcome};
+pub use finish::{Captured, Cleanup, FinishCancel, Finishing, Settled};
 use live::{Live, Started, Woke};
 pub use outcome::{CaptureError, CaptureOutcome, ListenError};
 pub use screen::{Screen, UntilLocked};
@@ -395,6 +398,9 @@ pub struct Engine<R, W, C> {
     wake: W,
     cues: Rc<C>,
     ending_cues: JoinSet<()>,
+    /// Whether the latest capture is over for the engine, so that the end of its cue opens the
+    /// microphone.
+    ended: Rc<Cell<bool>>,
     cues_on: Cues,
     gate: InputGate,
     vad: VadDetector,
@@ -405,11 +411,11 @@ pub struct Engine<R, W, C> {
     scripts: Vec<Script>,
     limits: CaptureLimits,
     writing: Option<Writing>,
-    final_text_rules: FinalTextRules,
+    final_text_rules: Rc<FinalTextRules>,
     /// The language of the capture's words: the entry hint until the recognizer reports the
     /// language it detected.
     language: Option<Language>,
-    chat: Option<crate::chat::Chat>,
+    chat: Option<Rc<Mutex<crate::chat::Chat>>>,
     speech: SpeechSource,
     /// The live recognizer's bearing on an ending spoken in another language.
     ending_listener: EndingListener,
@@ -445,13 +451,11 @@ pub struct Engine<R, W, C> {
     held_for: Option<Duration>,
     /// The presses of the dictation key that started nothing, until the caller takes them.
     ignored: Vec<Refusal>,
-    /// What the last dictation cleanup told the user, until the caller takes it to show beside the paste.
-    cleanup_note: Option<String>,
+    /// What the cleanup of the capture in progress came to.
+    cleanup: Cleanup,
     /// That the end of the last hold may be missing, until the caller takes it to show beside the
     /// paste.
     release_note: Option<String>,
-    /// How the last cleanup ended (`cleaned` or `raw: <reason>`), and the words as recognized.
-    cleanup_record: Option<(String, String)>,
     /// The latest capture's name, until the caller takes it to keep beside the text.
     dictation: Option<Dictation>,
 }
@@ -460,6 +464,23 @@ async fn until(at: Option<Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at).await,
         None => pending().await,
+    }
+}
+
+fn publish_state(
+    state: &watch::Sender<EngineState>,
+    status: &dyn Fn(Feedback<'_>),
+    next: &EngineState,
+) {
+    let changed = state.send_if_modified(|current| {
+        if current == next {
+            return false;
+        }
+        *current = next.clone();
+        true
+    });
+    if changed {
+        status(Feedback::State(next));
     }
 }
 
@@ -504,6 +525,7 @@ where
             wake: parts.wake,
             cues: Rc::new(parts.cues),
             ending_cues: JoinSet::new(),
+            ended: Rc::default(),
             cues_on: config.cues,
             gate: parts.gate,
             vad: VadDetector::new(),
@@ -513,7 +535,7 @@ where
             scripts: config.scripts.clone(),
             limits: config.capture_limits,
             writing: config.writing.clone(),
-            final_text_rules: FinalTextRules {
+            final_text_rules: Rc::new(FinalTextRules {
                 replacements: config.stt.replacements.clone(),
                 numbers_as_digits: config
                     .writing
@@ -530,9 +552,9 @@ where
                 words: config.stt.phrases.phrases().to_vec(),
                 language_hint: config.stt.entries.active_live().language(),
                 apps: config.apps.clone(),
-            },
+            }),
             language: config.stt.entries.active_live().language(),
-            chat: parts.chat,
+            chat: parts.chat.map(|chat| Rc::new(Mutex::new(chat))),
             speech: config.speech_source(),
             ending_listener: if matches!(
                 &config.stt.entries.active_live().kind,
@@ -564,9 +586,8 @@ where
             hold_end: None,
             held_for: None,
             ignored: Vec::new(),
-            cleanup_note: None,
+            cleanup: Cleanup::default(),
             release_note: None,
-            cleanup_record: None,
             dictation: None,
         };
         (engine, handle)
@@ -577,8 +598,8 @@ where
     /// # Errors
     /// Why its file could not be deleted.
     pub async fn remove_chat(&mut self) -> std::io::Result<()> {
-        if let Some(chat) = self.chat.as_mut() {
-            return chat.remove().await;
+        if let Some(chat) = &self.chat {
+            return chat.lock().await.remove().await;
         }
         let store = crate::models::ModelStore::per_user().map_err(std::io::Error::other)?;
         crate::chat::remove_model(&store, &crate::chat::Build::Cpu.files()).await
@@ -607,21 +628,10 @@ where
         self.recognizer.retune(config).await;
     }
 
-    /// What the cleanup of the capture that just ended told the user, if it fell back to the raw
-    /// words: the delivery that follows would otherwise replace the notice on the overlay.
-    pub fn take_cleanup_note(&mut self) -> Option<String> {
-        self.cleanup_note.take()
-    }
-
     /// What a hold released while its recognizer was still behind told the user, if the bound ran
     /// out first: the delivery that follows would otherwise replace the notice on the overlay.
     pub fn take_release_note(&mut self) -> Option<String> {
         self.release_note.take()
-    }
-
-    /// How the cleanup of the capture that just ended went, and the words as recognized.
-    pub fn take_cleanup(&mut self) -> Option<(String, String)> {
-        self.cleanup_record.take()
     }
 
     /// The name of the capture that just ended, under which its recordings are kept.
@@ -671,24 +681,7 @@ where
     }
 
     fn set_state(&self, next: &EngineState) {
-        Self::publish_state(&self.state, self.status.as_ref(), next);
-    }
-
-    fn publish_state(
-        state: &watch::Sender<EngineState>,
-        status: &dyn Fn(Feedback<'_>),
-        next: &EngineState,
-    ) {
-        let changed = state.send_if_modified(|current| {
-            if current == next {
-                return false;
-            }
-            *current = next.clone();
-            true
-        });
-        if changed {
-            status(Feedback::State(next));
-        }
+        publish_state(&self.state, self.status.as_ref(), next);
     }
 
     fn publish(&self, live: &Live<R::Session>) {
@@ -906,8 +899,14 @@ mod tests {
                 .await
                 .expect("the closed microphone ends the capture even though no input stays quiet");
         assert!(
-            matches!(outcome, CaptureOutcome::Failed { .. }),
-            "{outcome:?}"
+            matches!(
+                outcome,
+                Captured::Settled(Settled {
+                    outcome: CaptureOutcome::Failed { .. },
+                    ..
+                })
+            ),
+            "the closed microphone failed the capture"
         );
     }
 

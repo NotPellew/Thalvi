@@ -340,7 +340,7 @@ impl Recorder {
         self.metrics().metric(event, outcome, duration, fields);
     }
 
-    /// A handle that records metrics from other threads, for as long as the writer runs.
+    /// A handle that records metrics and text without the recorder, for as long as the writer runs.
     #[must_use]
     pub fn metrics(&self) -> Metrics {
         Metrics {
@@ -360,12 +360,7 @@ impl Recorder {
 
     /// Queues one line for the dictation's `text.txt`.
     pub fn text(&self, dictation: &Dictation, line: String) {
-        if self.kinds().text {
-            self.send(Message::Text {
-                dictation: dictation.clone(),
-                line,
-            });
-        }
+        self.metrics().text(dictation, line);
     }
 
     /// Queues the 16 kHz mono audio heard up to the wake as the dictation's `wake.wav`.
@@ -417,7 +412,7 @@ fn send(sender: Option<&SyncSender<Message>>, dropped: &AtomicU64, message: Mess
     }
 }
 
-/// Records metrics like [`Recorder::metric`] from a thread that does not own the recorder.
+/// Records metrics and text like [`Recorder`] for one that does not own the recorder.
 #[derive(Clone)]
 pub struct Metrics {
     kinds: Arc<LiveKinds>,
@@ -441,6 +436,20 @@ impl Metrics {
             &self.dropped,
             Message::Metric(finish_line(line, fields)),
         );
+    }
+
+    /// Queues one line for the dictation's `text.txt`.
+    pub fn text(&self, dictation: &Dictation, line: String) {
+        if self.kinds.get().text {
+            send(
+                self.sender.as_ref(),
+                &self.dropped,
+                Message::Text {
+                    dictation: dictation.clone(),
+                    line,
+                },
+            );
+        }
     }
 }
 

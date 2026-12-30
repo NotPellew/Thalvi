@@ -7,11 +7,15 @@ use std::time::Duration;
 use thalvi_desktop::audio::InputGate;
 use thalvi_desktop::capture::EndingPauses;
 use thalvi_desktop::config::DesktopConfig;
+use thalvi_desktop::draft::Drafts;
 use thalvi_desktop::engine::{Engine, EngineState, Parts, WakeTrigger};
 use thalvi_desktop::feed::{Clip, Feed, FeedEnd};
+use thalvi_desktop::frame::FRAME_SAMPLES;
 use thalvi_desktop::hold::{HoldInput, Presses, Refusal};
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::models::{CatalogSpeech, ListedSpeech};
+use thalvi_desktop::recognizer::RecognizerEvent;
+use thalvi_desktop::wake::WakeEvent;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::LocalSet;
 
@@ -641,4 +645,77 @@ async fn a_second_toggle_changes_the_intent_without_reviving_a_cancelled_capture
     let (outcome, requests, _) = run(vec![], vec![Control::ToggleListening]).await;
     assert_eq!(outcome, Some("cancelled"));
     assert!(requests.listening_off, "one toggle during a capture pauses");
+}
+
+#[tokio::test]
+async fn a_cancel_or_a_lock_while_the_words_are_written_reaches_the_writing_and_pastes_nothing() {
+    LocalSet::new()
+        .run_until(async {
+            for locks in [false, true] {
+                // Connections wait in its queue, so the writing model never answers.
+                let model = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let config = serde_json::json!({
+                    "ending_pause": {"paste": 0},
+                    "history": {"enabled": false},
+                    "writing": {
+                        "url": format!("http://{}/v1", model.local_addr().unwrap()),
+                        "model": "m",
+                    },
+                });
+                let drafts = Arc::new(Drafts::default());
+                let mut script = FedRun::configured(
+                    false,
+                    false,
+                    FedOptions {
+                        config: DesktopConfig::from_json_str(&config.to_string()).unwrap(),
+                        drafts: Arc::clone(&drafts),
+                        ..FedOptions::default()
+                    },
+                );
+                yield_until("listening never started", || {
+                    matches!(&*script.status.borrow(), Status::Listening)
+                })
+                .await;
+                let key = script.link.hold_input();
+                script.server.ready();
+                script.wake.fire(WakeEvent::Capture);
+                script.send_frame(&[1_500; FRAME_SAMPLES]);
+                script.server.emit(Ok(RecognizerEvent::Final(
+                    "tell Anna I'm late write that out".to_owned(),
+                )));
+                status_until(&mut script.status, "nothing was written", |status| {
+                    matches!(status, Status::Writing { .. })
+                })
+                .await;
+                key.set(true);
+                key.set(false);
+                if locks {
+                    script.link.screen_lock()(true);
+                    status_until(&mut script.status, "the writing went on", |status| {
+                        matches!(status, Status::Listening)
+                    })
+                    .await;
+                    script.link.screen_lock()(false);
+                } else {
+                    script.link.send(Control::Cancel);
+                }
+                let headline = if locks {
+                    "Stopped: you locked your screen"
+                } else {
+                    Refusal::Capturing.headline()
+                };
+                status_until(
+                    &mut script.status,
+                    "the end was not told",
+                    |status| matches!(status, Status::Failed { headline: told, .. } if told == headline),
+                )
+                .await;
+                let kept = drafts.view().expect("the words were lost");
+                assert_eq!(kept.original, "tell Anna I'm late");
+                assert_eq!(script.pasted(), Vec::<String>::new());
+                assert!(!script.host_calls.lock().unwrap().contains(&"deliver"));
+                script.stop().await;
+            }
+        })
+        .await;
 }

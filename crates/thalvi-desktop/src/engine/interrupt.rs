@@ -7,8 +7,9 @@ use futures_util::future::FutureExt;
 use serde_json::json;
 use tokio::time::Instant;
 
+use super::conclude::Concluded;
 use super::live::{Done, Interruption, Live, Release, Stop};
-use super::{CaptureOutcome, CuePlayer, Engine, FrameSource, WakeDetector, until};
+use super::{CuePlayer, Engine, FrameSource, WakeDetector, until};
 use crate::audio::AudioError;
 use crate::capture::{CaptureRoute, has_words};
 use crate::frame::Queued;
@@ -87,8 +88,8 @@ where
         done
     }
 
-    /// Settles a capture that ended. A screen that locks before an accepted one is handed on stops
-    /// what is left of it, as a cancel does, and keeps its words.
+    /// Concludes a capture that ended. A screen that locks while an accepted one releases its
+    /// recognizer stops it, as a cancel does, and keeps its words.
     pub(super) async fn conclude_unlocked(
         &mut self,
         frames: &mut impl FrameSource,
@@ -96,22 +97,19 @@ where
         live: Option<Live<R::Session>>,
         dictation: &Dictation,
         route: Option<CaptureRoute>,
-    ) -> CaptureOutcome {
+    ) -> Concluded {
         let accepted = matches!(done, Done::Accepted(_));
         let cancel = Arc::clone(&self.cancel_tx);
         let mut concluded = pin!(self.conclude(done, decided, live, dictation, route));
         tokio::select! {
             biased;
-            outcome = &mut concluded => return outcome,
+            concluded = &mut concluded => return concluded,
             () = frames.locked(), if accepted => {}
         }
         cancel.send_modify(|count| *count = count.wrapping_add(1));
         match concluded.await {
-            CaptureOutcome::Cancelled { dictated } => CaptureOutcome::Failed {
-                error: AudioError::ScreenLocked.into(),
-                recoverable_text: dictated,
-            },
-            outcome => outcome,
+            Concluded::Settled(outcome) => Concluded::Settled(outcome.stopped_by_lock()),
+            finishing @ Concluded::Finishing { .. } => finishing,
         }
     }
 

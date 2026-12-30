@@ -98,6 +98,12 @@ fn engine(
     engine
 }
 
+/// Has `engine`'s writing model write "hello" out.
+async fn write(engine: &mut Engine<FakeRecognizer, FakeWake, FakeCuePlayer>) -> CaptureOutcome {
+    let cancel = engine.cancel.clone();
+    engine.writer(cancel).write("hello".to_owned()).await
+}
+
 /// Starts a real process that ends at once, with the health check of the server on this port.
 struct ServerOn(u16);
 
@@ -137,7 +143,7 @@ async fn a_proxy_is_used_for_the_users_own_server_but_not_for_the_one_on_this_co
     let (dir, chat) = installed("proxy", Box::new(ServerOn(port)));
     let mut local = engine(r#"{"writing":{"local":true}}"#, Some(chat), <_>::default());
     assert_eq!(
-        local.write("hello".to_owned()).await,
+        write(&mut local).await,
         CaptureOutcome::Accepted(CaptureRequest {
             route: CaptureRoute::Paste,
             text: "Hello.".to_owned()
@@ -147,9 +153,7 @@ async fn a_proxy_is_used_for_the_users_own_server_but_not_for_the_one_on_this_co
 
     let own = format!(r#"{{"writing":{{"url":"http://127.0.0.1:{port}/v1","model":"own"}}}}"#);
     assert!(matches!(
-        engine(&own, None, <_>::default())
-            .write("hello".to_owned())
-            .await,
+        write(&mut engine(&own, None, <_>::default())).await,
         CaptureOutcome::Failed {
             error: CaptureError::Writing(WritingError::Unreachable),
             ..
@@ -174,7 +178,7 @@ async fn writing_uses_the_owned_runtime_and_a_second_crash_stays_failed() {
         std::rc::Rc::clone(&states),
     );
     assert_eq!(
-        engine.write("hello".to_owned()).await,
+        write(&mut engine).await,
         CaptureOutcome::Accepted(CaptureRequest {
             route: CaptureRoute::Paste,
             text: "Hello.".to_owned()
@@ -203,12 +207,12 @@ async fn writing_uses_the_owned_runtime_and_a_second_crash_stays_failed() {
     ));
     child.exit(0);
     assert!(matches!(
-        engine.write("hello".to_owned()).await,
+        write(&mut engine).await,
         CaptureOutcome::Accepted(_)
     ));
     child.exit(1);
     assert!(matches!(
-        engine.write("hello".to_owned()).await,
+        write(&mut engine).await,
         CaptureOutcome::Failed {
             error: CaptureError::Writing(WritingError::Stopped),
             ..

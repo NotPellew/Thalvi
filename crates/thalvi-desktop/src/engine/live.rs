@@ -67,6 +67,13 @@ pub(super) struct CueEnd {
     pub(super) result: Result<Option<CueTiming>, CueError>,
 }
 
+impl CueEnd {
+    /// How the metrics name a cue that was left to end.
+    pub(super) fn outcome(&self) -> &'static str {
+        if self.result.is_ok() { "ok" } else { "error" }
+    }
+}
+
 pub(super) fn cue_metric(metrics: &Metrics, event: Event, end: &CueEnd, outcome: &str) {
     if !end.played {
         return;

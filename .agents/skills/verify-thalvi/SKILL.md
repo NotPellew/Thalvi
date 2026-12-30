@@ -33,8 +33,9 @@ checks a Settings page's layout in Chromium (the real window exposes no DOM);
 [features/README.md](features/README.md) says how.
 
 For writing, run `python3 /home/rig/writing-fixture.py` only inside the
-offline rig as [described here](features/writing.md). It serves canned replies
-for synthetic speech on loopback. Teardown stops it with the compositor.
+offline rig, with [canned replies](features/writing.md) for synthetic speech or
+[a delayed, fixed or echoed reply](desktop.md#writing-and-cleanup-without-a-model).
+Teardown stops it with the compositor.
 
 ## Specs
 
