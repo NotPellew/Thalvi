@@ -41,6 +41,9 @@ pub enum Shape {
     Streaming,
     /// The words come back as one final after the audio has ended.
     Buffered,
+    /// A streaming server: words come back while the audio goes in, the release needs silence to
+    /// flush the last stretch, and the session never says it is behind or answers [`RecognizerEvent::Ended`].
+    Server,
 }
 
 /// What the engine asked of a session.
@@ -235,11 +238,14 @@ impl RecognizerSession for EchoSession {
     }
 
     fn needs_release_silence(&self) -> bool {
-        false
+        self.shape == Shape::Server
     }
 
     /// Whether audio from before the release, or the end of it, has not been answered.
     fn behind(&self) -> bool {
+        if self.shape == Shape::Server {
+            return false;
+        }
         let now = Instant::now();
         self.released
             && self
@@ -256,6 +262,9 @@ impl RecognizerSession for EchoSession {
     fn input_ended(&mut self) {
         self.log(EchoCall::InputEnded);
         self.touched = true;
+        if self.shape == Shape::Server {
+            return;
+        }
         if let Some(last) = self.voice.end() {
             self.answer(Some(last), true);
         }

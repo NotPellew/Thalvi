@@ -1,4 +1,4 @@
-//! The contract's echo session: the test recognizer that answers from the audio it is sent, streaming and buffered.
+//! The contract's echo session: the test recognizer that answers from the audio it is sent, streaming, buffered and server.
 
 use std::time::Duration;
 
@@ -8,8 +8,8 @@ use crate::whisper::ProcessLauncher;
 
 use super::{Adapter, Hold, Opened, Plan, Probe, Says, Words, partial, the_final};
 
-/// `BUFFERED` picks the echo's shape. Its words name the stretch, which the contract's frames carry as 100.
-pub(super) struct Echo<const BUFFERED: bool>;
+/// `BUFFERED` and `TRACKS_BACKLOG` pick the echo's shape. Its words name the stretch, which the contract's frames carry as 100.
+pub(super) struct Echo<const BUFFERED: bool, const TRACKS_BACKLOG: bool>;
 
 struct Backend {
     control: EchoControl,
@@ -53,18 +53,22 @@ impl Probe for Backend {
     }
 }
 
-impl<const BUFFERED: bool> Adapter for Echo<BUFFERED> {
+impl<const BUFFERED: bool, const TRACKS_BACKLOG: bool> Adapter for Echo<BUFFERED, TRACKS_BACKLOG> {
     type Session = EchoSession;
     type Launcher = ProcessLauncher;
 
     const BUFFERED: bool = BUFFERED;
-    const TRACKS_BACKLOG: bool = !BUFFERED;
+    const TRACKS_BACKLOG: bool = TRACKS_BACKLOG;
 
     fn name(&self) -> String {
-        format!(
-            "EchoSession, {}",
-            if BUFFERED { "buffered" } else { "streaming" }
-        )
+        let shape = if BUFFERED {
+            "buffered"
+        } else if TRACKS_BACKLOG {
+            "streaming"
+        } else {
+            "server"
+        };
+        format!("EchoSession, {shape}")
     }
 
     fn words(&self) -> Words {
@@ -82,8 +86,10 @@ impl<const BUFFERED: bool> Adapter for Echo<BUFFERED> {
     async fn open(&self, plan: Plan) -> Opened<EchoSession> {
         let shape = if BUFFERED {
             Shape::Buffered
-        } else {
+        } else if TRACKS_BACKLOG {
             Shape::Streaming
+        } else {
+            Shape::Server
         };
         let (recognizer, control) = EchoRecognizer::new(shape, Duration::ZERO, Duration::ZERO);
         if plan.hold == Hold::Answer {
