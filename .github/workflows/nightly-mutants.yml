@@ -1,0 +1,128 @@
+name: Nightly mutation testing
+
+on:
+  schedule:
+    - cron: "43 1 * * *"
+
+concurrency:
+  group: nightly-mutants
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      mutants: ${{ steps.plan.outputs.mutants }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: range
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Bootstrap from Heavy's last completed scan (run 52473632860, findings in #1402).
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/nightly-mutants.yml/runs"
+          base=$(gh api "$runs?branch=main&event=schedule&status=success&per_page=1" |
+            jq -er 'if .workflow_runs == [] then "47a487c238ea6ff58c46db01d873f7904bcff1c4" else .workflow_runs[0].head_sha end')
+          git merge-base --is-ancestor "$base" "$GITHUB_SHA"
+          echo "Checking Rust changes from $base to $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
+          git diff --no-renames "$base" "$GITHUB_SHA" -- '*.rs' > "$RUNNER_TEMP/changed.diff"
+          if [[ -s "$RUNNER_TEMP/changed.diff" ]]; then echo "rust=true" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.range.outputs.rust == 'true'
+        uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
+      - if: steps.range.outputs.rust == 'true'
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-mutants@27.1.0
+      - id: plan
+        run: |
+          set -euo pipefail
+          count=0
+          if [[ -s "$RUNNER_TEMP/changed.diff" ]]; then
+            count=$(cargo mutants --list --no-times --colors never --in-diff "$RUNNER_TEMP/changed.diff" | wc -l)
+          fi
+          echo "$count mutations in changed high-risk code." >> "$GITHUB_STEP_SUMMARY"
+          .github/scripts/mutants-shards "$count" >> "$GITHUB_OUTPUT"
+      - if: steps.plan.outputs.shards != '0'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: changed-rust
+          path: ${{ runner.temp }}/changed.diff
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  mutants:
+    needs: plan
+    if: needs.plan.outputs.shards != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: changed-rust
+          path: ${{ runner.temp }}
+      - uses: ./.github/actions/desktop-setup
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-mutants@27.1.0
+      - run: npm ci --prefix crates/thalvi-app/ui && npm run build --prefix crates/thalvi-app/ui
+      - name: Test one shard including its unmodified baseline
+        timeout-minutes: 75
+        run: |
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$PWD/.github/scripts/capped
+          source .github/scripts/mutants-timeout
+          status=0
+          cargo mutants --in-place --colors never --in-diff "$RUNNER_TEMP/changed.diff" --timeout "$MUTANTS_TIMEOUT" \
+            --shard ${{ matrix.shard }}/${{ needs.plan.outputs.shards }} --sharding round-robin || status=$?
+          case "$status" in
+            0) ;;
+            2) test -s mutants.out/missed.txt ;;
+            3) test -s mutants.out/timeout.txt ;;
+            *) exit "$status" ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-${{ matrix.shard }}
+          path: mutants.out/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  report:
+    needs: [plan, mutants]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutants-*
+          path: ${{ runner.temp }}/results
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/report-mutants "$RUNNER_TEMP/results" ${{ needs.plan.outputs.shards }} ${{ needs.plan.outputs.mutants }}

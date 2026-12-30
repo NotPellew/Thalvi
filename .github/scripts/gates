@@ -196,6 +196,7 @@ gate_issue_sync() {
   step .github/scripts/perf-ab.test.sh
   step .github/scripts/try.test.sh
   step python3 .github/scripts/mutants-timeout.test.py
+  step python3 .github/scripts/report-mutants.test.py
   step python3 .github/scripts/heavy-range.test.py
   step .github/scripts/changed.test.sh
   step .github/scripts/e2e/gnome/appimage-smoke.test.sh
