@@ -106,6 +106,7 @@ gate_desktop_linux() {
   step python3 .github/scripts/test-hygiene
   step python3 .github/scripts/test-hygiene.test.py
   step bash .agents/skills/verify-thalvi/scripts/thalvi-desktop-rig.test.sh
+  step bash .agents/skills/verify-thalvi/scripts/try-app.test.sh
   step cargo lint
   tests --workspace
   RUSTDOCFLAGS="-D warnings" step cargo docs
