@@ -76,9 +76,12 @@ test "the desktop sync examples show the same lists after each order of arrival"
             for item in w_items_at(case, "copies") { copies.push(parse(item.encode())?) }
             let shown = w_lookup(case, "shown") ?? .Null
             let expected = w_items_at(shown, "replacements")
+            let records = w_items_at(case, "merged")
             for order in orders(copies.len()) {
                 let book = copies[order[0]].clone()
                 for at in order[1..order.len()] { book = parse(encode(merge([book.clone(), copies[at].clone()])))? }
+                assert book.records.len() == records.len()
+                for i in 0..records.len() { assert canonical(book.records[i]) == canon_value(records[i]) }
                 let words = used_words(book)
                 let phrases = w_items_at(shown, "phrases")
                 assert words.len() == phrases.len()

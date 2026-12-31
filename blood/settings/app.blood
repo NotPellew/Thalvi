@@ -328,9 +328,9 @@ priv fn App.update_app_names(mut s: App, app: str, id: str, old_classes: [str], 
     let classes = texts_at(local, ["classes"])
     let executables = texts_at(local, ["executables"])
     let removed_classes: Vec<str> = []
-    for old in old_classes { if !classes.contains(old.trim()) && !old.trim().is_empty() { removed_classes.push(old.trim().clone()) } }
+    for old in old_classes { if !old.trim().is_empty() && !classes.any({ name => std.text.lower(name.trim()) == std.text.lower(old.trim()) }) { removed_classes.push(old.trim().clone()) } }
     let removed_executables: Vec<str> = []
-    for old in old_executables { if !executables.contains(old.trim()) && !old.trim().is_empty() { removed_executables.push(old.trim().clone()) } }
+    for old in old_executables { if !old.trim().is_empty() && !executables.any({ name => std.text.lower(name.trim()) == std.text.lower(old.trim()) }) { removed_executables.push(old.trim().clone()) } }
     let now = now_ms()
     let next = try { sync_app_names(s.words.book, app.clone(), classes, executables, now)? } catch {
         std.os.Errno { .. } => { s.say(id, false, "The app names could not be given an id."); return }

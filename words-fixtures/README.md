@@ -1,12 +1,11 @@
 # Shared word-list merge examples
 
-Each `*.json` file is one merge example used by Blood's tests and by Thalvi's
-Rust tests. It holds:
+Both Blood programs check the stored records against the examples here.
+Each file contains `inputs` (one `words.json` per computer) and `merged`
+(the records expected in every arrival order). The first input supplies the
+device ID. Compare records without relying on whitespace or key order.
 
-- `inputs`: whole `words.json` files from different computers.
-- `merged`: the records every order of merging those files must give.
-
-Compare results semantically: `version` and `records` (in any order; keys and
-whitespace may differ) and `device` equal to the first input's `device` when
-that input is the base. A duplicate live record that loses becomes deleted with
-its own `changed` plus 1; deletions keep their fields.
+The [desktop examples](../crates/thalvi-desktop/tests/fixtures/words/) also
+give the lists users should see. Blood saves and reloads the intermediate
+result after each merge. Two IDs can represent the same visible entry.
+Keeping both lets one survive a deletion on a computer that knew only the other.

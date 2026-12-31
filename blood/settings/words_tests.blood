@@ -63,9 +63,12 @@ test "the desktop sync examples show the same lists after each order of arrival"
             for item in items_at(case, ["copies"]) { copies.push(parse(item.encode())?) }
             let shown = lookup(case, ["shown"]) ?? .Null
             let expected = items_at(shown, ["replacements"])
+            let records = items_at(case, ["merged"])
             for order in orders(copies.len()) {
                 let book = copies[order[0]].clone()
                 for at in order[1..order.len()] { book = parse(encode(merge([book.clone(), copies[at].clone()])))? }
+                assert book.records.len() == records.len()
+                for i in 0..records.len() { assert canonical(book.records[i]) == canon_value(records[i]) }
                 let words = used_words(book)
                 assert words == texts_at(shown, ["phrases"])
                 let rules = used_replacements(book)
@@ -181,6 +184,11 @@ test "app names follow edits to one app" {
         ] }
         let joined = merge([added.clone(), remote])
         assert app_names_of(joined).len() == 2
+        let unchanged = sync_app_names(joined, "T3 Code", ["t3code"], ["T3 Code.exe"], 120)?
+        assert unchanged.records.len() == joined.records.len()
+        let removed = drop_app_names(unchanged, "T3 Code", ["t3code"], [], 130)
+        assert app_names_of(removed).len() == 1
+        assert app_names_of(removed)[0].name == "T3 Code.exe"
         let changed = sync_app_names(added, "t3 code", ["newclass"], ["T3 Code.exe"], 200)?
         let live = app_names_of(changed)
         assert live.len() == 3
