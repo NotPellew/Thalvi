@@ -377,216 +377,180 @@ function fileName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
-interface WakeHead {
-  custom: boolean;
-  customPath: string;
-  render: () => void;
-  sayProblem: (message: string) => void;
-  /** Says why the last read failed, until a read works. */
-  readFailed: (message: string) => void;
-  readDone: () => void;
-}
-
 /** The dictation wake picker: catalog phrases with download badges, or a custom `.onnx` file. */
-function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLElement } {
+function wakePicker(context: PageContext): { model: HTMLElement; threshold: HTMLElement } {
   const { settings, controls, backend, live, apply } = context;
   const infos = new Map<string, WakeModelInfo>();
   const downloading = new Set<string>();
-  const heads: WakeHead[] = [];
   let readFailed = false;
   let reads = 0;
 
-  function head(): { model: HTMLElement; threshold: HTMLElement } {
-    const name = "dictation";
-    const picker = el("select", { id: uid("f") });
-    const badge = el("span", { class: "badge" });
-    const problem = note();
-    const readProblem = note();
-    const chosenFile = el("span", { class: "unit" });
-    const applied = el("small", { class: "applied", role: "status" });
-    const model = (): string => settings.wake.capture.model;
-    let failedDownload: string | null = null;
-    const state: WakeHead = {
-      custom: !WAKE_MODELS.some(([known]) => known === model()),
-      customPath: "",
-      render: () => undefined,
-      sayProblem: (message) => {
-        failedDownload = null;
-        say(problem, message);
-      },
-      readFailed: (message) => {
-        say(readProblem, message);
-      },
-      readDone: () => {
-        say(readProblem, "");
-        if (failedDownload !== null && infos.get(failedDownload)?.cached === true) state.sayProblem("");
-      },
-    };
-    if (state.custom) state.customPath = model();
-    function startDownload(wanted: string): void {
-      state.sayProblem("");
-      downloading.add(wanted);
-      state.render();
-      backend.downloadWakeModel(wanted).then(
-        () => {
-          downloading.delete(wanted);
-          const info = infos.get(wanted);
-          if (info) info.cached = true;
-          for (const other of heads) other.render();
-        },
-        (error: unknown) => {
-          downloading.delete(wanted);
-          state.sayProblem(errorText(error));
-          failedDownload = wanted;
-          const onRow = field.node.contains(document.activeElement);
-          state.render();
-          if (onRow && !download.hidden) {
-            download.focus();
-            // Leaving an open picker commits its highlighted choice before Download takes focus, which can hide Download.
-            if (document.activeElement !== download) picker.focus();
-          }
-        },
-      );
-    }
-    const download = button("Download", () => {
-      startDownload(model());
-    });
+  const picker = el("select", { id: uid("f") });
+  const badge = el("span", { class: "badge" });
+  const problem = note();
+  const readProblem = note();
+  const chosenFile = el("span", { class: "unit" });
+  const applied = el("small", { class: "applied", role: "status" });
+  const model = (): string => settings.wake.capture.model;
+  let failedDownload: string | null = null;
+  let custom = !WAKE_MODELS.some(([known]) => known === model());
+  let customPath = custom ? model() : "";
 
-    /** Applies a model, and the threshold it starts at when it has one; says why not, and keeps the model in use. */
-    function use(wanted: string, threshold: number | undefined, wasCustom: boolean): Promise<boolean> {
-      state.sayProblem("");
-      applied.textContent = "";
-      return apply((next) => {
-        next.wake.capture.model = wanted;
-        if (threshold !== undefined) next.wake.capture.threshold = threshold;
-      }).then(
-        () => {
-          applied.textContent = controls.confirmation();
-          return true;
-        },
-        (error: unknown) => {
-          state.custom = wasCustom;
-          state.sayProblem(errorText(error));
-          return false;
-        },
-      );
-    }
+  function sayProblem(message: string): void {
+    failedDownload = null;
+    say(problem, message);
+  }
 
-    /** Checks the model file is a wake model, then applies it. */
-    function useFile(path: string, wasCustom: boolean): void {
-      backend.validateWakeModels(path).then(
-        () => use(path, undefined, wasCustom),
-        (error: unknown) => {
-          state.sayProblem(errorText(error));
-        },
-      ).then(() => {
-        for (const other of heads) other.render();
-      }, () => undefined);
-    }
+  function startDownload(wanted: string): void {
+    sayProblem("");
+    downloading.add(wanted);
+    render();
+    backend.downloadWakeModel(wanted).then(
+      () => {
+        downloading.delete(wanted);
+        const info = infos.get(wanted);
+        if (info) info.cached = true;
+        render();
+      },
+      (error: unknown) => {
+        downloading.delete(wanted);
+        sayProblem(errorText(error));
+        failedDownload = wanted;
+        const onRow = field.node.contains(document.activeElement);
+        render();
+        if (onRow && !download.hidden) {
+          download.focus();
+          // Leaving an open picker commits its highlighted choice before Download takes focus, which can hide Download.
+          if (document.activeElement !== download) picker.focus();
+        }
+      },
+    );
+  }
+  const download = button("Download", () => {
+    startDownload(model());
+  });
 
-    const browse = button("Browse…", () => {
-      backend.pickWakeModelFile().then(
-        (path) => {
-          if (path === null) return;
-          state.customPath = path;
-          state.render();
-          useFile(path, state.custom);
-        },
-        (error: unknown) => {
-          state.sayProblem(errorText(error));
-        },
-      );
-    });
-    const customRow = el("div", { class: "trow file" }, el("span", { class: "supporting" }, "Custom model"), browse, chosenFile);
-    state.render = () => {
-      picker.replaceChildren(
-        ...WAKE_MODELS.map(([known, label]) => {
-          const info = infos.get(known);
-          const status = downloading.has(known)
-            ? "Downloading…"
-            : readFailed
-              ? "Unknown"
-              : info
-                ? info.cached ? "Ready" : "Not downloaded"
-                : "";
-          return el("option", { value: known }, status === "" ? label : `${label} — ${status}`);
-        }),
-        el("option", { value: CUSTOM_MODEL }, "Custom model…"),
-      );
-      picker.value = state.custom ? CUSTOM_MODEL : model();
-      const info = infos.get(model());
-      badge.textContent = state.custom
-        ? state.customPath === ""
-          ? "No file chosen"
-          : "Custom model"
-        : downloading.has(model())
+  /** Applies a model, and the threshold it starts at when it has one; says why not, and keeps the model in use. */
+  function use(wanted: string, threshold: number | undefined, wasCustom: boolean): Promise<boolean> {
+    sayProblem("");
+    applied.textContent = "";
+    return apply((next) => {
+      next.wake.capture.model = wanted;
+      if (threshold !== undefined) next.wake.capture.threshold = threshold;
+    }).then(
+      () => {
+        applied.textContent = controls.confirmation();
+        return true;
+      },
+      (error: unknown) => {
+        custom = wasCustom;
+        sayProblem(errorText(error));
+        return false;
+      },
+    );
+  }
+
+  /** Checks the model file is a wake model, then applies it. */
+  function useFile(path: string, wasCustom: boolean): void {
+    backend.validateWakeModels(path).then(
+      () => use(path, undefined, wasCustom),
+      (error: unknown) => {
+        sayProblem(errorText(error));
+      },
+    ).then(render, () => undefined);
+  }
+
+  const browse = button("Browse…", () => {
+    backend.pickWakeModelFile().then(
+      (path) => {
+        if (path === null) return;
+        customPath = path;
+        render();
+        useFile(path, custom);
+      },
+      (error: unknown) => {
+        sayProblem(errorText(error));
+      },
+    );
+  });
+  const customRow = el("div", { class: "trow file" }, el("span", { class: "supporting" }, "Custom model"), browse, chosenFile);
+  function render(): void {
+    picker.replaceChildren(
+      ...WAKE_MODELS.map(([known, label]) => {
+        const info = infos.get(known);
+        const status = downloading.has(known)
           ? "Downloading…"
           : readFailed
             ? "Unknown"
             : info
-              ? info.cached
-                ? "Ready"
-                : "Not downloaded"
-              : "Checking…";
-      badge.dataset["on"] = String(!state.custom && !readFailed && info?.cached === true);
-      const hideDownload = state.custom || downloading.has(model()) || readFailed || info?.cached !== false;
-      // Hiding a focused Download would drop focus to the page.
-      if (hideDownload && document.activeElement === download) picker.focus();
-      download.hidden = hideDownload;
-      customRow.hidden = !state.custom;
-      chosenFile.textContent = state.customPath === "" ? "" : fileName(state.customPath);
-    };
-    picker.addEventListener("change", () => {
-      const wasCustom = state.custom;
-      if (picker.value === CUSTOM_MODEL) {
-        state.custom = true;
-        if (state.customPath === "") state.sayProblem("Pick a wake model file with Browse… first.");
-        else useFile(state.customPath, wasCustom);
-      } else {
-        state.custom = false;
-        const wanted = picker.value;
-        if (infos.get(wanted)?.cached === false && !downloading.has(wanted)) startDownload(wanted);
-        const start = infos.get(wanted)?.threshold;
-        if (start !== undefined) {
+              ? info.cached ? "Ready" : "Not downloaded"
+              : "";
+        return el("option", { value: known }, status === "" ? label : `${label} — ${status}`);
+      }),
+      el("option", { value: CUSTOM_MODEL }, "Custom model…"),
+    );
+    picker.value = custom ? CUSTOM_MODEL : model();
+    const info = infos.get(model());
+    badge.textContent = custom
+      ? customPath === ""
+        ? "No file chosen"
+        : "Custom model"
+      : downloading.has(model())
+        ? "Downloading…"
+        : readFailed
+          ? "Unknown"
+          : info
+            ? info.cached
+              ? "Ready"
+              : "Not downloaded"
+            : "Checking…";
+    badge.dataset["on"] = String(!custom && !readFailed && info?.cached === true);
+    const hideDownload = custom || downloading.has(model()) || readFailed || info?.cached !== false;
+    // Hiding a focused Download would drop focus to the page.
+    if (hideDownload && document.activeElement === download) picker.focus();
+    download.hidden = hideDownload;
+    customRow.hidden = !custom;
+    chosenFile.textContent = customPath === "" ? "" : fileName(customPath);
+  }
+  picker.addEventListener("change", () => {
+    const wasCustom = custom;
+    if (picker.value === CUSTOM_MODEL) {
+      custom = true;
+      if (customPath === "") sayProblem("Pick a wake model file with Browse… first.");
+      else useFile(customPath, wasCustom);
+    } else {
+      custom = false;
+      const wanted = picker.value;
+      if (infos.get(wanted)?.cached === false && !downloading.has(wanted)) startDownload(wanted);
+      const start = infos.get(wanted)?.threshold;
+      if (start !== undefined) {
+        const slider = threshold.field as HTMLInputElement;
+        slider.value = String(start);
+        slider.dispatchEvent(new Event("input"));
+      }
+      use(wanted, start, wasCustom).then((used) => {
+        if (!used) {
           const slider = threshold.field as HTMLInputElement;
-          slider.value = String(start);
+          slider.value = String(settings.wake.capture.threshold);
           slider.dispatchEvent(new Event("input"));
         }
-        use(wanted, start, wasCustom).then((used) => {
-          if (!used) {
-            const slider = threshold.field as HTMLInputElement;
-            slider.value = String(settings.wake.capture.threshold);
-            slider.dispatchEvent(new Event("input"));
-          }
-          for (const other of heads) other.render();
-        }, () => undefined);
-      }
-      for (const other of heads) other.render();
-    });
-    const threshold = controls.slider(settings.wake.capture.threshold, { min: 0.05, max: 1, step: 0.05 }, (value) =>
-      apply((next) => {
-        next.wake.capture.threshold = value;
-      }),
-    );
-    heads.push(state);
-    const field: Field = {
-      node: el("div", { class: "stack wide" }, el("div", { class: "trow pick" }, picker, badge, download), customRow, applied, readProblem, problem),
-      field: picker,
-    };
-    const thresholdRow = row(
-      `Threshold (${name})`,
-      "Higher is stricter; fewer false wakes.",
-      threshold,
-    );
-    const shown = settings.wake.capture.threshold;
-    const start = defaultThreshold(model());
-    return {
-      model: row(`Wake model (${name})`, ["Change the words you say to start dictation.", "Or add your own .onnx model file."], field),
-      threshold: details("listening/Dictation wake word/threshold", `Wake sensitivity${changedSummary([["threshold", shown, start]])}`, [thresholdRow]),
-    };
-  }
+        render();
+      }, () => undefined);
+    }
+    render();
+  });
+  const threshold = controls.slider(settings.wake.capture.threshold, { min: 0.05, max: 1, step: 0.05 }, (value) =>
+    apply((next) => {
+      next.wake.capture.threshold = value;
+    }),
+  );
+  const field: Field = {
+    node: el("div", { class: "stack wide" }, el("div", { class: "trow pick" }, picker, badge, download), customRow, applied, readProblem, problem),
+    field: picker,
+  };
+  const shown = settings.wake.capture.threshold;
+  const start = defaultThreshold(model());
 
-  const nodes = head();
   function refresh(): void {
     const read = ++reads;
     backend.listWakeModels().then(
@@ -595,19 +559,17 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
         const changed = readFailed || models.some((info) => infos.get(info.name)?.cached !== info.cached);
         readFailed = false;
         for (const info of models) infos.set(info.name, info);
-        for (const state of heads) state.readDone();
+        say(readProblem, "");
+        if (failedDownload !== null && infos.get(failedDownload)?.cached === true) sayProblem("");
         // Rebuilding the options would disturb a dropdown the user has open.
-        if (changed) for (const state of heads) state.render();
+        if (changed) render();
       },
       (error: unknown) => {
         if (read !== reads) return;
         const wasFailed = readFailed;
         readFailed = true;
-        const message = errorText(error);
-        for (const state of heads) {
-          state.readFailed(message);
-          if (!wasFailed) state.render();
-        }
+        say(readProblem, errorText(error));
+        if (!wasFailed) render();
       },
     );
   }
@@ -617,8 +579,13 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
     refresh();
   };
   refresh();
-  for (const state of heads) state.render();
-  return nodes;
+  render();
+  return {
+    model: row("Wake model (dictation)", ["Change the words you say to start dictation.", "Or add your own .onnx model file."], field),
+    threshold: details("listening/Dictation wake word/threshold", `Wake sensitivity${changedSummary([["threshold", shown, start]])}`, [
+      row("Threshold (dictation)", "Higher is stricter; fewer false wakes.", threshold),
+    ]),
+  };
 }
 
 function endingsTable({ settings, controls, apply }: PageContext): HTMLElement {
@@ -3866,7 +3833,7 @@ export function buildPages(context: PageContext): Page[] {
   const mic = microphone(context);
   const wake = wakeSwitch(context);
   const paste = pasteKeysRow(context);
-  const wakeHead = wakeHeads(context);
+  const wakeRows = wakePicker(context);
   const keys = keybinds(context);
   const control = desktopControl(context);
   const recorded = audioPaste(context);
@@ -3892,9 +3859,9 @@ export function buildPages(context: PageContext): Page[] {
         mic.device,
       ] },
       { heading: "Wake phrase & activation", rows: [
-        wakeHead.model,
+        wakeRows.model,
         wake,
-        wakeHead.threshold,
+        wakeRows.threshold,
       ] },
       { heading: "Keys", rows: [
         keys.rows,
