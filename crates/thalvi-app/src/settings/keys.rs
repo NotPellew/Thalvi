@@ -163,7 +163,7 @@ impl Store {
         current: &DesktopConfig,
         take_effect: impl FnOnce(&DesktopConfig, &dyn Fn() -> Result<(), String>) -> Result<(), String>,
     ) -> Result<DesktopConfig, String> {
-        let before = self.words();
+        let before = self.held().clone();
         let words = self.edit_words(current, &mut config)?;
         let stored = self.store_keys(&mut config, current)?;
         let gone: Vec<String> = current
@@ -177,7 +177,7 @@ impl Store {
             .map(|(account, _)| account.to_owned())
             .collect();
         let write = || {
-            self.write_with(&config, words.as_ref())?;
+            self.write_with(&config, &words)?;
             if gone.is_empty() {
                 return Ok(());
             }
@@ -186,7 +186,7 @@ impl Store {
                     "The API key could not be deleted from the {}: {error}.",
                     Desktop::KEYRING
                 );
-                match self.write_with(current, before.as_ref()) {
+                match self.write_with(current, &before) {
                     Ok(()) => reason,
                     Err(restoring) => format!("{reason} {restoring}"),
                 }

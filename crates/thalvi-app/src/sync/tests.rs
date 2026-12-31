@@ -1,5 +1,6 @@
 //! Computers that share a folder, and folders that are missing or do not answer.
 
+use std::collections::BTreeSet;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
@@ -187,23 +188,22 @@ fn configs_in_one_folder_keep_their_own_words_and_only_the_one_that_syncs_writes
     let home = place.0.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let lists = json!({"stt": {"phrases": ["Private"]}}).to_string();
-    for name in ["desktop.json", "desktop.pr-12.json"] {
+    let private = ["desktop.json", "desktop.pr-12.json", "work.bak", "work"];
+    for name in private {
         std::fs::write(home.join(name), &lists).unwrap();
     }
     let start = |name: &str| Computer::start_on(&place, &home.join(name)).0;
-    let (desktop, test) = (start("desktop.json"), start("desktop.pr-12.json"));
     let work = start("work.json");
     work.set_words(&["Thalvi"]);
+    let mut own = BTreeSet::from([work.copy().unwrap().file_name()]);
+    for name in private {
+        let config = start(name);
+        assert_eq!(config.words(), ["Private"], "{name}");
+        assert_eq!(config.folder(), None, "{name}");
+        assert!(own.insert(config.copy().unwrap().file_name()), "{name}");
+    }
     work.read();
-
-    let words = [&desktop, &test, &work].map(Computer::words);
-    assert_eq!(words, [["Private"], ["Private"], ["Thalvi"]]);
-    let own = [&desktop, &test, &work].map(|config| config.copy().unwrap().file_name());
-    assert!(
-        own[0] != own[1] && own[1] != own[2] && own[0] != own[2],
-        "{own:?}"
-    );
-    assert_eq!([&desktop, &test].map(Local::folder), [None, None]);
+    assert_eq!(work.words(), ["Thalvi"]);
     let shared: Vec<_> = std::fs::read_dir(place.shared())
         .unwrap()
         .map(|file| file.unwrap().path())
@@ -221,13 +221,47 @@ fn configs_in_one_folder_keep_their_own_words_and_only_the_one_that_syncs_writes
             "desktop.pr-12.json",
             "desktop.pr-12.words.json",
             "words.json",
+            "work",
+            "work.bak",
+            "work.bak.words",
             "work.json",
+            "work.words",
             "work.words.json"
         ]
     );
     for (name, words) in [("desktop.json", "Private"), ("work.json", "Thalvi")] {
         assert_eq!(start(name).words(), [words], "after a restart");
     }
+
+    // The same file on Windows, another one where names differ by case.
+    let same = home.join("Desktop.json").exists();
+    if !same {
+        std::fs::write(home.join("Desktop.json"), "{}").unwrap();
+    }
+    let (desktop, other) = (start("desktop.json"), start("Desktop.json"));
+    assert_eq!(desktop.copy() == other.copy(), same);
+    assert_eq!(same, cfg!(windows));
+}
+
+#[test]
+fn a_computer_restored_from_a_backup_keeps_what_only_its_file_in_the_folder_has() {
+    let place = Place::new("restored");
+    let (one, _shown) = Computer::start(&place, "one");
+    one.set_words(&["Baseline"]);
+    let words = place.0.join("one").join("words.json");
+    let backup = std::fs::read(&words).unwrap();
+    one.set_words(&["Baseline", "Recent"]);
+    one.pass(Pass::Write);
+    std::fs::write(&words, backup).unwrap();
+
+    let (one, _shown) = Computer::start(&place, "one");
+    one.set_words(&["Baseline", "Local"]);
+    assert_eq!(one.pass(Pass::Write), Vec::<String>::new());
+    let mut words = one.words();
+    words.sort();
+    assert_eq!(words, ["Baseline", "Local", "Recent"]);
+    let file = Book::parse(&std::fs::read(one.file(&place)).unwrap()).unwrap();
+    assert_eq!(Some(file), one.copy());
 }
 
 #[test]

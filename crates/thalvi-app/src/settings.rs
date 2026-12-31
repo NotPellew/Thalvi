@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde_json::Value;
-use thalvi_desktop::config::words::Book;
 use thalvi_desktop::config::{ConfigError, DesktopConfig, IgnoredSetting, LoadedConfig};
 use thalvi_desktop::entries::{self, LiveKind};
 use thalvi_desktop::hold::KeyBind;
@@ -23,6 +22,7 @@ mod words;
 
 pub use keys::KeyNotice;
 use keys::{show_key, unmask_keys};
+use words::Words;
 pub use words::over_merged;
 
 /// Where the config lives.
@@ -31,9 +31,8 @@ pub struct Store {
     path: PathBuf,
     /// Whether the file must exist: a path given on the command line does.
     required: bool,
-    /// The word list and replacements, in a file of their own beside the config; `None` until a
-    /// start moved them there from the config.
-    words: Mutex<Option<Book>>,
+    /// Where the word list and replacements are kept.
+    words: Mutex<Words>,
     keyring: Keyring,
 }
 
@@ -67,7 +66,7 @@ impl Store {
         Ok(Self {
             path,
             required,
-            words: Mutex::new(None),
+            words: Mutex::default(),
             keyring,
         })
     }

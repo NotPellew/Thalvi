@@ -1,5 +1,6 @@
 //! Keeps the word list and replacements in `words.json`, and moves them there from the config file.
 
+use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -7,8 +8,9 @@ use std::sync::{MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::config::words::Book;
+use thalvi_desktop::config::{DesktopConfig, duplicate_field};
+use thalvi_desktop::host::Desktop;
 use thalvi_desktop::phrases::WordList;
 use thalvi_desktop::replacements::Replacements;
 
@@ -23,24 +25,63 @@ fn now() -> u64 {
         .unwrap_or_default()
 }
 
+/// Where the word list and replacements are kept.
+#[derive(Clone, Debug)]
+pub(super) enum Words {
+    /// In the config file, because they could not move. The records its words file holds already,
+    /// if it can be read, may lack them.
+    InConfig(Option<Book>),
+    /// In the words file.
+    InFile(Book),
+}
+
+impl Default for Words {
+    fn default() -> Self {
+        Self::InConfig(None)
+    }
+}
+
+impl Words {
+    fn book(&self) -> Option<&Book> {
+        match self {
+            Self::InConfig(book) => book.as_ref(),
+            Self::InFile(book) => Some(book),
+        }
+    }
+}
+
 impl Store {
     /// This computer's own copy of the records: `words.json` for `desktop.json`, `X.words.json` for
-    /// any other `X.json`, so that configs in one folder share neither words nor a device ID.
+    /// any other `X.json`, and `X.words` for any other `X`, so that configs in one folder share
+    /// neither words nor a device ID.
     fn words_path(&self) -> PathBuf {
-        if self.path.file_name() == Some("desktop.json".as_ref()) {
+        let is = |name: Option<&OsStr>, wanted: &str| {
+            name.is_some_and(|name| {
+                name == wanted
+                    || Desktop::FILE_NAMES_IGNORE_CASE && name.eq_ignore_ascii_case(wanted)
+            })
+        };
+        if is(self.path.file_name(), "desktop.json") {
             self.path.with_file_name("words.json")
-        } else {
+        } else if is(self.path.extension(), "json") {
             self.path.with_extension("words.json")
+        } else {
+            let mut path = self.path.clone().into_os_string();
+            path.push(".words");
+            path.into()
         }
     }
 
-    fn held(&self) -> MutexGuard<'_, Option<Book>> {
+    pub(super) fn held(&self) -> MutexGuard<'_, Words> {
         self.words.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// This computer's records; `None` while the config file still holds the lists.
     pub fn words(&self) -> Option<Book> {
-        self.held().clone()
+        match &*self.held() {
+            Words::InConfig(_) => None,
+            Words::InFile(book) => Some(book.clone()),
+        }
     }
 
     /// Reads `words.json` into `config`, after moving there the lists the config file still holds.
@@ -81,6 +122,7 @@ impl Store {
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => return Err(unusable(error.to_string())),
         };
+        *self.held() = Words::InConfig(saved.clone());
         let mut book = match &saved {
             Some(book) => book.clone(),
             None => Book::new().map_err(|error| unusable(error.to_string()))?,
@@ -108,13 +150,17 @@ impl Store {
             )));
         }
         book.show_in(config);
-        *self.held() = Some(book);
+        *self.held() = Words::InFile(book);
         Ok(())
     }
 
     /// Takes the `moved` lists out of the config file and leaves everything else in it as it is.
     fn drop_lists(&self, moved: &[&str]) -> Result<(), String> {
         let text = std::fs::read_to_string(&self.path).map_err(|error| error.to_string())?;
+        // Writing the JSON back would drop one of the two values, which the loader did not use.
+        if let Some(field) = duplicate_field(&text) {
+            return Err(format!("it has the field “{field}” twice"));
+        }
         let mut file: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
         if let Some(stt) = file.get_mut("stt").and_then(Value::as_object_mut) {
             for list in moved {
@@ -152,49 +198,51 @@ impl Store {
         written
     }
 
-    /// The records after a save that changes `current` to `config`, whose lists become what the
-    /// records show; `None` while the config file still holds the lists.
-    pub(crate) fn edit_words(
+    /// The words after a save that changes `current` to `config`, whose lists become what the
+    /// records show. A save that changes lists still in the config file also moves them: the next
+    /// start would add an entry deleted from them again, out of the records found beside them.
+    pub(super) fn edit_words(
         &self,
         current: &DesktopConfig,
         config: &mut DesktopConfig,
-    ) -> Result<Option<Book>, String> {
-        let Some(mut book) = self.words() else {
-            return Ok(None);
+    ) -> Result<Words, String> {
+        let held = self.held().clone();
+        let same = current.stt.phrases == config.stt.phrases
+            && current.stt.replacements == config.stt.replacements;
+        let mut book = match held {
+            Words::InFile(book) => book,
+            Words::InConfig(Some(book)) if !same => book,
+            Words::InConfig(_) => return Ok(held),
         };
         book.edit(current, config, now())
             .map_err(|error| error.to_string())?;
         book.show_in(config);
-        Ok(Some(book))
+        Ok(Words::InFile(book))
     }
 
-    /// Replaces the config file with `config` and `words.json` with `words`, or neither.
+    /// Replaces the config file with `config` and `words.json` with the records of `words`, or
+    /// neither.
     ///
     /// # Errors
     /// Why a file could not be written.
-    pub(crate) fn write_with(
-        &self,
-        config: &DesktopConfig,
-        words: Option<&Book>,
-    ) -> Result<(), String> {
-        let Some(book) = words else {
-            return self.write(config);
-        };
+    pub(super) fn write_with(&self, config: &DesktopConfig, words: &Words) -> Result<(), String> {
         let mut held = self.held();
-        let changed = held.as_ref() != Some(book);
-        if changed {
+        let changed = words.book().filter(|book| held.book() != Some(book));
+        if let Some(book) = changed {
             self.save_words(book)?;
         }
         let mut file = config.clone();
-        file.stt.phrases = WordList::default();
-        file.stt.replacements = Replacements::default();
+        if matches!(words, Words::InFile(_)) {
+            file.stt.phrases = WordList::default();
+            file.stt.replacements = Replacements::default();
+        }
         if let Err(reason) = self.write(&file) {
-            if let Some(before) = held.as_ref().filter(|_| changed) {
+            if let Some(before) = held.book().filter(|_| changed.is_some()) {
                 self.save_words(before)?;
             }
             return Err(reason);
         }
-        *held = Some(book.clone());
+        *held = words.clone();
         Ok(())
     }
 
@@ -219,7 +267,7 @@ impl Store {
     ) -> Result<DesktopConfig, String> {
         let mut config = current.clone();
         let mut held = self.held();
-        let Some(known) = held.as_mut() else {
+        let Words::InFile(known) = &mut *held else {
             return Ok(config);
         };
         let mut book = known.clone();

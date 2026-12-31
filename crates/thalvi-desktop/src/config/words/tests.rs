@@ -298,7 +298,7 @@ fn an_app_gets_the_names_of_both_computers_and_a_removed_one_stays_away() {
     let names = |book: &Book| -> Vec<String> {
         let live = book.live();
         let mut names: Vec<String> = live
-            .iter()
+            .values()
             .filter_map(|record| match &record.entry {
                 Entry::AppName {
                     name: AppName::Class(name) | AppName::Executable(name),
@@ -371,13 +371,9 @@ fn step() -> impl Strategy<Value = Step> {
 
 /// The live entries by what they are about.
 fn live(book: &Book) -> BTreeMap<Thing, Entry> {
-    let live = book.live();
-    let entries: BTreeMap<_, _> = live
-        .iter()
-        .map(|record| (record.entry.thing(), record.entry.clone()))
-        .collect();
-    assert_eq!(live.len(), entries.len(), "no entry shows twice");
-    entries
+    let live = book.live().into_iter();
+    live.map(|(thing, record)| (thing, record.entry.clone()))
+        .collect()
 }
 
 proptest! {

@@ -16,7 +16,7 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(5);
 /// What a pass over the folder is to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Pass {
-    /// Write this computer's file after a local edit.
+    /// Merge this computer's file, then write it, after a local edit.
     Write,
     /// Merge every computer's file, then write this one's.
     Read,
@@ -108,37 +108,46 @@ fn pass(
     local: &impl Local,
 ) -> Result<Unusable, String> {
     let failed = |error: std::io::Error| unreachable(folder, &error.to_string());
-    if local.copy().is_none() {
+    let Some(book) = local.copy() else {
         return Ok(known);
-    }
+    };
     let mut unusable = known;
     if wanted == Pass::Read {
         let (copies, skipped) = copies(folder).map_err(failed)?;
         local.merge(folder, copies)?;
         unusable = skipped;
     }
+    let name = book.file_name();
+    let path = folder.join(&name);
+    let (kept, in_the_way) = match std::fs::read(&path) {
+        Ok(kept) => match Book::parse(&kept) {
+            Ok(copy) => {
+                // This computer may know less than its file does, once restored from a backup.
+                local.merge(folder, vec![copy])?;
+                (Some(kept), None)
+            }
+            Err(error) => (None, Some(error.to_string())),
+        },
+        Err(error) if error.kind() == ErrorKind::NotFound => (None, None),
+        Err(error) => (None, Some(error.to_string())),
+    };
     let Some(book) = local
         .copy()
         .filter(|_| local.folder().as_deref() == Some(folder))
     else {
         return Ok(unusable);
     };
-    let json = book.to_json().map_err(|error| error.to_string())?;
-    let name = book.file_name();
-    let path = folder.join(&name);
     unusable.remove(&name);
-    let in_the_way = match std::fs::read(&path) {
-        Ok(kept) if kept == json.as_bytes() => return Ok(unusable),
-        Ok(kept) => Book::parse(&kept).err().map(|error| error.to_string()),
-        Err(error) if error.kind() == ErrorKind::NotFound => None,
-        Err(error) => Some(error.to_string()),
-    };
     if let Some(reason) = in_the_way {
         // A newer Thalvi may have written it, and nobody else has what it holds.
         let note = format!(
             "This computer's file {name} in the sync folder can't be used: {reason}. Thalvi leaves it as it is, so other computers don't get this computer's changes. To share them again, move that file out of the folder."
         );
         unusable.insert(name, note);
+        return Ok(unusable);
+    }
+    let json = book.to_json().map_err(|error| error.to_string())?;
+    if kept.as_deref() == Some(json.as_bytes()) {
         return Ok(unusable);
     }
     // A missing folder is an unplugged disk or a share that is not mounted, so it is not made.

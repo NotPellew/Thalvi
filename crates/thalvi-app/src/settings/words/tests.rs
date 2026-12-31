@@ -189,6 +189,54 @@ fn a_move_that_fails_leaves_the_config_file_and_says_why() {
 }
 
 #[test]
+fn a_config_with_a_setting_the_loader_ignores_as_doubled_is_not_rewritten_by_the_move() {
+    let home = Home::new("doubled", &json!({}));
+    let doubled =
+        r#"{"recordings": {"audio": false, "audio": true}, "stt": {"phrases": ["Thalvi"]}}"#;
+    std::fs::write(home.0.join("desktop.json"), doubled).unwrap();
+    for start in ["first", "second"] {
+        let started = home.store().start().unwrap();
+        assert!(started.ignored.is_some(), "{start} start says so");
+        assert!(!started.config.recordings.audio, "{start} start");
+        assert_eq!(started.config.stt.phrases.phrases(), ["Thalvi"]);
+        let problem = started.words_problem.unwrap();
+        assert!(problem.contains("“audio” twice"), "{problem}");
+        assert_eq!(home.text("desktop.json"), doubled);
+    }
+}
+
+#[test]
+fn a_word_deleted_after_a_move_that_failed_stays_deleted() {
+    let home = Home::new("deleted", &filled());
+    home.started();
+    let moved = home.text("words.json");
+    // The config file comes back from a backup, and can't be changed.
+    std::fs::write(home.0.join("desktop.json"), filled().to_string()).unwrap();
+    home.keep_config_file();
+    let store = home.store();
+    let started = store.start().unwrap();
+    assert!(started.words_problem.is_some());
+    let mut form = settings_json(&started.config).unwrap();
+    form["stt"]["phrases"] = json!(["Cybrex2"]);
+    store.save(form.clone(), &started.config).unwrap_err();
+    assert_eq!(home.text("words.json"), moved);
+    home.free_config_file();
+
+    let mut look = settings_json(&started.config).unwrap();
+    look["look"] = json!("neon");
+    let config = store.save(look, &started.config).unwrap();
+    assert!(
+        store.words().is_none(),
+        "only a change of a list moves them"
+    );
+    assert_eq!(lists(&config), lists(&started.config));
+    let config = store.save(form, &config).unwrap();
+    assert_eq!(config.stt.phrases.phrases(), ["Cybrex2"]);
+    assert_eq!(home.json("desktop.json")["stt"].get("phrases"), None);
+    assert_eq!(home.started().1, config);
+}
+
+#[test]
 fn a_words_file_that_cannot_be_read_is_kept_and_named() {
     for (name, text, reason) in [
         ("damaged", "{\"version\":1,\"dev", "incomplete or damaged"),

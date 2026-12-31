@@ -613,7 +613,10 @@ impl AppState {
     /// What Settings says about the word list and replacements: why they are not synced, and how
     /// many a limit keeps out of use.
     pub fn words_notes(&self) -> Vec<String> {
-        let mut notes: Vec<String> = self.words_problem.clone().into_iter().collect();
+        let words = self.saves.store.words();
+        // A save that changes the lists finishes a move that a start could not.
+        let problem = self.words_problem.clone().filter(|_| words.is_none());
+        let mut notes: Vec<String> = problem.into_iter().collect();
         notes.extend(
             self.sync_notes
                 .lock()
@@ -621,7 +624,7 @@ impl AppState {
                 .iter()
                 .cloned(),
         );
-        notes.extend(self.saves.store.words().and_then(|book| book.over_limit()));
+        notes.extend(words.and_then(|book| book.over_limit()));
         notes
     }
 

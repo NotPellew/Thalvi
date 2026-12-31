@@ -401,12 +401,11 @@ impl Book {
     /// is not.
     #[must_use]
     pub fn holds(&self, config: &DesktopConfig) -> bool {
-        let live: BTreeMap<Thing, &Entry> = self
-            .live()
-            .into_iter()
-            .map(|record| (record.entry.thing(), &record.entry))
-            .collect();
-        listed(config).all(|entry| live.get(&entry.thing()) == Some(&&entry))
+        let live = self.live();
+        listed(config).all(|entry| {
+            live.get(&entry.thing())
+                .is_some_and(|record| record.entry == entry)
+        })
     }
 
     /// Takes over what a save changed from `before` to `after`: only entries that differ get a new
@@ -483,10 +482,10 @@ impl Book {
     /// The apps live replacements are limited to, in lower case.
     fn used_apps(&self) -> BTreeSet<String> {
         self.live()
-            .iter()
-            .filter_map(|record| match &record.entry {
-                Entry::Replacement(rule) => rule.app.as_deref().map(str::to_lowercase),
-                Entry::Word(_) | Entry::AppName { .. } => None,
+            .into_keys()
+            .filter_map(|thing| match thing {
+                Thing::Replacement { app, .. } => app,
+                Thing::Word(_) | Thing::AppName { .. } => None,
             })
             .collect()
     }
@@ -505,8 +504,8 @@ impl Book {
     fn put(&mut self, entries: impl Iterator<Item = Entry>, now: u64) -> Result<(), BookError> {
         let mut live: BTreeMap<Thing, Id> = self
             .live()
-            .iter()
-            .map(|record| (record.entry.thing(), record.id))
+            .into_iter()
+            .map(|(thing, record)| (thing, record.id))
             .collect();
         let mut created = now;
         for entry in entries {
@@ -537,22 +536,21 @@ impl Book {
         Ok(())
     }
 
-    /// The records in use, oldest first: the newest live one for each thing. The others stay as
+    /// The records in use: the newest live one for each thing. The others stay as
     /// they are, because a deletion written for them would look like the user's.
-    fn live(&self) -> Vec<&Record> {
+    fn live(&self) -> BTreeMap<Thing, &Record> {
         let mut newest: BTreeMap<Thing, &Record> = BTreeMap::new();
         for record in self.records.values().filter(|record| !record.deleted) {
             let known = newest.entry(record.entry.thing()).or_insert(record);
             *known = std::cmp::max_by_key(*known, record, |record| (record.changed, record.id));
         }
-        let mut live: Vec<&Record> = newest.into_values().collect();
-        live.sort_by_key(|record| (record.created, record.id));
-        live
+        newest
     }
 
     /// Puts the lists into `config`, each up to its limit, with the app names its own `apps` lack.
     pub fn show_in(&self, config: &mut DesktopConfig) {
-        let live = self.live();
+        let mut live: Vec<&Record> = self.live().into_values().collect();
+        live.sort_by_key(|record| (record.created, record.id));
         config.stt.phrases =
             WordList::first(live.iter().filter_map(|record| match &record.entry {
                 Entry::Word(word) => Some(word.clone()),
@@ -571,7 +569,7 @@ impl Book {
     pub fn over_limit(&self) -> Option<String> {
         let live = self.live();
         let over = |limit: usize, counts: fn(&Entry) -> bool| {
-            let used = live.iter().filter(|record| counts(&record.entry));
+            let used = live.values().filter(|record| counts(&record.entry));
             used.count().saturating_sub(limit)
         };
         let words = over(MAX_PHRASES, |entry| matches!(entry, Entry::Word(_)));

@@ -331,6 +331,9 @@ pub struct Windows<A = Real> {
 pub type Desktop = Windows;
 
 impl Windows {
+    /// Whether two spellings of a file name that differ only in case name the same file.
+    pub const FILE_NAMES_IGNORE_CASE: bool = true;
+
     /// # Errors
     /// Why Thalvi cannot drive this desktop.
     pub fn detect() -> Result<Self, HostError> {

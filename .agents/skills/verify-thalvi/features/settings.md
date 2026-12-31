@@ -11,7 +11,7 @@ Spec: none — the packaged smoke checks open Settings but do not change Wake so
 - `settings-open` opens on first start, from the tray or `ctl show [page]`; closing it hides it.
 - `settings-pages` lists **Listening & keys**, **Speech & spelling**, **Paste & actions**, **Providers**, **Writing & formatting**, **Spoken formatting**, **Overlay & sounds**, **History & privacy**, and **App updates** in that order. The narrow page picker keeps the same order.
 - `settings-autosave` a change saves at once and shows **Applied.**, or **Applied. From the next dictation.** during a capture.
-- `settings-persist` the saved value is in `desktop.json` (word list and replacements: `words.json` beside it, `X.words.json` for another `X.json`) and returns after a restart.
+- `settings-persist` the saved value is in `desktop.json` (word list and replacements: `words.json` beside it, `X.words.json` for another `X.json`, `X.words` for any other name) and returns after a restart.
 - `settings-sync-folder` two profiles with the same `stt.words_folder` get each other's words, replacements and deletions at a start and when Settings opens.
 - `settings-keys` a start moves plain API keys from `desktop.json` to the keyring and says so; without a keyring they stay and **Providers** warns beside each.
 

@@ -139,6 +139,9 @@ fn prepare_toolkit_for(
 }
 
 impl Desktop {
+    /// Whether two spellings of a file name that differ only in case name the same file.
+    pub const FILE_NAMES_IGNORE_CASE: bool = false;
+
     /// Chooses GTK's windowing backend for this desktop. Call before anything starts GTK,
     /// including [`Self::show_error`]; a desktop Thalvi does not support is reported by
     /// [`Self::detect`] instead.
