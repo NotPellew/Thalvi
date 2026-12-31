@@ -918,33 +918,20 @@ impl Verdict {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Decision {
     pub verdict: Verdict,
-    /// The hold key went down (`true`) or up (`false`).
-    pub change: Option<bool>,
-    /// `AltGr` went down alone, or another key joined it.
-    pub alone: Option<Alone>,
-}
-
-/// What the hook knows about an `AltGr` hold key that is down: whether another key has joined it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Alone {
-    /// `AltGr` went down with nothing else down.
-    Maybe,
-    /// Another key went down while it was.
-    Chord,
+    /// What became of the hold key, if anything.
+    pub change: Option<HoldChange>,
 }
 
 impl Decision {
     const PASS: Self = Self {
         verdict: Verdict::Pass,
         change: None,
-        alone: None,
     };
 
-    fn swallow(change: Option<bool>) -> Self {
+    fn swallow(change: Option<HoldChange>) -> Self {
         Self {
             verdict: Verdict::Swallow,
             change,
-            alone: None,
         }
     }
 }
@@ -1095,7 +1082,7 @@ impl HoldHook {
         }
         self.reconcile(&physically_down);
         // A release the hook never saw may have been the last thing the hold waited for.
-        let lost = self.end_if_clear().then_some(false);
+        let lost = self.end_if_clear().then_some(HoldChange::Up);
         let modifier = Self::modifier(event.vk).filter(|_| !self.is_altgrs(event.vk));
         let mut decision = if let Some((modifier, side)) = modifier {
             self.on_modifier(modifier, side, event)
@@ -1127,7 +1114,7 @@ impl HoldHook {
                 } else {
                     true
                 };
-                Decision::swallow(started.then_some(true))
+                Decision::swallow(started.then_some(HoldChange::Down))
             }
             (true, Main::Up) => {
                 self.main = Main::Passed;
@@ -1136,7 +1123,7 @@ impl HoldHook {
             (false, Main::Swallowed) => {
                 self.main = Main::Up;
                 let ended = self.mode == KeyMode::Hold && self.end_if_clear();
-                Decision::swallow(ended.then_some(false))
+                Decision::swallow(ended.then_some(HoldChange::Up))
             }
             (false, Main::Passed) => {
                 self.main = Main::Up;
@@ -1153,7 +1140,7 @@ impl HoldHook {
         }
         *bits &= !side;
         let mut decision = Decision::PASS;
-        decision.change = self.end_if_clear().then_some(false);
+        decision.change = self.end_if_clear().then_some(HoldChange::Up);
         if self.down[modifier as usize] == 0
             && let Some(at) = self.masks.iter().position(|known| *known == modifier)
         {
@@ -1212,25 +1199,7 @@ impl HoldHooks {
                 (Verdict::Mask, _) | (_, Verdict::Mask) => Verdict::Mask,
                 _ => Verdict::Pass,
             };
-            changes.extend(decision.change.map(|down| {
-                (
-                    *row,
-                    if down {
-                        HoldChange::Down
-                    } else {
-                        HoldChange::Up
-                    },
-                )
-            }));
-            changes.extend(decision.alone.map(|alone| {
-                (
-                    *row,
-                    match alone {
-                        Alone::Maybe => HoldChange::Maybe,
-                        Alone::Chord => HoldChange::Chord,
-                    },
-                )
-            }));
+            changes.extend(decision.change.map(|change| (*row, change)));
         }
         (verdict, changes)
     }
@@ -1338,19 +1307,14 @@ mod tests {
         }
     }
 
-    fn decision(verdict: Verdict, change: Option<bool>) -> Decision {
-        Decision {
-            verdict,
-            change,
-            alone: None,
-        }
+    fn decision(verdict: Verdict, change: Option<HoldChange>) -> Decision {
+        Decision { verdict, change }
     }
 
     const PASS: Decision = Decision::PASS;
     const SWALLOW: Decision = Decision {
         verdict: Verdict::Swallow,
         change: None,
-        alone: None,
     };
 
     /// Feeds `events`, `(vk, down)`, to a hook for `key`, with a keyboard that holds down what the
@@ -1373,9 +1337,9 @@ mod tests {
 
     #[test]
     fn the_hook_swallows_only_the_hold_keys_press_repeats_and_release_and_reports_each_change() {
-        let pressed = decision(Verdict::Swallow, Some(true));
+        let pressed = decision(Verdict::Swallow, Some(HoldChange::Down));
         // The hold ends with the last of the key and its modifiers, here the Alt.
-        let released = decision(Verdict::Mask, Some(false));
+        let released = decision(Verdict::Mask, Some(HoldChange::Up));
         let got = run(
             "Alt+KeyZ",
             &[
@@ -1413,7 +1377,7 @@ mod tests {
             (&[(Z, true), (ALT, true), (Z, true)], PASS),
             (
                 &[(RIGHT_ALT, true), (Z, true)],
-                decision(Verdict::Swallow, Some(true)),
+                decision(Verdict::Swallow, Some(HoldChange::Down)),
             ),
         ];
         for (events, expected) in cases {
@@ -1464,9 +1428,9 @@ mod tests {
             ),
             [
                 PASS,
-                decision(Verdict::Swallow, Some(true)),
+                decision(Verdict::Swallow, Some(HoldChange::Down)),
                 SWALLOW,
-                decision(Verdict::Mask, Some(false)),
+                decision(Verdict::Mask, Some(HoldChange::Up)),
                 PASS,
                 PASS
             ]
@@ -1478,7 +1442,7 @@ mod tests {
                 &[(CTRL, true), (Z, true), (Z, false), (CTRL, false)]
             )
             .last(),
-            Some(&decision(Verdict::Pass, Some(false)))
+            Some(&decision(Verdict::Pass, Some(HoldChange::Up)))
         );
         assert_eq!(
             run("Alt+KeyZ", &[(ALT, true), (ALT, false)]).last(),
@@ -1496,19 +1460,27 @@ mod tests {
                 (ALT, false),
             ],
         );
-        assert_eq!(&got[4..], [mask, decision(Verdict::Mask, Some(false))]);
+        assert_eq!(
+            &got[4..],
+            [mask, decision(Verdict::Mask, Some(HoldChange::Up))]
+        );
     }
 
     #[test]
     fn a_hold_ends_only_when_the_key_and_all_its_modifiers_are_up_in_either_order() {
-        let pressed = decision(Verdict::Swallow, Some(true));
+        let pressed = decision(Verdict::Swallow, Some(HoldChange::Down));
         // Key first: the release comes with the Alt, which is still masked.
         assert_eq!(
             run(
                 "Alt+KeyZ",
                 &[(ALT, true), (Z, true), (Z, false), (ALT, false)]
             ),
-            [PASS, pressed, SWALLOW, decision(Verdict::Mask, Some(false))]
+            [
+                PASS,
+                pressed,
+                SWALLOW,
+                decision(Verdict::Mask, Some(HoldChange::Up))
+            ]
         );
         // Alt first: the key's release ends it, and is still swallowed.
         assert_eq!(
@@ -1520,7 +1492,7 @@ mod tests {
                 PASS,
                 pressed,
                 decision(Verdict::Mask, None),
-                decision(Verdict::Swallow, Some(false)),
+                decision(Verdict::Swallow, Some(HoldChange::Up)),
             ]
         );
         // Pressing the key again while a modifier is still down is the same hold.
@@ -1542,13 +1514,13 @@ mod tests {
                 SWALLOW,
                 SWALLOW,
                 SWALLOW,
-                decision(Verdict::Mask, Some(false)),
+                decision(Verdict::Mask, Some(HoldChange::Up)),
             ]
         );
         // A key without modifiers ends with its own release.
         assert_eq!(
             run("F9", &[(F9, true), (F9, false)]),
-            [pressed, decision(Verdict::Swallow, Some(false))]
+            [pressed, decision(Verdict::Swallow, Some(HoldChange::Up))]
         );
     }
 
@@ -1564,13 +1536,13 @@ mod tests {
             );
             assert_eq!(
                 hook.on_event(event(Z, true), keyboard),
-                decision(Verdict::Swallow, Some(true)),
+                decision(Verdict::Swallow, Some(HoldChange::Down)),
                 "{key}"
             );
             assert_eq!(hook.on_event(event(Z, false), keyboard), SWALLOW, "{key}");
             assert_eq!(
                 hook.on_event(event(modifier, false), keyboard),
-                decision(Verdict::Mask, Some(false)),
+                decision(Verdict::Mask, Some(HoldChange::Up)),
                 "{key}"
             );
         }
@@ -1583,13 +1555,13 @@ mod tests {
         assert_eq!(hook.on_event(event(ALT, true), alt), PASS);
         assert_eq!(
             hook.on_event(event(Z, true), alt),
-            decision(Verdict::Swallow, Some(true))
+            decision(Verdict::Swallow, Some(HoldChange::Down))
         );
         assert_eq!(hook.on_event(event(Z, false), alt), SWALLOW);
         // The lock screen took the Alt release; the next key shows the keyboard has none down.
         assert_eq!(
             hook.on_event(event(X, true), |_| false),
-            decision(Verdict::Pass, Some(false))
+            decision(Verdict::Pass, Some(HoldChange::Up))
         );
     }
 
@@ -1602,7 +1574,7 @@ mod tests {
         assert_eq!(hook.on_event(event(ALT, true), keyboard), PASS);
         assert_eq!(
             hook.on_event(event(Z, true), keyboard),
-            decision(Verdict::Swallow, Some(true))
+            decision(Verdict::Swallow, Some(HoldChange::Down))
         );
         // A modifier the keyboard really holds still spoils the chord.
         let mut hook = HoldHook::new(KeyName::alt_z(), KeyMode::Hold);
@@ -2085,14 +2057,14 @@ mod tests {
         .into_iter()
         .map(|(vk, down)| hook.on_event(event(vk, down), keyboard))
         .collect();
-        let pressed = decision(Verdict::Swallow, Some(true));
+        let pressed = decision(Verdict::Swallow, Some(HoldChange::Down));
         assert_eq!(
             got,
             [
                 PASS,
                 pressed,
                 SWALLOW,
-                decision(Verdict::Swallow, Some(true)),
+                decision(Verdict::Swallow, Some(HoldChange::Down)),
                 SWALLOW,
                 decision(Verdict::Pass, None),
             ],
@@ -2136,8 +2108,9 @@ mod tests {
                 let seen = if windows_lags { &before } else { &keyboard };
                 let decision = hook.on_event(event(vk, down), |vk| seen.contains(&vk));
                 if let Some(change) = decision.change {
-                    proptest::prop_assert_ne!(change, holding, "a hold starts and ends in turn");
-                    holding = change;
+                    let down = change == HoldChange::Down;
+                    proptest::prop_assert_ne!(down, holding, "a hold starts and ends in turn");
+                    holding = down;
                 }
                 if decision.verdict == Verdict::Swallow {
                     proptest::prop_assert!(!program.contains(&vk), "the program saw {vk:#x} go down, so it sees it go up");
