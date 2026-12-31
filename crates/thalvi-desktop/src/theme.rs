@@ -42,8 +42,6 @@ include!(concat!(env!("OUT_DIR"), "/palette.rs"));
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scheme {
     pub palette: Palette,
-    pub font_scale: f32,
-    pub spacing: f32,
     pub border_width: u8,
     pub opacity: f32,
     pub mesh: f32,
@@ -117,8 +115,6 @@ fn plain_dark() -> Scheme {
         border_width: 1,
         opacity: 1.0,
         mesh: 0.0,
-        font_scale: 1.0,
-        spacing: 1.0,
     }
 }
 
@@ -135,8 +131,6 @@ fn neon_dark() -> Scheme {
         border_width: 1,
         opacity: 0.92,
         mesh: 0.0,
-        font_scale: 1.0,
-        spacing: 1.0,
     }
 }
 
@@ -154,8 +148,6 @@ fn holo() -> Scheme {
         border_width: 1,
         opacity: 0.45,
         mesh: 0.05,
-        font_scale: 1.0,
-        spacing: 1.0,
     }
 }
 
@@ -165,8 +157,6 @@ fn gunmetal() -> Scheme {
         border_width: 5,
         opacity: 1.0,
         mesh: 0.06,
-        font_scale: 1.0,
-        spacing: 1.0,
     }
 }
 

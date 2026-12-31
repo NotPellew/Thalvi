@@ -982,15 +982,10 @@ mod tests {
     }
 
     #[test]
-    fn the_largest_font_and_spacing_show_the_full_draft() {
+    fn every_look_shows_the_full_glyphs_of_the_draft() {
         let words = "Gypsy jumps";
         for (look, dark) in looks() {
-            let mut style = Style::of(look);
-            for scheme in std::iter::once(&mut style.dark).chain(style.light.iter_mut()) {
-                scheme.font_scale = 1.25;
-                scheme.spacing = 1.5;
-            }
-            let mut painter = Painter::new(1.0, Arc::new(style), dark).unwrap();
+            let mut painter = painter(1.0, look, dark);
             let draw = |painter: &mut Painter, committed: &str| {
                 let shown = calm_view(Status::Capturing {
                     target: None,
@@ -1024,17 +1019,11 @@ mod tests {
             } else {
                 overlay::TICKER
             };
-            let scale = 1.25;
-            let scaled = overlay::TextStyle {
-                size: style.size * scale,
-                line_height: style.line_height * scale,
-                ..style
-            };
             let mut fixture = Canvas::new(WIDTH, HEIGHT, 1.0).unwrap();
             painter.text.draw(
                 &mut fixture,
                 &[(words, overlay::WHITE)],
-                scaled,
+                style,
                 super::super::paint::Layout::Line,
                 (40.0, 40.0),
             );

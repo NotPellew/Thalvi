@@ -54,7 +54,7 @@ impl Neon {
                 view,
                 &self.theme,
                 &words,
-                pill.1 + pill.3 + art::GAP * self.theme.measures.spacing,
+                pill.1 + pill.3 + art::GAP,
             )
         })
     }
@@ -65,12 +65,11 @@ impl Neon {
         let rect = (left, art::LIST_TOP, WIDTH - 2.0 * left, list::height(rows));
         shadow(canvas, rect, art::CARD_RADIUS, theme);
         canvas.rect(rect, art::CARD_RADIUS, &Fill::Solid(theme.card));
-        canvas.outline(rect, art::CARD_RADIUS, theme.line, theme.measures.border);
+        canvas.outline(rect, art::CARD_RADIUS, theme.line, theme.border);
         let inset = art::DRAFT_INSETS.0;
         list::draw(
             canvas,
             text,
-            theme.measures,
             &list::Colors {
                 text: theme.fg,
                 muted: theme.muted,
@@ -84,16 +83,13 @@ impl Neon {
     /// Draws the pill; its rectangle.
     fn pill(&mut self, canvas: &mut Canvas, text: &mut Text, view: &View) -> (f32, f32, f32, f32) {
         let theme = &self.theme;
-        let style = theme.measures;
         let scale = canvas.scale_of();
         let (tone, words, target) = pill_words(view);
         let ends = matches!(tone, Tone::Done | Tone::Failed);
         let (label_style, label_color) = pill_label(theme, tone);
-        let target_style = style.text(TARGET);
         let cancellable = view.cancellable();
-        let [left_inset, right_inset] =
-            [art::PILL_INSETS.0, art::PILL_INSETS.1].map(|inset| inset * style.spacing);
-        let gap = art::PART_GAP * style.spacing;
+        let (left_inset, right_inset) = art::PILL_INSETS;
+        let gap = art::PART_GAP;
         let fixed_marks = art::DOT + art::STRIP;
         let mut fixed = left_inset + right_inset + 2.0 * art::BASE_EDGE;
         let mut parts = 0.0;
@@ -121,7 +117,7 @@ impl Neon {
         };
         let label = PillText::measure(text, label, label_style, label_layout, scale);
         let mut target =
-            target.map(|span| PillText::measure(text, span, target_style, Layout::Line, scale));
+            target.map(|span| PillText::measure(text, span, TARGET, Layout::Line, scale));
         if let Some(target) = &mut target {
             target.width = target.width.min((available - label.width).max(0.0));
         }
@@ -133,8 +129,7 @@ impl Neon {
             ..label
         };
         let inner = if ends { label.height } else { art::BAR_H };
-        let vertical = art::PILL_VERTICAL * if cancellable { 1.0 } else { style.spacing };
-        let height = inner + 2.0 * vertical + 2.0 * art::BASE_EDGE;
+        let height = inner + 2.0 * art::PILL_VERTICAL + 2.0 * art::BASE_EDGE;
         let width = (fixed + gaps + label.width + target_width).min(room);
         let left = (WIDTH - width) / 2.0;
         let top = art::TOP;
@@ -191,7 +186,7 @@ impl Neon {
         if let (Some((mode, colors)), Some(wave)) = (ribbon, &view.wave) {
             let aurora = Aurora::new(wave, mode, colors);
             aurora.rim(canvas, rect);
-            aurora.marks(canvas, (x, middle), art::PART_GAP * theme.measures.spacing);
+            aurora.marks(canvas, (x, middle), art::PART_GAP);
             return;
         }
         let dot = match tone {
@@ -219,7 +214,7 @@ impl Neon {
             art::DOT / 2.0,
             &Fill::Solid(dot),
         );
-        let bars = x + art::DOT + art::PART_GAP * theme.measures.spacing;
+        let bars = x + art::DOT + art::PART_GAP;
         let bar_color = match tone {
             Tone::Live => theme.accent,
             Tone::Pending => theme.state.pending,
@@ -244,13 +239,11 @@ impl Neon {
 }
 
 fn pill_label(theme: &Theme, tone: Tone) -> (Style, Rgba) {
-    let label = theme.measures.label(LABEL);
-    let message = theme.measures.text(CONFIRMATION);
     match tone {
-        Tone::Done => (message, theme.state.done),
-        Tone::Failed => (message, theme.state.failed),
-        Tone::Pending => (label, theme.state.pending),
-        _ => (label, theme.muted),
+        Tone::Done => (CONFIRMATION, theme.state.done),
+        Tone::Failed => (CONFIRMATION, theme.state.failed),
+        Tone::Pending => (LABEL, theme.state.pending),
+        _ => (LABEL, theme.muted),
     }
 }
 
@@ -265,7 +258,7 @@ fn pill_surface(canvas: &mut Canvas, theme: &Theme, tone: Tone, rect: (f32, f32,
     let radius = rect.3 / 2.0;
     shadow(canvas, rect, radius, theme);
     canvas.rect(rect, radius, &Fill::Solid(theme.glass));
-    canvas.outline(rect, radius, border, theme.measures.border);
+    canvas.outline(rect, radius, border, theme.border);
 }
 
 struct PillText<'a> {
@@ -317,7 +310,7 @@ fn text_width(canvas: &mut Canvas, left: f32, width: f32) {
 
 /// Draws the glyph centred inside the unchanged cancel area.
 fn cancel_mark(canvas: &mut Canvas, text: &mut Text, theme: &Theme, (x, middle): (f32, f32)) {
-    let style = theme.measures.text(NEON_CANCEL);
+    let style = NEON_CANCEL;
     let spans = [("×", theme.muted)];
     let (used, _) = text.measure(&spans, style, Layout::Line, canvas.scale_of());
     #[cfg(test)]
@@ -483,12 +476,8 @@ fn card(
     words: &Draft,
     top: f32,
 ) -> bool {
-    let measures = theme.measures;
-    let style = measures.text(DRAFT);
-    let (inset_x, inset_y) = (
-        art::DRAFT_INSETS.0 * measures.spacing,
-        art::DRAFT_INSETS.1 * measures.spacing,
-    );
+    let style = DRAFT;
+    let (inset_x, inset_y) = art::DRAFT_INSETS;
     let radius = art::CARD_RADIUS;
     let scale = canvas.scale_of();
     let width = (WIDTH - 2.0 * art::SIDE) * art::CARD_SHARE;
@@ -533,12 +522,7 @@ fn card(
     let height = 2.0 * art::BASE_EDGE + 2.0 * inset_y + text_height + extra;
     shadow(canvas, (left, top, width, height), radius, theme);
     canvas.rect((left, top, width, height), radius, &Fill::Solid(surface));
-    canvas.outline(
-        (left, top, width, height),
-        radius,
-        theme.line,
-        measures.border,
-    );
+    canvas.outline((left, top, width, height), radius, theme.line, theme.border);
     let text_left = left + art::BASE_EDGE + inset_x;
     let text_top = top + art::BASE_EDGE + inset_y;
     let scrolled = (count - shown) * style.line_height;
@@ -560,12 +544,7 @@ fn card(
     if words.caret && view.caret_on() {
         let (left, top, width, height) = art::CARET;
         canvas.rect(
-            (
-                text_left + last + left,
-                last_top + top,
-                width,
-                height * measures.font_scale,
-            ),
+            (text_left + last + left, last_top + top, width, height),
             0.0,
             &Fill::Solid(theme.accent),
         );

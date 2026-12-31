@@ -100,7 +100,7 @@ impl Module {
                 art::WAVE_WITH_TEXT
             } else {
                 art::WAVE_ALONE
-            } * theme.measures.spacing;
+            };
         #[expect(
             clippy::cast_possible_truncation,
             reason = "monotonic Duration seconds fit f32; the wave only needs a rounded phase"
@@ -123,7 +123,7 @@ impl Module {
                 draw_wave(canvas, view, strands, seconds, origin);
             }
             if let Some(label) = &view.label {
-                tag(canvas, text, label, tone_color, wave_top, theme);
+                tag(canvas, text, label, tone_color, wave_top);
             }
         }
         let complete = if let Status::Done {
@@ -133,8 +133,8 @@ impl Module {
             ..
         } = &view.status
         {
-            let style = theme.measures.text(CONFIRMATION);
-            let inset = art::CONFIRMATION_LEFT * theme.measures.spacing;
+            let style = CONFIRMATION;
+            let inset = art::CONFIRMATION_LEFT;
             let layout = Layout::Centred {
                 width: SLOT_W - 2.0 * inset,
             };
@@ -200,7 +200,6 @@ impl Module {
         list::draw(
             canvas,
             text,
-            theme.measures,
             &list::Colors {
                 text: theme.text,
                 muted: theme.muted,
@@ -267,15 +266,10 @@ fn rule(canvas: &mut Canvas, theme: &Theme) {
         (0.5, theme.muted.faded(art::RULE_ALPHA)),
         (1.0, TRANSPARENT),
     ];
-    let inset = art::TICKER_LEFT * theme.measures.spacing;
+    let inset = art::TICKER_LEFT;
     let (left, right) = (SLOT.0 + inset, SLOT.0 + SLOT_W - inset);
     canvas.rect(
-        (
-            left,
-            SLOT.1 + art::RULE_TOP.min(ticker_top(theme) - art::RULE_WIDTH),
-            right - left,
-            art::RULE_WIDTH,
-        ),
+        (left, SLOT.1 + art::RULE_TOP, right - left, art::RULE_WIDTH),
         0.0,
         &Fill::Linear {
             from: (left, 0.0),
@@ -586,10 +580,10 @@ fn draw_wave(canvas: &mut Canvas, view: &View, color: Rgba, seconds: f32, origin
 }
 
 /// The label between two short lines that fade towards it, centred over the wave.
-fn tag(canvas: &mut Canvas, text: &mut Text, label: &str, color: Rgba, top: f32, theme: &Theme) {
-    let style = theme.measures.label(TAG);
-    let line = art::TAG_LINE * theme.measures.spacing;
-    let gap = art::TAG_GAP * theme.measures.spacing;
+fn tag(canvas: &mut Canvas, text: &mut Text, label: &str, color: Rgba, top: f32) {
+    let style = TAG;
+    let line = art::TAG_LINE;
+    let gap = art::TAG_GAP;
     let spans = [(label, color)];
     let (width, _) = text.measure(&spans, style, Layout::Line, canvas.scale_of());
     let total = line + gap + width + gap + line;
@@ -623,11 +617,6 @@ fn tag(canvas: &mut Canvas, text: &mut Text, label: &str, color: Rgba, top: f32,
 
 /// One line that never wraps. Words that overflow it keep their newest end in view and fade out
 /// at the start; a notice that overflows fades out at its end.
-fn ticker_top(theme: &Theme) -> f32 {
-    (art::TICKER_TOP + (theme.measures.spacing - 1.0) * art::TICKER_TRAVEL)
-        .min(SLOT_H - theme.measures.text(TICKER).line_height - art::TICKER_BOTTOM)
-}
-
 fn ticker(
     canvas: &mut Canvas,
     text: &mut Text,
@@ -636,11 +625,11 @@ fn ticker(
     theme: &Theme,
     final_preview: bool,
 ) -> bool {
-    let style = theme.measures.text(TICKER);
-    let inset = art::TICKER_LEFT * theme.measures.spacing;
+    let style = TICKER;
+    let inset = art::TICKER_LEFT;
     let (left, top, width) = (
         SLOT.0 + inset,
-        SLOT.1 + ticker_top(theme),
+        SLOT.1 + art::TICKER_TOP,
         SLOT_W - 2.0 * inset,
     );
     let right = left + width;
@@ -730,7 +719,7 @@ fn cancel_button(canvas: &mut Canvas, text: &mut Text, finish: Finish, theme: &T
     let (x, y, width, height) = CANCEL;
     button_face(canvas, finish, theme);
     let glyph = theme.button_glyph;
-    let style = theme.measures.text(MODULE_CANCEL);
+    let style = MODULE_CANCEL;
     let spans = [("×", glyph)];
     let (used, _) = text.measure(&spans, style, Layout::Line, canvas.scale_of());
     #[cfg(test)]
@@ -1281,7 +1270,7 @@ mod tests {
             "✓ Pasted into {}. Delivered.",
             "a-window-with-a-rather-long-name-".repeat(6)
         );
-        let style = built_in(Finish::Gunmetal).measures.text(CONFIRMATION);
+        let style = CONFIRMATION;
         let layout = Layout::Centred {
             width: SLOT_W - 16.0,
         };
@@ -1303,14 +1292,7 @@ mod tests {
         let top = SLOT.1 + 2.0;
         let amber = Rgba::rgb(255, 194, 75);
         let tagged = painted(|canvas, text| {
-            tag(
-                canvas,
-                text,
-                "PASTE IN 3 s",
-                amber,
-                top,
-                &built_in(Finish::Gunmetal),
-            );
+            tag(canvas, text, "PASTE IN 3 s", amber, top);
         });
         let width = COLUMNS;
         let inked: Vec<(usize, usize)> = tagged
