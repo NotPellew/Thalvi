@@ -46,7 +46,6 @@ pub struct TextStyle {
     pub size: f32,
     pub line_height: f32,
     pub weight: u16,
-    pub variable_weight: bool,
     pub mono: bool,
     pub tracking: f32,
 }
@@ -56,7 +55,6 @@ const fn text(size: f32, line_height: f32, weight: u16, mono: bool, tracking: f3
         size,
         line_height,
         weight,
-        variable_weight: false,
         mono,
         tracking,
     }
