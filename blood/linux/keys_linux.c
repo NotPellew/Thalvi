@@ -25,6 +25,7 @@ enum { LIST_KEYS = 100 };
 // The submap whose binds take the keys of the open list, and what they announce, in the order of those numbers.
 #define LIST_MAP "thalvi-blood"
 static const char *const LISTED[] = {"up", "down", "enter", "escape"};
+enum { LIST_ESCAPE = 3 };
 enum { WORKS = 0, IN_USE = 1, IMPOSSIBLE = 2 };
 enum { SCAN_F1 = 0x3B, SCAN_F10 = 0x44, SCAN_F11 = 0x57, SCAN_F12 = 0x58 };
 
@@ -320,6 +321,8 @@ static const char FRONT[] = "activewindowv2>>";
 
 static void handle(const char *event) {
     if (strcmp(event, "configreloaded>>") == 0) {
+        // The release that comes now is not the user's choice from the open list.
+        if (keys.list_open) report(LIST_KEYS + LIST_ESCAPE, true);
         release_all();
         // A key refused before stays so: the program that had it is binding it again right now.
         for (uint32_t i = 0; i < keys.count; i++) {
