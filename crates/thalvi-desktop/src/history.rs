@@ -7,11 +7,21 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-use crate::capture::CaptureRoute;
-use crate::delivery::Finished;
-use crate::engine::CaptureOutcome;
-use crate::metrics::{Dictation, now_ms};
+use crate::metrics::now_ms;
 use crate::private;
+
+mod entry;
+use entry::StoredEntry;
+pub use entry::{Capture, Entry, Outcome};
+
+#[cfg(test)]
+use crate::capture::CaptureRoute;
+#[cfg(test)]
+use crate::delivery::Finished;
+#[cfg(test)]
+use crate::engine::CaptureOutcome;
+#[cfg(test)]
+use crate::metrics::Dictation;
 
 pub mod forget;
 
@@ -78,101 +88,6 @@ impl TryFrom<RawHistory> for HistoryConfig {
         Ok(Self {
             enabled: raw.enabled,
             limit,
-        })
-    }
-}
-
-/// How a recorded capture ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Outcome {
-    /// The text reached its destination.
-    Accepted,
-    Cancelled,
-    /// The capture failed, or accepted text could not be delivered.
-    Failed,
-}
-
-/// One recorded capture, as it is stored and shown.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Entry {
-    /// Unique and increasing; names the entry to delete.
-    pub id: u64,
-    pub timestamp_ms: u64,
-    /// What was transcribed. Never audio.
-    pub text: String,
-    /// The window the capture was bound to, when there was one.
-    pub target: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub route: Option<CaptureRoute>,
-    pub outcome: Outcome,
-    /// How a dictation cleanup ended, `cleaned` or `raw: <reason>`; absent when none ran.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cleanup: Option<String>,
-    /// The user's cleanup of the pasted span, kept beside what was heard; absent when none arrived.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub corrected: Option<String>,
-    /// Whether the speech server cut the transcript short at its length limit.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub length_stop: bool,
-    /// The capture it came from, which names its recordings and its draft; absent in entries
-    /// written before it was kept.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dictation: Option<Dictation>,
-}
-
-/// A finished capture to record; the store adds the id and the time.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Capture {
-    pub text: String,
-    pub target: Option<String>,
-    pub route: Option<CaptureRoute>,
-    pub outcome: Outcome,
-    /// How a dictation cleanup ended; `None` when none ran.
-    pub cleanup: Option<String>,
-    pub dictation: Option<Dictation>,
-    pub length_stop: bool,
-}
-
-impl Capture {
-    /// The capture that `outcome` and its delivery came to, bound to `window`. `None` when no
-    /// text was heard, so there is nothing to keep.
-    #[must_use]
-    pub fn of(
-        outcome: &CaptureOutcome,
-        finished: Option<&Finished>,
-        window: Option<String>,
-    ) -> Option<Self> {
-        let (text, outcome, target) = match outcome {
-            CaptureOutcome::Accepted(request) => {
-                let outcome = if finished.is_some_and(|finished| finished.delivered) {
-                    Outcome::Accepted
-                } else {
-                    Outcome::Failed
-                };
-                let target = if request.route == CaptureRoute::Task {
-                    finished.and_then(|finished| finished.task_target.clone())
-                } else {
-                    window
-                };
-                (request.text.clone(), outcome, target)
-            }
-            CaptureOutcome::Cancelled { dictated } => {
-                (dictated.clone()?, Outcome::Cancelled, window)
-            }
-            CaptureOutcome::Failed {
-                recoverable_text, ..
-            } => (recoverable_text.clone()?, Outcome::Failed, window),
-        };
-        (!text.trim().is_empty()).then_some(Self {
-            text,
-            target,
-            route: None,
-            outcome,
-            cleanup: None,
-            dictation: None,
-            length_stop: false,
         })
     }
 }
@@ -404,10 +319,12 @@ impl Store {
     fn read(&self) -> Result<Vec<Entry>, HistoryError> {
         let path = self.path()?;
         match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|source| HistoryError::Corrupt {
-                path: path.to_owned(),
-                source,
-            }),
+            Ok(bytes) => serde_json::from_slice::<Vec<StoredEntry>>(&bytes)
+                .map(|entries| entries.into_iter().map(Entry::from).collect())
+                .map_err(|source| HistoryError::Corrupt {
+                    path: path.to_owned(),
+                    source,
+                }),
             Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(source) => Err(HistoryError::Io {
                 path: path.to_owned(),
@@ -423,7 +340,8 @@ impl Store {
             path: path.to_owned(),
             source,
         };
-        let json = serde_json::to_vec(entries).map_err(|error| io(error.into()))?;
+        let stored: Vec<StoredEntry> = entries.iter().cloned().map(StoredEntry::from).collect();
+        let json = serde_json::to_vec(&stored).map_err(|error| io(error.into()))?;
         if let Some(parent) = path.parent() {
             private::create_dir(parent).map_err(io)?;
         }
@@ -704,11 +622,29 @@ mod tests {
                 },
             )
             .unwrap();
+        store
+            .record(
+                on,
+                Capture {
+                    cleanup: Some("cleaned".to_owned()),
+                    length_stop: true,
+                    ..capture("tidied after the cut")
+                },
+            )
+            .unwrap();
         let file: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.file()).unwrap()).unwrap();
-        assert_eq!(file[3]["length_stop"], true);
-        assert!(file[2].get("length_stop").is_none());
-        assert!(Store::at(dir.file()).list().unwrap()[0].length_stop);
+        assert!(file[4].get("length_stop").is_none());
+        assert_eq!(file[4]["cleanup"], "cleaned; cut short");
+        assert_eq!(file[3]["cleanup"], "cut short");
+        assert_eq!(file[2]["cleanup"], "cleaned");
+        let reopened = Store::at(dir.file()).list().unwrap();
+        assert!(reopened[0].length_stop);
+        assert_eq!(reopened[0].cleanup.as_deref(), Some("cleaned"));
+        assert!(reopened[1].length_stop);
+        assert_eq!(reopened[1].cleanup, None);
+        assert!(!reopened[2].length_stop);
+        assert_eq!(reopened[2].cleanup.as_deref(), Some("cleaned"));
     }
 
     #[test]
@@ -724,6 +660,89 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].text, "old");
         assert!(!entries[0].length_stop);
+
+        std::fs::write(
+            dir.file(),
+            br#"[{"id":2,"timestamp_ms":2,"text":"earlier cut short","target":null,"outcome":"accepted","cleanup":"cleaned","length_stop":true}]"#,
+        )
+        .unwrap();
+        let entries = Store::at(dir.file()).list().unwrap();
+        assert_eq!(entries[0].text, "earlier cut short");
+        assert!(entries[0].length_stop);
+        assert_eq!(entries[0].cleanup.as_deref(), Some("cleaned"));
+    }
+
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct BeforeCutShort {
+        id: u64,
+        timestamp_ms: u64,
+        text: String,
+        target: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        route: Option<CaptureRoute>,
+        outcome: Outcome,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cleanup: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        corrected: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dictation: Option<Dictation>,
+    }
+
+    #[test]
+    fn a_cut_short_history_can_be_opened_and_appended_to_by_the_pre_change_build() {
+        let dir = TempDir::new("rollback");
+        let store = Store::at(dir.file());
+        let on = HistoryConfig::default();
+        store.record(on, capture("ordinary")).unwrap();
+        store
+            .record(
+                on,
+                Capture {
+                    length_stop: true,
+                    ..capture("cut short")
+                },
+            )
+            .unwrap();
+
+        let before = std::fs::read(dir.file()).unwrap();
+        let mut entries: Vec<BeforeCutShort> = serde_json::from_slice(&before).unwrap();
+        assert_eq!(entries.len(), 2);
+        let id = entries.iter().map(|entry| entry.id).max().unwrap() + 1;
+        entries.push(BeforeCutShort {
+            id,
+            timestamp_ms: entries[0].timestamp_ms + 1,
+            text: "appended by the previous build".to_owned(),
+            target: None,
+            route: None,
+            outcome: Outcome::Accepted,
+            cleanup: None,
+            corrected: None,
+            dictation: None,
+        });
+        std::fs::write(dir.file(), serde_json::to_vec(&entries).unwrap()).unwrap();
+
+        let after = Store::at(dir.file()).list().unwrap();
+        assert_eq!(
+            after
+                .iter()
+                .map(|entry| (entry.text.as_str(), entry.length_stop))
+                .collect::<Vec<_>>(),
+            [
+                ("appended by the previous build", false),
+                ("cut short", true),
+                ("ordinary", false),
+            ]
+        );
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.file()).unwrap()).unwrap();
+        assert!(
+            file.as_array()
+                .unwrap()
+                .iter()
+                .all(|entry| entry.get("length_stop").is_none())
+        );
     }
 
     #[test]
