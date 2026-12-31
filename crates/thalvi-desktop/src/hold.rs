@@ -342,20 +342,6 @@ impl KeyBind {
     }
 }
 
-/// The presses the input has recorded and no cursor has taken yet, oldest first.
-#[derive(Clone, Debug)]
-struct Impulse {
-    number: u64,
-    row: usize,
-    action: Action,
-    mode: KeyMode,
-    /// Where the key went down among the queued frames.
-    at: Order,
-    /// The press's release, for a Hold key and the paste-last key.
-    release: Cutoff,
-    since: Option<Order>,
-}
-
 /// How many presses a cursor may be behind before the oldest are counted as refused unseen.
 const FORGOTTEN: usize = 32;
 
@@ -371,7 +357,7 @@ pub struct KeyState {
     /// The down Hold press's release.
     pub(crate) release: Cutoff,
     /// The presses after the latest forgotten one, oldest first.
-    log: std::collections::VecDeque<Impulse>,
+    log: std::collections::VecDeque<Press>,
     /// The number of the latest press the log no longer holds.
     forgotten: u64,
     /// Each row's own phase, so only a key that is up can hold a release that overtook a press.
@@ -401,14 +387,14 @@ impl KeyState {
         true
     }
 
-    /// Keeps `impulse` for the cursors; the oldest goes once the log is full.
-    fn push(&mut self, impulse: Impulse) {
+    /// Keeps `press` for the cursors; the oldest goes once the log is full.
+    fn push(&mut self, press: Press) {
         if self.log.len() == FORGOTTEN
             && let Some(old) = self.log.pop_front()
         {
             self.forgotten = old.number;
         }
-        self.log.push_back(impulse);
+        self.log.push_back(press);
     }
 }
 
@@ -490,6 +476,7 @@ pub struct Press {
     pub row: usize,
     pub action: Action,
     pub mode: KeyMode,
+    /// The press's release, for a Hold key and the paste-last key.
     pub release: Cutoff,
     /// Where the key went down among the queued frames, for a key that waited to be told from a
     /// chord; the audio since then is kept for the capture.
@@ -526,7 +513,7 @@ impl Presses {
     /// Whether a press is waiting to be taken, so a look never waits for another change.
     fn pending(&self) -> bool {
         let state = self.state.borrow();
-        state.log.iter().any(|impulse| impulse.number > self.seen)
+        state.log.iter().any(|press| press.number > self.seen)
     }
 
     /// Resolves when a key changed since it was last looked at, or at once when a press is still
@@ -549,25 +536,17 @@ impl Presses {
         self.lost += state.forgotten.saturating_sub(self.seen);
         let mut taken = None;
         let mut seen = self.seen.max(state.forgotten);
-        for impulse in &state.log {
-            if impulse.number <= seen {
+        for press in &state.log {
+            if press.number <= seen {
                 continue;
             }
-            seen = impulse.number;
-            if impulse.mode == KeyMode::Hold && state.hold != Some(impulse.number) {
+            seen = press.number;
+            if press.mode == KeyMode::Hold && state.hold != Some(press.number) {
                 // Its key was up before anyone looked: the press is over and starts nothing.
                 self.lost += 1;
                 continue;
             }
-            taken = Some(Press {
-                number: impulse.number,
-                row: impulse.row,
-                action: impulse.action,
-                mode: impulse.mode,
-                release: impulse.release.clone(),
-                since: impulse.since,
-                at: impulse.at,
-            });
+            taken = Some(press.clone());
             break;
         }
         self.seen = seen;
@@ -827,7 +806,7 @@ impl HoldInput {
             if pastes && overtaken {
                 release.release();
             }
-            state.push(Impulse {
+            state.push(Press {
                 number: state.presses,
                 row,
                 action,
@@ -848,7 +827,7 @@ impl HoldInput {
         if down {
             state.presses += 1;
             state.release = Cutoff::default();
-            let impulse = Impulse {
+            let press = Press {
                 number: state.presses,
                 row,
                 action,
@@ -858,12 +837,12 @@ impl HoldInput {
                 since,
             };
             if overtaken {
-                impulse.release.release();
+                press.release.release();
             } else {
-                state.hold = Some(impulse.number);
+                state.hold = Some(press.number);
                 state.hold_row = Some(row);
             }
-            state.push(impulse);
+            state.push(press);
         } else {
             state.end_hold();
         }
