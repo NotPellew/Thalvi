@@ -7,7 +7,8 @@ Spec: none — the package checks do not drive draft recovery, deletion and rest
 
 ## Sub-features
 
-- `history-recover` edit, copy and reset the last text without sending it.
+- `history-recover` edit, copy, reset the last text, or put the words from
+  before dictation cleanup back into it without sending it.
 - `history-retain` enforce the entry limit and keep earlier rows when saving stops.
 - `history-delete` confirm removal of one dictation with its draft and
   recordings, from either place, or of the entire log.
@@ -55,6 +56,17 @@ the run and inspect only this run's synthetic data.
    **Nothing to recover yet**, limit 2 and all four switches off. Compare
    `.settings | {history,recordings}` from `ctl settings get` with
    `{history,recordings}` from the run's `desktop.json` using `jq`.
+8. Start the [writing fixture](writing.md#offline-writing) with `--reply "The blue umbrella, cleaned."`,
+   enable `clean_dictation` as in [Writing](writing.md#offline-writing), and
+   feed the [dictation clip](dictation.md). Open **History & privacy**:
+   **Last dictation** starts with **The blue umbrella, cleaned.** and shows
+   `Before cleanup: The blue umbrella` above **Use before cleanup**. Selecting
+   **Use before cleanup** puts **The blue umbrella** into the editor without
+   changing the target or asking the model again, and **Reset to original**
+   restores **The blue umbrella, cleaned.** Without cleanup, or when cleanup
+   returns the same words, neither the line nor the button appears; the
+   Settings test checks this (not run on the rig: a second feed could not keep
+   up with the recognizer under load).
 
 ## Layout and timing
 
