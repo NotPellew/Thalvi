@@ -65,7 +65,7 @@ impl Module {
 
     /// How long until the look itself moves again while the view is still; holo's shine.
     pub(super) fn motion(&self, clock: f64) -> Option<Duration> {
-        if !self.theme.shine {
+        if self.finish != Finish::Holo {
             return None;
         }
         let at = clock % art::SHINE_CYCLE;
@@ -89,7 +89,7 @@ impl Module {
         }
         canvas.copy(&self.background);
         let theme = &self.theme;
-        if theme.shine {
+        if self.finish == Finish::Holo {
             shine(canvas, theme, clock);
         }
         canvas.clip(Some((SLOT.0, SLOT.1, SLOT_W, SLOT_H)));
@@ -356,17 +356,15 @@ fn background(finish: Finish, theme: &Theme, scale: f32, hangs: [f32; 3]) -> Opt
             shade(&mut canvas, panel, shoulder, radius, &theme.field);
             hexes(&mut canvas, panel, shoulder, theme.mesh);
             canvas.clip_to(&trapezoid(panel, shoulder));
-            if theme.scanlines {
-                let (stroke, step, opacity) = art::SCANLINE;
-                let mut y = panel[1];
-                while y < panel[1] + panel[3] {
-                    canvas.rect(
-                        (panel[0], y, panel[2], stroke),
-                        0.0,
-                        &Fill::Solid(theme.accent.faded(opacity)),
-                    );
-                    y += step;
-                }
+            let (stroke, step, opacity) = art::SCANLINE;
+            let mut y = panel[1];
+            while y < panel[1] + panel[3] {
+                canvas.rect(
+                    (panel[0], y, panel[2], stroke),
+                    0.0,
+                    &Fill::Solid(theme.accent.faded(opacity)),
+                );
+                y += step;
             }
             let (stroke, blur, opacity) = art::VIGNETTE;
             let mut vignette = Canvas::new(WIDTH, HEIGHT, scale)?;
@@ -378,9 +376,7 @@ fn background(finish: Finish, theme: &Theme, scale: f32, hangs: [f32; 3]) -> Opt
             vignette.blur(blur);
             canvas.draw(&vignette, (0.0, 0.0), 1.0);
             canvas.clip(None);
-            if theme.corners {
-                accents(&mut canvas, scale, theme, hangs)?;
-            }
+            accents(&mut canvas, scale, theme, hangs)?;
         }
     }
     Some(canvas)
