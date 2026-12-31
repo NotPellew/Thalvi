@@ -479,12 +479,6 @@ impl AppState {
         self.saves.config()
     }
 
-    /// Whether the system theme is dark, for a preview to use the live overlay's palette.
-    #[must_use]
-    pub(crate) fn is_dark(&self) -> bool {
-        self.dark.load(Ordering::SeqCst)
-    }
-
     pub(crate) fn set_dark(&self, dark: bool) {
         if self.dark.swap(dark, Ordering::SeqCst) != dark {
             self.overlay.set_dark(dark);
@@ -734,7 +728,6 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
             commands::get_unloaded,
             commands::get_settings,
             commands::set_dark,
-            commands::preview_overlay,
             commands::settings_ready,
             commands::save_settings,
             commands::set_listening,
@@ -1007,7 +1000,7 @@ fn serve_requests(app: &AppHandle) {
     }
 }
 
-pub(crate) fn overlay_style(config: &DesktopConfig) -> Arc<thalvi_desktop::theme::Style> {
+fn overlay_style(config: &DesktopConfig) -> Arc<thalvi_desktop::theme::Style> {
     Arc::new(thalvi_desktop::theme::Style::of(config.look).with_color_scheme(config.color_scheme))
 }
 

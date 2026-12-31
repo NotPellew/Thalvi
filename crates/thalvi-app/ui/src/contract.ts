@@ -70,9 +70,6 @@ export type ScriptActionKind = "open_url" | "focus_app";
 export type OpenAiRequest = "transcriptions" | "chat";
 export type Look = "plain" | "gunmetal" | "holo" | "neon";
 export type ColorScheme = "system" | "light" | "dark";
-/** An overlay state the renderer can draw a preview for. */
-export type OverlayPreviewState = "live" | "quiet" | "working" | "pending" | "done" | "failed";
-export const OVERLAY_PREVIEW_STATES: readonly OverlayPreviewState[] = ["live", "quiet", "working", "pending", "done", "failed"];
 /** Which builds Thalvi keeps itself updated to. */
 export type UpdateChannel = "stable" | "development";
 
@@ -402,8 +399,6 @@ export interface Backend {
   setDark(dark: boolean): Promise<void>;
   /** Reports the system colour scheme now and whenever it changes. */
   onThemeChanged(listener: (dark: boolean) => void): void;
-  /** Straight-alpha RGBA of one overlay state: width and height as u32 LE, then width * height * 4 bytes. */
-  previewOverlay(state: OverlayPreviewState, scale: number): Promise<ArrayBuffer>;
   /** Says this window has its styles, so a show asked for meanwhile can happen. */
   settingsReady(): Promise<void>;
   /** Applies a merge patch of the settings that changed: it is merged into the config the desktop holds when it runs, so it can't undo a change saved since. Rejects with the plain reason it was refused. */

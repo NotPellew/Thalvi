@@ -2,7 +2,7 @@
 // `lists` puts at least two items in each Settings list, and `fail` and `slow` take comma-separated Settings operations.
 
 import { DownloadFailure } from "./contract.ts";
-import { OVERLAY_PREVIEW_STATES, type AudioStatus, type Backend, type BuildInfo, type ChatModelInfo, type Draft, type HistoryEntry, type KeyGrant, type Learning, type OverlayPreviewState, type PendingModel, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
+import { type AudioStatus, type Backend, type BuildInfo, type ChatModelInfo, type Draft, type HistoryEntry, type KeyGrant, type Learning, type PendingModel, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
 import { LOOKS } from "./look.ts";
 import type { SettingsPatch } from "./patch.ts";
 
@@ -390,23 +390,6 @@ export function fakeBackend(params: URLSearchParams): Backend {
     getSettings: () => Promise.resolve(structuredClone(saved)),
     setDark: () => Promise.resolve(),
     onThemeChanged: () => undefined,
-    previewOverlay: (state: OverlayPreviewState, scale: number) => {
-      const ratio = Math.round(scale);
-      const width = 460 * ratio;
-      const height = 200 * ratio;
-      const bytes = new Uint8ClampedArray(8 + width * height * 4);
-      const view = new DataView(bytes.buffer);
-      view.setUint32(0, width, true);
-      view.setUint32(4, height, true);
-      const shade = OVERLAY_PREVIEW_STATES.indexOf(state) + 1;
-      for (let at = 8; at < bytes.length; at += 4) {
-        bytes[at] = shade * 40;
-        bytes[at + 1] = 255 - shade * 40;
-        bytes[at + 2] = shade * 20;
-        bytes[at + 3] = 255;
-      }
-      return Promise.resolve(bytes.buffer);
-    },
     settingsReady: () => Promise.resolve(),
     saveSettings: (patch) => complete("save", () => {
       if (fail.has("save")) return Promise.reject(new Error(text("The settings could not be saved: permission denied.")));

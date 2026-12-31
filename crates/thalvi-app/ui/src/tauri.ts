@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { DownloadFailure, errorText } from "./contract.ts";
-import type { AudioStatus, Backend, BuildInfo, ChatModelInfo, CurrentApp, Draft, HistoryEntry, KeyDefaults, KeyGrant, Learning, Level, OverlayPreviewState, PasteKeysState, PendingModel, SwitchState, Settings, SpeechModelInfo, SpeechModelProgress, Status, UpdateState, WakeModelInfo } from "./contract.ts";
+import type { AudioStatus, Backend, BuildInfo, ChatModelInfo, CurrentApp, Draft, HistoryEntry, KeyDefaults, KeyGrant, Learning, Level, PasteKeysState, PendingModel, SwitchState, Settings, SpeechModelInfo, SpeechModelProgress, Status, UpdateState, WakeModelInfo } from "./contract.ts";
 
 /** The rejection of `download_speech_model`, which carries `{ message, causes }`, as a typed error. */
 function downloadFailure(rejection: unknown): DownloadFailure {
@@ -58,7 +58,6 @@ export function tauriBackend(): Backend {
       listener(scheme.matches);
       scheme.addEventListener("change", () => { listener(scheme.matches); });
     },
-    previewOverlay: (state: OverlayPreviewState, scale: number) => invoke<ArrayBuffer>("preview_overlay", { state, scale }),
     settingsReady: () => invoke<undefined>("settings_ready"),
     saveSettings: (patch) => invoke<undefined>("save_settings", { patch }),
     setListening: (on) => invoke<undefined>("set_listening", { on }),

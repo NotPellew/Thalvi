@@ -124,11 +124,6 @@ impl Painter {
         self.render(view, clock).0
     }
 
-    pub(super) fn rgba(&mut self, view: &View) -> (u32, u32, Vec<u8>) {
-        self.paint(view, view.clock);
-        self.canvas.rgba()
-    }
-
     fn paint(&mut self, view: &View, clock: f64) -> bool {
         match &mut self.skin {
             Skin::Module(module) => module.draw(&mut self.canvas, &mut self.text, view, clock),
@@ -1086,37 +1081,6 @@ mod tests {
         }
         assert_eq!(painter.restyles, 1, "drawing and sending equal styles");
         assert_ne!(painter.frame.bgra, original);
-    }
-
-    #[test]
-    fn a_missing_family_falls_back_and_the_preview_uses_the_live_renderer() {
-        let shown = calm_view(capturing());
-        let look = Look::Holo;
-        let baseline = Arc::new(Style::of(look));
-        let mut missing = Style::of(look);
-        for scheme in std::iter::once(&mut missing.dark).chain(missing.light.iter_mut()) {
-            scheme.font_family = "Thalvi Missing Font".to_owned();
-        }
-        let missing = Arc::new(missing);
-        let before = super::super::render_rgba(&shown, baseline, true, 1.0).unwrap();
-        let after = super::super::render_rgba(&shown, Arc::clone(&missing), true, 1.0).unwrap();
-        assert_eq!(before, after);
-        assert_eq!((after.0, after.1, after.2.len()), (460, 200, 460 * 200 * 4));
-        let mut painter = Painter::new(1.0, missing, true).unwrap();
-        let bgra = &painter.draw(&shown, shown.clock).bgra;
-        for ([r, g, b, a], [bb, gg, rr, aa]) in after
-            .2
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(bgra.as_chunks::<4>().0)
-        {
-            assert_eq!(a, aa);
-            for (straight, packed) in [(*r, *rr), (*g, *gg), (*b, *bb)] {
-                let restored = (u16::from(straight) * u16::from(*a) + 127) / 255;
-                assert_eq!(restored, u16::from(packed));
-            }
-        }
     }
 
     #[test]

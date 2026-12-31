@@ -30,11 +30,11 @@ use thalvi_desktop::report::{Report, System, causes};
 use thalvi_desktop::transducer::check_folder;
 use thalvi_desktop::wake::validate_wake_model;
 
-use crate::app::{AppState, Stopped, overlay_style};
+use crate::app::{AppState, Stopped};
 use crate::build::{self, BuildKind, TestBuild};
 use crate::menu_entry;
 use crate::model_switch::PendingModel;
-use crate::overlay::{self, Sample, View};
+use crate::overlay;
 use crate::runner::{AudioStatus, Control};
 use crate::settings::{merged, settings_json};
 use crate::startup;
@@ -73,26 +73,10 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<Value, String> {
     settings_json(&state.config())
 }
 
-/// Reports the system colour scheme the overlay and its preview draw with.
+/// Reports the system colour scheme the overlay draws with.
 #[tauri::command]
 pub fn set_dark(dark: bool, state: State<'_, AppState>) {
     state.set_dark(dark);
-}
-
-/// Draws the real overlay for a synthetic state, as framed raw RGBA bytes for the preview canvas.
-#[tauri::command]
-pub async fn preview_overlay(
-    state: String,
-    scale: f32,
-    app_state: State<'_, AppState>,
-) -> Result<tauri::ipc::Response, String> {
-    let sample: Sample = state.parse()?;
-    let scale = scale.clamp(1.0, 3.0);
-    let config = app_state.config();
-    let style = overlay_style(&config);
-    let dark = app_state.is_dark();
-    let bytes = crate::preview::draw(View::sample(sample), style, dark, scale).await?;
-    Ok(tauri::ipc::Response::new(bytes))
 }
 
 /// Says the settings window has its styles; a show asked for meanwhile now happens.

@@ -372,19 +372,6 @@ impl Canvas {
         INK.with(|ink| ink.borrow().escaped.clone())
     }
 
-    pub fn rgba(&self) -> (u32, u32, Vec<u8>) {
-        let rgba = self
-            .pixmap
-            .pixels()
-            .iter()
-            .flat_map(|pixel| {
-                let color = pixel.demultiply();
-                [color.red(), color.green(), color.blue(), color.alpha()]
-            })
-            .collect();
-        (self.pixmap.width(), self.pixmap.height(), rgba)
-    }
-
     /// Fills `frame` with this canvas as premultiplied BGRA.
     pub fn frame_into(&self, frame: &mut OverlayFrame) {
         frame.width = self.pixmap.width();
