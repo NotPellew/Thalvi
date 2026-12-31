@@ -541,7 +541,8 @@ impl SpeechModel for Transducer {
         let endpoint_blanks = ENDPOINT_MS.div_ceil(shape.subsampling * FRAME_MS);
         let sessions = Arc::clone(&self.sessions);
         let phrases = Arc::clone(&self.phrases);
-        let (decoder, lookahead) = match &self.layout {
+        let tokens = Arc::clone(&self.tokens);
+        match &self.layout {
             Layout::Tdt => {
                 let backend = OnnxBackend {
                     sessions,
@@ -549,13 +550,13 @@ impl SpeechModel for Transducer {
                     phrases,
                     prompt: None,
                 };
-                return Recognition::Revising(Revising::new(
-                    Replayed::new(backend, Arc::clone(&self.tokens)),
-                    Arc::clone(&self.tokens),
-                ));
+                Recognition::Revising(Revising::new(
+                    Replayed::new(backend, Arc::clone(&tokens)),
+                    tokens,
+                ))
             }
-            Layout::CacheAware(cache) => (
-                ModelStream::CacheAware(TransducerStream {
+            Layout::CacheAware(cache) => {
+                let decoder = TransducerStream {
                     sessions,
                     carried: Carried::empty(cache),
                     phrases,
@@ -563,9 +564,10 @@ impl SpeechModel for Transducer {
                     cache: Arc::clone(cache),
                     mel: LogMel::new(),
                     features: VecDeque::new(),
-                }),
-                cache.window * HOP + WINDOW_TAIL,
-            ),
+                };
+                let lookahead = cache.window * HOP + WINDOW_TAIL;
+                Recognition::CacheAware(Segments::new(decoder, tokens, endpoint_blanks, lookahead))
+            }
             Layout::Buffered(buffered, prompt) => {
                 let backend = OnnxBackend {
                     sessions,
@@ -573,38 +575,37 @@ impl SpeechModel for Transducer {
                     phrases,
                     prompt: Some(*prompt),
                 };
-                (
-                    ModelStream::Buffered(Buffered::new(backend, Arc::clone(buffered))),
+                Recognition::Buffered(Segments::new(
+                    Buffered::new(backend, Arc::clone(buffered)),
+                    tokens,
+                    endpoint_blanks,
                     BUFFERED_LOOKAHEAD,
-                )
+                ))
             }
-        };
-        Recognition::Frames(Segments::new(
-            decoder,
-            Arc::clone(&self.tokens),
-            endpoint_blanks,
-            lookahead,
-        ))
+        }
     }
 }
 
-/// A recognition stream for either append-only frames or revisable offline windows.
+/// One recognition on a [`Transducer`], of whichever kind its encoder is.
 pub enum Recognition {
-    Frames(Segments<ModelStream>),
+    CacheAware(Segments<TransducerStream>),
+    Buffered(Segments<Buffered<OnnxBackend>>),
     Revising(Revising<Replayed<OnnxBackend>>),
 }
 
 impl SpeechStream for Recognition {
     fn accept(&mut self, frames: &[Frame]) -> Result<Vec<RecognizerEvent>, RecognizerError> {
         match self {
-            Self::Frames(stream) => stream.accept(frames),
+            Self::CacheAware(stream) => stream.accept(frames),
+            Self::Buffered(stream) => stream.accept(frames),
             Self::Revising(stream) => stream.accept(frames),
         }
     }
 
     fn batches_frames(&self) -> bool {
         match self {
-            Self::Frames(stream) => stream.batches_frames(),
+            Self::CacheAware(stream) => stream.batches_frames(),
+            Self::Buffered(stream) => stream.batches_frames(),
             Self::Revising(stream) => stream.batches_frames(),
         }
     }
@@ -614,70 +615,17 @@ impl SpeechStream for Recognition {
         frames: &[Frame],
     ) -> Option<Result<Vec<RecognizerEvent>, RecognizerError>> {
         match self {
-            Self::Frames(stream) => stream.finish_batch(frames),
+            Self::CacheAware(stream) => stream.finish_batch(frames),
+            Self::Buffered(stream) => stream.finish_batch(frames),
             Self::Revising(stream) => stream.finish_batch(frames),
         }
     }
 
     fn end_input(&mut self) -> Result<Vec<RecognizerEvent>, RecognizerError> {
         match self {
-            Self::Frames(stream) => stream.end_input(),
+            Self::CacheAware(stream) => stream.end_input(),
+            Self::Buffered(stream) => stream.end_input(),
             Self::Revising(stream) => stream.end_input(),
-        }
-    }
-}
-
-/// One recognition on a [`Transducer`], of whichever kind its encoder is.
-#[derive(Clone)]
-pub enum ModelStream {
-    CacheAware(TransducerStream),
-    Buffered(Buffered<OnnxBackend>),
-}
-
-impl FrameDecoder for ModelStream {
-    fn push(&mut self, samples: &[f32]) -> Result<Vec<Vec<usize>>, RecognizerError> {
-        match self {
-            Self::CacheAware(stream) => stream.push(samples),
-            Self::Buffered(stream) => stream.push(samples),
-        }
-    }
-
-    fn lookahead(&self, silence: &[f32]) -> Result<Vec<Vec<usize>>, RecognizerError> {
-        match self {
-            Self::CacheAware(stream) => stream.lookahead(silence),
-            Self::Buffered(stream) => stream.lookahead(silence),
-        }
-    }
-
-    fn has_pending(&self, silence: &[f32]) -> Result<bool, RecognizerError> {
-        match self {
-            Self::CacheAware(stream) => stream.has_pending(silence),
-            Self::Buffered(stream) => stream.has_pending(silence),
-        }
-    }
-
-    fn push_and_lookahead(
-        &mut self,
-        samples: &[f32],
-        silence: &[f32],
-    ) -> Option<Result<Vec<Vec<usize>>, RecognizerError>> {
-        match self {
-            Self::CacheAware(stream) => stream.push_and_lookahead(samples, silence),
-            Self::Buffered(stream) => stream.push_and_lookahead(samples, silence),
-        }
-    }
-
-    fn next_segment(&mut self) {
-        match self {
-            Self::CacheAware(stream) => stream.next_segment(),
-            Self::Buffered(stream) => stream.next_segment(),
-        }
-    }
-
-    fn batches_frames(&self) -> bool {
-        match self {
-            Self::CacheAware(stream) => stream.batches_frames(),
-            Self::Buffered(stream) => stream.batches_frames(),
         }
     }
 }
