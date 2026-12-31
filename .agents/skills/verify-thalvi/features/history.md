@@ -64,9 +64,7 @@ the run and inspect only this run's synthetic data.
    **Use before cleanup** puts **The blue umbrella** into the editor without
    changing the target or asking the model again, and **Reset to original**
    restores **The blue umbrella, cleaned.** Without cleanup, or when cleanup
-   returns the same words, neither the line nor the button appears; the
-   Settings test checks this (not run on the rig: a second feed could not keep
-   up with the recognizer under load).
+   returns the same words, neither the line nor the button appears.
 
 ## Layout and timing
 

@@ -566,7 +566,7 @@ async fn the_entries_hint_or_the_detected_language_formats_the_dictation() {
 async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
     LocalSet::new()
         .run_until(async {
-            // (name, route, style, the reply, what is delivered, the notice, how it went)
+            // (name, route, style, the reply, what is delivered, the notice, how it went, the words before it)
             let cases = [
                 (
                     "a reply in time",
@@ -576,6 +576,7 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                     Some("I think we should ship it on Friday."),
                     None,
                     "cleaned",
+                    Some(WORDS),
                 ),
                 (
                     "a submit shows the cleaned text",
@@ -585,6 +586,7 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                     Some("Tell Anna I am late."),
                     None,
                     "cleaned",
+                    Some(WORDS),
                 ),
                 (
                     "an error pastes the raw words",
@@ -594,6 +596,7 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                     Some(WORDS),
                     Some("Cleanup failed: The writing model failed with status 500. — pasted as said"),
                     "raw: The writing model failed with status 500.",
+                    None,
                 ),
                 (
                     "no reply by the limit pastes the raw words",
@@ -603,6 +606,7 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                     Some(WORDS),
                     Some("Cleanup failed: The cleanup took longer than 3 seconds. — pasted as said"),
                     "raw: The cleanup took longer than 3 seconds.",
+                    None,
                 ),
                 (
                     "a styled submit shows the styled cleaned text",
@@ -612,6 +616,7 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                     Some("tell Anna i am late"),
                     None,
                     "cleaned",
+                    Some(WORDS),
                 ),
                 (
                     "a styled paste styles the raw fallback",
@@ -621,6 +626,17 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                     Some("Tell Anna I'm late."),
                     Some("Cleanup failed: The writing model failed with status 500. — pasted as said"),
                     "raw: The writing model failed with status 500.",
+                    None,
+                ),
+                (
+                    "a styled unchanged reply keeps no raw words",
+                    CaptureRoute::Paste,
+                    Some("polished"),
+                    Chat::After(500, says!("tell Anna I'm late")),
+                    Some("Tell Anna I'm late."),
+                    None,
+                    "cleaned",
+                    None,
                 ),
                 (
                     "a reply cut off at the length limit pastes the raw words",
@@ -630,9 +646,10 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                     Some(WORDS),
                     Some("Cleanup failed: The writing model cut the reply off at its length limit. — pasted as said"),
                     "raw: The writing model cut the reply off at its length limit.",
+                    None,
                 ),
             ];
-            for (name, route, style, reply, delivered, notice, cleanup) in cases {
+            for (name, route, style, reply, delivered, notice, cleanup, raw) in cases {
                 let (url, mut asked, _feed) = chat(reply).await;
                 let dir = record_dir(&format!("cleanup-{name}"));
                 let mut config: serde_json::Value =
@@ -692,8 +709,8 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                 );
                 assert_eq!(
                     record,
-                    Some((cleanup.to_owned(), WORDS.to_owned())),
-                    "{name}: the caller learns how the cleanup went and the words it rewrote"
+                    Some((cleanup.to_owned(), raw.map(str::to_owned))),
+                    "{name}: the caller learns how the cleanup went and the words it changed"
                 );
                 assert_eq!(rig.notices(), notice.into_iter().collect::<Vec<_>>(), "{name}");
                 let row = read_lines(&dir.join("metrics.jsonl"))
