@@ -2,8 +2,8 @@
 // dictating program has this file too.
 #include <windows.h>
 #include <stdint.h>
-#include <string.h>
 #include <wincred.h>
+#include <wchar.h>
 
 enum { NONE = -1, UNAVAILABLE = -2, REFUSED = -3 };
 enum { ROOM = 512 };
@@ -13,9 +13,7 @@ static bool name_of(const char *account, size_t length, wchar_t target[ROOM], wc
     int n = length < ROOM / 2 ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, account, (int)length, user, ROOM - 1) : 0;
     if (n <= 0) return false;
     user[n] = 0;
-    wcscpy(target, user);
-    wcscat(target, L".thalvi");
-    return true;
+    return swprintf(target, ROOM, L"%ls.thalvi", user) > 0;
 }
 
 static int32_t meaning(DWORD error) {

@@ -44,6 +44,15 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   deleted after five minutes. Terminals and the apps the settings skip get it only on the clipboard (`clips.blood`).
 - **Sounds:** Thalvi's five, each with its own switch in the settings.
 - **History:** every dictation goes into Thalvi's own history file. When the speech server fails, the words so far are copied.
+- **Paste a recent dictation:** a tap of the key for "Paste last dictation" pastes the last one. Held, it lists the newest eight on the
+  overlay (`list.blood`), also when that is switched off: the arrow keys move, letting go or Enter pastes, and Escape, another window, the
+  screen lock or ten seconds without a key close it. Those keys are taken from the app only meanwhile, on Hyprland by a submap.
+- **Screen lock:** it ends a recording, and until the unlock nothing starts and nothing is pasted (`screen.blood`). The words so far become the
+  last dictation, and the overlay says so after the unlock.
+- **Memory:** with `stt.unload_after_minutes` the speech model and the chat model's server go after that time without a dictation, and the next
+  one loads them again.
+- **API keys** are in the Windows Credential Manager or the Secret Service, under the names Thalvi uses, and the settings file says
+  `"key": "keyring"` (`secrets.blood`). A start moves the ones it finds in the file, all or none. Where there is no store they stay in the file.
 - **Tray icon:** Thalvi's seven shapes, and a menu to pause, cancel, copy the last dictation, open the settings window and quit.
   Pausing closes the microphone (`tray.blood`).
 - **Microphone:** the one chosen in Thalvi's settings, or the default one. When it goes away, Blood opens it again as soon as it
@@ -79,7 +88,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   words and order of Thalvi's settings in the Plain look, dark and light, and edits the same `desktop.json` and `words.json`. It changes only
   the settings that were edited, keeps what it does not know, refuses what Thalvi would refuse (`check.blood` repeats the rules of
   `config.rs`, so a rule that changes there changes here), and never writes to a file it cannot read. The History page lists,
-  copies and deletes saved dictations. Replacements are grouped by what they write, in a box of their own with a search. It draws only
+  copies and deletes saved dictations with their recordings, and shows the last one's words before a cleanup. What is typed into a script
+  or an app style stays with its entry when another program changes the file (`settings/places.blood`). Replacements are grouped by what they write, in a box of their own with a search. It draws only
   what is in sight, because the toolkit's scrolling column lays out every row, and its scroll bar is Blood's: the toolkit has none
   (`settings/replacements.blood`). The file keeps one entry for each heard phrase.
 - **Recordings:** what the settings `recordings` (`metrics`, `text`, `audio`) switch on goes to `recordings` in Thalvi's data folder,
@@ -119,7 +129,8 @@ package for, once per system with the same functions: the microphone (`win/mic_w
 (`win/keys_win.c`, `linux/keys_linux.c`), clipboard, paste and app switching (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), the overlay's window
 (`win/overlay_win.c`, `linux/overlay_linux.c`), sound output (`win/cue_win.c`, `linux/cue_linux.c`), the login entry
 (`win/login_win.c`, `linux/login_linux.c`), starting without a terminal and quitting (`win/start_win.c`,
-`linux/start_linux.c`), the memory the settings window's helper reads (`win/live_win.c`, `linux/live_linux.c`), and recording calls
+`linux/start_linux.c`), the memory the settings window's helper reads (`win/live_win.c`, `linux/live_linux.c`), the screen lock (`win/screen_win.c`,
+`linux/screen_linux.c`), the store of API keys (`settings/win/secret_win.c`, `settings/linux/secret_linux.c`), and recording calls
 (`linux/tape_linux.c`, `win/tape_win.c`). The one for Linux loads PulseAudio's library when a recording starts and declares what it needs of it
 itself (`linux/pulse.h`), so neither building nor dictating needs it.
 
@@ -227,12 +238,12 @@ LD_LIBRARY_PATH=$WGPU/lib ./thalvi-settings
 ```
 
 `linux/generated/` is written by `wayland-scanner` and never edited. To regenerate it (`libwayland-bin`, `wayland-protocols`;
-`linux/protocols/` holds the one protocol that package lacks):
+`linux/protocols/` holds the protocols that package lacks):
 
 ```sh
 protocols=$(pkg-config --variable=pkgdatadir wayland-protocols)
 for xml in $protocols/staging/ext-data-control/ext-data-control-v1.xml $protocols/stable/viewporter/viewporter.xml \
-    linux/protocols/wlr-layer-shell-unstable-v1.xml; do
+    linux/protocols/*.xml; do
     out=linux/generated/$(basename $xml .xml)
     wayland-scanner --strict client-header $xml $out.h && wayland-scanner --strict private-code $xml $out.c
 done
