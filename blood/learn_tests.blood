@@ -126,6 +126,12 @@ test "only names the user corrected become suggestions" {
         ("at most five", "meet ada lovelace and grace hopper and alan turing and cybrex2 and qwen and thalvi",
             "Meet Ada Lovelace and Grace Hopper and Alan Turing and Cybrex2 and Qwen and Thalvi", [],
             "Ada<ada, Lovelace<lovelace, Grace<grace, Hopper<hopper, Alan<alan"),
+        ("the sentence has the wrong name twice", "call Ben and email Ben", "call Ben and email Bernd", [], "Bernd<Ben"),
+        ("the wrong name was right before", "the log goes to Berlin and the build to Berlin", "the log goes to Berlin and the build to Bern", [], "Bern<Berlin"),
+        ("corrected to the name before it", "fly to Bora Borer", "fly to Bora Bora", [], "Bora<Borer"),
+        ("the same with other changes", "fly to Bora Borer", "Fly to Bora Bora.", [], "Bora<Borer"),
+        ("the same name follows, and a word after it changes", "I met Ben. Ben say no", "I met Bernd. Ben says no", [], "Bernd<Ben."),
+        ("the same name follows, and gets a word after it", "I met Ben. Ben says no", "I met Bernd. Ben Smith says no", [], "Bernd<Ben."),
     ]
     for (name, pasted, cleaned, known, expected) in cases {
         let shown = suggestions(pasted, cleaned, known).map { s => "${s.word}<${s.heard}" }
