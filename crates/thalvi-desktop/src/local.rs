@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -33,15 +33,10 @@ type Sent = tokio::time::Instant;
 #[derive(Default)]
 struct Backlog {
     waiting: Mutex<VecDeque<Sent>>,
-    /// Frames handed to the model so far.
-    sent: AtomicU64,
-    /// Frames the model has finished: each one's text has been produced, if it had any.
-    finished: AtomicU64,
-    /// Frames handed to the model when the hold's key came up; none of the flush after them counts.
-    released: AtomicU64,
     /// The stream keeps the end of its audio back until it hears the input end.
     holds_text_for_end: bool,
-    /// The hold's input ended, so the model still owes the text it held back for the end.
+    /// The hold's input ended, so the model still owes the results of `waiting` and any text it
+    /// held back for the end.
     ending: AtomicBool,
     /// The model's answer for the end of the hold's audio has been delivered.
     ended: AtomicBool,
@@ -68,7 +63,6 @@ impl Backlog {
             }
         }
         waiting.push_back(now);
-        self.sent.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -81,24 +75,11 @@ impl Backlog {
     /// The model finished the oldest `count` frames it had not processed.
     fn took_many(&self, count: usize) {
         let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut done = 0_u64;
-        for _ in 0..count {
-            if waiting.pop_front().is_some() {
-                done += 1;
-            }
-        }
-        if done > 0 {
-            self.finished.fetch_add(done, Ordering::Relaxed);
-        }
+        let count = count.min(waiting.len());
+        waiting.drain(..count);
     }
 
-    /// The hold's key came up: the frames sent so far are its last, before its release flush.
-    fn hold_released(&self) {
-        self.released
-            .store(self.sent.load(Ordering::Relaxed), Ordering::Relaxed);
-    }
-
-    /// The release flush was sent: a stream that holds text back still owes it for the end.
+    /// The hold's audio is complete.
     fn input_ended(&self) {
         self.ending.store(true, Ordering::Relaxed);
     }
@@ -108,13 +89,16 @@ impl Backlog {
         self.ended.store(true, Ordering::Relaxed);
     }
 
-    /// Whether the model still owes a result for the hold's audio: a frame sent before its release
-    /// not finished, or the text a stream holds back until it has heard the end.
+    /// Whether the model still owes a result for the hold's audio: a frame not finished, or the
+    /// text a stream holds back until it has heard the end.
     fn behind(&self) -> bool {
-        self.finished.load(Ordering::Relaxed) < self.released.load(Ordering::Relaxed)
-            || (self.holds_text_for_end
-                && self.ending.load(Ordering::Relaxed)
-                && !self.ended.load(Ordering::Relaxed))
+        self.ending.load(Ordering::Relaxed)
+            && ((self.holds_text_for_end && !self.ended.load(Ordering::Relaxed))
+                || !self
+                    .waiting
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_empty())
     }
 
     /// The lag this recognition stopped at, once the model fell further behind than a capture may.
@@ -587,10 +571,6 @@ impl RecognizerSession for LocalSession {
         false
     }
 
-    fn hold_released(&mut self) {
-        self.backlog.hold_released();
-    }
-
     fn input_ended(&mut self) {
         self.backlog.input_ended();
         let _ = self.frames.send(Order::End);
@@ -805,22 +785,11 @@ mod tests {
         };
         backlog.send("model").unwrap();
         backlog.send("model").unwrap();
-        backlog.hold_released();
+        assert!(!backlog.behind(), "the hold's key is still down");
+        backlog.input_ended();
         assert!(backlog.behind(), "both frames are still unanswered");
         backlog.took();
         assert!(backlog.behind(), "one of the two is still unanswered");
-        backlog.took();
-        assert!(
-            !backlog.behind(),
-            "every frame from before the release has its result"
-        );
-
-        backlog.send("model").unwrap();
-        backlog.input_ended();
-        assert!(
-            backlog.behind(),
-            "the stream has not answered the end of its audio yet"
-        );
         backlog.took();
         assert!(
             backlog.behind(),
@@ -837,9 +806,9 @@ mod tests {
     fn a_stream_that_emits_its_words_as_it_hears_them_is_caught_up_at_release() {
         let backlog = Backlog::default();
         backlog.send("model").unwrap();
-        backlog.took();
-        backlog.hold_released();
         backlog.input_ended();
+        assert!(backlog.behind(), "the last frame is still unanswered");
+        backlog.took();
         assert!(
             !backlog.behind(),
             "a stream whose partials carry the last words does not owe a result for the flush"
