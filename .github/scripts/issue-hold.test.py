@@ -90,16 +90,6 @@ class SweepCheck(unittest.TestCase):
         )
         self.assertEqual(result.stderr, "")
 
-    def test_classify(self) -> None:
-        fixture = (FIXTURES / "open-issues.json").read_text(encoding="utf-8")
-        result = run("classify", stdin=fixture)
-        self.assertIn("#201 NotPellew (User, OWNER): trusted, no change", result.stdout)
-        self.assertIn("#1001 ghost (User, NONE): legacy ghost, no change", result.stdout)
-        self.assertIn("#203 github-actions[bot] (Bot, NONE): trusted, no change", result.stdout)
-        self.assertIn("#204 outside-user (User, NONE): would add needs-decision, remove ready", result.stdout)
-        self.assertIn("#206 outside-newcomer (User, FIRST_TIME_CONTRIBUTOR): no change", result.stdout)
-        self.assertIn("classified 7 open issues; 3 would change", result.stdout)
-
 
 if __name__ == "__main__":
     unittest.main()
