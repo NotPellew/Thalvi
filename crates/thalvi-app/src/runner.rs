@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -21,6 +21,7 @@ use thalvi_desktop::learn::{FieldLimit, Learning};
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::models::ListedSpeech;
 use thalvi_desktop::speech_device::SpeechDevices;
+use thalvi_desktop::sync::locked;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::LocalSet;
 
@@ -437,7 +438,7 @@ impl EngineLink {
 
     /// Waits until the engine has closed the microphone and the recognizer, for at most a few seconds.
     pub fn wait_stopped(&self) {
-        let stopped = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
+        let stopped = locked(&self.stopped);
         let _ = stopped.recv_timeout(QUIT_TIMEOUT);
     }
 }

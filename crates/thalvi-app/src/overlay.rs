@@ -12,7 +12,7 @@ mod view;
 mod wave;
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use thalvi_desktop::config::Look;
@@ -22,6 +22,7 @@ use thalvi_desktop::host::{
     overlay_failure,
 };
 use thalvi_desktop::metrics::{Event, Metrics, RecordKinds, Recorder};
+use thalvi_desktop::sync::locked;
 use thalvi_desktop::theme::Style;
 
 use crate::status::{Failure, FailureKind, LastError, Status};
@@ -150,7 +151,7 @@ impl Default for Overlay {
 impl Overlay {
     /// Where overlay failures are shown. Set before [`Self::start`].
     pub fn report_to(&self, sink: FailureSink) {
-        *self.sink.lock().unwrap_or_else(PoisonError::into_inner) = Some(sink);
+        *locked(&self.sink) = Some(sink);
     }
 
     /// Starts the overlay's thread, which opens `plan`'s surface; `cancel` runs when its cancel
@@ -163,22 +164,14 @@ impl Overlay {
         recorder: Recorder,
         cancel: impl Fn() + Send + 'static,
     ) {
-        let Some(messages) = self
-            .waiting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        else {
+        let Some(messages) = locked(&self.waiting).take() else {
             return;
         };
         let (waker, level, failures, sink) = (
             Arc::clone(&self.waker),
             Arc::clone(&self.level),
             self.failures.clone(),
-            self.sink
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
+            locked(&self.sink).take(),
         );
         let started = std::thread::Builder::new()
             .name("overlay".to_owned())
@@ -209,14 +202,7 @@ impl Overlay {
     }
 
     fn report(&self, reason: &str) {
-        publish(
-            &self.failures,
-            self.sink
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_ref(),
-            reason,
-        );
+        publish(&self.failures, locked(&self.sink).as_ref(), reason);
     }
 
     /// Hands `status` to the overlay's thread, which shows or hides as the status and the
@@ -261,7 +247,7 @@ impl Overlay {
         let previous = f32::from_bits(self.level.swap(level.to_bits(), Ordering::Relaxed));
         if previous < view::SETTLED_BELOW
             && level >= view::SETTLED_BELOW
-            && let Some(waker) = &*self.waker.lock().unwrap_or_else(PoisonError::into_inner)
+            && let Some(waker) = &*locked(&self.waker)
         {
             waker.wake();
         }
@@ -269,7 +255,7 @@ impl Overlay {
 
     fn send(&self, message: Message) {
         let _ = self.messages.send(message);
-        if let Some(waker) = &*self.waker.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some(waker) = &*locked(&self.waker) {
             waker.wake();
         }
     }
@@ -305,7 +291,7 @@ fn run(thread: Thread, cancel: &dyn Fn()) {
             return;
         }
     };
-    *waker.lock().unwrap_or_else(PoisonError::into_inner) = Some(surface.waker());
+    *locked(&waker) = Some(surface.waker());
     // Fonts load here, before the first show, so no show waits for them.
     let Some(mut painter) =
         Painter::new(surface.scale(), Arc::new(Style::of(Look::default())), true)

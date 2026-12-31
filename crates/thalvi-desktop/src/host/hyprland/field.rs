@@ -11,6 +11,7 @@ use zbus::zvariant::OwnedObjectPath;
 
 use super::Window;
 use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
+use crate::sync::locked;
 
 /// The source of an `object:text-changed` event, read only when a watch needs it.
 trait Object: Send + Sync {
@@ -184,7 +185,7 @@ impl Events {
     /// Keeps one recent object per source; an event with no process is dropped.
     fn record(&self, at: Instant, pid: Option<u32>, key: Key, object: Arc<dyn Object>) {
         let Some(pid) = pid else { return };
-        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut recent = locked(&self.recent);
         recent.retain(|(_, _, kept, _)| *kept != key);
         recent.push((at, pid, key, object));
         if recent.len() > MAX_RECENT {
@@ -195,7 +196,7 @@ impl Events {
 
     /// Takes the oldest event from `window`'s process at or after `since`.
     fn wait(&self, since: Instant, window: u32, until: Instant) -> Option<Seen> {
-        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut recent = locked(&self.recent);
         loop {
             let selected = recent
                 .iter()
@@ -227,30 +228,19 @@ struct PidCache(Mutex<HashMap<String, u32>>);
 
 impl PidCache {
     fn lookup(&self, connection: &Connection, sender: &str) -> Option<u32> {
-        if let Some(pid) = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(sender)
-        {
+        if let Some(pid) = locked(&self.0).get(sender) {
             return Some(*pid);
         }
         let Some(pid) = connection_pid(connection, sender) else {
             self.forget(sender);
             return None;
         };
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(sender.to_owned(), pid);
+        locked(&self.0).insert(sender.to_owned(), pid);
         Some(pid)
     }
 
     fn forget(&self, name: &str) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(name);
+        locked(&self.0).remove(name);
     }
 }
 
@@ -311,11 +301,7 @@ impl A11y {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.connected.store(false, Ordering::Release);
         self.events.wake_all();
-        let connection = self
-            .connection
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let connection = locked(&self.connection).take();
         if let Some(connection) = connection {
             std::thread::Builder::new()
                 .name("thalvi-a11y-stop".to_owned())
@@ -364,10 +350,7 @@ impl A11y {
         if !self.active(generation) {
             return;
         }
-        *self
-            .connection
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(a11y.clone());
+        *locked(&self.connection) = Some(a11y.clone());
         if !self.active(generation) {
             return;
         }
@@ -642,10 +625,7 @@ mod tests {
 
     impl Subscribe for FakeRegistry {
         fn register(&self, bus_name: &str) -> zbus::Result<()> {
-            self.names
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(bus_name.to_owned());
+            locked(&self.names).push(bus_name.to_owned());
             Ok(())
         }
     }
@@ -663,14 +643,7 @@ mod tests {
             } else {
                 reannounce(registry.as_ref());
             }
-            assert_eq!(
-                *registry
-                    .names
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner),
-                vec![String::new()],
-                "{name}"
-            );
+            assert_eq!(*locked(&registry.names), vec![String::new()], "{name}");
         }
     }
 

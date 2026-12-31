@@ -2,6 +2,8 @@
 
 use super::*;
 
+use crate::sync::locked;
+
 #[tokio::test]
 async fn wake_models_report_each_catalog_head_and_whether_it_is_cached() {
     let dir = std::env::temp_dir().join(format!("thalvi-wake-models-{}", std::process::id()));
@@ -148,9 +150,7 @@ async fn two_fetches_of_one_file_share_one_download_and_both_get_the_stored_path
 async fn follower_joined(path: &Path) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let joined = FETCHING
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+            let joined = locked(&FETCHING)
                 .get(path)
                 .is_some_and(|in_flight| in_flight.outcome.receiver_count() > 0);
             if joined {
@@ -167,9 +167,7 @@ async fn follower_joined(path: &Path) {
 async fn leader_received(path: &Path, bytes: u64) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let received = FETCHING
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+            let received = locked(&FETCHING)
                 .get(path)
                 .is_some_and(|in_flight| *in_flight.progress.borrow() == bytes);
             if received {

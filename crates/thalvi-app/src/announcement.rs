@@ -144,9 +144,10 @@ fn failed(previous: &Status, kind: FailureKind, headline: &str, notice: &str) ->
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::{Mutex, PoisonError};
+    use std::sync::Mutex;
 
     use thalvi_desktop::engine::SubmitPreview;
+    use thalvi_desktop::sync::locked;
 
     use super::*;
     use crate::status::{FailureKind, STARTING_NOTICE};
@@ -157,19 +158,13 @@ pub(crate) mod tests {
 
     impl Spoken {
         pub(crate) fn said(&self) -> Vec<String> {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
+            locked(&self.0).clone()
         }
     }
 
     impl StatusAnnouncer for Spoken {
         fn announce(&self, announcement: &str) {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(announcement.to_owned());
+            locked(&self.0).push(announcement.to_owned());
         }
     }
 

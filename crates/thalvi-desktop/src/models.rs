@@ -4,7 +4,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::device::{Device, Export, Fallback, Fit};
 use crate::report::{CertificateProblem, UserError};
+use crate::sync::locked;
 use crate::transducer::SpeechChoice;
 use crate::whisper::WhisperBackend;
 
@@ -53,7 +54,7 @@ enum FetchRole {
 }
 
 fn join_fetch(path: &Path) -> FetchRole {
-    let mut files = FETCHING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut files = locked(&FETCHING);
     if let Some(existing) = files.get(path) {
         return FetchRole::Follower(Arc::clone(existing));
     }
@@ -71,7 +72,7 @@ struct ActiveFetch {
 
 impl ActiveFetch {
     fn remove(&self) {
-        let mut files = FETCHING.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut files = locked(&FETCHING);
         if files
             .get(&self.path)
             .is_some_and(|current| Arc::ptr_eq(current, &self.in_flight))
@@ -1233,11 +1234,7 @@ pub struct SpeechDownloads {
 impl SpeechDownloads {
     /// How far the download of the model called `name` is, if one is running.
     pub fn progress(&self, name: &str) -> Option<SpeechProgress> {
-        self.running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(name)
-            .copied()
+        locked(&self.running).get(name).copied()
     }
 
     /// Runs [`ModelStore::fetch_speech`] for the model called `name` unless it is already running.
@@ -1251,12 +1248,7 @@ impl SpeechDownloads {
         assets: &impl ModelFiles,
         mut progress: impl FnMut(SpeechProgress),
     ) -> Result<(), ModelError> {
-        match self
-            .running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(name.to_owned())
-        {
+        match locked(&self.running).entry(name.to_owned()) {
             Entry::Occupied(_) => {
                 return Err(ModelError::AlreadyDownloading {
                     name: name.to_owned(),
@@ -1270,10 +1262,7 @@ impl SpeechDownloads {
         };
         store
             .fetch_speech(assets, |event| {
-                self.running
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(name.to_owned(), event);
+                locked(&self.running).insert(name.to_owned(), event);
                 progress(event);
             })
             .await
@@ -1287,10 +1276,7 @@ struct Release<'a> {
 
 impl Drop for Release<'_> {
     fn drop(&mut self) {
-        self.running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(self.name);
+        locked(self.running).remove(self.name);
     }
 }
 

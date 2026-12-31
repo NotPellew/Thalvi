@@ -2,13 +2,14 @@
 
 mod pick_row;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use thalvi_desktop::capture::{CaptureRoute, EndingPauses};
 use thalvi_desktop::device::{Export, Step};
 use thalvi_desktop::engine::{EngineState, SubmitPreview};
 use thalvi_desktop::report::{UserError, causes};
+use thalvi_desktop::sync::locked;
 
 pub use pick_row::PickRow;
 
@@ -245,7 +246,7 @@ impl LastError {
             ..
         } = status
         {
-            *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Failure {
+            *locked(&self.0) = Some(Failure {
                 notice: notice.clone(),
                 headline: headline.clone(),
                 causes: causes.clone(),
@@ -256,16 +257,13 @@ impl LastError {
 
     #[must_use]
     pub fn get(&self) -> Option<Failure> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        locked(&self.0).clone()
     }
 
     /// Keeps an overlay failure the status did not already show, so the tray and Settings can.
     /// The same notice again changes nothing.
     pub fn note(&self, failure: Failure) {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = locked(&self.0);
         if held
             .as_ref()
             .is_some_and(|kept| kept.notice == failure.notice)
@@ -277,7 +275,7 @@ impl LastError {
 
     /// Drops the overlay failure once the surface is showing again.
     pub fn clear_overlay(&self) {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = locked(&self.0);
         if held.as_ref().is_some_and(Failure::is_overlay) {
             *held = None;
         }

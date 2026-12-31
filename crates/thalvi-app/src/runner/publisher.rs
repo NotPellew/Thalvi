@@ -1,6 +1,6 @@
 //! The status the app shows: derived from the view and published when it changes.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use thalvi_desktop::capture::EndingPauses;
 use thalvi_desktop::chosen::{Preload, Unloaded};
@@ -9,6 +9,7 @@ use thalvi_desktop::engine::{EngineState, Feedback};
 use thalvi_desktop::hold::Refusal;
 use thalvi_desktop::host::StatusAnnouncer;
 use thalvi_desktop::report::{UserError, causes};
+use thalvi_desktop::sync::locked;
 use tokio::sync::watch;
 
 use crate::announcement::Announcements;
@@ -84,7 +85,7 @@ impl Publisher {
     }
 
     fn mutate<R>(&self, change: impl FnOnce(&mut PublisherState) -> R) -> R {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = locked(&self.state);
         let result = change(&mut state);
         state.sync_rebuilding();
         let status = state.view.status();
@@ -118,13 +119,7 @@ impl Publisher {
     }
 
     fn read<R>(&self, read: impl FnOnce(&View) -> R) -> R {
-        read(
-            &self
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .view,
-        )
+        read(&locked(&self.state).view)
     }
 
     pub(super) fn update(&self, change: impl FnOnce(&mut View)) {
@@ -138,7 +133,7 @@ impl Publisher {
     }
 
     pub(super) fn start_apply(&self) -> u64 {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = locked(&self.state);
         state.requested_apply
     }
 
@@ -212,12 +207,7 @@ impl Publisher {
     /// Shows the opened microphone listening, or the speech model load failure while the model is still missing.
     pub(super) fn microphone_opened(&self, model_missing: bool) {
         let load_failure = model_missing
-            .then(|| {
-                self.load_failure
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone()
-            })
+            .then(|| locked(&self.load_failure).clone())
             .flatten();
         self.mode(load_failure.map_or(Mode::Idle, Mode::Failed));
     }
@@ -225,12 +215,7 @@ impl Publisher {
     /// Takes the speech model load failure off the status, if it still shows it, so the next load
     /// shows its progress or stays paused.
     pub(super) fn load_started(&self, resting: Mode) {
-        let Some(failure) = self
-            .load_failure
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        else {
+        let Some(failure) = locked(&self.load_failure).take() else {
             return;
         };
         self.update(|view| {
@@ -311,10 +296,7 @@ impl Publisher {
             }),
             Feedback::KeyRefused(refusal) => publisher.refused(refusal),
             Feedback::StreamingHoldReleased => {
-                let mut state = publisher
-                    .state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
+                let mut state = locked(&publisher.state);
                 if !state.announced_finishing {
                     state.announced_finishing = true;
                     publisher.announcements.finishing();
@@ -348,11 +330,7 @@ pub(super) async fn load_showing(local: &(impl Preload + ?Sized), publisher: &Pu
         headline: error.headline(),
         causes: causes(&error),
     });
-    publisher
-        .load_failure
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone_from(&failure);
+    locked(&publisher.load_failure).clone_from(&failure);
     publisher.update(|view| {
         view.loading = None;
         if let Some(failure) = failure

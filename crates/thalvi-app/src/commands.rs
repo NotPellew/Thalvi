@@ -8,7 +8,7 @@
 use std::fmt::Display;
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,7 @@ use thalvi_desktop::models::{
     SpeechModelInfo, SpeechProgress, WHISPER_TURBO, WakeModelInfo,
 };
 use thalvi_desktop::report::{Report, System, causes};
+use thalvi_desktop::sync::locked;
 use thalvi_desktop::transducer::check_folder;
 use thalvi_desktop::wake::validate_wake_model;
 
@@ -992,9 +993,7 @@ impl CurrentApp {
         recent: Result<Option<WindowApp>, AppMatchLimit>,
         last: &Mutex<Option<WindowApp>>,
     ) -> Option<Self> {
-        let window = recent
-            .ok()?
-            .or_else(|| last.lock().unwrap_or_else(PoisonError::into_inner).clone())?;
+        let window = recent.ok()?.or_else(|| locked(last).clone())?;
         Some(Self {
             app: window.app().to_owned(),
             title: window.title().to_owned(),

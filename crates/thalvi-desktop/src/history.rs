@@ -2,7 +2,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -12,6 +12,7 @@ use crate::delivery::Finished;
 use crate::engine::CaptureOutcome;
 use crate::metrics::{Dictation, now_ms};
 use crate::private;
+use crate::sync::locked;
 
 pub mod forget;
 
@@ -222,7 +223,7 @@ impl Store {
     /// # Errors
     /// Fails when the file cannot be read or is damaged.
     pub fn list(&self) -> Result<Vec<Entry>, HistoryError> {
-        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = locked(&self.lock);
         let mut entries = self.read()?;
         entries.reverse();
         Ok(entries)
@@ -243,7 +244,7 @@ impl Store {
         if !config.enabled() {
             return Ok(None);
         }
-        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = locked(&self.lock);
         let mut entries = self.read()?;
         let now = now_ms();
         let id = entries
@@ -281,7 +282,7 @@ impl Store {
         if !config.enabled() {
             return Ok(());
         }
-        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = locked(&self.lock);
         let mut entries = self.read()?;
         let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) else {
             return Ok(());
@@ -299,7 +300,7 @@ impl Store {
         if !config.enabled() {
             return Ok(());
         }
-        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = locked(&self.lock);
         let mut entries = self.read()?;
         if entries.len() <= config.limit() {
             return Ok(());
@@ -364,7 +365,7 @@ impl Store {
     /// # Errors
     /// Fails when the file cannot be written or is damaged.
     pub fn delete(&self, id: u64) -> Result<(), HistoryError> {
-        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = locked(&self.lock);
         let mut entries = self.read()?;
         let before = entries.len();
         entries.retain(|entry| entry.id != id);
@@ -379,7 +380,7 @@ impl Store {
     /// # Errors
     /// Fails when the file cannot be removed.
     pub fn clear(&self) -> Result<(), HistoryError> {
-        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = locked(&self.lock);
         let path = self.path()?;
         match std::fs::remove_file(path) {
             Err(source) if source.kind() != io::ErrorKind::NotFound => Err(HistoryError::Io {

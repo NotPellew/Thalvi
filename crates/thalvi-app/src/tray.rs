@@ -1,12 +1,13 @@
 //! The tray icon: one drawn shape per state, a title without dictated text, and the menu texts.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Wry};
 use thalvi_desktop::capture::CaptureRoute;
+use thalvi_desktop::sync::locked;
 
 use crate::build::{self, BuildKind};
 use crate::status::{LighterModel, Status};
@@ -379,7 +380,7 @@ impl Tray {
     }
 
     fn say(&self) {
-        let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        let said = locked(&self.said);
         let text = headline(&said.0, said.1.as_deref(), self.badge.as_deref());
         let _ = self.icon.set_tooltip(Some(&text));
         let _ = self.header.set_text(text);
@@ -387,7 +388,7 @@ impl Tray {
 
     pub fn update(&self, updates: &Snapshot) {
         let _ = self.update.set_text(updates.tray().0);
-        self.said.lock().unwrap_or_else(PoisonError::into_inner).1 = updates.remark();
+        locked(&self.said).1 = updates.remark();
         self.say();
     }
 
@@ -397,7 +398,7 @@ impl Tray {
 
     pub fn show(&self, status: &Status) {
         let _ = self.icon.set_icon(Some(Icon::of(status).image()));
-        self.said.lock().unwrap_or_else(PoisonError::into_inner).0 = title(status);
+        locked(&self.said).0 = title(status);
         self.say();
         let _ = self.cancel.set_enabled(can_cancel(status));
         if matches!(status, Status::Failed { .. }) {
@@ -408,7 +409,7 @@ impl Tray {
 
     /// Puts the lighter model's item in the menu while a failure offers one, and takes it out after.
     fn offer(&self, lighter: Option<LighterModel>) {
-        let mut offering = self.offering.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut offering = locked(&self.offering);
         match (lighter, *offering) {
             (Some(lighter), false) => {
                 let _ = self.lighter.set_text(lighter_text(lighter));
