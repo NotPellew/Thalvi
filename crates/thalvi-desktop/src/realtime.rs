@@ -84,6 +84,11 @@ impl Recognizer for RealtimeRecognizer {
 }
 
 impl RecognizerSession for RealtimeSession {
+    fn final_completes_input(&self) -> bool {
+        // speechComplete ends a turn. The server sends no acknowledgement of the whole input.
+        false
+    }
+
     async fn send_frame(&mut self, frame: &Frame) -> Result<(), RecognizerError> {
         let bytes: Vec<u8> = self
             .upsampler

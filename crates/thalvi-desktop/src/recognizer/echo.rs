@@ -241,6 +241,10 @@ impl RecognizerSession for EchoSession {
         self.shape == Shape::Server
     }
 
+    fn final_completes_input(&self) -> bool {
+        self.shape != Shape::Server && !self.behind()
+    }
+
     /// Whether audio from before the release, or the end of it, has not been answered.
     fn behind(&self) -> bool {
         if self.shape == Shape::Server {

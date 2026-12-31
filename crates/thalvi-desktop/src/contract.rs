@@ -542,6 +542,12 @@ async fn dictate<A: Adapter>(adapter: &A, said: Said) -> Result<Dictation, Strin
             (false, Said::Nothing) => Vec::new(),
         }
     };
+    if said == Said::Words && !A::TRACKS_BACKLOG {
+        ensure!(
+            session.final_completes_input() == A::BUFFERED,
+            "only a buffered answer covers the whole input when progress is unknown"
+        );
+    }
     answers.push(("after the answer", Answers::of(session)));
     let afterwards = extra(session).await;
     Ok(Dictation {

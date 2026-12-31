@@ -308,6 +308,15 @@ impl<L: Launcher> RecognizerSession for ChosenSession<L> {
         }
     }
 
+    fn final_completes_input(&self) -> bool {
+        match self {
+            Self::Realtime(session) => session.final_completes_input(),
+            Self::OpenAi(session) => session.final_completes_input(),
+            Self::Local(session, _) => session.final_completes_input(),
+            Self::Whisper(session, _) => session.final_completes_input(),
+        }
+    }
+
     fn needs_release_silence(&self) -> bool {
         match self {
             Self::Realtime(session) => session.needs_release_silence(),
