@@ -117,6 +117,16 @@ impl Publisher {
         result
     }
 
+    fn read<R>(&self, read: impl FnOnce(&View) -> R) -> R {
+        read(
+            &self
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .view,
+        )
+    }
+
     pub(super) fn update(&self, change: impl FnOnce(&mut View)) {
         self.mutate(|state| change(&mut state.view));
     }
@@ -147,51 +157,30 @@ impl Publisher {
 
     /// The failure the status shows, if any.
     pub(super) fn failure(&self) -> Option<Failure> {
-        match &self
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .view
-            .mode
-        {
+        self.read(|view| match &view.mode {
             Mode::Failed(failure) => Some(failure.clone()),
             _ => None,
-        }
+        })
     }
 
     pub(super) fn failed(&self) -> bool {
-        matches!(
-            self.state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .view
-                .mode,
-            Mode::Failed(_)
-        )
+        self.read(|view| matches!(view.mode, Mode::Failed(_)))
     }
 
     /// Whether the engine is downloading its speech model now.
     pub(super) fn downloading(&self) -> bool {
-        matches!(
-            self.state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .view
-                .loading,
-            Some(Step::Fetching(_) | Step::Downloading(..))
-        )
+        self.read(|view| {
+            matches!(
+                view.loading,
+                Some(Step::Fetching(_) | Step::Downloading(..))
+            )
+        })
     }
 
     /// Whether the status shows the failure with this `headline`, which recovery may clear.
     pub(super) fn failed_with(&self, headline: &str) -> bool {
-        matches!(
-            &self
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .view
-                .mode,
-            Mode::Failed(failure) if failure.headline == headline
+        self.read(
+            |view| matches!(&view.mode, Mode::Failed(failure) if failure.headline == headline),
         )
     }
 
@@ -217,11 +206,7 @@ impl Publisher {
 
     /// The lighter model a failure currently offers.
     pub(super) fn offer(&self) -> Option<LighterModel> {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .view
-            .offer
+        self.read(|view| view.offer)
     }
 
     /// Shows the opened microphone listening, or the speech model load failure while the model is still missing.
@@ -296,11 +281,7 @@ impl Publisher {
 
     #[cfg(test)]
     pub(super) fn view(&self) -> View {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .view
-            .clone()
+        self.read(View::clone)
     }
 
     pub(super) fn notice_sink(self: &Arc<Self>) -> Box<dyn Fn(&str)> {
