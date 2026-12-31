@@ -19,6 +19,32 @@ case ${1:-} in
 esac
 [[ $# == 1 ]] || { usage >&2; exit 2; }
 
+# Turns word sync off in the config copy $1 and leaves every other byte alone when it is off already.
+# Reads the text as a stream of events, because jq otherwise drops the first of two equal fields.
+stop_sync() {
+  local broken="desktop.json can't be read, so it is unclear whether word sync is on. Fix the file, then try again."
+  local synced repeated
+  synced=$(jq -n --stream \
+    'any(inputs; length == 2 and .[0][:2] == ["stt", "words_folder"] and .[1] != null)' "$1") || fail "$broken"
+  [[ $synced == true ]] || return 0
+  # An event with a value starts every field on its path that is not open yet; one without closes the innermost.
+  repeated=$(jq -nr --stream '
+    reduce inputs as $event ({open: 0, seen: {}, twice: null};
+      ($event[0] | length) as $depth |
+      if ($event | length) == 1 then .open = $depth - 2
+      else
+        reduce range(.open + 1; $depth + 1) as $length (.;
+          $event[0][:$length] as $field | ($field | tojson) as $name |
+          if .seen[$name] then .twice //= $field else .seen[$name] = true end)
+        | .open = $depth - 1
+      end)
+    | .twice // empty | map(tostring) | "\"\(join("."))\""' "$1") || fail "$broken"
+  [[ -z $repeated ]] ||
+    fail "desktop.json has the field $repeated twice, so word sync can't be turned off safely for the trial. Remove one of the two, then try again."
+  jq 'del(.stt.words_folder)' "$1" > "$1.unsynced" || fail "$broken"
+  mv -- "$1.unsynced" "$1"
+}
+
 repo=NotPellew/Thalvi
 api=https://api.github.com/repos/$repo
 tag=desktop-test-builds
@@ -73,6 +99,12 @@ flock -n 9 || fail 'Another try-pr command is running.'
 
 if [[ $1 != --back ]]; then
   [[ $(head) == "$revision" ]] || stale
+  if [[ -f $settings/desktop.json ]]; then
+    cp -- "$settings/desktop.json" "$work/config"
+    stop_sync "$work/config"
+  else
+    printf '{}\n' > "$work/config"
+  fi
 fi
 if pgrep -u "$UID" -x thalvi-desktop >/dev/null; then
   "$normal" quit || fail 'Thalvi did not accept the quit request.'
@@ -86,11 +118,6 @@ if pgrep -u "$UID" -x thalvi-desktop >/dev/null; then
 fi
 
 if [[ $1 != --back ]]; then
-  if [[ -f $settings/desktop.json ]]; then
-    jq 'del(.stt.words_folder)' "$settings/desktop.json" > "$work/config"
-  else
-    printf '{}\n' > "$work/config"
-  fi
   install -m 600 -- "$work/config" "$config"
   words=${config%.json}.words.json
   if [[ -f $settings/words.json ]]; then

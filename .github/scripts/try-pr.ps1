@@ -107,13 +107,38 @@ function Restore-Setting([string]$Path) {
     }
 }
 
-function Disable-WordSync {
+# The config with word sync turned off, or nothing when it is off already and the file can stay as it is.
+function Get-UnsyncedConfig {
     if (!(Test-Path -LiteralPath $config)) { return }
-    $form = Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json
-    if (!$form.stt.words_folder) { return }
+    $bytes = [IO.File]::ReadAllBytes($config)
+    # ConvertFrom-Json drops the first of two equal fields; this reader keeps both.
+    Add-Type -AssemblyName System.Runtime.Serialization
+    $fields = New-Object Xml.XmlDocument
+    try {
+        $fields.Load([Runtime.Serialization.Json.JsonReaderWriterFactory]::CreateJsonReader(
+                $bytes, [Xml.XmlDictionaryReaderQuotas]::Max))
+    } catch {
+        throw "desktop.json can't be read, so it is unclear whether word sync is on. Fix the file, then try again."
+    }
+    # A name that XML does not allow is in the attribute "item" instead.
+    $folder = '/root/*[name()="stt" or @item="stt"]/*[name()="words_folder" or @item="words_folder"][@type!="null"]'
+    if (!$fields.SelectNodes($folder).Count) { return }
+    foreach ($object in $fields.SelectNodes('//*[@type="object"]')) {
+        $seen = New-Object 'Collections.Generic.HashSet[string]'
+        foreach ($field in $object.ChildNodes) {
+            $name = if ($field.HasAttribute('item')) { $field.GetAttribute('item') } else { $field.Name }
+            if (!$seen.Add($name)) {
+                throw "desktop.json has the field `"$name`" twice, so word sync can't be turned off safely for the trial. Remove one of the two, then try again."
+            }
+        }
+    }
+    try {
+        $form = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+    } catch {
+        throw "Word sync can't be turned off for the trial, because desktop.json can't be rewritten: $($_.Exception.Message)"
+    }
     $form.stt.PSObject.Properties.Remove('words_folder')
-    # Thalvi refuses the byte order mark that Set-Content writes.
-    [IO.File]::WriteAllText($config, (ConvertTo-Json $form -Depth 100))
+    ConvertTo-Json $form -Depth 100
 }
 
 function Get-NormalBuild {
@@ -161,10 +186,12 @@ try {
             throw 'The test build did not match its checksum. Try the download again.'
         }
     }
+    if ($choice -ne '--back') { $unsynced = Get-UnsyncedConfig }
     Stop-Thalvi
     if ($choice -ne '--back') {
         Save-Settings
-        Disable-WordSync
+        # Thalvi refuses the byte order mark that Set-Content writes.
+        if ($unsynced) { [IO.File]::WriteAllText($config, $unsynced) }
     }
 
     $install = Start-Process $installer -ArgumentList '/S', '/NS', '/UPDATE' -PassThru -Wait

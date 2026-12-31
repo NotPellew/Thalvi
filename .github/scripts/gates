@@ -125,6 +125,7 @@ gate_package_linux() {
 # Needs the desktop-linux gate's toolchains on windows-2025-vs2026 and runs from Git Bash.
 gate_desktop_windows() {
   desktop_ui
+  step powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/scripts/try-pr.test.ps1
   step cargo fmt --all -- --check
   step cargo lint
   PATH="${CARGO_TARGET_DIR:-$PWD/target}/debug:$PATH" tests "-p thalvi-desktop -p thalvi-app"
@@ -196,6 +197,7 @@ gate_issue_sync() {
   step .github/scripts/mutants-local.test.sh
   step .github/scripts/perf-ab.test.sh
   step .github/scripts/try.test.sh
+  step .github/scripts/try-pr.test.sh
   step python3 .github/scripts/mutants-timeout.test.py
   step python3 .github/scripts/report-mutants.test.py
   step python3 .github/scripts/heavy-range.test.py
