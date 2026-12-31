@@ -69,11 +69,13 @@ the run and inspect only this run's synthetic data.
 
 ### A cut-short transcript
 
-A loopback `open_ai` transcriptions entry whose reply is rewritten between dictations:
+A loopback `open_ai` transcriptions entry whose reply is rewritten between dictations. Step 4 also needs
+a debug build from before the badge, such as `main` at `7f387da4`.
 
-1. Answer the first upload with `{"text":"And then the next line.","lengthStop":true}` and dictate it with a hold capture. The victim receives the text; the overlay shows **Pasted into foot. Delivered. Cut short: the recognizer repeated itself.** (or the route's equivalent); `history.json` holds `"length_stop":true` on that entry.
-2. Rewrite the reply to `{"text":"Plain second line."}` and repeat. The victim receives the second text, the overlay shows **Pasted into foot. Delivered.** without the cut-short note, and the new history entry has no `length_stop` key.
-3. Open **Settings → History & privacy**: only the first row has the **Cut short** badge.
+1. Answer the first upload with `{"text":"And then the next line.","lengthStop":true}` and dictate it with a hold capture. The victim receives the text; the overlay shows **Pasted into foot. Delivered. Cut short: the recognizer repeated itself.** (or the route's equivalent). That entry in `$D/history.json` holds `"cleanup":"cut short"`, or its cleanup result with the mark added, such as `"cleaned; cut short"`, when [cleanup](writing.md#offline-writing) ran, and no `length_stop` key: older builds call a file with that key damaged.
+2. With cleanup off, rewrite the reply to `{"text":"Plain second line."}` and repeat. The victim receives the second text, the overlay shows **Pasted into foot. Delivered.** without the cut-short note, and the new history entry has no `cleanup` key.
+3. Open **Settings → History & privacy**: only the rows answered with `lengthStop` have the **Cut short** badge.
+4. Roll back: `ctl quit`, `app-stop`, then `app-start` the older build on the same run without `--config`. **History & privacy** lists every row, without badges and without a damaged-file error. Dictate once more, quit, and start the new build the same way. Every row is there, the older build's included, and the same rows have the badge.
 
 ## Layout and timing
 
