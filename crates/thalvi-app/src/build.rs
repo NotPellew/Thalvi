@@ -60,9 +60,11 @@ impl TestBuild {
 /// value.
 #[must_use]
 pub fn test_build() -> Option<TestBuild> {
-    let (pr, commit) = option_env!("THALVI_BUILD")?
-        .strip_prefix("pr:")?
-        .split_once(':')?;
+    option_env!("THALVI_BUILD").and_then(stamped)
+}
+
+fn stamped(stamp: &'static str) -> Option<TestBuild> {
+    let (pr, commit) = stamp.strip_prefix("pr:")?.split_once(':')?;
     Some(TestBuild {
         pr: pr.parse().ok()?,
         commit,
@@ -102,10 +104,7 @@ mod tests {
 
     #[test]
     fn a_test_build_names_its_pull_request_and_commit() {
-        let test = TestBuild {
-            pr: 1020,
-            commit: "a4c7246",
-        };
+        let test = stamped("pr:1020:a4c7246").unwrap();
         assert_eq!(test.badge(), "Test build · PR #1020 · a4c7246");
         assert_eq!(
             test.unsupported_reason(),
