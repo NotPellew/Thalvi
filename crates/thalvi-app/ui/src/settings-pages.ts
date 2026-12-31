@@ -3467,6 +3467,7 @@ function lastDictation({ backend, live }: PageContext, deleted: () => void): { r
   newer.textContent = "A newer dictation is waiting. Delete this one to see it.";
   const text = el("textarea", { rows: "4", spellcheck: "false", "aria-label": "Last dictation text" });
   const heardLine = el("p", { class: "note ok", hidden: true });
+  const beforeCleanupLine = el("p", { class: "note ok", hidden: true });
   const done = el("p", { class: "note ok", role: "status", hidden: true });
   const problem = note();
   const copy = button("Copy text", () => {
@@ -3488,6 +3489,14 @@ function lastDictation({ backend, live }: PageContext, deleted: () => void): { r
     text.focus();
     saveEdit();
   }, "quiet");
+  const useBeforeCleanup = button("Use before cleanup", () => {
+    const raw = current?.raw ?? null;
+    if (raw === null) return;
+    text.value = raw;
+    sync();
+    text.focus();
+    saveEdit();
+  }, "quiet");
   const [remove] = confirmed("Delete", DELETE_QUESTION, "Yes, delete", "Keep", () => {
     if (current === null) return;
     say(problem, "");
@@ -3499,7 +3508,7 @@ function lastDictation({ backend, live }: PageContext, deleted: () => void): { r
       say(problem, errorText(error));
     });
   }, "Delete the last dictation");
-  const editor = el("div", { class: "stack wide", hidden: true }, newer, outcome, text, heardLine, el("span", { class: "trow" }, copy, reset, remove), done);
+  const editor = el("div", { class: "stack wide", hidden: true }, newer, outcome, text, heardLine, beforeCleanupLine, el("span", { class: "trow" }, copy, reset, useBeforeCleanup, remove), done);
 
   function saveEdit(): void {
     latestRefresh += 1;
@@ -3511,6 +3520,7 @@ function lastDictation({ backend, live }: PageContext, deleted: () => void): { r
     if (current === null) return;
     copy.disabled = text.value.trim() === "";
     reset.disabled = text.value === (current.corrected ?? current.original);
+    useBeforeCleanup.disabled = current.raw == null || text.value === current.raw;
   }
   function show(next: Draft | null): void {
     if (next?.id !== current?.id) {
@@ -3531,6 +3541,10 @@ function lastDictation({ backend, live }: PageContext, deleted: () => void): { r
     newer.hidden = !next.newerWaiting;
     heardLine.hidden = next.corrected === null;
     heardLine.textContent = next.corrected === null ? "" : `Heard: ${next.original}`;
+    const raw = next.raw ?? null;
+    beforeCleanupLine.hidden = raw === null;
+    beforeCleanupLine.textContent = raw === null ? "" : `Before cleanup: ${raw}`;
+    useBeforeCleanup.hidden = raw === null;
     sync();
   }
   // Bumped by every refresh and edit, so a slow answer never replaces a newer draft or an edit.

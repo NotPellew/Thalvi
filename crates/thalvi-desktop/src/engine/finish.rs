@@ -28,8 +28,8 @@ pub struct Cleanup {
     /// What it told the user when it fell back to the raw words: the delivery that follows would
     /// otherwise replace the notice on the overlay.
     pub note: Option<String>,
-    /// How it ended (`cleaned` or `raw: <reason>`), and the words as recognized.
-    pub record: Option<(String, String)>,
+    /// How it ended (`cleaned` or `raw: <reason>`), and the words before cleanup when it changed them.
+    pub record: Option<(String, Option<String>)>,
 }
 
 /// A capture that is over, with nothing left to do but deliver it.

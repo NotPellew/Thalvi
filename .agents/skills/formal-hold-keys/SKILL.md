@@ -64,7 +64,7 @@ Covers: crates/thalvi-desktop/src/hold.rs crates/thalvi-desktop/src/hold/lock.rs
 | A watch whose changes are seen late (coalesced, or a cursor not polled) | Late mode: a look after any subset of arrivals, up to 7 events; only `EachPressCountedOnce` is judged there. |
 
 Not covered: `ListHook` (the open list's keys on Windows, which the test in `hold/list.rs` covers), `HoldHook` and `HoldHooks` (the Windows hook, whose events the
-`any_key_order_leaves_one_hold_at_a_time…` property test and the AltGr tests in `hold.rs` cover), the 200 ms timer thread in `apply`, the engine's pre-roll of the frames heard since the press (`engine/listen.rs` `begin_capture`; `tests/engine/hold.rs` covers it),
+`any_key_order_leaves_one_hold_at_a_time…` property test and the AltGr tests in `hold.rs` and `hold/altgr.rs` cover), the 200 ms timer thread in `apply`, the engine's pre-roll of the frames heard since the press (`engine/listen.rs` `begin_capture`; `tests/engine/hold.rs` covers it),
 `Presses::skip` and the hand-offs between the engine's and the runner's cursors
 in `crates/thalvi-app/src/runner.rs` (`pressed`) and its `runner/run.rs`, `runner/apply.rs`,
 `runner/microphone.rs` and `runner/settle.rs` (`formal-capture-cancel`'s `repro.py` replays

@@ -5762,6 +5762,31 @@ describe("last dictation", () => {
     if (corrected === null) expect(notes().some((line) => line.startsWith("Heard:"))).toBe(false);
   });
 
+  it("shows the words before cleanup and puts them into the editor", async () => {
+    const cleaned = "Remind me to call the dentist tomorrow morning.";
+    const raw = "Remind me to call the dentist tomorow.";
+    const stub = await openDraft({ ...DRAFT, original: cleaned, text: cleaned, raw });
+    goTo("history");
+    expect(area().value).toBe(cleaned);
+    expect(notes()).toContain(`Before cleanup: ${raw}`);
+    expect(notes().some((line) => line.startsWith("Heard:"))).toBe(false);
+    within(section(), "Use before cleanup").focus();
+    within(section(), "Use before cleanup").click();
+    expect(area().value).toBe(raw);
+    expect(document.activeElement).toBe(area());
+    expect(stub.backend.editDraft).toHaveBeenLastCalledWith(raw);
+    expect(stub.backend.copyText).not.toHaveBeenCalled();
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    expect(within(section(), "Use before cleanup").disabled).toBe(true);
+  });
+
+  it("hides the words before cleanup when cleanup changed nothing", async () => {
+    await openDraft({ ...DRAFT, raw: null });
+    expect(notes().some((line) => line.startsWith("Before cleanup:"))).toBe(false);
+    expect(buttons()).toEqual(["Copy text", "Reset to original", "Delete"]);
+    expect(within(section(), "Use before cleanup").hidden).toBe(true);
+  });
+
   it("takes a fix that arrives later, but keeps the user's own edit instead", async () => {
     const stub = await openDraft();
     stub.backend.getDraft.mockImplementation(() => Promise.resolve({ ...DRAFT, corrected: FIX, text: FIX }));

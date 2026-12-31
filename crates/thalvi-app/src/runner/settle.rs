@@ -376,7 +376,7 @@ impl<H: Host + 'static> Settling<'_, H> {
     pub(super) async fn settle(
         &mut self,
         outcome: &CaptureOutcome,
-        cleanup: Option<&(String, String)>,
+        cleanup: Option<&(String, Option<String>)>,
         ended: bool,
         bound: &Bound<H::Target>,
         key: &mut Presses,
@@ -470,7 +470,7 @@ impl<H: Host + 'static> Settling<'_, H> {
     fn keep(
         &self,
         outcome: &CaptureOutcome,
-        cleanup: Option<&(String, String)>,
+        cleanup: Option<&(String, Option<String>)>,
         ended: bool,
         finished: Option<&Finished>,
         bound: &Bound<H::Target>,
@@ -496,7 +496,7 @@ impl<H: Host + 'static> Settling<'_, H> {
                 kept,
                 finished,
                 bound,
-                cleanup.map(|(_, raw)| raw.clone()),
+                cleanup.and_then(|(_, raw)| raw.clone()),
                 self.dictation.clone(),
             ) {
             Some(self.drafts.offer(draft))

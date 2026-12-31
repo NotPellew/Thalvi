@@ -107,7 +107,7 @@ Each file: an H1 and one paragraph, a `Spec:` line, then `Sub-features`,
 - [Recognition](recognition.md): Speech & spelling, Providers and what a capture does when one is unreachable or reports an error in its stream.
 - [Model downloads](downloads.md): the wake model Download button, its notices, failure and success through the proxy.
 - [Submit](submit.md) checks the preview, cancellation and Enter in the right window.
-- [History & privacy](history.md) checks recovery, retention, deletion, diagnostic files and the **Cut short** history badge.
+- [History & privacy](history.md) checks recovery, including the words before cleanup, retention, deletion, diagnostic files and the **Cut short** history badge.
 - [Writing & formatting](writing.md) checks replacements, spoken commands, prompts and cleanup.
 - [Clipboard](clipboard.md) checks restoration, newer copies and the lifetime of a copied WAV.
 - [Try app](try-app.md): drive Settings and feed a WAV on an isolated Linux desktop.
