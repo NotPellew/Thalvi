@@ -22,7 +22,6 @@ use crate::status::{PickRow, Status};
 pub(super) struct Neon {
     theme: Theme,
     pub(super) cancel: Option<(f32, f32, f32, f32)>,
-    built_in_cancel: Option<CancelAnchor>,
 }
 
 impl Neon {
@@ -30,7 +29,6 @@ impl Neon {
         Self {
             theme,
             cancel: None,
-            built_in_cancel: None,
         }
     }
 
@@ -93,10 +91,6 @@ impl Neon {
         let (label_style, label_color) = pill_label(theme, tone);
         let target_style = style.text(TARGET);
         let cancellable = view.cancellable();
-        let custom_geometry = label_style != LABEL && !ends
-            || target_style != TARGET
-            || style.spacing.to_bits() != 1.0f32.to_bits()
-            || text.has_custom_families();
         let [left_inset, right_inset] =
             [art::PILL_INSETS.0, art::PILL_INSETS.1].map(|inset| inset * style.spacing);
         let gap = art::PART_GAP * style.spacing;
@@ -118,12 +112,7 @@ impl Neon {
             parts += 1.0;
         }
         let gaps = gap * parts;
-        let original_cancel = (cancellable && custom_geometry).then(|| {
-            CancelAnchor::resolve(&mut self.built_in_cancel, text, label, target, parts, scale)
-        });
-        let cancel_right = art::CANCEL_SIZE + right_inset + art::BASE_EDGE;
-        let right = original_cancel.map_or(WIDTH - art::SIDE, |x| x + cancel_right);
-        let room = right - art::SIDE;
+        let room = WIDTH - 2.0 * art::SIDE;
         let available = (room - fixed - gaps).max(art::MIN_LABEL_ROOM);
         let label_layout = if ends {
             Layout::Wrapped { width: available }
@@ -147,7 +136,7 @@ impl Neon {
         let vertical = art::PILL_VERTICAL * if cancellable { 1.0 } else { style.spacing };
         let height = inner + 2.0 * vertical + 2.0 * art::BASE_EDGE;
         let width = (fixed + gaps + label.width + target_width).min(room);
-        let left = original_cancel.map_or((WIDTH - width) / 2.0, |_| right - width);
+        let left = (WIDTH - width) / 2.0;
         let top = art::TOP;
         let rect = (left, top, width, height);
         pill_surface(canvas, theme, tone, rect);
@@ -172,7 +161,6 @@ impl Neon {
             x += target.width + gap;
         }
         canvas.set_text_bounds(None);
-        let x = original_cancel.unwrap_or(x);
         self.cancel = cancellable.then_some((
             x,
             middle - art::CANCEL_SIZE / 2.0,
@@ -315,55 +303,6 @@ impl<'a> PillText<'a> {
             self.layout,
             (x, middle - self.height / 2.0),
         );
-    }
-}
-
-struct CancelAnchor {
-    label: String,
-    target: Option<String>,
-    x: f32,
-}
-
-impl CancelAnchor {
-    fn resolve(
-        held: &mut Option<Self>,
-        text: &mut Text,
-        label: (&str, Rgba),
-        target: Option<(&str, Rgba)>,
-        parts: f32,
-        scale: f32,
-    ) -> f32 {
-        let name = target.map(|(name, _)| name);
-        if let Some(held) = held
-            .as_ref()
-            .filter(|held| held.label == label.0 && held.target.as_deref() == name)
-        {
-            return held.x;
-        }
-        let room = WIDTH - 2.0 * art::SIDE;
-        let target_width = target.map_or(0.0, |span| text.built_in_width(&[span], TARGET, scale));
-        let label_width = text.built_in_width(&[label], LABEL, scale);
-        let fixed = art::PILL_INSETS.0
-            + art::PILL_INSETS.1
-            + 2.0 * art::BASE_EDGE
-            + (art::DOT + art::STRIP)
-            + art::CANCEL_SIZE;
-        let gaps = art::PART_GAP * parts;
-        let label_width =
-            label_width.min((room - fixed - gaps - target_width).max(art::MIN_LABEL_ROOM));
-        let width = (fixed + gaps + label_width + target_width).min(room);
-        let mut x = (WIDTH - width) / 2.0 + art::BASE_EDGE + art::PILL_INSETS.0;
-        x += art::DOT + art::PART_GAP + art::STRIP + art::PART_GAP;
-        x += label_width + art::PART_GAP;
-        if name.is_some() {
-            x += target_width + art::PART_GAP;
-        }
-        *held = Some(Self {
-            label: label.0.to_owned(),
-            target: name.map(str::to_owned),
-            x,
-        });
-        x
     }
 }
 
