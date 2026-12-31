@@ -124,7 +124,7 @@ Prepare == /\ phase = "active" /\ ~starting /\ ~cancelPending /\ cleaning /\ sub
                           stopRequested, cancelPending, cueDone, cueAccepted,
                           closeDone, writing, cleaning, submit, result, delivered, starting, locked>>
 
-\* Dictation cleanup. Engine::clean polls cancellation first; a cancel pastes nothing.
+\* Dictation cleanup. Writer::clean polls cancellation first; a cancel pastes nothing.
 CleanupReturns == /\ phase = "cleaning"
                   /\ phase' = IF cancelPending THEN "finish" ELSE "active"
                   /\ result' = IF cancelPending THEN "cancelled" ELSE "none"
@@ -196,7 +196,8 @@ ScreenLocks == /\ phase # "done" /\ ~locked /\ locked' = TRUE
                               writing, cleaning, submit, result, delivered, starting>>
 
 \* Before acceptance the locked frame source fails, which is an AudioFault. Engine::conclude_unlocked
-\* cuts the stages after it as a cancel does; the engine then reports a failure that keeps the words.
+\* cuts the recognizer's release and Finishing::finish the writing, as a cancel does; the outcome is
+\* then a failure that keeps the words.
 LockStops == /\ phase \in {"ending", "writing"} /\ locked /\ ~cancelPending
              /\ cancelPending' = TRUE
              /\ UNCHANGED <<phase, queue, sent, off, quit, preEnds, ended, intentOff,
@@ -247,7 +248,9 @@ ConfirmReturns(stillShown) ==
                    stopRequested, cancelPending, cueDone, cueAccepted,
                    closeDone, writing, cleaning, submit, delivered, starting, locked>>
 
-\* An explicit write. It never continues into dictation cleanup: cleanup is the other path.
+\* An explicit write, in Finishing::finish: the same drive call awaits it right after the capture, and a
+\* cancel reaches it through a watch of its own, which cancelPending stands for as well.
+\* It never continues into dictation cleanup: cleanup is the other path.
 WritingReturns == /\ phase = "writing" /\ phase' = "finish"
                   /\ result' = IF cancelPending THEN "cancelled" ELSE "accepted"
                   /\ UNCHANGED <<queue, sent, off, quit, preEnds, ended, intentOff,

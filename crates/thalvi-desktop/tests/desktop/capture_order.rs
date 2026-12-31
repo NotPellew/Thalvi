@@ -15,8 +15,8 @@ use thalvi_desktop::control::{CommandCapture, command_input};
 use thalvi_desktop::cues::Cue;
 use thalvi_desktop::engine::fakes::{FakeCuePlayer, FakeFrames, FakeWake, FrameFeed, WakeControl};
 use thalvi_desktop::engine::{
-    CaptureOutcome, Engine, EngineHandle, EngineState, FINISH_LIMIT, MIN_HOLD, Parts,
-    READY_TIMEOUT, WakeTrigger,
+    CaptureOutcome, Captured, Engine, EngineHandle, EngineState, FINISH_LIMIT, FrameSource,
+    MIN_HOLD, Parts, READY_TIMEOUT, WakeTrigger,
 };
 use thalvi_desktop::frame::{FRAME_SAMPLES, Frame};
 use thalvi_desktop::hold::HoldInput;
@@ -727,6 +727,20 @@ fn report(case: &Case, seen: &[Seen], rig: &Rig, broken: &Broken) -> String {
     text
 }
 
+/// Runs a capture and finishes its words right after, as the runner does.
+async fn capture(
+    engine: &mut Engine<EchoRecognizer, FakeWake, FakeCuePlayer>,
+    frames: &mut FakeFrames,
+) -> CaptureOutcome {
+    match engine.capture(frames, None).await {
+        Captured::Settled(settled) => settled.outcome,
+        Captured::Finishing(step) => {
+            let over = || engine.end_capture();
+            step.finish(frames.locked(), over).await.outcome
+        }
+    }
+}
+
 async fn drive(case: &Case, commands: bool) -> Result<(), String> {
     let config = DesktopConfig::from_json_str(CONFIG).map_err(|error| error.to_string())?;
     let gate = InputGate::default();
@@ -791,7 +805,7 @@ async fn drive(case: &Case, commands: bool) -> Result<(), String> {
                     .listen(&mut frames)
                     .await
                     .map_err(|error| error.to_string());
-                (trigger, engine.capture(&mut frames, None).await)
+                (trigger, capture(&mut engine, &mut frames).await)
             };
             log.borrow_mut().push(Returned {
                 trigger,

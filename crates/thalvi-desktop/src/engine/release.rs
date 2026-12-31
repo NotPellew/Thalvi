@@ -262,13 +262,18 @@ where
     pub(super) fn settle_presses(&mut self, route: Option<CaptureRoute>, outcome: &CaptureOutcome) {
         let restarts = route != Some(CaptureRoute::Control) && outcome.heard_nothing();
         if !(restarts && self.key.hold_waits()) {
-            let pressed = self.key_presses();
-            if pressed > 0 {
-                self.ignore(Refusal::Capturing, pressed, None);
-            }
+            self.refuse_presses();
         }
         if restarts {
             self.listening = ListenState::Active;
+        }
+    }
+
+    /// Refuses every press no one has taken, as made during the capture.
+    pub(super) fn refuse_presses(&mut self) {
+        let pressed = self.key_presses();
+        if pressed > 0 {
+            self.ignore(Refusal::Capturing, pressed, None);
         }
     }
 

@@ -170,7 +170,7 @@ async fn files_of(name: &str, kinds: RecordKinds) -> Vec<String> {
         Rig::recording("{}", Recorder::in_dir(kinds, &dir).unwrap());
     let task = tokio::task::spawn_local(async move {
         engine.listen(&mut frames).await.unwrap();
-        engine.capture(&mut frames, None).await;
+        capture(&mut engine, &mut frames, None).await;
         let dictation = engine.take_dictation();
         engine.finish().await;
         dictation.expect("a capture has a name")
@@ -461,7 +461,7 @@ async fn the_wake_cue_wait_is_counted_from_the_wake_word_not_from_the_cue_starti
                 engine.listen(&mut frames).await.unwrap();
                 // The caller takes 70 ms to get from the wake word to the capture.
                 tokio::time::sleep(ms(70)).await;
-                let outcome = engine.capture(&mut frames, None).await;
+                let outcome = capture(&mut engine, &mut frames, None).await;
                 engine.finish().await;
                 outcome
             });

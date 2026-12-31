@@ -222,6 +222,25 @@ wake cue plays, whether it comes from the microphone or a file, so leave about h
 silence after the wake phrase. Captures fed from a file carry `"source": "file"` in
 `metrics.jsonl`. Pair it with `victim` and `--hosted` to see the text land.
 
+## Writing and cleanup without a model
+
+[writing-fixture.py](scripts/writing-fixture.py) stands in for the writing model, which is also the
+cleanup model, on the run's own loopback. `--echo` answers with the words as sent, `--reply TEXT` with
+a fixed text, `--delay SECONDS` waits before each answer; [Offline writing](features/writing.md#offline-writing)
+uses its canned replies instead. Start it in the compositor's sandbox and wait for `ready` in
+`$R/out/writing.log`, which then gets one JSON line per request:
+
+```sh
+cp .agents/skills/verify-thalvi/scripts/writing-fixture.py "$R/home/"
+$H hypr "$R" dispatch exec 'python3 /home/rig/writing-fixture.py --reply "Written by the stub." --delay 5 > /tmp/out/writing.log 2>&1'
+$H ctl "$R" settings set '{"writing":{"url":"http://127.0.0.1:18082/v1","model":"stub","clean_dictation":true}}'
+```
+
+Writing gives up after 15 s and cleanup after 3 s, so with `--delay 5` a write arrives and a cleanup
+falls back to the words as said. For a cleaned dictation use a delay under 3 s. A feed
+is refused during a capture, so for the write key feed a clip of the words alone behind 2 s of
+silence, run `ctl write-start` while the silence plays, and `ctl write-end` once the feed has replied.
+
 ## Paste with a held modifier (Hyprland, issue #780)
 
 `.github/scripts/e2e/hyprland/held-modifier BIN OUT_DIR` runs the whole proof in one command: it

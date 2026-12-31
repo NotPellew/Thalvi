@@ -90,7 +90,7 @@ async fn a_frame_published_after_pending_poll_but_before_release_is_not_lost() {
             };
             let task = tokio::task::spawn_local(async move {
                 assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
-                let outcome = engine.capture(&mut frames, None).await;
+                let outcome = capture(&mut engine, &mut frames, None).await;
                 engine.finish().await;
                 outcome
             });
@@ -137,7 +137,7 @@ async fn continuation_published_during_a_poll_reaches_the_recognizer_only_while_
                 };
                 let task = tokio::task::spawn_local(async move {
                     assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
-                    engine.capture(&mut frames, None).await
+                    capture(&mut engine, &mut frames, None).await
                 });
                 rig.press().await;
                 rig.server.ready();
@@ -368,7 +368,7 @@ async fn a_hold_still_behind_fifteen_seconds_after_release_pastes_what_it_has_an
             rig.server.behind(true);
             let task = tokio::task::spawn_local(async move {
                 assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
-                let outcome = engine.capture(&mut frames, None).await;
+                let outcome = capture(&mut engine, &mut frames, None).await;
                 let note = engine.take_release_note();
                 engine.finish().await;
                 (outcome, note)
