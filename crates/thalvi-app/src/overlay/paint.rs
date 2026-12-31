@@ -182,40 +182,6 @@ impl Canvas {
         );
     }
 
-    pub fn rounded_polygon(&mut self, points: &[(f32, f32); 4], radius: f32, fill: &Fill) {
-        if radius == 0.0 {
-            self.polygon(points, fill);
-            return;
-        }
-        let mut path = PathBuilder::new();
-        for (index, &(x, y)) in points.iter().enumerate() {
-            let towards = |(px, py): (f32, f32)| {
-                let (dx, dy) = (px - x, py - y);
-                let distance = dx.hypot(dy);
-                let share = (radius / distance).min(0.5);
-                (x + dx * share, y + dy * share)
-            };
-            let (left, top) = towards(points[(index + 3) % 4]);
-            let (right, bottom) = towards(points[(index + 1) % 4]);
-            if index == 0 {
-                path.move_to(left, top);
-            } else {
-                path.line_to(left, top);
-            }
-            path.quad_to(x, y, right, bottom);
-        }
-        path.close();
-        if let Some(path) = path.finish() {
-            self.pixmap.fill_path(
-                &path,
-                &fill.paint(),
-                FillRule::Winding,
-                self.transform(),
-                self.clip.as_ref(),
-            );
-        }
-    }
-
     /// An open line through `points`, `width` points wide with square-cut ends.
     pub fn stroke(&mut self, points: &[(f32, f32)], width: f32, fill: &Fill) {
         let Some(path) = polyline(points, false) else {
