@@ -29,6 +29,11 @@ mod tests {
         assert_eq!(add(0, 2), 2);
     }
 }
+
+const SAMPLE: &str = r#"
+#[test]
+fn fake_in_string() {}
+"#;
 """
 
 TARGET = """#[test]
@@ -80,6 +85,17 @@ class Listing(unittest.TestCase):
             (
                 "a change to code outside tests",
                 {"crates/demo/src/lib.rs": LIB.replace("a + b", "b + a")},
+                None,
+                [],
+            ),
+            (
+                "an edit inside a raw string that contains test-like code",
+                {
+                    "crates/demo/src/lib.rs": LIB.replace(
+                        "#[test]\nfn fake_in_string() {}",
+                        "#[test]\nfn fake_in_string() { let x = 1; }",
+                    )
+                },
                 None,
                 [],
             ),
