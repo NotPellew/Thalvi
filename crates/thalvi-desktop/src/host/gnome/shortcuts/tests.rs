@@ -498,7 +498,7 @@ fn a_key_is_let_go_once_a_repeat_is_long_overdue() {
     let start = Instant::now();
     let ms = Duration::from_millis;
     let normal = Some(KeyRepeat::DEFAULT);
-    let cases: [Case; 9] = [
+    let cases: [Case; 12] = [
         // A tap and a hold whose modifier went up first.
         (normal, &[0], true, 1, Some(1500)),
         (normal, &[0, 500, 533], true, 1, Some(1563)),
@@ -510,6 +510,10 @@ fn a_key_is_let_go_once_a_repeat_is_long_overdue() {
         (normal, &[0, 1200], true, 2, Some(2700)),
         (Some(SLOW), &[0, 2001, 2031], true, 1, Some(3061)),
         (Some(SLOW), &[0, 500], true, 2, Some(3500)),
+        // A late repeat is one new press, and the repeats after it belong to that.
+        (normal, &[0, 500, 530, 760, 790, 820], true, 2, Some(1850)),
+        (normal, &[0, 700, 730, 760], true, 2, Some(1790)),
+        (normal, &[0, 480, 980, 1010, 1040], true, 2, Some(2070)),
         // Without repeats every report is a press, and nothing tells that one is over.
         (None, &[0, 500], true, 2, None),
     ];

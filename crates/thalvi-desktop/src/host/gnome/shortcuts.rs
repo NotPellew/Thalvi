@@ -728,11 +728,8 @@ impl DownKeys {
         };
         let gap = at.saturating_sub(key.at);
         let repeats = key.repeat.is_some_and(|repeat| {
-            if key.repeated {
-                gap <= repeat.interval + REPEAT_JITTER
-            } else {
-                gap.abs_diff(repeat.delay) <= REPEAT_JITTER
-            }
+            gap <= repeat.interval + REPEAT_JITTER
+                || (!key.repeated && gap.abs_diff(repeat.delay) <= REPEAT_JITTER)
         });
         if repeats {
             key.at = at;
