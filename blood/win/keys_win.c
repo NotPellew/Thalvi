@@ -33,6 +33,12 @@ static struct {
     row_t rows[ROWS];
     uint32_t count;
     bool has_altgr;
+    // Whose the left Ctrl is, once AltGr has a row: the user's, just down, or the one Windows adds to AltGr. That one comes in
+    // the same keystroke, also while the user holds the left Ctrl already.
+    enum { USERS, FRESH, ADDED } left_ctrl;
+    bool left_ctrl_was_down;
+    KBDLLHOOKSTRUCT previous;
+    bool previous_down;
     int32_t events[EVENTS];  // A row's number from 1 on when it went down, and minus that when it came up.
     ULONGLONG times[EVENTS];
     uint32_t first, length;
@@ -79,10 +85,26 @@ static uint32_t modifiers_after(const KBDLLHOOKSTRUCT *event, bool down) {
     for (size_t i = 0; i < ARRAYSIZE(SIDES); i++) {
         // AltGr belongs to its own row when there is one, and then never counts as Alt.
         if (keys.has_altgr && SIDES[i] == VK_RMENU) continue;
+        if (keys.left_ctrl == ADDED && SIDES[i] == VK_LCONTROL) continue;
         // Windows may not have counted this very event yet.
         if (event->vkCode == SIDES[i] ? down : is_down((int)SIDES[i])) held |= modifier_of(SIDES[i]);
     }
     return held;
+}
+
+// Tells the left Ctrl that Windows adds to AltGr from the user's.
+static void track_left_ctrl(const KBDLLHOOKSTRUCT *event, bool down) {
+    bool together = keys.previous_down && keys.previous.time == event->time, counted = is_down(VK_LCONTROL);
+    if (keys.left_ctrl == ADDED && !counted) keys.left_ctrl = USERS;
+    if (down && event->vkCode == VK_LCONTROL) {
+        if (counted && keys.left_ctrl_was_down && keys.left_ctrl != ADDED) keys.left_ctrl = USERS;
+        else keys.left_ctrl = together && keys.previous.vkCode == VK_RMENU ? ADDED : FRESH;
+    } else if (down && event->vkCode == VK_RMENU && keys.left_ctrl == FRESH && together && keys.previous.vkCode == VK_LCONTROL) {
+        keys.left_ctrl = ADDED;
+    }
+    keys.left_ctrl_was_down = event->vkCode == VK_LCONTROL ? down : counted;
+    keys.previous = *event;
+    keys.previous_down = down;
 }
 
 static void end_if_clear(uint32_t at, uint32_t held) {
@@ -96,7 +118,10 @@ static void end_if_clear(uint32_t at, uint32_t held) {
 static verdict_t on_key(uint32_t at, const KBDLLHOOKSTRUCT *event, bool down) {
     row_t *row = &keys.rows[at];
     uint32_t held = modifiers_after(event, down);
-    uint32_t modifier = keys.has_altgr && event->vkCode == VK_RMENU ? 0 : modifier_of(event->vkCode);
+    bool altgrs = keys.has_altgr && (event->vkCode == VK_RMENU || (event->vkCode == VK_LCONTROL && keys.left_ctrl == ADDED));
+    // AltGr with a key types, whatever else is down.
+    bool types = keys.left_ctrl == ADDED && !(held & CTRL);
+    uint32_t modifier = altgrs ? 0 : modifier_of(event->vkCode);
     verdict_t verdict = PASS;
     if (modifier) {
         if (!down && !(held & modifier) && (row->masks & modifier)) {
@@ -109,7 +134,7 @@ static verdict_t on_key(uint32_t at, const KBDLLHOOKSTRUCT *event, bool down) {
             row->main = UP;
         } else if (row->main == SWALLOWED) {
             return SWALLOW;
-        } else if (row->main == UP && held == row->modifiers) {
+        } else if (row->main == UP && held == row->modifiers && !types) {
             row->main = SWALLOWED;
             row->masks |= row->modifiers & (ALT | LOGO);
             if (!row->holding) report(at, true);
@@ -186,6 +211,7 @@ static LRESULT CALLBACK hook(int code, WPARAM message, LPARAM at) {
     if (code != HC_ACTION || (event->flags & LLKHF_INJECTED)) return CallNextHookEx(nullptr, code, message, at);
     verdict_t verdict = PASS;
     AcquireSRWLockExclusive(&lock);
+    if (keys.has_altgr) track_left_ctrl(event, down);
     for (uint32_t i = 0; i < keys.count; i++) {
         verdict_t next = keys.rows[i].scan == ALT_RIGHT ? on_altgr(i, event, down) : on_key(i, event, down);
         if (next == SWALLOW || verdict == PASS) verdict = next;
