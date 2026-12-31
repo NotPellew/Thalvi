@@ -53,12 +53,13 @@ foreach ($dll in 'webgpu_dawn.dll', 'dxcompiler.dll') {
   if (-not (Test-Path (Join-Path (Split-Path $exe) $dll))) { throw "the installer left no $dll beside $exe" }
 }
 
-function Wait-Until([scriptblock]$Done, [string]$What, [int]$Seconds = 60) {
+function Wait-Until([scriptblock]$Done, [string]$What, [int]$Seconds = 60, [scriptblock]$TimeoutMessage) {
   $deadline = (Get-Date).AddSeconds($Seconds)
   while ((Get-Date) -lt $deadline) {
     if (& $Done) { return }
     Start-Sleep -Milliseconds 500
   }
+  if ($TimeoutMessage) { throw (& $TimeoutMessage) }
   throw "timed out waiting for $What"
 }
 
@@ -413,15 +414,12 @@ function Invoke-FileDelivery {
     $wav = (Resolve-Path -LiteralPath $wav).Path
     $expected = Get-Content -LiteralPath $expectedFile -Raw
 
-    try {
-      Wait-Until {
-        $state = Read-Thalvi state
-        $script:readyState = $state | ConvertTo-Json -Compress
-        return $state.ok -eq $true -and $state.state -ne 'loading'
-      } 'the app to finish loading Nemotron' 1500
-    } catch {
-      if ($_.Exception.Message -notlike 'timed out waiting for*') { throw }
-      throw "timed out waiting for the app to finish loading Nemotron. Last state: $script:readyState"
+    Wait-Until {
+      $state = Read-Thalvi state
+      $script:readyState = $state | ConvertTo-Json -Compress
+      return $state.ok -eq $true -and $state.state -ne 'loading'
+    } 'the app to finish loading Nemotron' 1500 {
+      "timed out waiting for the app to finish loading Nemotron. Last state: $script:readyState"
     }
     $download = Read-Thalvi model-download speech nemotron_160ms
     if ($download.ok -ne $true) {
@@ -435,15 +433,12 @@ function Invoke-FileDelivery {
         $model.downloaded -eq $true
       } 'the Nemotron model to finish downloading' 1500
     }
-    try {
-      Wait-Until {
-        $state = Read-Thalvi state
-        $script:readyState = $state | ConvertTo-Json -Compress
-        Test-FileFeedReady $state
-      } 'the Nemotron recognizer to be ready' 300
-    } catch {
-      if ($_.Exception.Message -notlike 'timed out waiting for*') { throw }
-      throw "timed out waiting for the Nemotron recognizer to be ready. Last state: $script:readyState"
+    Wait-Until {
+      $state = Read-Thalvi state
+      $script:readyState = $state | ConvertTo-Json -Compress
+      Test-FileFeedReady $state
+    } 'the Nemotron recognizer to be ready' 300 {
+      "timed out waiting for the Nemotron recognizer to be ready. Last state: $script:readyState"
     }
 
     $seen = @(Get-Process -Name notepad -ErrorAction SilentlyContinue | ForEach-Object Id)
@@ -456,20 +451,17 @@ function Invoke-FileDelivery {
       $script:owned = $candidate
       return $true
     } 'an owned Notepad window' 30
-    try {
-      Wait-Until {
-        try {
-          $text = Focus-NotepadEditor
-        } catch {
-          $script:readError = $_.Exception.Message
-          return $false
-        }
-        if (-not [string]::IsNullOrWhiteSpace($text)) { throw "Notepad was not empty before dictation: '$text'" }
-        return $true
-      } "Notepad's focused editor to be readable" 30
-    } catch {
-      if ($_.Exception.Message -notlike 'timed out waiting for*') { throw }
-      throw "Could not read Notepad's focused editor. Last reader error: $script:readError"
+    Wait-Until {
+      try {
+        $text = Focus-NotepadEditor
+      } catch {
+        $script:readError = $_.Exception.Message
+        return $false
+      }
+      if (-not [string]::IsNullOrWhiteSpace($text)) { throw "Notepad was not empty before dictation: '$text'" }
+      return $true
+    } "Notepad's focused editor to be readable" 30 {
+      "Could not read Notepad's focused editor. Last reader error: $script:readError"
     }
     Save-Screen 'notepad'
 
@@ -503,37 +495,34 @@ function Invoke-FileDelivery {
     $fed = Read-Thalvi feed $wav
     if ($fed.ok -ne $true) { throw "thalvi-desktop feed was refused: $($fed | ConvertTo-Json -Compress)" }
     $script:shellNotice = ''
-    try {
-      Wait-Until {
-        $read = Read-NotepadText $script:owned.Id
-        if ($read.ok -eq $true) {
-          $script:actual = [string]$read.text
-          $script:readError = ''
-          if ((ConvertTo-DictationComparable $script:actual) -eq (ConvertTo-DictationComparable $expected)) { return $true }
-        } else {
-          $script:readError = [string]$read.error
-        }
-        if ($taskbar.focused) {
-          try {
-            $state = Read-Thalvi state
-            if ([string]$state.notice -match 'desktop was in front') {
-              $script:shellNotice = [string]$state.notice
-              return $true
-            }
-          } catch {}
-        }
-        return $false
-      } 'Notepad to show the dictation or a copied notice' 180
-    } catch {
-      if ($_.Exception.Message -notlike 'timed out waiting for*') { throw }
+    Wait-Until {
+      $read = Read-NotepadText $script:owned.Id
+      if ($read.ok -eq $true) {
+        $script:actual = [string]$read.text
+        $script:readError = ''
+        if ((ConvertTo-DictationComparable $script:actual) -eq (ConvertTo-DictationComparable $expected)) { return $true }
+      } else {
+        $script:readError = [string]$read.error
+      }
+      if ($taskbar.focused) {
+        try {
+          $state = Read-Thalvi state
+          if ([string]$state.notice -match 'desktop was in front') {
+            $script:shellNotice = [string]$state.notice
+            return $true
+          }
+        } catch {}
+      }
+      return $false
+    } 'Notepad to show the dictation or a copied notice' 180 {
       if (-not $script:shellNotice) {
         try { Assert-DictationText -Actual $script:actual -Expected $expected } catch {
           $detail = $_.Exception.Message
           if ($script:readError) { $detail = "$detail Last reader error: $script:readError" }
-          throw $detail
+          return $detail
         }
       }
-      throw
+      'timed out waiting for Notepad to show the dictation or a copied notice'
     }
     if ($script:shellNotice) {
       Write-Output "Taskbar delivery notice: $script:shellNotice"
@@ -542,14 +531,11 @@ function Invoke-FileDelivery {
     } else {
       Assert-DictationText -Actual $script:actual -Expected $expected
       if ($clipboardSet) {
-        try {
-          Wait-Until {
-            $script:held = Invoke-Clipboard Read
-            $script:held.ok -eq $true -and $script:held.text -eq $mine -and $script:held.html -like "*$mineHtml*"
-          } 'the clipboard to hold its HTML and text again after the paste' 10
-        } catch {
-          if ($_.Exception.Message -notlike 'timed out waiting for*') { throw }
-          throw "The clipboard was not put back after the paste. Last read: $($script:held | ConvertTo-Json -Compress)"
+        Wait-Until {
+          $script:held = Invoke-Clipboard Read
+          $script:held.ok -eq $true -and $script:held.text -eq $mine -and $script:held.html -like "*$mineHtml*"
+        } 'the clipboard to hold its HTML and text again after the paste' 10 {
+          "The clipboard was not put back after the paste. Last read: $($script:held | ConvertTo-Json -Compress)"
         }
         Write-StepNote 'Clipboard restore after the paste: HTML and text are back.'
       } else {
@@ -558,11 +544,8 @@ function Invoke-FileDelivery {
     }
 
     if ($script:listening) {
-      try {
-        Wait-Until { @(Get-Announcement $app.Id | Where-Object { $_.Text -like 'Sent to *' -or ($script:shellNotice -and $_.Text -like 'Copied*') }).Count -gt 0 } 'the delivery announcement' 30
-      } catch {
-        if ($_.Exception.Message -notlike 'timed out waiting for*') { throw }
-        throw "Thalvi announced no delivery to screen readers. It announced: $((Get-Announcement $app.Id).Text -join ' | ')"
+      Wait-Until { @(Get-Announcement $app.Id | Where-Object { $_.Text -like 'Sent to *' -or ($script:shellNotice -and $_.Text -like 'Copied*') }).Count -gt 0 } 'the delivery announcement' 30 {
+        "Thalvi announced no delivery to screen readers. It announced: $((Get-Announcement $app.Id).Text -join ' | ')"
       }
       Wait-Until { (Get-CaptureSpan $metrics).Count -gt 0 } 'the capture to be recorded in metrics.jsonl' 30
       $spans = Get-CaptureSpan $metrics
@@ -641,10 +624,8 @@ function Invoke-FileDelivery {
         }
         # Windows names no foreground window for a moment while it switches.
         $null = [Windows]::FocusTaskbar()
-        try {
-          Wait-Until { [Windows]::ForegroundClass() -eq 'Shell_TrayWnd' } 'the taskbar' 5
-        } catch {
-          throw "The taskbar could not be brought to the front. Foreground class: $([Windows]::ForegroundClass())"
+        Wait-Until { [Windows]::ForegroundClass() -eq 'Shell_TrayWnd' } 'the taskbar' 5 {
+          "The taskbar could not be brought to the front. Foreground class: $([Windows]::ForegroundClass())"
         }
         Add-Step 'taskbar in front'
       } catch {
