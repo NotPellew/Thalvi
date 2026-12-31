@@ -492,14 +492,8 @@ fn buffered_shape(
     if shift == 0 || shift % sub != 0 || right % sub != 0 || window < shift + right {
         return Err(unsupported(path, &"its window does not fit its chunks"));
     }
-    let quiet = encode_window(
-        sessions,
-        window,
-        prompt,
-        vec![0.0; MEL_BINS * window],
-        window,
-    )
-    .map_err(|error| load_error(path, &error))?;
+    let quiet = encode_window(sessions, vec![0.0; MEL_BINS * window], window, Some(prompt))
+        .map_err(|error| load_error(path, &error))?;
     let frames = quiet.stride;
     let decoded = shift / sub;
     let behind = decoded + right / sub + 1;
@@ -553,8 +547,7 @@ impl SpeechModel for Transducer {
                     sessions,
                     shape,
                     phrases,
-                    window: 0,
-                    prompt: 0,
+                    prompt: None,
                 };
                 return Recognition::Revising(Revising::new(
                     Replayed::new(backend, Arc::clone(&self.tokens)),
@@ -578,8 +571,7 @@ impl SpeechModel for Transducer {
                     sessions,
                     shape,
                     phrases,
-                    window: buffered.window,
-                    prompt: *prompt,
+                    prompt: Some(*prompt),
                 };
                 (
                     ModelStream::Buffered(Buffered::new(backend, Arc::clone(buffered))),
@@ -985,39 +977,6 @@ pub struct Encoding {
     count: usize,
 }
 
-/// Runs the buffered encoder on `features` (mel bin major, `window` frames), `valid` of them speech.
-fn encode_window(
-    sessions: &mut Sessions,
-    window: usize,
-    prompt: i64,
-    features: Vec<f32>,
-    valid: usize,
-) -> Result<Encoding, RecognizerError> {
-    let inputs = ort::inputs![
-        Tensor::from_array((dims(&[1, MEL_BINS, window]), features)).map_err(failed)?,
-        Tensor::from_array((dims(&[1]), vec![i64::try_from(valid).unwrap_or(i64::MAX)]))
-            .map_err(failed)?,
-        Tensor::from_array((dims(&[1]), vec![prompt])).map_err(failed)?,
-    ];
-    let outputs = sessions.encoder.run(inputs).map_err(failed)?;
-    let (shape, values) = outputs[0].try_extract_tensor::<f32>().map_err(failed)?;
-    let stride = shape
-        .get(2)
-        .and_then(|n| usize::try_from(*n).ok())
-        .ok_or_else(|| failed("the encoder returned an unexpected shape"))?;
-    let (_, length) = outputs[1].try_extract_tensor::<i64>().map_err(failed)?;
-    let count = length
-        .first()
-        .and_then(|n| usize::try_from(*n).ok())
-        .unwrap_or(0)
-        .min(stride);
-    Ok(Encoding {
-        values: values.to_vec(),
-        stride,
-        count,
-    })
-}
-
 /// The two things a buffered stream needs from the model; ONNX Runtime provides them, and tests a script.
 pub trait Backend: Clone + Send + 'static {
     /// # Errors
@@ -1037,24 +996,19 @@ pub trait Backend: Clone + Send + 'static {
     ) -> Result<Vec<Vec<usize>>, RecognizerError>;
 }
 
-/// The buffered model on ONNX Runtime.
+/// A buffered or TDT model on ONNX Runtime.
 #[derive(Clone)]
 pub struct OnnxBackend {
     sessions: Arc<Mutex<Sessions>>,
     shape: Arc<Shape>,
     phrases: Arc<PhraseTree>,
-    window: usize,
-    prompt: i64,
+    prompt: Option<i64>,
 }
 
 impl Backend for OnnxBackend {
     fn encode(&mut self, features: Vec<f32>, valid: usize) -> Result<Encoding, RecognizerError> {
         let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.shape.tdt {
-            encode_offline(&mut sessions, features, valid)
-        } else {
-            encode_window(&mut sessions, self.window, self.prompt, features, valid)
-        }
+        encode_window(&mut sessions, features, valid, self.prompt)
     }
 
     fn decode(
@@ -1079,17 +1033,25 @@ impl Backend for OnnxBackend {
     }
 }
 
-fn encode_offline(
+/// Runs an encoder on `features` (mel bin major), `valid` frames of them speech; `prompt` only for
+/// an encoder that takes one.
+fn encode_window(
     sessions: &mut Sessions,
     features: Vec<f32>,
-    window: usize,
+    valid: usize,
+    prompt: Option<i64>,
 ) -> Result<Encoding, RecognizerError> {
-    let inputs = ort::inputs![
+    let window = features.len() / MEL_BINS;
+    let mut inputs = Vec::from(ort::inputs![
         Tensor::from_array((dims(&[1, MEL_BINS, window]), features)).map_err(failed)?,
-        Tensor::from_array((dims(&[1]), vec![i64::try_from(window).unwrap_or(i64::MAX)]))
+        Tensor::from_array((dims(&[1]), vec![i64::try_from(valid).unwrap_or(i64::MAX)]))
             .map_err(failed)?,
-    ];
-    let outputs = sessions.encoder.run(inputs).map_err(failed)?;
+    ]);
+    if let Some(prompt) = prompt {
+        let prompt = Tensor::from_array((dims(&[1]), vec![prompt])).map_err(failed)?;
+        inputs.push(prompt.into());
+    }
+    let outputs = sessions.encoder.run(&inputs[..]).map_err(failed)?;
     let (shape, values) = outputs[0].try_extract_tensor::<f32>().map_err(failed)?;
     let stride = shape
         .get(2)
