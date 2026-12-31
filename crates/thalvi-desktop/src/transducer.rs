@@ -712,24 +712,20 @@ impl EncoderCache {
 #[derive(Clone)]
 struct Carried {
     encoder: EncoderCache,
-    /// `None` until the next decode, then the predictor primed with the blank token.
-    predictor: Option<Predictor>,
-    /// Where the text so far stands in the word list.
-    phrases: TreeState,
+    decoding: Decoding,
 }
 
 impl Carried {
     fn empty(shape: &CacheShape) -> Self {
         Self {
             encoder: EncoderCache::empty(shape),
-            predictor: None,
-            phrases: TreeState::default(),
+            decoding: Decoding::default(),
         }
     }
 
     /// The predictor must keep its text context while the encoder keeps its acoustic context.
     fn next_segment(&mut self) {
-        self.phrases = TreeState::default();
+        self.decoding.phrases = TreeState::default();
     }
 }
 
@@ -818,11 +814,7 @@ impl TransducerStream {
             sessions,
             &self.shape,
             &self.phrases,
-            &mut Decoding {
-                predictor: &mut self.carried.predictor,
-                phrases: &mut self.carried.phrases,
-                skip: &mut 0,
-            },
+            &mut self.carried.decoding,
             Encoded {
                 values: encoded,
                 stride: frames,
@@ -833,12 +825,14 @@ impl TransducerStream {
 }
 
 /// What the greedy search carries from one call to the next.
-pub struct Decoding<'a> {
+#[derive(Clone, Default)]
+pub struct Decoding {
     /// `None` until the next decode, then the predictor primed with the blank token.
-    predictor: &'a mut Option<Predictor>,
+    predictor: Option<Predictor>,
     /// Where the text so far stands in the word list.
-    phrases: &'a mut TreeState,
-    skip: &'a mut usize,
+    phrases: TreeState,
+    /// Frames the last TDT duration still skips.
+    skip: usize,
 }
 
 /// Encoder output, `stride` frames to a channel.
@@ -853,7 +847,7 @@ fn decode(
     sessions: &mut Sessions,
     shape: &Shape,
     tree: &PhraseTree,
-    carried: &mut Decoding<'_>,
+    carried: &mut Decoding,
     encoded: Encoded<'_>,
     range: std::ops::Range<usize>,
 ) -> Result<Vec<Vec<usize>>, RecognizerError> {
@@ -878,17 +872,17 @@ fn decode(
         let (next, emitted) = tdt_greedy(
             joiner,
             tree,
-            carried.phrases,
+            &mut carried.phrases,
             shape.blank,
             range.len(),
-            carried.skip,
+            &mut carried.skip,
         )?;
         joiner = next;
         emitted
     } else {
-        greedy(&mut joiner, tree, carried.phrases, range.len())?
+        greedy(&mut joiner, tree, &mut carried.phrases, range.len())?
     };
-    *carried.predictor = Some(joiner.predictor);
+    carried.predictor = Some(joiner.predictor);
     Ok(emitted)
 }
 
@@ -1039,7 +1033,7 @@ pub trait Backend: Clone + Send + 'static {
         encoded: &[f32],
         stride: usize,
         range: std::ops::Range<usize>,
-        carried: &mut Decoding<'_>,
+        carried: &mut Decoding,
     ) -> Result<Vec<Vec<usize>>, RecognizerError>;
 }
 
@@ -1068,7 +1062,7 @@ impl Backend for OnnxBackend {
         encoded: &[f32],
         stride: usize,
         range: std::ops::Range<usize>,
-        carried: &mut Decoding<'_>,
+        carried: &mut Decoding,
     ) -> Result<Vec<Vec<usize>>, RecognizerError> {
         let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         decode(
@@ -1114,23 +1108,6 @@ fn encode_offline(
     })
 }
 
-#[derive(Clone, Default)]
-struct ReplayState {
-    predictor: Option<Predictor>,
-    tree: TreeState,
-    skip: usize,
-}
-
-impl ReplayState {
-    fn decoding(&mut self) -> Decoding<'_> {
-        Decoding {
-            predictor: &mut self.predictor,
-            phrases: &mut self.tree,
-            skip: &mut self.skip,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 struct WordStart {
     frame: usize,
@@ -1151,7 +1128,7 @@ pub struct Replayed<B> {
     prefix: Vec<Vec<usize>>,
     /// The text the last snapshot showed, for a final to keep the words before its own tail.
     shown: Vec<Vec<usize>>,
-    anchor: ReplayState,
+    anchor: Decoding,
     /// Encoder frames committed since the last one that emitted a token.
     quiet: usize,
 }
@@ -1190,7 +1167,7 @@ impl<B: Backend> Replayed<B> {
             pieces,
             prefix: Vec::new(),
             shown: Vec::new(),
-            anchor: ReplayState::default(),
+            anchor: Decoding::default(),
             quiet: 0,
         }
     }
@@ -1233,12 +1210,9 @@ impl<B: Backend> Replayed<B> {
             from
         };
         if cut > from {
-            let committed = self.backend.decode(
-                &heard.values,
-                heard.stride,
-                from..cut,
-                &mut carried.decoding(),
-            )?;
+            let committed =
+                self.backend
+                    .decode(&heard.values, heard.stride, from..cut, &mut carried)?;
             self.quiet = if committed.iter().any(|tokens| !tokens.is_empty()) {
                 0
             } else {
@@ -1254,7 +1228,7 @@ impl<B: Backend> Replayed<B> {
             &heard.values,
             heard.stride,
             cut..heard.count,
-            &mut carried.decoding(),
+            &mut carried,
         )?);
         Ok(all)
     }
@@ -1267,20 +1241,17 @@ impl<B: Backend> Replayed<B> {
     }
 
     /// The whole stretch decoded afresh, and the state after it.
-    fn whole(&mut self, audio: &[f32]) -> Result<(Vec<Vec<usize>>, ReplayState), RecognizerError> {
+    fn whole(&mut self, audio: &[f32]) -> Result<(Vec<Vec<usize>>, Decoding), RecognizerError> {
         let heard = self.hear_padded(audio)?;
-        let mut state = ReplayState::default();
-        let frames = self.backend.decode(
-            &heard.values,
-            heard.stride,
-            0..heard.count,
-            &mut state.decoding(),
-        )?;
+        let mut state = Decoding::default();
+        let frames =
+            self.backend
+                .decode(&heard.values, heard.stride, 0..heard.count, &mut state)?;
         Ok((frames, state))
     }
 
     /// Commits `frames`, a whole stretch decoded into `state`, in place of the committed text.
-    fn adopt(&mut self, frames: &[Vec<usize>], state: ReplayState) {
+    fn adopt(&mut self, frames: &[Vec<usize>], state: Decoding) {
         self.quiet = 0;
         self.prefix = frames.to_vec();
         self.anchor = state;
@@ -1372,7 +1343,7 @@ impl<B: Backend> Replayed<B> {
             &heard.values,
             heard.stride,
             0..heard.count,
-            &mut ReplayState::default().decoding(),
+            &mut Decoding::default(),
         )?;
         if frames.iter().all(Vec::is_empty) {
             return Ok(None);
@@ -1459,7 +1430,7 @@ impl<B: Backend> SnapshotDecoder for Replayed<B> {
     fn next_segment(&mut self) {
         self.prefix.clear();
         self.shown.clear();
-        self.anchor = ReplayState::default();
+        self.anchor = Decoding::default();
         self.quiet = 0;
     }
 }
@@ -1474,8 +1445,7 @@ pub struct Buffered<B> {
     audio: Vec<f32>,
     /// Samples received that do not make a whole step yet.
     waiting: Vec<f32>,
-    predictor: Option<Predictor>,
-    tree: TreeState,
+    decoding: Decoding,
     /// Steps in a row whose new samples were all exactly zero.
     silent_steps: usize,
     /// A stretch of speech ended since the predictor was last made fresh.
@@ -1491,8 +1461,7 @@ impl<B: Backend> Buffered<B> {
             shape,
             audio: Vec::new(),
             waiting: Vec::new(),
-            predictor: None,
-            tree: TreeState::default(),
+            decoding: Decoding::default(),
             silent_steps: 0,
             stretch_ended: false,
             tail: None,
@@ -1538,16 +1507,9 @@ impl<B: Backend> Buffered<B> {
         let encoded: &[f32] = encoded_owned
             .as_deref()
             .map_or(&shape.silence, Vec::as_slice);
-        let emitted = self.backend.decode(
-            encoded,
-            shape.frames,
-            from..to,
-            &mut Decoding {
-                predictor: &mut self.predictor,
-                phrases: &mut self.tree,
-                skip: &mut 0,
-            },
-        )?;
+        let emitted = self
+            .backend
+            .decode(encoded, shape.frames, from..to, &mut self.decoding)?;
         self.tail = encoded_owned
             .filter(|_| to < shape.frames)
             .map(|values| (values, to));
@@ -1579,7 +1541,7 @@ impl<B: Backend> FrameDecoder for Buffered<B> {
             // Long digital silence has pushed everything said before out of the window, and a
             // predictor that still remembers it loses the first words of the next stretch.
             if self.stretch_ended && self.silent_steps >= shape.flush_steps {
-                self.predictor = None;
+                self.decoding.predictor = None;
                 self.silent_steps = 0;
                 self.stretch_ended = false;
             }
@@ -1608,17 +1570,12 @@ impl<B: Backend> FrameDecoder for Buffered<B> {
                 .any(|tokens| !tokens.is_empty()));
         };
         let mut backend = self.backend.clone();
-        let mut predictor = self.predictor.clone();
-        let mut tree = self.tree;
+        let mut decoding = self.decoding.clone();
         let emitted = backend.decode(
             encoded,
             self.shape.frames,
             *from..self.shape.frames,
-            &mut Decoding {
-                predictor: &mut predictor,
-                phrases: &mut tree,
-                skip: &mut 0,
-            },
+            &mut decoding,
         )?;
         Ok(emitted.iter().any(|tokens| !tokens.is_empty()))
     }
@@ -1645,7 +1602,7 @@ impl<B: Backend> FrameDecoder for Buffered<B> {
     }
 
     fn next_segment(&mut self) {
-        self.tree = TreeState::default();
+        self.decoding.phrases = TreeState::default();
         self.stretch_ended = true;
     }
 
@@ -2032,14 +1989,19 @@ mod tests {
                 time: vec![3.0],
                 length: 7,
             },
-            predictor: Some(Predictor {
-                output: vec![0.5],
-                states: [vec![0.1], vec![0.2]],
-            }),
-            phrases: TreeState::default(),
+            decoding: Decoding {
+                predictor: Some(Predictor {
+                    output: vec![0.5],
+                    states: [vec![0.1], vec![0.2]],
+                }),
+                ..Decoding::default()
+            },
         };
         carried.next_segment();
-        let predictor = carried.predictor.expect("the predictor keeps its context");
+        let predictor = carried
+            .decoding
+            .predictor
+            .expect("the predictor keeps its context");
         assert_eq!(predictor.output, [0.5]);
         assert_eq!(predictor.states, [vec![0.1], vec![0.2]]);
         assert_eq!(carried.encoder.channel, [1.0, 2.0]);
@@ -2095,7 +2057,7 @@ mod tests {
             encoded: &[f32],
             stride: usize,
             range: std::ops::Range<usize>,
-            carried: &mut Decoding<'_>,
+            carried: &mut Decoding,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
             assert_eq!(stride, FRAMES);
             self.seen.lock().unwrap().decodes.push(Decode {
@@ -2103,7 +2065,7 @@ mod tests {
                 fresh: carried.predictor.is_none(),
                 channel: encoded[..FRAMES].to_vec(),
             });
-            *carried.predictor = Some(Predictor::default());
+            carried.predictor = Some(Predictor::default());
             Ok(range.map(|frame| vec![frame]).collect())
         }
     }
@@ -2468,11 +2430,11 @@ mod tests {
             _encoded: &[f32],
             _stride: usize,
             range: std::ops::Range<usize>,
-            carried: &mut Decoding<'_>,
+            carried: &mut Decoding,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
             *self.decoded.lock().unwrap() += range.len();
             let at = carried.predictor.as_ref().map_or(0, |p| p.output.len());
-            *carried.predictor = Some(Predictor {
+            carried.predictor = Some(Predictor {
                 output: vec![0.0; at + range.len()],
                 ..Predictor::default()
             });
@@ -2549,7 +2511,7 @@ mod tests {
             _encoded: &[f32],
             _stride: usize,
             range: std::ops::Range<usize>,
-            _carried: &mut Decoding<'_>,
+            _carried: &mut Decoding,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
             let mut frames: Vec<_> = self
                 .frames
@@ -2741,7 +2703,7 @@ mod tests {
             _encoded: &[f32],
             _stride: usize,
             range: std::ops::Range<usize>,
-            _carried: &mut Decoding<'_>,
+            _carried: &mut Decoding,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
             let whole = range.start == 0;
             Ok(range
@@ -2812,7 +2774,7 @@ mod tests {
             _encoded: &[f32],
             _stride: usize,
             range: std::ops::Range<usize>,
-            _carried: &mut Decoding<'_>,
+            _carried: &mut Decoding,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
             let hears = |frame: usize| match (range.start, range.len()) {
                 (0, ..24) => true,
@@ -2880,7 +2842,7 @@ mod tests {
             encoded: &[f32],
             _stride: usize,
             range: std::ops::Range<usize>,
-            carried: &mut Decoding<'_>,
+            carried: &mut Decoding,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
             let predictor = carried.predictor.get_or_insert_with(Predictor::default);
             Ok(range
@@ -2947,7 +2909,7 @@ mod tests {
             encoded: &[f32],
             _stride: usize,
             range: std::ops::Range<usize>,
-            carried: &mut Decoding<'_>,
+            carried: &mut Decoding,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
             let predictor = carried.predictor.get_or_insert_with(Predictor::default);
             Ok(range
