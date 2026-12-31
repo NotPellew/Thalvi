@@ -330,7 +330,6 @@ pub mod module {
     pub const SHADOW_OFFSET: f32 = 6.0;
     pub const SHADOW_BLUR: f32 = 6.0;
     pub const FRAME_EDGE: f32 = 1.0;
-    pub const BEZEL_SHARE: f32 = 0.2;
     pub const INSET_SHADE_HEIGHT: f32 = 14.0;
     pub const SCANLINE: (f32, f32, f32) = (1.0, 3.0, 0.045);
     pub const VIGNETTE: (f32, f32, f32) = (18.0, 9.0, 0.3);

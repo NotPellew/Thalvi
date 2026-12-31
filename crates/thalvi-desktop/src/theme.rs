@@ -9,17 +9,6 @@ pub mod overlay;
 pub struct Color([u8; 4]);
 
 impl Color {
-    /// The colour as `#rrggbb` or `#rrggbbaa`.
-    #[must_use]
-    pub fn to_hex(self) -> String {
-        let [r, g, b, a] = self.0;
-        if a == 0xff {
-            format!("#{r:02x}{g:02x}{b:02x}")
-        } else {
-            format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
-        }
-    }
-
     /// Red, green, blue and alpha, each 0–255.
     #[must_use]
     pub const fn channels(self) -> [u8; 4] {

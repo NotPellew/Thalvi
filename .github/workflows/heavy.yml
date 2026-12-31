@@ -110,9 +110,9 @@ jobs:
   fuzz:
     name: fuzz
     needs: start
-    if: needs.start.outputs.superseded == 'false' && (inputs.scope || 'all') == 'all'
+    if: needs.start.outputs.superseded == 'false' && github.event_name != 'push' && (inputs.scope || 'all') == 'all'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: fuzz
@@ -139,13 +139,13 @@ jobs:
         working-directory: .
       - run: .github/scripts/gates fuzz-build
         working-directory: .
-      - name: run each target for 60 s from its seeds
+      - name: run each target for 5 minutes from its seeds
         run: |
           set -o pipefail
           status=0
           for target in $(cargo fuzz list); do
             echo "::group::$target"
-            if ! cargo fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=60 2>&1 | tee "$RUNNER_TEMP/$target.log"; then
+            if ! cargo fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=300 2>&1 | tee "$RUNNER_TEMP/$target.log"; then
               status=1
               echo "::error::$target crashed; its input is in the fuzz-artifacts artifact."
             fi
@@ -409,11 +409,12 @@ jobs:
     name: verified
     needs: [start, ci, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
     if: >-
+      !cancelled() &&
       github.ref == 'refs/heads/main' &&
       (inputs.scope || 'all') == 'all' &&
       needs.ci.result == 'success' &&
       needs.explore.result == 'success' &&
-      needs.fuzz.result == 'success' &&
+      (needs.fuzz.result == 'success' || needs.fuzz.result == 'skipped') &&
       needs.update-ab.result == 'success' &&
       needs.upgrade-from-release.result == 'success' &&
       needs.e2e-linux.result == 'success'

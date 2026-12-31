@@ -608,15 +608,6 @@ impl Chat {
         true
     }
 
-    /// How long the server has been starting, when it is not ready yet.
-    #[must_use]
-    pub fn starting_for(&self) -> Option<Duration> {
-        self.server
-            .as_ref()
-            .filter(|server| !server.ready)
-            .map(|server| server.spawned.elapsed())
-    }
-
     /// A server that answers, starting one if there is none or it ended. At most one process is
     /// started per call. `starting` is told, with whether this is a start again, before waiting
     /// for a server that is not ready. Dropping the call leaves a starting server starting.

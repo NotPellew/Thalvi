@@ -487,7 +487,7 @@ jobs:
       - if: needs.changes.outputs.issues != 'false'
         run: .github/scripts/gates issue-sync
 
-  # Heavy builds the targets in its own fuzz job.
+  # Heavy's nightly run builds the targets in its own fuzz job.
   fuzz-build:
     name: fuzz-build
     needs: changes
