@@ -47,86 +47,34 @@ pub struct Entry {
     pub dictation: Option<Dictation>,
 }
 
-/// How an entry is written to disk: the fields older builds know, with the cut-short mark
-/// carried in `cleanup` so a rollback can still open and append to the file. A file written
-/// by an earlier version of this change with a `length_stop` key still loads.
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct StoredEntry {
-    id: u64,
-    timestamp_ms: u64,
-    text: String,
-    target: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    route: Option<CaptureRoute>,
-    outcome: Outcome,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cleanup: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    corrected: Option<String>,
-    #[serde(default, skip_serializing)]
-    length_stop: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    dictation: Option<Dictation>,
-}
-
 const CUT_SHORT: &str = "cut short";
 const CUT_SHORT_SUFFIX: &str = "; cut short";
 
-fn stored_cleanup(cleanup: Option<String>, length_stop: bool) -> Option<String> {
-    if !length_stop {
-        return cleanup;
-    }
-    Some(match cleanup {
-        Some(cleanup) => format!("{cleanup}{CUT_SHORT_SUFFIX}"),
-        None => CUT_SHORT.to_owned(),
-    })
-}
-
-fn loaded_cleanup(cleanup: Option<String>) -> (Option<String>, bool) {
-    match cleanup {
-        Some(cleanup) if cleanup == CUT_SHORT => (None, true),
-        Some(cleanup) => match cleanup.strip_suffix(CUT_SHORT_SUFFIX) {
-            Some(cleanup) => (Some(cleanup.to_owned()), true),
-            None => (Some(cleanup), false),
-        },
-        None => (None, false),
-    }
-}
-
-impl From<Entry> for StoredEntry {
-    fn from(entry: Entry) -> Self {
-        Self {
-            id: entry.id,
-            timestamp_ms: entry.timestamp_ms,
-            text: entry.text,
-            target: entry.target,
-            route: entry.route,
-            outcome: entry.outcome,
-            cleanup: stored_cleanup(entry.cleanup, entry.length_stop),
-            corrected: entry.corrected,
-            length_stop: None,
-            dictation: entry.dictation,
+impl Entry {
+    /// The entry as it goes to disk. The cut-short mark moves into `cleanup`: older builds reject
+    /// a file with a key they do not know, and a rollback must still open and append to it.
+    pub(super) fn stored(mut self) -> Self {
+        if std::mem::take(&mut self.length_stop) {
+            self.cleanup = Some(match self.cleanup {
+                Some(cleanup) => format!("{cleanup}{CUT_SHORT_SUFFIX}"),
+                None => CUT_SHORT.to_owned(),
+            });
         }
+        self
     }
-}
 
-impl From<StoredEntry> for Entry {
-    fn from(entry: StoredEntry) -> Self {
-        let prior_length_stop = entry.length_stop.unwrap_or(false);
-        let (cleanup, marked) = loaded_cleanup(entry.cleanup);
-        Self {
-            id: entry.id,
-            timestamp_ms: entry.timestamp_ms,
-            text: entry.text,
-            target: entry.target,
-            route: entry.route,
-            outcome: entry.outcome,
-            cleanup,
-            corrected: entry.corrected,
-            length_stop: marked || prior_length_stop,
-            dictation: entry.dictation,
+    /// The entry as [`stored`](Self::stored) wrote it, with the mark back in `length_stop`.
+    pub(super) fn loaded(mut self) -> Self {
+        if let Some(cleanup) = &self.cleanup {
+            if cleanup == CUT_SHORT {
+                self.cleanup = None;
+                self.length_stop = true;
+            } else if let Some(cleanup) = cleanup.strip_suffix(CUT_SHORT_SUFFIX) {
+                self.cleanup = Some(cleanup.to_owned());
+                self.length_stop = true;
+            }
         }
+        self
     }
 }
 

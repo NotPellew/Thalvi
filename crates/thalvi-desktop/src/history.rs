@@ -11,7 +11,6 @@ use crate::metrics::now_ms;
 use crate::private;
 
 mod entry;
-use entry::StoredEntry;
 pub use entry::{Capture, Entry, Outcome};
 
 #[cfg(test)]
@@ -319,8 +318,8 @@ impl Store {
     fn read(&self) -> Result<Vec<Entry>, HistoryError> {
         let path = self.path()?;
         match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice::<Vec<StoredEntry>>(&bytes)
-                .map(|entries| entries.into_iter().map(Entry::from).collect())
+            Ok(bytes) => serde_json::from_slice::<Vec<Entry>>(&bytes)
+                .map(|entries| entries.into_iter().map(Entry::loaded).collect())
                 .map_err(|source| HistoryError::Corrupt {
                     path: path.to_owned(),
                     source,
@@ -340,7 +339,7 @@ impl Store {
             path: path.to_owned(),
             source,
         };
-        let stored: Vec<StoredEntry> = entries.iter().cloned().map(StoredEntry::from).collect();
+        let stored: Vec<Entry> = entries.iter().cloned().map(Entry::stored).collect();
         let json = serde_json::to_vec(&stored).map_err(|error| io(error.into()))?;
         if let Some(parent) = path.parent() {
             private::create_dir(parent).map_err(io)?;
