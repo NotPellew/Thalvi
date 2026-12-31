@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercises the GNOME AppImage teardown and the shared models-ready check used by both entry points.
+# Exercises the GNOME AppImage teardown and the shared models-ready check used by both packaged-app entry points.
 set -euo pipefail
 
 dir=$(dirname "$0")
@@ -68,22 +68,24 @@ if [[ $# -gt 0 ]]; then
   exit 0
 fi
 
-entry=appimage-smoke
 # shellcheck disable=SC2016 # literal string being matched, not an expansion
-if ! grep -Fxq 'source "$root/.github/scripts/e2e/gnome/unmount-appimage"' "$dir/$entry" ||
-   ! grep -Fxq '  unmount_image || rc=1' "$dir/$entry"; then
-  echo "$entry does not use shared unmount teardown" >&2
+if ! grep -Fxq 'source "$root/.github/scripts/e2e/gnome/unmount-appimage"' "$dir/appimage-smoke" ||
+   ! grep -Fxq '  unmount_image || rc=1' "$dir/appimage-smoke"; then
+  echo "appimage-smoke does not use shared unmount teardown" >&2
   exit 1
 fi
-# shellcheck disable=SC2016 # literal string being matched, not an expansion
-if ! grep -Fxq 'source "$root/.github/scripts/e2e/gnome/models-ready"' "$dir/$entry"; then
-  echo "$entry does not use the shared models-ready check" >&2
-  exit 1
-fi
-if grep -q '^models_ready()' "$dir/$entry"; then
-  echo "$entry still defines its own models_ready" >&2
-  exit 1
-fi
+for entry in "$dir/appimage-smoke" "$dir/../../e2e-linux"; do
+  name=$(basename "$entry")
+  # shellcheck disable=SC2016 # literal string being matched, not an expansion
+  if ! grep -Fxq 'source "$root/.github/scripts/e2e/gnome/models-ready"' "$entry"; then
+    echo "$name does not use the shared models-ready check" >&2
+    exit 1
+  fi
+  if grep -q '^models_ready()' "$entry"; then
+    echo "$name still defines its own models_ready" >&2
+    exit 1
+  fi
+done
 
 out=$(mktemp -d)
 models_dir=$(mktemp -d)
