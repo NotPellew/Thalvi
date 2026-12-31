@@ -214,22 +214,10 @@ pub fn toggle_text(paused: bool) -> &'static str {
     }
 }
 
-/// Whether there is a capture to cancel: until the delivery starts.
+/// Whether there is a capture to cancel: until the delivery starts. A running control is cancelled in the overlay.
 #[must_use]
 pub fn can_cancel(status: &Status) -> bool {
-    matches!(
-        status,
-        Status::Starting { .. }
-            | Status::Capturing { .. }
-            | Status::RecordingAudio { .. }
-            | Status::Pending { .. }
-            | Status::Writing { .. }
-            | Status::Thinking { .. }
-            | Status::StartingChat { .. }
-            | Status::Transcribing { .. }
-            | Status::Finishing { .. }
-            | Status::CleaningUp { .. }
-    )
+    status.cancellable() && !matches!(status, Status::Working { .. })
 }
 
 /// What the "Copy details" menu item offers.
@@ -705,6 +693,10 @@ mod tests {
             target: Some(kitty()),
             route: CaptureRoute::Task,
         };
+        let controlling = Status::Working {
+            target: Some(kitty()),
+            route: CaptureRoute::Control,
+        };
         for (status, cancellable) in [
             (Status::Paused, false),
             (Status::Listening, false),
@@ -730,6 +722,7 @@ mod tests {
                 true,
             ),
             (working, false),
+            (controlling, false),
             (
                 Status::Transcribing {
                     target: Some(kitty()),
