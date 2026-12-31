@@ -166,17 +166,16 @@ impl Module {
             } else {
                 Rgba::rgb(0xe1, 0xe4, 0xe7)
             },
-            mesh: if holo { 0.042 } else { scheme.mesh },
+            mesh: if holo { 0.042 } else { 0.06 },
         }
     }
 }
 
-/// Colours and border width for Neon and Plain in the requested system scheme.
+/// Colours for Neon and Plain in the requested system scheme.
 #[derive(Debug, PartialEq)]
 pub struct Neon {
     pub recording: [Rgba; 4],
     pub dictation: [Rgba; 4],
-    pub border: f32,
     pub state: StateColors,
     pub glass: Rgba,
     pub card: Rgba,
@@ -207,7 +206,6 @@ impl Neon {
             } else {
                 neon::BLUE_LIGHT
             },
-            border: f32::from(scheme.border_width),
             state: StateColors {
                 live: scheme.palette.live.into(),
                 quiet: scheme.palette.quiet.into(),

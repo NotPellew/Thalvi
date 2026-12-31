@@ -65,7 +65,7 @@ impl Neon {
         let rect = (left, art::LIST_TOP, WIDTH - 2.0 * left, list::height(rows));
         shadow(canvas, rect, art::CARD_RADIUS, theme);
         canvas.rect(rect, art::CARD_RADIUS, &Fill::Solid(theme.card));
-        canvas.outline(rect, art::CARD_RADIUS, theme.line, theme.border);
+        canvas.outline(rect, art::CARD_RADIUS, theme.line, art::BASE_EDGE);
         let inset = art::DRAFT_INSETS.0;
         list::draw(
             canvas,
@@ -258,7 +258,7 @@ fn pill_surface(canvas: &mut Canvas, theme: &Theme, tone: Tone, rect: (f32, f32,
     let radius = rect.3 / 2.0;
     shadow(canvas, rect, radius, theme);
     canvas.rect(rect, radius, &Fill::Solid(theme.glass));
-    canvas.outline(rect, radius, border, theme.border);
+    canvas.outline(rect, radius, border, art::BASE_EDGE);
 }
 
 struct PillText<'a> {
@@ -522,7 +522,12 @@ fn card(
     let height = 2.0 * art::BASE_EDGE + 2.0 * inset_y + text_height + extra;
     shadow(canvas, (left, top, width, height), radius, theme);
     canvas.rect((left, top, width, height), radius, &Fill::Solid(surface));
-    canvas.outline((left, top, width, height), radius, theme.line, theme.border);
+    canvas.outline(
+        (left, top, width, height),
+        radius,
+        theme.line,
+        art::BASE_EDGE,
+    );
     let text_left = left + art::BASE_EDGE + inset_x;
     let text_top = top + art::BASE_EDGE + inset_y;
     let scrolled = (count - shown) * style.line_height;

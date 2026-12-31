@@ -42,9 +42,7 @@ include!(concat!(env!("OUT_DIR"), "/palette.rs"));
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scheme {
     pub palette: Palette,
-    pub border_width: u8,
     pub opacity: f32,
-    pub mesh: f32,
 }
 
 /// A look's fixed palette, with a light scheme for Neon and Plain.
@@ -112,9 +110,7 @@ impl Style {
 fn plain_dark() -> Scheme {
     Scheme {
         palette: PLAIN_DARK_PALETTE,
-        border_width: 1,
         opacity: 1.0,
-        mesh: 0.0,
     }
 }
 
@@ -128,9 +124,7 @@ fn plain_light() -> Scheme {
 fn neon_dark() -> Scheme {
     Scheme {
         palette: NEON_DARK_PALETTE,
-        border_width: 1,
         opacity: 0.92,
-        mesh: 0.0,
     }
 }
 
@@ -138,25 +132,20 @@ fn neon_light() -> Scheme {
     Scheme {
         palette: NEON_LIGHT_PALETTE,
         opacity: 0.94,
-        ..neon_dark()
     }
 }
 
 fn holo() -> Scheme {
     Scheme {
         palette: HOLO_DARK_PALETTE,
-        border_width: 1,
         opacity: 0.45,
-        mesh: 0.05,
     }
 }
 
 fn gunmetal() -> Scheme {
     Scheme {
         palette: GUNMETAL_DARK_PALETTE,
-        border_width: 5,
         opacity: 1.0,
-        mesh: 0.06,
     }
 }
 
