@@ -937,7 +937,7 @@ function pasteKeysRow({ settings, controls, apply, backend, live, pasteKeys }: P
 }
 
 /** The voice activation switch: off, Thalvi keeps listening but only keybinds start a capture. */
-function wakeSwitch({ settings, controls, backend, apply }: PageContext): HTMLElement[] {
+function wakeSwitch({ settings, controls, backend, apply }: PageContext): HTMLElement {
   const state = el("div", { class: "state", role: "status" });
   let paused = false;
   const show = (): void => {
@@ -958,10 +958,8 @@ function wakeSwitch({ settings, controls, backend, apply }: PageContext): HTMLEl
   backend.onStatus(follow);
   backend.getStatus().then(follow, () => undefined);
   show();
-  return [
-    row("Start dictation by voice", null,
-      { node: toggle.node, field: toggle.field }, state),
-  ];
+  return row("Start dictation by voice", null,
+    { node: toggle.node, field: toggle.field }, state);
 }
 
 /** The key a `keydown` names as the settings file does, such as `Alt+KeyZ`; null for a modifier alone, except AltGr. */
@@ -1223,7 +1221,7 @@ const GNOME_KEY_HINTS: Readonly<Record<KeyGrant["kind"], string>> = {
 };
 
 /** The list of keybinds: each row's action, mode and key, adding a row, and the desktop's defaults. */
-function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement[] } {
+function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement } {
   const { settings, apply, keyDefaults, live, backend } = context;
   let grant = context.keyGrant;
   let shownRows: ReturnType<typeof keybindRow>[] = [];
@@ -1288,7 +1286,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
   };
   return {
     rows: gnome === null ? [list] : [list, gnome.node],
-    add: [row("Add a keybind", "Edit a key to dictate, write or record audio.", el("span", { class: "stack" }, add, restore, applied, problem))],
+    add: row("Add a keybind", "Edit a key to dictate, write or record audio.", el("span", { class: "stack" }, add, restore, applied, problem)),
   };
 }
 
@@ -1420,7 +1418,7 @@ function audioPaste({ keyGrant, settings, controls, apply, backend }: PageContex
 }
 
 function commands(context: PageContext): {
-  endings: HTMLElement[];
+  endings: HTMLElement;
   quiet: HTMLElement;
   appNames: HTMLDataListElement;
   apps: HTMLElement;
@@ -1462,7 +1460,7 @@ function commands(context: PageContext): {
   );
   const taskRows = tasks(context);
   return {
-    endings: [endingsRow],
+    endings: endingsRow,
     quiet,
     ...taskRows,
   };
@@ -1575,7 +1573,7 @@ interface SpeechRows {
   openings: HTMLElement;
   openingSetup: HTMLElement;
   formatting: HTMLElement[];
-  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "setup" | "style" | "formattingSetup" | "cleanup" | "prompt" | "appStyles", HTMLElement[]>;
+  chat: Record<"source" | "localRuntime" | "localModel" | "setup" | "style" | "formattingSetup" | "cleanup" | "prompt" | "appStyles", HTMLElement> & { endpoint: HTMLElement[] };
 }
 
 function speech(context: PageContext): SpeechRows {
@@ -2893,30 +2891,26 @@ function speech(context: PageContext): SpeechRows {
       serverApplied,
     ],
     chat: {
-      source: [row("Local or server", ["Run writing on this computer", "or a hosted service."], source, sourceNote)],
-      localRuntime: [localRuntime],
-      localModel: [localModel],
+      source: row("Local or server", ["Run writing on this computer", "or a hosted service."], source, sourceNote),
+      localRuntime,
+      localModel,
       endpoint: manualRows,
-      setup: [el("div", { class: "writing-setup" }, cleanupWhy, el("div", { class: "trow settings-jump" }, writingSetup))],
-      style: [row("Dictation style", ["Tone: As said, Polished, Casual or Notes.", "Shapes the pasted text; works offline."], dictationStyle)],
-      formattingSetup: [el("div", { class: "trow settings-jump" }, formattingSetup)],
-      cleanup: [
-        row(
-          "Clean up dictation",
-          "Tidies each dictation; cutting “um” is one fix.",
-          cleanup,
-        ),
-      ],
-      prompt: [details("chat/writing/prompt", "Edit writing prompt", [
+      setup: el("div", { class: "writing-setup" }, cleanupWhy, el("div", { class: "trow settings-jump" }, writingSetup)),
+      style: row("Dictation style", ["Tone: As said, Polished, Casual or Notes.", "Shapes the pasted text; works offline."], dictationStyle),
+      formattingSetup: el("div", { class: "trow settings-jump" }, formattingSetup),
+      cleanup: row(
+        "Clean up dictation",
+        "Tidies each dictation; cutting “um” is one fix.",
+        cleanup,
+      ),
+      prompt: details("chat/writing/prompt", "Edit writing prompt", [
         row("Writing prompt", "Standing rules the rewriter follows each time.", writingPromptField),
-      ])],
-      appStyles: [
-        row(
-          "App styles",
-          "A prompt for the app you write into.",
-          appStylesField,
-        ),
-      ],
+      ]),
+      appStyles: row(
+        "App styles",
+        "A prompt for the app you write into.",
+        appStylesField,
+      ),
     },
   };
 }
@@ -2927,7 +2921,7 @@ function openMicrophoneName(audio: AudioStatus): string {
   return audio.active;
 }
 
-function microphone({ settings, backend, controls, microphones, live, audio, apply }: PageContext): { banners: HTMLElement[]; listening: HTMLElement[]; active: HTMLElement[]; level: HTMLElement[]; device: HTMLElement[] } {
+function microphone({ settings, backend, controls, microphones, live, audio, apply }: PageContext): { banners: HTMLElement[]; listening: HTMLElement; active: HTMLElement; level: HTMLElement; device: HTMLElement } {
   const names = Array.isArray(microphones) ? microphones : [];
   const chosen = settings.microphone;
   const options: (readonly [string, string])[] = [
@@ -2984,44 +2978,34 @@ function microphone({ settings, backend, controls, microphones, live, audio, app
       refused,
       problem,
     ],
-    listening: [
-      row("Listening", "Turns the microphone on or off now.", {
-        node: listening.node,
-        field: listeningInput,
-      }),
-    ],
-    active: [
-      row("Active microphone", "The device actually open now.", {
-        node: active,
-        field: el("span", { id: uid("f") }),
-      }),
-    ],
-    level: [
-      row("Level", "Moves while Thalvi is listening or capturing.", {
-        node: meterNode,
-        field: el("span", { id: uid("f") }),
-      }),
-    ],
-    device: [chosenDevice],
+    listening: row("Listening", "Turns the microphone on or off now.", {
+      node: listening.node,
+      field: listeningInput,
+    }),
+    active: row("Active microphone", "The device actually open now.", {
+      node: active,
+      field: el("span", { id: uid("f") }),
+    }),
+    level: row("Level", "Moves while Thalvi is listening or capturing.", {
+      node: meterNode,
+      field: el("span", { id: uid("f") }),
+    }),
+    device: chosenDevice,
   };
 }
 
-function overlay({ settings, controls, apply }: PageContext): { show: HTMLElement[]; draft: HTMLElement[] } {
+function overlay({ settings, controls, apply }: PageContext): { show: HTMLElement; draft: HTMLElement } {
   return {
-    show: [
-      row("Show the overlay", ["Shows the floating indicator while dictating.", "Submit still shows its preview."],
-        controls.toggle(settings.overlay.show, (value) =>
-          apply((next) => {
-            next.overlay.show = value;
-          }), true)),
-    ],
-    draft: [
-      row("Show the draft", "The text so far, under the pill.",
-        controls.toggle(settings.overlay.draft, (value) =>
-          apply((next) => {
-            next.overlay.draft = value;
-          }), true)),
-    ],
+    show: row("Show the overlay", ["Shows the floating indicator while dictating.", "Submit still shows its preview."],
+      controls.toggle(settings.overlay.show, (value) =>
+        apply((next) => {
+          next.overlay.show = value;
+        }), true)),
+    draft: row("Show the draft", "The text so far, under the pill.",
+      controls.toggle(settings.overlay.draft, (value) =>
+        apply((next) => {
+          next.overlay.draft = value;
+        }), true)),
   };
 }
 
@@ -3270,26 +3254,24 @@ function tasks(context: PageContext): { appNames: HTMLDataListElement; apps: HTM
   };
 }
 
-function limits({ settings, controls, apply }: PageContext): HTMLElement[] {
+function limits({ settings, controls, apply }: PageContext): HTMLElement {
   const limits = settings.capture_limits;
-  return [
-    details(
-      "listening/capture-limits/limits",
-      `Details${changedSummary([["silence", limits.idle, 60], ["stop after", limits.max, 300]])}`,
-      [
-        row("Stop after silence", "No words for this long ends it, 10 to 600 s.",
-          controls.number(limits.idle, { min: 10, max: 600, step: 1, unit: "s" }, (value) =>
-            apply((next) => {
-              next.capture_limits.idle = value;
-            }))),
-        row("Stop after", "This long stops any capture, 60 to 3600 s.",
-          controls.number(limits.max, { min: 60, max: 3600, step: 1, unit: "s" }, (value) =>
-            apply((next) => {
-              next.capture_limits.max = value;
-            }))),
-      ],
-    ),
-  ];
+  return details(
+    "listening/capture-limits/limits",
+    `Details${changedSummary([["silence", limits.idle, 60], ["stop after", limits.max, 300]])}`,
+    [
+      row("Stop after silence", "No words for this long ends it, 10 to 600 s.",
+        controls.number(limits.idle, { min: 10, max: 600, step: 1, unit: "s" }, (value) =>
+          apply((next) => {
+            next.capture_limits.idle = value;
+          }))),
+      row("Stop after", "This long stops any capture, 60 to 3600 s.",
+        controls.number(limits.max, { min: 60, max: 3600, step: 1, unit: "s" }, (value) =>
+          apply((next) => {
+            next.capture_limits.max = value;
+          }))),
+    ],
+  );
 }
 
 interface SwitchOps {
@@ -3464,7 +3446,7 @@ function startingText(draft: Draft): string {
 }
 
 /** The last dictation: editable, with Copy, Reset and Delete. Editing sends and copies nothing. `deleted` runs once its history entry is gone too. */
-function lastDictation({ backend, live }: PageContext, deleted: () => void): { row: HTMLElement[]; refresh: () => void } {
+function lastDictation({ backend, live }: PageContext, deleted: () => void): { row: HTMLElement; refresh: () => void } {
   let current: Draft | null = null;
   const empty = el("p", { class: "note ok", tabindex: "-1" }, "Nothing to recover yet. The last dictation appears here, also when it failed or you cancelled it.");
   const outcome = el("p", { class: "note ok" });
@@ -3572,15 +3554,13 @@ function lastDictation({ backend, live }: PageContext, deleted: () => void): { r
   refresh();
 
   return {
-    row: [
-      row("Last dictation", ["Edit and copy your most recent text.", "Editing sends nothing."],
-        { node: el("div", { class: "stack wide" }, empty, editor, problem), field: text }),
-    ],
+    row: row("Last dictation", ["Edit and copy your most recent text.", "Editing sends nothing."],
+      { node: el("div", { class: "stack wide" }, empty, editor, problem), field: text }),
     refresh,
   };
 }
 
-function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement[]; entries: HTMLElement[]; recent: HTMLElement[]; clear: HTMLElement[] } {
+function history(context: PageContext): { last: HTMLElement; keep: HTMLElement; entries: HTMLElement; recent: HTMLElement; clear: HTMLElement } {
   const { settings, backend, controls, live, apply } = context;
   const last = lastDictation(context, refresh);
   const list = el("div", { class: "entries" });
@@ -3626,33 +3606,25 @@ function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement
 
   return {
     last: last.row,
-    keep: [
-      row("Keep a history", "Keeps a saved log of text and delivery outcomes.",
-        controls.toggle(settings.history.enabled, (value) =>
-          apply((next) => {
-            next.history.enabled = value;
-          }))),
-    ],
-    entries: [
-      row("Entries to keep", "The oldest go first past this number, 1 to 1000.",
-        controls.number(settings.history.limit, { min: 1, max: 1000, step: 1 }, (value) =>
-          apply((next) => {
-            next.history.limit = value;
-          }))),
-    ],
-    recent: [
-      row("Recent dictations", "Newest first. Delete removes the recording too.", el("div", { class: "stack wide" }, problem, list)),
-    ],
-    clear: [
-      row("Clear history", "Deletes entries, recordings and a damaged file.",
-        confirmed("Clear history", "Delete every entry and its recording? This cannot be undone.", "Yes, clear history", "Keep history", () => {
-          change(backend.clearHistory());
-        })[0]),
-    ],
+    keep: row("Keep a history", "Keeps a saved log of text and delivery outcomes.",
+      controls.toggle(settings.history.enabled, (value) =>
+        apply((next) => {
+          next.history.enabled = value;
+        }))),
+    entries: row("Entries to keep", "The oldest go first past this number, 1 to 1000.",
+      controls.number(settings.history.limit, { min: 1, max: 1000, step: 1 }, (value) =>
+        apply((next) => {
+          next.history.limit = value;
+        }))),
+    recent: row("Recent dictations", "Newest first. Delete removes the recording too.", el("div", { class: "stack wide" }, problem, list)),
+    clear: row("Clear history", "Deletes entries, recordings and a damaged file.",
+      confirmed("Clear history", "Delete every entry and its recording? This cannot be undone.", "Yes, clear history", "Keep history", () => {
+        change(backend.clearHistory());
+      })[0]),
   };
 }
 
-function about({ backend }: PageContext, build: Promise<BuildInfo>): HTMLElement[] {
+function about({ backend }: PageContext, build: Promise<BuildInfo>): HTMLElement {
   const version = el("output", { class: "badge" }, "…");
   const testBuild = el("span", { class: "badge build-badge", hidden: true });
   const problem = note();
@@ -3676,9 +3648,7 @@ function about({ backend }: PageContext, build: Promise<BuildInfo>): HTMLElement
       testBuild.hidden = false;
     })
     .catch(() => undefined);
-  return [
-    row("Version", null, { node: el("span", { class: "stack app-version" }, version, testBuild, problem), field: el("span", { id: uid("f") }) }),
-  ];
+  return row("Version", null, { node: el("span", { class: "stack app-version" }, version, testBuild, problem), field: el("span", { id: uid("f") }) });
 }
 
 const CHANNELS: readonly (readonly [UpdateChannel, string])[] = [
@@ -3713,7 +3683,7 @@ function updateText(update: UpdateState, version: string): string {
   }
 }
 
-function updates({ settings, backend, controls, live, apply }: PageContext, build: Promise<BuildInfo>): { banners: HTMLElement[]; channel: HTMLElement[]; check: HTMLElement[] } {
+function updates({ settings, backend, controls, live, apply }: PageContext, build: Promise<BuildInfo>): { banners: HTMLElement[]; channel: HTMLElement; check: HTMLElement } {
   let installed = "";
   let testBuild: BuildInfo["test"] = null;
   let latest: UpdateState = { phase: { state: "idle" }, notes: null, notice: null };
@@ -3794,15 +3764,11 @@ function updates({ settings, backend, controls, live, apply }: PageContext, buil
   );
   return {
     banners: [testNote, updateProblem, problem],
-    channel: [
-      row("Update channel", "Stable or Development.",
-        { node: el("span", { class: "stack" }, channel.node, switchNote), field: channel.field }),
-    ],
-    check: [
-      row("Check for updates", "Checks once a day and installs while idle.",
-        { node: el("span", { class: "num" }, check, notes), field: check },
-        el("div", { class: "state" }, status, notice)),
-    ],
+    channel: row("Update channel", "Stable or Development.",
+      { node: el("span", { class: "stack" }, channel.node, switchNote), field: channel.field }),
+    check: row("Check for updates", "Checks once a day and installs while idle.",
+      { node: el("span", { class: "num" }, check, notes), field: check },
+      el("div", { class: "state" }, status, notice)),
   };
 }
 
