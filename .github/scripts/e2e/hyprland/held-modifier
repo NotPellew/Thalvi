@@ -1,48 +1,14 @@
 #!/usr/bin/env bash
 # Proof for #780: does a paste still land as the dictated text while a second
 # virtual keyboard holds a modifier, on a strictly hosted Hyprland?
+# See .agents/skills/verify-thalvi/desktop.md, "Paste with a held modifier
+# (Hyprland, issue #780)" for the rig, targets, tools and proof cases.
 #
 #   .github/scripts/e2e/hyprland/held-modifier BIN OUT_DIR
 #
 # BIN is a thalvi-desktop debug build with libwebgpu_dawn.so beside it (see
-# .agents/skills/verify-thalvi/desktop.md, "Build the commit"). OUT_DIR receives
-# the measured table, per-case read-backs, the isolation proof and rig logs.
-#
-# The rig is the verify-thalvi nested Hyprland (headless KWin in a bwrap
-# sandbox, `thalvi-desktop-rig up`): nothing here touches the active desktop.
-# The targets are test targets only: the rig's victim terminal (foot, logging
-# every byte to typed.txt) and a minimal GTK 4 text field (gtk-field.py next to
-# this script) that logs every buffer change and clears on SIGUSR1. Each case
-# focuses one target, holds Ctrl, Alt or Shift down with a second virtual
-# keyboard, feeds the committed fixture (.github/scripts/e2e/fixtures/
-# dictation-feed.wav: wake word, the dictation, "paste that") through
-# `ctl feed`, and reads what the target received. The wake word starts the
-# capture and binds the focused window; "paste that" delivers it with
-# Hyprland's sendshortcut paste (Ctrl+V, or Ctrl+Shift+V into a terminal).
-#
-# The hold tool is vkhold.c (next to this script), built at run time: a virtual
-# keyboard that uploads the seat's own keymap. wtype cannot hold for this test
-# — it uploads a minimal keymap built from the keys it types (measured 1509
-# bytes without text, 1544 with, against the seat's 34206 on Hyprland 0.53.3),
-# and targets then cannot decode sendshortcut keys against it, so a wtype hold
-# measures wtype's keymap, not the modifier. One table row keeps a wtype hold
-# to record that artifact. Building the tools needs wayland-scanner, a C compiler
-# and the wayland-client dev files.
-#
-# Rows: "none" (no second keyboard), "keyboard" (second keyboard, full keymap,
-# no modifier held — separates the keyboard's presence from the modifier),
-# Ctrl/Alt/Shift (held with vkhold), and "Ctrl via wtype" (the stub-keymap
-# artifact).
-#
-# A connected keyboard is not proof a modifier is held, so each proof case also
-# asserts the real state: modwatch.c (built at run time like vkhold) maps a tiny
-# window and logs the seat's modifier mask as Wayland events; focusing it samples
-# the state at that moment. The expected mask must be observed before the feed
-# and again after delivery, before the hold is released — a hold that never
-# holds, or dies before the paste, is a rig error and fails the run. The samples
-# are recorded in OUT_DIR/held-state.txt. The wtype row keeps no assertion: its
-# artifact is the keymap, not the modifier. vkhold releases its key and zeroes
-# the modifiers on SIGTERM, so no later window is told a key is still down.
+# desktop.md, "Build the commit"). OUT_DIR receives the measured table,
+# per-case read-backs, the isolation proof and rig logs.
 #
 # HELD_TARGETS and HELD_MODS (space-separated) override the default matrix, so a
 # planted fault can be demonstrated against this exact script, e.g.
@@ -54,8 +20,7 @@
 # and calls no paid service. Exit 0 when every proof case arrives intact with
 # the expected modifier observed held before the feed and after delivery, 1 when
 # any proof case measured otherwise, a held-state assertion failed, or the rig
-# failed. Only virtual keyboards are measured here; a physical held keyboard is
-# a separate, unproven case.
+# failed.
 set -euo pipefail
 
 [[ $# -eq 2 && -x $1 ]] || { echo "usage: held-modifier BIN OUT_DIR" >&2; exit 2; }
