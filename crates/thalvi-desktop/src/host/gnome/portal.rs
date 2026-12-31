@@ -1,5 +1,6 @@
-//! The xdg-desktop-portal `RemoteDesktop` client behind a small seam: one keyboard-only session
-//! that presses keys, kept across pastes and closed when they stop, restored from a saved token.
+//! The xdg-desktop-portal client, and its `RemoteDesktop` interface behind a small seam: one
+//! keyboard-only session that presses keys, kept across pastes and closed when they stop, restored
+//! from a saved token.
 
 use std::collections::HashMap;
 use std::sync::mpsc;
@@ -9,16 +10,17 @@ use zbus::blocking::{Connection, MessageIterator, Proxy};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 /// The portal's well-known bus name and object path.
-const PORTAL_DEST: &str = "org.freedesktop.portal.Desktop";
-const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+pub(super) const PORTAL_DEST: &str = "org.freedesktop.portal.Desktop";
+pub(super) const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 /// The interface that presses keys; `Session` closes the session it opened.
 const REMOTE_DESKTOP: &str = "org.freedesktop.portal.RemoteDesktop";
-const SESSION_IFACE: &str = "org.freedesktop.portal.Session";
+pub(super) const SESSION_IFACE: &str = "org.freedesktop.portal.Session";
 /// Every Request's `Response` signal arrives on this interface at the request's own path.
 const REQUEST_IFACE: &str = "org.freedesktop.portal.Request";
 
 /// A permission dialog nobody answers must not hang delivery forever.
 const RESPONSE_WAIT: Duration = Duration::from_secs(60);
+const UNANSWERED: &str = "The desktop portal did not answer within a minute.";
 
 /// evdev keycodes `NotifyKeyboardKeycode` takes as `i32`: `Ctrl` left, `V`, `Return`.
 pub const CTRL_L: i32 = 29;
@@ -122,17 +124,23 @@ impl<P: Portal + ?Sized> Portal for std::sync::Arc<P> {
     }
 }
 
-/// The live portal on the session bus.
-pub struct RemoteDesktop {
-    connection: Connection,
-    /// [`RESPONSE_WAIT`], shorter in tests.
-    response_wait: Duration,
+/// One of the portal's interfaces, called over one connection.
+pub(super) struct Client {
+    pub(super) connection: Connection,
+    pub(super) interface: &'static str,
+    /// How long a request may wait for the user's answer, shorter in tests.
+    pub(super) response_wait: Duration,
+    /// What is said when that time runs out.
+    pub(super) unanswered: &'static str,
 }
 
-/// A portal method's `options` argument, an `a{sv}`.
-type Options<'a> = HashMap<String, Value<'a>>;
+/// The live `RemoteDesktop` portal on the session bus.
+pub struct RemoteDesktop(Client);
 
-fn options<'a>(entries: &[(&'a str, Value<'a>)]) -> Options<'a> {
+/// A portal method's `options` argument, an `a{sv}`.
+pub(super) type Options<'a> = HashMap<String, Value<'a>>;
+
+pub(super) fn options<'a>(entries: &[(&'a str, Value<'a>)]) -> Options<'a> {
     entries
         .iter()
         .map(|(key, value)| ((*key).to_owned(), value.clone()))
@@ -143,7 +151,7 @@ fn options<'a>(entries: &[(&'a str, Value<'a>)]) -> Options<'a> {
 const ACCESS_DENIED: &str = "org.freedesktop.DBus.Error.AccessDenied";
 const SERVICE_UNKNOWN: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
 const UNKNOWN_INTERFACE: &str = "org.freedesktop.DBus.Error.UnknownInterface";
-const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
+pub(super) const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
 const INVALID_ARGS: &str = "org.freedesktop.DBus.Error.InvalidArgs";
 
 /// Classifies a failed read of the `version` property. A running portal without `RemoteDesktop`
@@ -163,7 +171,7 @@ fn classify_version(error: &zbus::Error) -> PortalFailure {
 /// Classifies a method-call error by its D-Bus error name: no portal on the bus is the portal
 /// not ready, no `RemoteDesktop` interface is the portal missing, a denied key on a session is
 /// the session closed or revoked, anything else is a plain failure.
-fn classify(error: &zbus::Error) -> PortalFailure {
+pub(super) fn classify(error: &zbus::Error) -> PortalFailure {
     if let zbus::Error::MethodError(name, detail, _) = error {
         match name.as_str() {
             // A key on a closed or revoked session is denied (rig-verified).
@@ -184,7 +192,7 @@ fn classify(error: &zbus::Error) -> PortalFailure {
 }
 
 /// The spec drops the leading `:` of the unique name and turns `.` into `_` (`:1.42` becomes `1_42`).
-fn request_path_of(unique: &str, token: &str) -> Result<OwnedObjectPath, PortalFailure> {
+pub(super) fn request_path_of(unique: &str, token: &str) -> Result<OwnedObjectPath, PortalFailure> {
     let sender = unique.strip_prefix(':').unwrap_or(unique).replace('.', "_");
     OwnedObjectPath::try_from(format!("{PORTAL_PATH}/request/{sender}/{token}")).map_err(|_| {
         PortalFailure::Other("The portal's request path could not be built.".to_owned())
@@ -208,14 +216,80 @@ impl RemoteDesktop {
         if version < MIN_VERSION {
             return Err(PortalFailure::Missing);
         }
-        Ok(Self {
+        Ok(Self(Client {
             connection,
+            interface: REMOTE_DESKTOP,
             response_wait: RESPONSE_WAIT,
+            unanswered: UNANSWERED,
+        }))
+    }
+
+    /// `CreateSession` → `SelectDevices` → `Start`, in that order on one session. A session that
+    /// fails to start is closed, or a late yes would leave a grant open that nothing closes.
+    fn open(&self, restore_token: Option<&str>) -> Result<Opened, PortalFailure> {
+        let session = self.0.create_session()?;
+        let restore_token = self
+            .start(&session, restore_token)
+            .inspect_err(|_| self.0.abandon(&session, SESSION_IFACE))?;
+        Ok(Opened {
+            session: Session(session),
+            restore_token,
         })
     }
 
-    fn portal(&self) -> Result<Proxy<'_>, PortalFailure> {
-        Proxy::new(&self.connection, PORTAL_DEST, PORTAL_PATH, REMOTE_DESKTOP)
+    /// `SelectDevices` → `Start` on `session`; returns the new restore token, if the grant is
+    /// persisted.
+    fn start(
+        &self,
+        session: &OwnedObjectPath,
+        restore_token: Option<&str>,
+    ) -> Result<Option<String>, PortalFailure> {
+        let select_token = new_token("select");
+        let mut devices = vec![
+            ("handle_token", Value::new(select_token.as_str())),
+            ("types", Value::new(DEVICES_KEYBOARD)),
+            ("persist_mode", Value::new(PERSIST_UNTIL_REVOKED)),
+        ];
+        if let Some(restore_token) = restore_token {
+            devices.push(("restore_token", Value::new(restore_token)));
+        }
+        self.0.request(
+            "SelectDevices",
+            &(session, options(&devices)),
+            &select_token,
+        )?;
+        let start_token = new_token("start");
+        let results = self.0.request(
+            "Start",
+            &(
+                session,
+                String::new(),
+                options(&[("handle_token", Value::new(start_token.as_str()))]),
+            ),
+            &start_token,
+        )?;
+        // `restore_token` is present only when the grant is persisted; when absent the caller
+        // keeps any stored token unchanged.
+        Ok(results
+            .get("restore_token")
+            .and_then(|token| String::try_from(token.clone()).ok()))
+    }
+
+    fn key(&self, session: &Session, keycode: i32, pressed: bool) -> Result<(), PortalFailure> {
+        let state = u32::from(pressed);
+        self.0
+            .portal()?
+            .call(
+                "NotifyKeyboardKeycode",
+                &(session.0.clone(), options(&[]), keycode, state),
+            )
+            .map_err(|error| classify(&error))
+    }
+}
+
+impl Client {
+    pub(super) fn portal(&self) -> Result<Proxy<'_>, PortalFailure> {
+        Proxy::new(&self.connection, PORTAL_DEST, PORTAL_PATH, self.interface)
             .map_err(|_| PortalFailure::Missing)
     }
 
@@ -233,7 +307,7 @@ impl RemoteDesktop {
     /// Calls a Request method (`method`, `body` ending in its `options` with `handle_token`) and
     /// waits boundedly for its `Response` signal; `0` is success, `1` or `2` a refusal. A request
     /// without an answer in time is closed; closing its session alone leaves GNOME's dialog up.
-    fn request<B: serde::Serialize + zbus::zvariant::DynamicType>(
+    pub(super) fn request<B: serde::Serialize + zbus::zvariant::DynamicType>(
         &self,
         method: &str,
         body: &B,
@@ -272,9 +346,7 @@ impl RemoteDesktop {
         }
         let Ok(answer) = waiting.recv_timeout(self.response_wait) else {
             self.abandon(&returned, REQUEST_IFACE);
-            return Err(PortalFailure::Other(
-                "The desktop portal did not answer within a minute.".to_owned(),
-            ));
+            return Err(PortalFailure::Other(self.unanswered.to_owned()));
         };
         let message = answer
             .transpose()
@@ -294,9 +366,8 @@ impl RemoteDesktop {
         }
     }
 
-    /// `CreateSession` → `SelectDevices` → `Start`, in that order on one session. A session that
-    /// fails to start is closed, or a late yes would leave a grant open that nothing closes.
-    fn open(&self, restore_token: Option<&str>) -> Result<Opened, PortalFailure> {
+    /// `CreateSession`: the session the interface's other calls name.
+    pub(super) fn create_session(&self) -> Result<OwnedObjectPath, PortalFailure> {
         let create_token = new_token("create");
         let results = self.request(
             "CreateSession",
@@ -307,7 +378,7 @@ impl RemoteDesktop {
             &create_token,
         )?;
         // The spec types `session_handle` as `s`, but the live GNOME portal returns `o`.
-        let session = results
+        results
             .get("session_handle")
             .and_then(|handle| {
                 OwnedObjectPath::try_from(handle.clone()).ok().or_else(|| {
@@ -318,66 +389,11 @@ impl RemoteDesktop {
             })
             .ok_or_else(|| {
                 PortalFailure::Other("The portal's session answer held no session.".to_owned())
-            })?;
-        let restore_token = self
-            .start(&session, restore_token)
-            .inspect_err(|_| self.abandon(&session, SESSION_IFACE))?;
-        Ok(Opened {
-            session: Session(session),
-            restore_token,
-        })
-    }
-
-    /// `SelectDevices` → `Start` on `session`; returns the new restore token, if the grant is
-    /// persisted.
-    fn start(
-        &self,
-        session: &OwnedObjectPath,
-        restore_token: Option<&str>,
-    ) -> Result<Option<String>, PortalFailure> {
-        let select_token = new_token("select");
-        let mut devices = vec![
-            ("handle_token", Value::new(select_token.as_str())),
-            ("types", Value::new(DEVICES_KEYBOARD)),
-            ("persist_mode", Value::new(PERSIST_UNTIL_REVOKED)),
-        ];
-        if let Some(restore_token) = restore_token {
-            devices.push(("restore_token", Value::new(restore_token)));
-        }
-        self.request(
-            "SelectDevices",
-            &(session, options(&devices)),
-            &select_token,
-        )?;
-        let start_token = new_token("start");
-        let results = self.request(
-            "Start",
-            &(
-                session,
-                String::new(),
-                options(&[("handle_token", Value::new(start_token.as_str()))]),
-            ),
-            &start_token,
-        )?;
-        // `restore_token` is present only when the grant is persisted; when absent the caller
-        // keeps any stored token unchanged.
-        Ok(results
-            .get("restore_token")
-            .and_then(|token| String::try_from(token.clone()).ok()))
-    }
-
-    fn key(&self, session: &Session, keycode: i32, pressed: bool) -> Result<(), PortalFailure> {
-        let state = u32::from(pressed);
-        self.portal()?
-            .call(
-                "NotifyKeyboardKeycode",
-                &(session.0.clone(), options(&[]), keycode, state),
-            )
-            .map_err(|error| classify(&error))
+            })
     }
 
     /// Closes a request or session that nobody waits for any more.
-    fn abandon(&self, path: &OwnedObjectPath, interface: &'static str) {
+    pub(super) fn abandon(&self, path: &OwnedObjectPath, interface: &'static str) {
         if let Err(failure) = self.close(path, interface) {
             tracing::warn!("could not close {path}: {}", failure.sentence());
         }
@@ -404,7 +420,7 @@ impl RemoteDesktop {
 }
 
 /// A `handle_token` the portal echoes back in the request path; unique per call.
-fn new_token(what: &str) -> String {
+pub(super) fn new_token(what: &str) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     format!("thalvi_{what}_{}", NEXT.fetch_add(1, Ordering::Relaxed))
@@ -420,12 +436,12 @@ impl Portal for RemoteDesktop {
     }
 
     fn close(&self, session: &Session) -> Result<(), PortalFailure> {
-        RemoteDesktop::close(self, &session.0, SESSION_IFACE)
+        self.0.close(&session.0, SESSION_IFACE)
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::BTreeSet;
     use std::os::unix::net::UnixStream;
     use std::sync::{Arc, Mutex};
@@ -433,6 +449,34 @@ mod tests {
     use zbus::blocking::connection::Builder;
 
     use super::*;
+
+    /// Thalvi's end of a private connection, and the end a fake portal answers on.
+    pub fn connected() -> (Connection, Connection) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let serving = std::thread::spawn(|| {
+            Builder::async_io_unix_stream(theirs)
+                .server(zbus::Guid::generate())
+                .unwrap()
+                .p2p()
+                .build()
+                .unwrap()
+        });
+        let connection = Builder::async_io_unix_stream(ours).p2p().build().unwrap();
+        (connection, serving.join().unwrap())
+    }
+
+    /// Answers the request `token` names, as the user or GNOME would.
+    pub fn respond(bus: &Connection, token: &str, response: u32, results: Options<'_>) {
+        let request = request_path_of(":1.0", token).unwrap();
+        bus.emit_signal(
+            None::<&str>,
+            &request,
+            REQUEST_IFACE,
+            "Response",
+            &(response, results),
+        )
+        .unwrap();
+    }
 
     fn method_error(name: &str) -> zbus::Error {
         let message = zbus::Message::method_call("/", "Call")
@@ -488,17 +532,7 @@ mod tests {
     /// permission dialog nobody clicks, and grants everything else. The set holds the paths of
     /// the requests and sessions that are open.
     fn portal_with_an_unanswered_dialog() -> (RemoteDesktop, Arc<Mutex<BTreeSet<String>>>) {
-        let (ours, theirs) = UnixStream::pair().unwrap();
-        let serving = std::thread::spawn(|| {
-            Builder::async_io_unix_stream(theirs)
-                .server(zbus::Guid::generate())
-                .unwrap()
-                .p2p()
-                .build()
-                .unwrap()
-        });
-        let connection = Builder::async_io_unix_stream(ours).p2p().build().unwrap();
-        let bus = serving.join().unwrap();
+        let (connection, bus) = connected();
         let calls = MessageIterator::from(&bus);
         let open = Arc::new(Mutex::new(BTreeSet::new()));
         let objects = Arc::clone(&open);
@@ -548,20 +582,15 @@ mod tests {
                     open.insert(request.to_string());
                     continue;
                 }
-                bus.emit_signal(
-                    None::<&str>,
-                    &request,
-                    REQUEST_IFACE,
-                    "Response",
-                    &(0_u32, results),
-                )
-                .unwrap();
+                respond(&bus, &option("handle_token"), 0, results);
             }
         });
-        let portal = RemoteDesktop {
+        let portal = RemoteDesktop(Client {
             connection,
+            interface: REMOTE_DESKTOP,
             response_wait: Duration::from_secs(1),
-        };
+            unanswered: UNANSWERED,
+        });
         (portal, open)
     }
 

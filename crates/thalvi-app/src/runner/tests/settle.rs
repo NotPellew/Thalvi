@@ -32,6 +32,7 @@ async fn settled(
     outcome: &CaptureOutcome,
     ended: bool,
     expected_entries: usize,
+    cleanup: Option<&(String, Option<String>)>,
 ) -> (
     Option<Finished>,
     Vec<&'static str>,
@@ -67,7 +68,7 @@ async fn settled(
         watch_enabled: &watch_enabled,
         watch_cancel: &mut watch_cancel,
     }
-    .settle(outcome, None, ended, &bound, &mut key, |_, _| {})
+    .settle(outcome, cleanup, ended, &bound, &mut key, |_, _| {})
     .await;
     // The history is written on a blocking thread: wait for what it will hold.
     let entries = tokio::time::timeout(Duration::from_secs(10), async {
@@ -715,7 +716,7 @@ async fn a_capture_with_text_is_kept_once_and_reaches_no_host_when_a_control_end
     ];
     for (case, (outcome, ended, calls, history, window, draft)) in cases.into_iter().enumerate() {
         let label = format!("case {case}: {outcome:?}, ended {ended}");
-        let (finished, seen, entries, view) = settled(&outcome, ended, 1).await;
+        let (finished, seen, entries, view) = settled(&outcome, ended, 1, None).await;
         assert_eq!(finished.is_some(), !ended, "{label}");
         assert_eq!(seen, calls, "{label}");
         assert_eq!(entries.len(), 1, "{label}");
@@ -730,6 +731,46 @@ async fn a_capture_with_text_is_kept_once_and_reaches_no_host_when_a_control_end
             assert_eq!(view.id, 1, "{label}: offered once");
             assert_eq!(view.original, "hello world", "{label}");
         }
+    }
+}
+
+#[tokio::test]
+async fn a_draft_keeps_the_words_before_cleanup_only_when_they_are_given() {
+    for (case, how, raw, expected_raw, expected_history) in [
+        (
+            "cleanup changed the text",
+            Some("cleaned"),
+            Some("raw words"),
+            Some("raw words"),
+            Some("cleaned"),
+        ),
+        (
+            "cleanup failed or changed nothing",
+            Some("raw: failed"),
+            None,
+            None,
+            Some("raw: failed"),
+        ),
+        ("no cleanup", None, None, None, None),
+    ] {
+        let cleanup = how.map(|how| (how.to_owned(), raw.map(str::to_owned)));
+        let (_, _, entries, view) = settled(
+            &request(CaptureRoute::Paste, "cleaned text"),
+            false,
+            1,
+            cleanup.as_ref(),
+        )
+        .await;
+        assert_eq!(
+            view.as_ref().and_then(|view| view.raw.as_deref()),
+            expected_raw,
+            "{case}: the draft"
+        );
+        assert_eq!(
+            entries[0].cleanup.as_deref(),
+            expected_history,
+            "{case}: the history"
+        );
     }
 }
 

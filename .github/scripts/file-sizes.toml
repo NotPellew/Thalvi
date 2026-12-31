@@ -3,7 +3,7 @@
 # A raised limit is named under Guard changes in the PR.
 "crates/thalvi-app/src/agent.rs" = 3478
 "crates/thalvi-app/src/app.rs" = 1589
-"crates/thalvi-app/src/commands.rs" = 1293
+"crates/thalvi-app/src/commands.rs" = 1297
 "crates/thalvi-app/src/overlay.rs" = 1472
 "crates/thalvi-app/src/overlay/module.rs" = 1431
 "crates/thalvi-app/src/overlay/neon.rs" = 1346

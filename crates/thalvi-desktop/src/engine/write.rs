@@ -205,7 +205,7 @@ impl<C: CuePlayer + 'static> Writer<C> {
             return self.cleanup_fell_back(request, WritingError::Empty, decided, Some(started));
         }
         self.record_cleanup("cleaned", decided, Some(started));
-        self.cleanup.record = Some(("cleaned".to_owned(), raw.clone()));
+        self.cleanup.record = Some(("cleaned".to_owned(), (cleaned != raw).then_some(raw)));
         CaptureOutcome::Accepted(CaptureRequest {
             route: request.route,
             text: cleaned.to_owned(),
@@ -257,7 +257,7 @@ impl<C: CuePlayer + 'static> Writer<C> {
         (self.notice)(&note);
         self.cleanup.note = Some(note);
         self.record_cleanup(error.kind(), decided, asked);
-        self.cleanup.record = Some((format!("raw: {reason}"), request.text.clone()));
+        self.cleanup.record = Some((format!("raw: {reason}"), None));
         CaptureOutcome::Accepted(request)
     }
 

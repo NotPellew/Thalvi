@@ -2,7 +2,7 @@
 // `lists` puts at least two items in each Settings list, and `fail` and `slow` take comma-separated Settings operations.
 
 import { DownloadFailure } from "./contract.ts";
-import { OVERLAY_PREVIEW_STATES, type AudioStatus, type Backend, type BuildInfo, type ChatModelInfo, type Draft, type HistoryEntry, type Learning, type OverlayPreviewState, type PendingModel, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
+import { OVERLAY_PREVIEW_STATES, type AudioStatus, type Backend, type BuildInfo, type ChatModelInfo, type Draft, type HistoryEntry, type KeyGrant, type Learning, type OverlayPreviewState, type PendingModel, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
 import { LOOKS } from "./look.ts";
 import type { SettingsPatch } from "./patch.ts";
 
@@ -362,6 +362,16 @@ export function fakeBackend(params: URLSearchParams): Backend {
     update = next;
     for (const listener of updateListeners) listener(structuredClone(next));
   };
+  let keyGrant: KeyGrant | null = !params.has("gnome")
+    ? null
+    : params.has("gnome-problem")
+      ? { kind: "failed", reason: text("GNOME gave Thalvi no keys, because its dialog was closed without Add.") }
+      : { kind: "not_set_up" };
+  const keyGrantListeners: ((grant: KeyGrant) => void)[] = [];
+  const tellKeys = (next: KeyGrant): void => {
+    keyGrant = next;
+    for (const listener of keyGrantListeners) listener(next);
+  };
   const hyprland = params.has("hyprland");
   const installer = params.has("installer");
   const base = params.has("lists") ? fillLists(SETTINGS) : SETTINGS;
@@ -462,7 +472,16 @@ export function fakeBackend(params: URLSearchParams): Backend {
       return Promise.resolve();
     },
     onOpenPage: () => undefined,
-    getHoldKeyUnavailable: () => Promise.resolve(null),
+    getKeyGrant: () => Promise.resolve(keyGrant),
+    onKeyGrant: (listener) => keyGrantListeners.push(listener),
+    setUpKeys: () => {
+      tellKeys({ kind: "asking" });
+      setTimeout(() => {
+        tellKeys({ kind: "granted", triggers: saved.keys.map((bind) => `Press ${bind.key}`) });
+      }, 1500);
+      return Promise.resolve();
+    },
+    changeKeys: () => Promise.resolve(false),
     getAppStylesUnavailable: () => Promise.resolve(null),
     getCurrentApp: () => Promise.resolve({ app: text("firefox"), title: text("Gmail") }),
     getKeyDefaults: () =>

@@ -23,7 +23,7 @@ use thalvi_desktop::draft::Drafts;
 use thalvi_desktop::feed::{Clip, FeedEnd};
 use thalvi_desktop::history;
 use thalvi_desktop::hold::{Action, KeyBind};
-use thalvi_desktop::host::{Desktop, HoldWatch, Host, RequestServer, refusal};
+use thalvi_desktop::host::{Desktop, HoldWatch, Host, KeyRequest, RequestServer, refusal};
 use thalvi_desktop::keyring::{self, Keyring};
 use thalvi_desktop::learn::Learning;
 use thalvi_desktop::metrics::{Event, Recorder};
@@ -37,7 +37,7 @@ use crate::build::{self, BuildKind};
 use crate::client;
 use crate::commands;
 use crate::exit;
-use crate::key_watch::{replace_command, save_keys, watch_command, watch_hold_keys};
+use crate::key_watch::{follow_key_grant, replace_command, save_keys, watch_command};
 use crate::launch::{Launch, relaunch_shows_settings};
 use crate::menu_entry::{self, MenuEntry};
 use crate::model_switch::ModelSwitch;
@@ -144,6 +144,12 @@ impl SyncedConfig {
             apply(&current, &config);
         }
         Ok(())
+    }
+
+    /// Runs `act` on the config in use, under the save lock, so no save changes it meanwhile.
+    pub(crate) fn in_use(&self, act: impl FnOnce(&DesktopConfig)) {
+        let _save = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        act(&self.config());
     }
 
     fn remember(&self, change: impl FnOnce(&mut DesktopConfig)) -> Result<(), String> {
@@ -313,7 +319,7 @@ impl Drop for NamedDownloadGuard<'_> {
 /// What the commands and the tray menu reach.
 pub struct AppState {
     pub link: EngineLink,
-    saves: SyncedConfig,
+    pub(crate) saves: Arc<SyncedConfig>,
     pub overlay: Overlay,
     pub speech_downloads: SpeechDownloads,
     pub(crate) downloads: Arc<ActiveDownloads>,
@@ -353,9 +359,8 @@ pub struct AppState {
     /// Answers requests from outside, such as status bars and agents, until the app quits.
     request_server: Mutex<Option<RequestServer>>,
     /// Reports the hold key where the app sees the keyboard itself; empty elsewhere.
-    hold_watch: Mutex<Option<HoldWatch>>,
+    pub(crate) hold_watch: Mutex<Option<HoldWatch>>,
     command_watch: Mutex<Option<HoldWatch>>,
-    hold_unavailable: Option<&'static str>,
     /// Asks for update checks and tells what the update is doing.
     pub updates: Updates,
     /// What kind of build this is; a test build guards the menu and login entries.
@@ -458,10 +463,6 @@ impl AppState {
                 },
             },
         )?;
-        let mut held = watch_hold_keys(&config, &link, &delivery, false);
-        if let Some(notice) = held.refusal.take() {
-            link.send(Control::HoldKeyFailed(notice));
-        }
         let mut command_held = watch_command(&config, &link, false);
         if let Some(notice) = command_held.refusal.take() {
             link.send(Control::CommandKeyFailed(notice));
@@ -471,7 +472,7 @@ impl AppState {
         let state = Self {
             command_watch: Mutex::new(command_watch),
             link,
-            saves: SyncedConfig::new(store, config.clone()),
+            saves: Arc::new(SyncedConfig::new(store, config.clone())),
             overlay: Overlay::default(),
             speech_downloads: SpeechDownloads::default(),
             model_switch: ModelSwitch::default(),
@@ -494,8 +495,7 @@ impl AppState {
             login_problem: Mutex::new(None),
             menu_problem: Mutex::new(None),
             request_server: Mutex::new(None),
-            hold_watch: Mutex::new(held.watch),
-            hold_unavailable: held.unavailable,
+            hold_watch: Mutex::new(None),
             updates,
             build: build::kind(running),
             restarting: AtomicBool::new(false),
@@ -581,7 +581,7 @@ impl AppState {
         save_keys(
             &mut watch,
             keys_changed,
-            |keeping| watch_hold_keys(config, &self.link, &self.delivery, keeping),
+            |keeping| self.watch_keys(config, KeyRequest::Changed, keeping),
             write,
         )?;
         drop(watch);
@@ -634,12 +634,6 @@ impl AppState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-    }
-
-    /// Why this desktop offers no hold key; `None` where it does.
-    #[must_use]
-    pub fn hold_key_unavailable(&self) -> Option<&'static str> {
-        self.hold_unavailable
     }
 
     #[must_use]
@@ -817,7 +811,9 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
             commands::copy_report,
             commands::list_microphones,
             commands::open_recordings,
-            commands::get_hold_key_unavailable,
+            commands::get_key_grant,
+            commands::set_up_keys,
+            commands::change_keys,
             commands::get_app_styles_unavailable,
             commands::get_current_app,
             commands::get_key_defaults,
@@ -906,6 +902,8 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
     } = AppState::start(config, &app.package_info().version, whisper_helpers)?;
     state.restore_login(app);
     state.restore_menu_entry(&menu_entry::System::from_env());
+    // GNOME gives keys only to an app whose menu entry is there and names the program that runs.
+    state.start_keys(KeyRequest::Start);
     start_overlay(app, &state);
     let learning = Arc::clone(&state.learning);
     let handle = app.clone();
@@ -946,6 +944,7 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
             .show(drop);
     }
     follow_engine(app).map_err(|error| error.to_string())?;
+    follow_key_grant(app);
     follow_updates(app);
     run_updates(app, inbox, arrival);
     Ok(())

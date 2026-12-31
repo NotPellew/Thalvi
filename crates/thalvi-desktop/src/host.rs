@@ -33,7 +33,8 @@ pub const OVERLAY_TITLE: &str = "Thalvi overlay";
 /// The host for the desktop Thalvi runs on, and its status overlay's own surface and waker.
 #[cfg(target_os = "linux")]
 pub use linux::{
-    Desktop, OverlayPlan, OverlaySurface, OverlayWaker, Session, pid_running, status_announcer,
+    APP_ID, Desktop, OverlayPlan, OverlaySurface, OverlayWaker, Session, pid_running,
+    status_announcer,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{memory_held, return_freed_memory, spawn_helper};
@@ -256,6 +257,7 @@ impl RequestServer {
 /// key go if it was held.
 pub struct HoldWatch {
     _stop_on_drop: Box<dyn Send>,
+    configure: Option<Box<dyn Fn() -> bool + Send>>,
 }
 
 /// Where Thalvi's status goes for the desktop's screen reader.
@@ -269,7 +271,25 @@ impl HoldWatch {
     pub fn new(stop_on_drop: impl Send + 'static) -> Self {
         Self {
             _stop_on_drop: Box::new(stop_on_drop),
+            configure: None,
         }
+    }
+
+    /// As [`Self::new`], for a desktop where `configure` may open its own dialog to change the keys.
+    pub fn configurable(
+        stop_on_drop: impl Send + 'static,
+        configure: impl Fn() -> bool + Send + 'static,
+    ) -> Self {
+        Self {
+            configure: Some(Box::new(configure)),
+            ..Self::new(stop_on_drop)
+        }
+    }
+
+    /// Opens the desktop's own dialog to change the keys; false when it has none to open.
+    #[must_use]
+    pub fn configure(&self) -> bool {
+        self.configure.as_ref().is_some_and(|open| open())
     }
 }
 
@@ -292,6 +312,45 @@ pub enum HoldReport {
     Problem(String),
     /// The keys work again after the desktop reloaded its config.
     Working,
+}
+
+/// What the desktop tells while it watches the hold keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyReport {
+    Hold(HoldReport),
+    /// Where a desktop that hands out keys itself is with Thalvi's.
+    Grant(KeyGrant),
+    /// One call to that desktop, or one press of a key it gave, for the opt-in metrics.
+    Call(InputCall),
+}
+
+/// What a desktop that hands out keys itself, as GNOME does, has given Thalvi.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum KeyGrant {
+    /// The user has not set the keys up, or changed the rows since.
+    NotSetUp,
+    /// The desktop is asking the user.
+    Asking,
+    /// The keys work.
+    Granted {
+        /// What to press for each row, in the desktop's words; `None` when the user left it empty.
+        triggers: Vec<Option<String>>,
+    },
+    /// The keys do not work, and why.
+    Failed { reason: String },
+}
+
+/// Why the hold keys are watched now. A desktop that asks the user before it gives out keys asks
+/// only for something the user just did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyRequest {
+    /// Thalvi started.
+    Start,
+    /// The user changed the rows.
+    Changed,
+    /// The user asked to set the keys up.
+    SetUp,
 }
 
 /// A key held while the last key of a [`Shortcut`] is pressed.

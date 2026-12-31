@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Draft, HistoryEntry, Learning, OnDeviceEntry, Settings, SpeechEntry, Status, UpdateState, WakeModelInfo, WritingSettings } from "./contract.ts";
+import type { Draft, HistoryEntry, KeyGrant, Learning, OnDeviceEntry, Settings, SpeechEntry, Status, UpdateState, WakeModelInfo, WritingSettings } from "./contract.ts";
 import { DownloadFailure } from "./contract.ts";
 import settingsCss from "./settings.css?raw";
 import settingsLooksCss from "./settings-looks.css?raw";
@@ -4715,33 +4715,61 @@ describe("live controls", () => {
     );
   });
 
-  it("says why there are no keys where the desktop gives the app no way to see them", async () => {
+  it("sets the keys up in GNOME, shows what it granted and why it gave none", async () => {
     const style = document.head.appendChild(document.createElement("style"));
     style.textContent = settingsCss + settingsLooksCss;
     try {
-      const stub = stubBackend();
-      stub.backend.getHoldKeyUnavailable.mockResolvedValue("GNOME Wayland does not tell Thalvi when a key is let go.");
+      const stub = stubBackend({
+        ...SETTINGS,
+        keys: [
+          { action: "dictate", mode: "hold", key: "F9" },
+          { action: "write", mode: "toggle", key: "F10" },
+        ],
+      });
+      stub.backend.getKeyGrant.mockResolvedValue({ kind: "not_set_up" });
       mountSettings(root, stub.backend);
       await settle();
-      const listening = root.querySelector('section[data-page="listening"]');
-      const keys = Array.from(listening?.querySelectorAll(".grp > h2") ?? [])
-        .find((heading) => heading.textContent === "Keys")?.parentElement;
-      if (!(keys instanceof HTMLElement)) throw new Error("no Keys group");
-      expect(keys.querySelector("button")).toBeNull();
-      const notice = keys.querySelector<HTMLElement>('[role="status"]');
-      expect(notice?.textContent).toBe("GNOME Wayland does not tell Thalvi when a key is let go.");
-      // Painted, not only present: the group and its notice are laid out under the one Keys heading.
-      expect(getComputedStyle(keys).display).not.toBe("none");
-      expect(notice?.hidden).toBe(false);
-      expect(keys.querySelectorAll("h2")).toHaveLength(1);
-      expect(() => rowOf("Keys")).toThrow("no row Keys");
-      expect(() => rowOf("Key 1")).toThrow("no row Key 1");
+      const tell = stub.backend.onKeyGrant.mock.calls[0]?.[0] as (grant: KeyGrant) => void;
+      const keys = rowOf("Keys in GNOME");
+      const buttons = (): string[] => Array.from(keys.querySelectorAll("button"))
+        .filter((button) => getComputedStyle(button).display !== "none")
+        .map((button) => button.textContent);
+      const banner = keys.querySelector<HTMLElement>(".banner") as HTMLElement;
+      const SET_UP = "Set up keys in GNOME…";
+      const CHANGE = "Change in GNOME…";
+      const NOT_SET_UP = ["F9 · Hold · Dictate · not set up", "F10 · Toggle · Write · not set up"];
+      const states: [KeyGrant, string[], string, string][] = [
+        [{ kind: "not_set_up" }, NOT_SET_UP, SET_UP, ""],
+        [{ kind: "asking" }, NOT_SET_UP, SET_UP, ""],
+        [{ kind: "granted", triggers: ["Press F9", "Press <Control><Super>x"] }, ["F9 · Hold · Dictate · set in GNOME", "Ctrl+Super+X · Toggle · Write · set in GNOME"], CHANGE, ""],
+        [{ kind: "granted", triggers: ["Press F8", null] }, ["F8 · Hold · Dictate · set in GNOME", "No key · Toggle · Write · set one in GNOME"], CHANGE, ""],
+        [{ kind: "failed", reason: "The desktop portal did not answer." }, NOT_SET_UP, SET_UP, "The desktop portal did not answer."],
+      ];
+      for (const [grant, shown, button, reason] of states) {
+        if (grant.kind !== "not_set_up") tell(grant);
+        expect(["Key 1", "Key 2"].map((label) => rowOf(label).querySelector(".keys-bind")?.textContent)).toEqual(shown);
+        expect(buttons()).toEqual([button]);
+        expect(banner.hidden ? "" : banner.textContent).toBe(reason);
+      }
+
+      within(keys, SET_UP).click();
+      expect(stub.backend.setUpKeys).toHaveBeenCalledOnce();
+      tell({ kind: "granted", triggers: ["Press F9", "Press F10"] });
+      within(keys, CHANGE).click();
+      await settle();
+      expect(keys.textContent).toContain("Change them in GNOME’s own Settings: Apps → Thalvi → Global Shortcuts.");
+
+      // GNOME holds the keys, so no row records one; the rest of the row is edited as elsewhere.
+      within(rowOf("Key 2"), "Edit").click();
+      expect(() => within(rowOf("Key 2"), "Change…")).toThrow();
+      within(rowOf("Key 2"), "Remove").click();
+      await settle();
+      expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({ keys: [{ action: "dictate", mode: "hold", key: "F9" }] });
+      expect(rowOf("Key 1").querySelector(".keys-bind")?.textContent).toBe("F9 · Hold · Dictate · set in GNOME");
+
       expect(() => rowOf("Paste recordings")).toThrow("no row Paste recordings");
       expect(() => rowOf("Control key")).toThrow("no row Control key");
       expect(rowOf("Desktop control").textContent).toContain("Cancel on the overlay");
-      // A search filters it like any group without a matching row.
-      typeIn(root.querySelector<HTMLInputElement>('input[type="search"]') as HTMLInputElement, "microphone");
-      expect(getComputedStyle(keys).display).toBe("none");
     } finally {
       style.remove();
     }
@@ -5824,6 +5852,31 @@ describe("last dictation", () => {
     for (const line of expectedNotes) expect(notes()).toContain(line);
     expect(notes().some((line) => line.startsWith("Your fix:"))).toBe(false);
     if (corrected === null) expect(notes().some((line) => line.startsWith("Heard:"))).toBe(false);
+  });
+
+  it("shows the words before cleanup and puts them into the editor", async () => {
+    const cleaned = "Remind me to call the dentist tomorrow morning.";
+    const raw = "Remind me to call the dentist tomorow.";
+    const stub = await openDraft({ ...DRAFT, original: cleaned, text: cleaned, raw });
+    goTo("history");
+    expect(area().value).toBe(cleaned);
+    expect(notes()).toContain(`Before cleanup: ${raw}`);
+    expect(notes().some((line) => line.startsWith("Heard:"))).toBe(false);
+    within(section(), "Use before cleanup").focus();
+    within(section(), "Use before cleanup").click();
+    expect(area().value).toBe(raw);
+    expect(document.activeElement).toBe(area());
+    expect(stub.backend.editDraft).toHaveBeenLastCalledWith(raw);
+    expect(stub.backend.copyText).not.toHaveBeenCalled();
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    expect(within(section(), "Use before cleanup").disabled).toBe(true);
+  });
+
+  it("hides the words before cleanup when cleanup changed nothing", async () => {
+    await openDraft({ ...DRAFT, raw: null });
+    expect(notes().some((line) => line.startsWith("Before cleanup:"))).toBe(false);
+    expect(buttons()).toEqual(["Copy text", "Reset to original", "Delete"]);
+    expect(within(section(), "Use before cleanup").hidden).toBe(true);
   });
 
   it("takes a fix that arrives later, but keeps the user's own edit instead", async () => {

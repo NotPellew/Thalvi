@@ -22,15 +22,15 @@ fn dictation_waits_on_the_clipboard_without_any_key_or_focus_command() {
 }
 
 #[test]
-fn copying_sets_the_clipboard_and_empty_text_leaves_it_alone() {
+fn copying_sets_text_or_a_recording_on_the_clipboard_and_empty_text_leaves_it_alone() {
     let host = host(|_, _| Ok(String::new()));
     host.copy("kept", CopyKind::Requested).unwrap();
     host.copy("", CopyKind::Requested).unwrap();
-    assert!(matches!(
-        host.copy_audio(Path::new("/clip.wav"), None),
-        Err(HostError::Unsupported(_))
-    ));
-    assert_eq!(clipboard(&host), ["kept"]);
+    assert_eq!(
+        host.copy_audio(Path::new("/a clip.wav"), None),
+        Ok(AudioDelivery::Copied)
+    );
+    assert_eq!(clipboard(&host), ["kept", "file:///a%20clip.wav"]);
 }
 
 #[test]

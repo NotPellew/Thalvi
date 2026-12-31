@@ -16,7 +16,9 @@ use tauri::{AppHandle, Emitter, State};
 use thalvi_desktop::audio;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::entries::{self, Realtime};
-use thalvi_desktop::host::{AppMatchLimit, CopyKind, Desktop, Host, WebUrl, WindowApp};
+use thalvi_desktop::host::{
+    AppMatchLimit, CopyKind, Desktop, Host, KeyGrant, KeyRequest, WebUrl, WindowApp,
+};
 use thalvi_desktop::keyring::ApiKey;
 use thalvi_desktop::learn::LearningView;
 use thalvi_desktop::metrics::{Event, Recorder};
@@ -982,10 +984,26 @@ pub async fn copy_text(text: String, state: State<'_, AppState>) -> Result<(), S
         .map_err(|error| error.to_string())
 }
 
-/// Why this desktop offers no hold key, or `None` where it does.
+/// What a desktop that hands out keys itself has given Thalvi, or `None` where Thalvi binds them.
 #[tauri::command]
-pub fn get_hold_key_unavailable(state: State<'_, AppState>) -> Option<&'static str> {
-    state.hold_key_unavailable()
+pub fn get_key_grant(state: State<'_, AppState>) -> Option<KeyGrant> {
+    state.link.key_grant.borrow().clone()
+}
+
+/// Asks such a desktop for the keys; the answer arrives as the grant changes. GNOME gives keys only
+/// to an app in its menu, so this adds the entry where Thalvi writes it.
+#[tauri::command(async)]
+pub fn set_up_keys(state: State<'_, AppState>) {
+    if let Err(reason) = set_menu_entry(true, state.clone()) {
+        tracing::info!("the keys use the app menu entry that is there: {reason}");
+    }
+    state.start_keys(KeyRequest::SetUp);
+}
+
+/// Opens the desktop's own dialog to change the keys it gave; false when it has none.
+#[tauri::command(async)]
+pub fn change_keys(state: State<'_, AppState>) -> bool {
+    state.change_keys()
 }
 
 /// Why this desktop cannot match app styles, or `None` where it can.

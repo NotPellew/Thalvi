@@ -1,6 +1,6 @@
 // The settings window: sidebar, search, pages, and the one way a change is applied.
 
-import type { AudioStatus, Backend, Look, OpenAiEntry, RealtimeEntry, SeenLists, Settings, SpeechEntry, Status, WritingSettings } from "./contract.ts";
+import type { AudioStatus, Backend, KeyGrant, Look, OpenAiEntry, RealtimeEntry, SeenLists, Settings, SpeechEntry, Status, WritingSettings } from "./contract.ts";
 import { errorText } from "./contract.ts";
 import { createControls } from "./controls.ts";
 import { banner, el } from "./dom.ts";
@@ -42,7 +42,7 @@ interface Typing {
 /** What can hold an API key. */
 type KeyHolder = RealtimeEntry | OpenAiEntry | WritingSettings;
 
-type PageInputs = Pick<PageContext, "microphones" | "holdKeyUnavailable" | "appStylesUnavailable" | "keyDefaults" | "startAtLogin" | "menuEntry" | "pasteKeys">;
+type PageInputs = Pick<PageContext, "microphones" | "keyGrant" | "appStylesUnavailable" | "keyDefaults" | "startAtLogin" | "menuEntry" | "pasteKeys">;
 
 /** The sidebar's groups, in route order: what a dictation does, and the desktop around it. */
 const NAV_GROUPS: ReadonlyArray<readonly [label: string, pageIds: readonly string[]]> = [
@@ -188,6 +188,8 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
   let copyNote = "";
   let audio: AudioStatus = { selected: null, active: null, paused: false, problem: null };
   let status: Status = { state: "listening" };
+  /** The last grant the desktop told, which a read that started earlier must not replace. */
+  let latestGrant: KeyGrant | undefined;
   /** True while the pages are being replaced, when the old focused field's removal events must not save into the new settings. */
   let replacingPages = false;
   // Applies run one after another, each on top of the one before.
@@ -204,6 +206,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     words: () => undefined,
     wordsNotes: () => undefined,
     update: () => undefined,
+    keyGrant: () => undefined,
   };
   const controls = createControls(
     (atOnce = false) => (!atOnce && DURING_CAPTURE.includes(status.state) ? APPLIED_LATER_TEXT : APPLIED_TEXT),
@@ -489,13 +492,13 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     await queue;
     if (request !== loadRequest) return;
     const microphones = await backend.listMicrophones().catch((error: unknown) => ({ error: errorText(error) }));
-    const holdKeyUnavailable = await backend.getHoldKeyUnavailable();
+    const keyGrant = await backend.getKeyGrant();
     const appStylesUnavailable = await backend.getAppStylesUnavailable();
     const keyDefaults = await backend.getKeyDefaults();
     const startAtLogin = await backend.getStartAtLogin().catch((error: unknown): SwitchRead => ({ kind: "unreadable", message: errorText(error) }));
     const menuEntry = await backend.getMenuEntry().catch((error: unknown): SwitchRead => ({ kind: "unreadable", message: errorText(error) }));
     const pasteKeys = await backend.getPasteKeysSwitch().catch((error: unknown): PasteKeysRead => ({ kind: "unreadable", message: errorText(error) }));
-    const nextInputs: PageInputs = { microphones, holdKeyUnavailable, appStylesUnavailable, keyDefaults, startAtLogin, menuEntry, pasteKeys };
+    const nextInputs: PageInputs = { microphones, keyGrant, appStylesUnavailable, keyDefaults, startAtLogin, menuEntry, pasteKeys };
     // The settings are read and shown in the queue's turn, so no save lands between the two and gets lost.
     // The audio status is read after them, so an audio event during the reload is not overwritten by an older value.
     const shown = queue.then(async () => {
@@ -509,7 +512,7 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
       }));
       if (request !== loadRequest) return;
       audio = loadedAudio;
-      showSettings(loaded, nextInputs);
+      showSettings(loaded, { ...nextInputs, keyGrant: keyGrant === null ? null : latestGrant ?? keyGrant });
     });
     queue = shown.catch(() => undefined);
     await shown;
@@ -714,6 +717,11 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     if (progress.status === "done") refresh();
   });
   backend.onOpenPage(open);
+  backend.onKeyGrant((grant) => {
+    latestGrant = grant;
+    if (pageInputs !== null) pageInputs.keyGrant = grant;
+    live.keyGrant(grant);
+  });
   backend.onUpdate((state) => {
     live.update(state);
   });

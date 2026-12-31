@@ -15,7 +15,7 @@ use thalvi_desktop::feed::{Clip, Feed, FeedEnd};
 use thalvi_desktop::history::Store as History;
 use thalvi_desktop::hold::{HoldInput, KeyState, ListKey, Presses, Refusal};
 use thalvi_desktop::host::{
-    Desktop, HoldReport, HostError, StatusAnnouncer, WindowApp, status_announcer,
+    Desktop, HoldReport, HostError, KeyGrant, StatusAnnouncer, WindowApp, status_announcer,
 };
 use thalvi_desktop::learn::{FieldLimit, Learning};
 use thalvi_desktop::metrics::Recorder;
@@ -159,6 +159,8 @@ pub struct EngineLink {
     feeding: watch::Receiver<bool>,
     stopped: Mutex<std_mpsc::Receiver<()>>,
     key: HoldInput,
+    /// What a desktop that hands out keys itself has given; `None` where Thalvi binds them.
+    pub(crate) key_grant: watch::Sender<Option<KeyGrant>>,
     screen: watch::Sender<Screen>,
     pub last_writing_window: Arc<Mutex<Option<WindowApp>>>,
 }
@@ -274,6 +276,7 @@ impl EngineLink {
             feeding,
             stopped: Mutex::new(stopped),
             key,
+            key_grant: watch::Sender::new(None),
             screen,
             last_writing_window: Arc::clone(&last_writing_window),
         };

@@ -25,11 +25,11 @@ Start a capture by saying **"Hey Thalvi"** or holding a key (**F9** on Hyprland,
 
 ### Hold keys (push-to-talk)
 
-Hold **F9** (Hyprland) or **Alt+Z** (Windows) to dictate and release to paste immediately; hold **F10** / **Alt+X** to record audio. Writing has no default key: add one with **Add keybind** and the **Write** action. All keys are customizable in **Settings → Listening & keys** (including **AltGr** alone on Windows). Wake words can also be switched off for hold-key-only use.
+Hold **F9** (Hyprland and GNOME) or **Alt+Z** (Windows) to dictate and release to paste immediately; hold **F10** / **Alt+X** to record audio. Writing has no default key: add one with **Add keybind** and the **Write** action. All keys are customizable in **Settings → Listening & keys** (including **AltGr** alone on Windows). On GNOME, press **Set up keys in GNOME…** there first; GNOME then asks which keys to use and keeps them on Thalvi’s page in its own Settings. Wake words can also be switched off for hold-key-only use.
 
 Hold the **Record audio** key and release it to paste a WAV file into the app you were in, such as a chat that accepts attachments. Thalvi presses **Ctrl+V** only if that same window is still focused when you let go; otherwise the WAV stays on the clipboard for you to paste. Thalvi never presses Enter for audio. **Some apps upload a pasted file right away, before you press Send. T3 uploads it to the thread's environment, which can be a remote computer.** Check the attachment and remove it if needed.
 
-Terminals never get a pasted recording. Under **Recorded audio**, turn off **Paste recordings** to only copy the WAV everywhere, or add apps to **Don't paste in** to only copy it there.
+Terminals and GNOME never get a pasted recording, only a copy. Under **Recorded audio**, turn off **Paste recordings** to only copy the WAV everywhere, or add apps to **Don't paste in** to only copy it there.
 
 Moving jade ribbons show that you’re recording audio. With live drafts enabled and a local preview model available, **Audio only · Preview** appears above the words, even when you use a server for dictation. Only the WAV goes on the clipboard. If preview is unavailable or falls behind, **Recording audio** stays on screen and recording continues. Cancel discards both the recording and the preview.
 
@@ -43,7 +43,7 @@ Thalvi pastes via the clipboard (**Ctrl+V**, or **Ctrl+Shift+V** in known Linux 
 | --- | --- |
 | Hyprland | Full (auto-binds hold keys; targets window by PID) |
 | Windows | Full (global hook for hold keys; `AltGr` supported) |
-| GNOME Wayland | Clipboard only by default; the opt-in "Paste into the focused window" switch pastes via the desktop portal (wake word works; no hold keys or app styles; requires XWayland) |
+| GNOME Wayland | Clipboard only by default; the opt-in "Paste into the focused window" switch pastes via the desktop portal (wake word works; hold keys after **Set up keys in GNOME…** in Settings → Listening & keys, from GNOME 48; no app styles; requires XWayland) |
 
 ## Install
 

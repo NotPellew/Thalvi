@@ -452,8 +452,13 @@ export interface Backend {
   deleteDraft(id: number): Promise<void>;
   /** The tray asked for the settings page with this id. */
   onOpenPage(listener: (page: string) => void): void;
-  /** Why this desktop offers no hold key to dictate with, or null where it does. */
-  getHoldKeyUnavailable(): Promise<string | null>;
+  /** What a desktop that hands out keys itself, as GNOME does, has given Thalvi; null where Thalvi binds the keys. */
+  getKeyGrant(): Promise<KeyGrant | null>;
+  onKeyGrant(listener: (grant: KeyGrant) => void): void;
+  /** Asks that desktop for the keys, which opens its dialog; the answer arrives as the grant changes. */
+  setUpKeys(): Promise<void>;
+  /** Opens that desktop's own dialog to change the keys; false when it has none. */
+  changeKeys(): Promise<boolean>;
   /** Why this desktop cannot match app styles, or null where it can. */
   getAppStylesUnavailable(): Promise<string | null>;
   /** The app focused before Settings, or the last bound target; null when neither is known. */
@@ -515,6 +520,14 @@ export interface Backend {
   /** Opens the release page of the update being fetched or waiting; rejects with the plain reason it could not. */
   openReleaseNotes(): Promise<void>;
 }
+
+/** Where a desktop that hands out keys itself is with Thalvi's. */
+export type KeyGrant =
+  | { kind: "not_set_up" }
+  | { kind: "asking" }
+  /** What to press for each row, in the desktop's words, or null when the user left it empty. */
+  | { kind: "granted"; triggers: (string | null)[] }
+  | { kind: "failed"; reason: string };
 
 /** The key rows a desktop starts with, named as in `Settings`. */
 export interface KeyDefaults {
