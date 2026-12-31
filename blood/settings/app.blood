@@ -33,6 +33,8 @@ pub struct App {
     asking: str = ""
     server: Option<ServerForm> = .None
     writing_key: Secret = Secret {}
+    /// "On a server" is chosen for writing, and there is none yet.
+    writing_moves: bool = false
     /// The key being recorded: a row's name, or empty.
     recording: str = ""
     /// Whether the system delivers the keys to record, or the window's own must do.
@@ -397,6 +399,10 @@ pub fn App.settle(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random,
             if id != field.id { s.unsay(id) }
         }
         s.writing_key = Secret {}
+        if s.writing_moves && has_writing_server(s.store.used) {
+            s.writing_moves = false
+            s.unsay("writing.source")
+        }
     }
     if field.taking is .ModelFolder { s.fold("${field.id}.own") }
     if field.taking is .WakeFile { s.fold("wake.capture.model.own") }
@@ -422,6 +428,7 @@ priv fn App.writing_form(s: App) -> WritingForm {
         model: s.draft("writing.model", text_at(used, at("writing.model"), ""))
         prompt: s.draft("writing.prompt", s.saved_prompt())
         key: if s.writing_key.value().is_empty() { .None } else { .Some(s.writing_key.value()) }
+        moving: s.writing_moves && flag_at(used, at("writing.local"), false)
     }
 }
 
@@ -469,6 +476,16 @@ pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
             s.fold("$id.own")
             if id == "server" {
                 for entry in items_at(s.store.used, at("stt.entries")) { s.unsay("server.${text_at(entry, ["id"], "")}") }
+            }
+            if id == "writing.source" {
+                s.writing_moves = value == "manual" && !has_writing_server(s.store.used)
+                if s.writing_moves {
+                    let local = flag_at(s.store.used, at("writing.local"), false)
+                    if local { s.say(id, true, "The model on this computer is used until the server's address and model are saved.") }
+                    return
+                }
+                for field in ["writing.url", "writing.model", "writing.api_key"] { s.forget(field); s.unsay(field) }
+                s.writing_key = Secret {}
             }
             let note = if id == "server" { "server.$value" } else { id.clone() }
             if path.len() == 4 && path[1] == "entries" && path[3] == "model" { s.switch_model(id, value); return }
