@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage() {
   printf '%s\n' 'Usage: try-pr N | --back | --help' \
-    'Download and run PR N with its own settings, or return to Thalvi.AppImage.'
+    'Download and run PR N with its own settings and words, not synced, or return to Thalvi.AppImage.'
 }
 
 fail() {
@@ -87,12 +87,17 @@ fi
 
 if [[ $1 != --back ]]; then
   if [[ -f $settings/desktop.json ]]; then
-    install -m 600 -- "$settings/desktop.json" "$work/config"
+    jq 'del(.stt.words_folder)' "$settings/desktop.json" > "$work/config"
   else
     printf '{}\n' > "$work/config"
-    chmod 600 "$work/config"
   fi
   install -m 600 -- "$work/config" "$config"
+  words=${config%.json}.words.json
+  if [[ -f $settings/words.json ]]; then
+    install -m 600 -- "$settings/words.json" "$words"
+  else
+    rm -f -- "$words"
+  fi
   mv -fT -- "$work/image" "$image"
 fi
 

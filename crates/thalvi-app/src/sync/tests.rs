@@ -45,14 +45,17 @@ struct Computer {
 impl Computer {
     /// Starts the app on the config folder `name`.
     fn start(place: &Place, name: &str) -> (Self, UnboundedReceiver<Vec<String>>) {
-        let home = place.0.join(name);
-        std::fs::create_dir_all(&home).unwrap();
-        let path = home.join("desktop.json");
+        Self::start_on(place, &place.0.join(name).join("desktop.json"))
+    }
+
+    /// Starts the app on the config file `path`, which syncs when it is new.
+    fn start_on(place: &Place, path: &Path) -> (Self, UnboundedReceiver<Vec<String>>) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         if !path.exists() {
             let folder = json!({"stt": {"words_folder": place.shared()}});
-            std::fs::write(&path, folder.to_string()).unwrap();
+            std::fs::write(path, folder.to_string()).unwrap();
         }
-        let store = store_at(path);
+        let store = store_at(path.to_owned());
         let started = store.start().unwrap();
         assert_eq!(started.words_problem, None);
         let (shown, notes) = mpsc::unbounded_channel();
@@ -176,6 +179,55 @@ fn two_computers_that_share_a_folder_use_and_drop_each_others_entries() {
     let mut own = [one.file(&place), two.file(&place)];
     own.sort();
     assert_eq!(files, own, "each computer writes one file");
+}
+
+#[test]
+fn configs_in_one_folder_keep_their_own_words_and_only_the_one_that_syncs_writes_a_file() {
+    let place = Place::new("siblings");
+    let home = place.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let lists = json!({"stt": {"phrases": ["Private"]}}).to_string();
+    for name in ["desktop.json", "desktop.pr-12.json"] {
+        std::fs::write(home.join(name), &lists).unwrap();
+    }
+    let start = |name: &str| Computer::start_on(&place, &home.join(name)).0;
+    let (desktop, test) = (start("desktop.json"), start("desktop.pr-12.json"));
+    let work = start("work.json");
+    work.set_words(&["Thalvi"]);
+    work.read();
+
+    let words = [&desktop, &test, &work].map(Computer::words);
+    assert_eq!(words, [["Private"], ["Private"], ["Thalvi"]]);
+    let own = [&desktop, &test, &work].map(|config| config.copy().unwrap().file_name());
+    assert!(
+        own[0] != own[1] && own[1] != own[2] && own[0] != own[2],
+        "{own:?}"
+    );
+    assert_eq!([&desktop, &test].map(Local::folder), [None, None]);
+    let shared: Vec<_> = std::fs::read_dir(place.shared())
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .collect();
+    assert_eq!(shared, [work.file(&place)]);
+    let mut files: Vec<_> = std::fs::read_dir(&home)
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "desktop.json",
+            "desktop.pr-12.json",
+            "desktop.pr-12.words.json",
+            "words.json",
+            "work.json",
+            "work.words.json"
+        ]
+    );
+    for (name, words) in [("desktop.json", "Private"), ("work.json", "Thalvi")] {
+        assert_eq!(start(name).words(), [words], "after a restart");
+    }
 }
 
 #[test]

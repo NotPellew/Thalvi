@@ -35,7 +35,7 @@
   Where the paste touched a field edge, text added beyond it is not a correction while the pasted part stays byte-equal after trimming. Why: nothing outside that span is remembered, and field text never reaches metrics, logs or recordings.
   Windows keeps the UI Automation element focused for the whole watch. Hyprland uses AT-SPI `object:text-changed` events; Chromium and Electron on Hyprland need `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility`.
   Rejected: recording whole fields, keeping text typed outside the paste, adding words without a click, reading fields on GNOME until it exposes them.
-- **Words and replacements are records, synced through a folder the user already syncs.** `words.json` holds each entry with an ID, a time and a deleted flag; the newest change per ID wins; of two live ones for one thing the newest is used. In `stt.words_folder` each PC writes only its `thalvi-words-<device>.json` and reads all at start and on opening Settings.
+- **Words and replacements are records, synced through a folder the user already syncs.** `words.json` (`X.words.json` for another `X.json`) holds each entry with an ID, a time and a deleted flag; the newest change per ID wins; of two live ones for one thing the newest is used. In `stt.words_folder` each PC writes only its `thalvi-words-<device>.json` and reads all at start and on opening Settings.
   Why: a deletion must beat another PC's older copy, and a file with one writer gets no conflict copies. Blood reads them too: change the format in both (examples: `thalvi-desktop/tests/fixtures/words/`).
   Rejected: a server, one shared file, a timed check.
 - **Live words show only in the overlay.** Pasting starts when the capture ends.

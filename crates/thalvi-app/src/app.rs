@@ -924,7 +924,7 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
     tauri::async_runtime::spawn(sync::drive(passes, app.clone()));
     app.state::<AppState>().sync_words(Pass::Read);
     if let Some(problem) = app.state::<AppState>().words_problem.clone() {
-        let headline = "The word list couldn't move to its own file";
+        let headline = "The word list's own file can't be used";
         note_failure(&app.state::<AppState>().last_error, headline, problem);
     }
     serve_requests(app);

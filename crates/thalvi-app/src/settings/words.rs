@@ -2,7 +2,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{self, ErrorKind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,9 +14,6 @@ use thalvi_desktop::replacements::Replacements;
 
 use super::{Store, write_atomically};
 
-/// This computer's own copy of the records, beside the config.
-pub(super) const WORDS_FILE: &str = "words.json";
-
 /// The milliseconds since 1970, or 0 with a clock before that.
 fn now() -> u64 {
     SystemTime::now()
@@ -27,6 +24,16 @@ fn now() -> u64 {
 }
 
 impl Store {
+    /// This computer's own copy of the records: `words.json` for `desktop.json`, `X.words.json` for
+    /// any other `X.json`, so that configs in one folder share neither words nor a device ID.
+    fn words_path(&self) -> PathBuf {
+        if self.path.file_name() == Some("desktop.json".as_ref()) {
+            self.path.with_file_name("words.json")
+        } else {
+            self.path.with_extension("words.json")
+        }
+    }
+
     fn held(&self) -> MutexGuard<'_, Option<Book>> {
         self.words.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -40,18 +47,33 @@ impl Store {
     /// `write` is `write_atomically` outside tests.
     ///
     /// # Errors
-    /// Why the records can't be used. The lists then stay in the config file, which is unchanged.
+    /// Why the records can't be used. Lists in the config file then stay there, unchanged.
     pub(super) fn open_words(
         &self,
         config: &mut DesktopConfig,
         write: impl Fn(&Path, &str) -> io::Result<()>,
     ) -> Result<(), String> {
-        let path = self.sibling(WORDS_FILE);
+        let path = self.words_path();
+        let mut moved = Vec::new();
+        if !config.stt.phrases.is_empty() {
+            moved.push("phrases");
+        }
+        if !config.stt.replacements.is_empty() {
+            moved.push("replacements");
+        }
+        let in_config = !moved.is_empty();
         let unusable = |reason: String| {
+            let lists = if in_config {
+                format!(
+                    "The word list and replacements stay in {}",
+                    self.path.display()
+                )
+            } else {
+                "The words and replacements in that file are not in use".to_owned()
+            };
             format!(
-                "Thalvi can't use {}: {reason}. The word list and replacements stay in {} and are not synced.",
-                path.display(),
-                self.path.display()
+                "Thalvi can't use {}: {reason}. {lists} and are not synced.",
+                path.display()
             )
         };
         let saved = match std::fs::read(&path) {
@@ -73,17 +95,8 @@ impl Store {
         if saved.as_ref() != Some(&book) {
             self.write_words(&book, &write).map_err(unusable)?;
         }
-        let mut moved = Vec::new();
-        if !config.stt.phrases.is_empty() {
-            moved.push("phrases");
-        }
-        if !config.stt.replacements.is_empty() {
-            moved.push("replacements");
-        }
         // Lists that stayed there would come back at the next start, also entries deleted since.
-        if !moved.is_empty()
-            && let Err(reason) = self.drop_lists(&moved)
-        {
+        if in_config && let Err(reason) = self.drop_lists(&moved) {
             match &saved {
                 Some(before) => self.write_words(before, &write),
                 None => std::fs::remove_file(&path).map_err(|error| error.to_string()),
@@ -119,7 +132,10 @@ impl Store {
         write: impl Fn(&Path, &str) -> io::Result<()>,
     ) -> Result<(), String> {
         let json = book.to_json().map_err(|error| error.to_string())?;
-        let new = self.sibling("words.json.new");
+        let path = self.words_path();
+        let mut new = path.clone().into_os_string();
+        new.push(".new");
+        let new = PathBuf::from(new);
         let written = write(&new, &json)
             .and_then(|()| OpenOptions::new().write(true).open(&new)?.sync_all())
             .and_then(|()| std::fs::read(&new))
@@ -129,9 +145,7 @@ impl Store {
                 Ok(_) => Err("the new file did not read back as it was written".to_owned()),
                 Err(error) => Err(format!("the new file did not read back: {error}")),
             })
-            .and_then(|()| {
-                std::fs::rename(&new, self.sibling(WORDS_FILE)).map_err(|error| error.to_string())
-            });
+            .and_then(|()| std::fs::rename(&new, path).map_err(|error| error.to_string()));
         if written.is_err() {
             let _ = std::fs::remove_file(&new);
         }
@@ -188,7 +202,7 @@ impl Store {
         self.write_words(book, write_atomically).map_err(|reason| {
             format!(
                 "The word list and replacements could not be saved to {}: {reason}",
-                self.sibling(WORDS_FILE).display()
+                self.words_path().display()
             )
         })
     }

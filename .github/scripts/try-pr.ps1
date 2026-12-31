@@ -4,7 +4,7 @@ $ProgressPreference = 'SilentlyContinue'
 
 function Show-Usage {
     'Usage: try-pr.ps1 N | --back | --help'
-    'Silently install and start PR N, or reinstall the current channel and restore its settings.'
+    'Silently install and start PR N with word sync off, or reinstall the current channel and restore its settings.'
 }
 
 if ($args.Count -eq 1 -and $args[0] -eq '--help') {
@@ -24,6 +24,7 @@ $releases = "https://github.com/$repo/releases"
 $tag = 'desktop-test-builds'
 $settings = Join-Path $env:APPDATA 'thalvi'
 $config = Join-Path $settings 'desktop.json'
+$words = Join-Path $settings 'words.json'
 $backup = Join-Path $settings 'try-pr.backup'
 $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Thalvi'
 
@@ -88,10 +89,31 @@ function Save-Settings {
         if (Test-Path -LiteralPath $config) {
             Copy-Item -LiteralPath $config -Destination (Join-Path $stage 'desktop.json')
         }
+        if (Test-Path -LiteralPath $words) {
+            Copy-Item -LiteralPath $words -Destination (Join-Path $stage 'words.json')
+        }
         Move-Item -LiteralPath $stage -Destination $backup
     } finally {
         if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     }
+}
+
+function Restore-Setting([string]$Path) {
+    $saved = Join-Path $backup (Split-Path $Path -Leaf)
+    if (Test-Path -LiteralPath $saved) {
+        Copy-Item -LiteralPath $saved -Destination $Path -Force
+    } elseif (Test-Path -LiteralPath $Path) {
+        Remove-Item -LiteralPath $Path
+    }
+}
+
+function Disable-WordSync {
+    if (!(Test-Path -LiteralPath $config)) { return }
+    $form = Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (!$form.stt.words_folder) { return }
+    $form.stt.PSObject.Properties.Remove('words_folder')
+    # Thalvi refuses the byte order mark that Set-Content writes.
+    [IO.File]::WriteAllText($config, (ConvertTo-Json $form -Depth 100))
 }
 
 function Get-NormalBuild {
@@ -140,7 +162,10 @@ try {
         }
     }
     Stop-Thalvi
-    if ($choice -ne '--back') { Save-Settings }
+    if ($choice -ne '--back') {
+        Save-Settings
+        Disable-WordSync
+    }
 
     $install = Start-Process $installer -ArgumentList '/S', '/NS', '/UPDATE' -PassThru -Wait
     if ($install.ExitCode -ne 0) {
@@ -150,12 +175,8 @@ try {
     if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'The installer did not leave a Thalvi executable.' }
 
     if ($choice -eq '--back') {
-        $saved = Join-Path $backup 'desktop.json'
-        if (Test-Path -LiteralPath $saved) {
-            Copy-Item -LiteralPath $saved -Destination $config -Force
-        } elseif (Test-Path -LiteralPath $config) {
-            Remove-Item -LiteralPath $config
-        }
+        Restore-Setting $config
+        Restore-Setting $words
         Start-Process $exe
         Remove-Item -LiteralPath $backup -Recurse
     } else {

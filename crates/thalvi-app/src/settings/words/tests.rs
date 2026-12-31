@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use serde_json::json;
 
-use super::super::fakes::store_at;
+use super::super::fakes::{FakeKeyring, Fault, speech_key, store_at};
 use super::super::{StartedSettings, settings_json};
 use super::*;
 
@@ -208,7 +208,25 @@ fn a_words_file_that_cannot_be_read_is_kept_and_named() {
             "{problem}"
         );
         assert_eq!(config.stt.phrases.phrases(), ["Thalvi", "Cybrex2"]);
+        assert!(
+            problem.contains("stay in") && problem.contains("desktop.json"),
+            "{problem}"
+        );
         assert_eq!(home.text("desktop.json"), original);
+        assert_eq!(home.text("words.json"), text);
+
+        // A start before this one moved the lists out of the config file.
+        std::fs::write(home.0.join("desktop.json"), "{}").unwrap();
+        let started = home.store().start().unwrap();
+        assert_eq!(lists(&started.config), json!([null, null]));
+        let problem = started.words_problem.unwrap();
+        assert!(
+            problem.contains("words.json")
+                && problem.contains(reason)
+                && problem.contains("are not in use"),
+            "{problem}"
+        );
+        assert!(!problem.contains("desktop.json"), "{problem}");
         assert_eq!(home.text("words.json"), text);
     }
 }
@@ -252,6 +270,51 @@ fn a_save_writes_both_files_or_neither() {
     assert_eq!(saved.stt.phrases.phrases(), ["Cybrex2", "Kubernetes"]);
     assert_eq!(home.json("desktop.json")["stt"].get("phrases"), None);
     assert_eq!(home.started().1, saved);
+}
+
+#[test]
+fn a_save_that_changes_api_keys_keeps_the_lists_out_of_the_config_file() {
+    let mut original = filled();
+    original["stt"]["entries"] = json!([{"kind": "realtime", "id": "home", "name": "Home",
+        "active": true, "address": "ws://127.0.0.1:8012", "model": "m", "api_key": "old"}]);
+    let home = Home::new("keys", &original);
+    let keyring = FakeKeyring::default();
+    let path = home.0.join("desktop.json");
+    let store = Store::new(Some(path), keyring.keyring()).unwrap();
+    let config = store.start().unwrap().config;
+    let listless = || {
+        let stt = home.json("desktop.json")["stt"].clone();
+        assert_eq!(
+            (stt.get("phrases"), stt.get("replacements")),
+            (None, None),
+            "{stt}"
+        );
+    };
+    listless();
+
+    let mut form = settings_json(&config).unwrap();
+    form["stt"]["entries"][0]["api_key"] = json!("new");
+    form["stt"]["phrases"] = json!(["Kubernetes"]);
+    let config = store.save(form, &config).unwrap();
+    assert_eq!(speech_key(&config, "home"), "new");
+    assert_eq!(config.stt.phrases.phrases(), ["Kubernetes"]);
+    listless();
+
+    // The key can't be deleted: the save fails after it replaced both files.
+    keyring.fail(Fault::Delete);
+    let (words, desktop, held) = (
+        home.json("words.json"),
+        home.json("desktop.json"),
+        store.words(),
+    );
+    let mut form = settings_json(&config).unwrap();
+    form["stt"]["entries"][0]["api_key"] = json!("");
+    form["stt"]["phrases"] = json!(["Kubernetes", "Lost"]);
+    store.save(form, &config).unwrap_err();
+    assert_eq!(home.json("desktop.json"), desktop);
+    assert_eq!(home.json("words.json"), words);
+    assert_eq!(store.words(), held);
+    assert_eq!(store.start().unwrap().config, config);
 }
 
 #[test]
