@@ -48,16 +48,21 @@ for dir in "${path_dirs[@]}"; do
 done
 PATH=$no_xwin_path
 
-check() {
-  local want=$1 got
-  shift
+commit_change() {
   git switch -q --detach main
+  local file
   for file in "$@"; do
     mkdir -p "$(dirname "$file")"
     echo "$file" > "$file"
   done
   git add -A
   git commit -q --allow-empty -m change
+}
+
+check() {
+  local want=$1 got
+  shift
+  commit_change "$@"
   got=$("$script" HEAD~1 HEAD)
   if [[ $got != "$want" ]]; then
     printf 'FAIL %s: got %q, want %q\n' "$*" "$got" "$want" >&2
@@ -110,13 +115,7 @@ check all
 plan() {
   local want=$1 got out
   shift
-  git switch -q --detach main
-  for file in "$@"; do
-    mkdir -p "$(dirname "$file")"
-    echo "$file" > "$file"
-  done
-  git add -A
-  git commit -q --allow-empty -m change
+  commit_change "$@"
   if ! out=$(GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1); then
     printf 'FAIL plan %s: gates changed failed: %q\n' "$*" "$out" >&2
     status=1
@@ -167,83 +166,50 @@ plan "PLAN gates docs PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $deskto
 
 # windows-lint: with cargo-xwin on PATH, a desktop change plans the windows-lint row (Linux only).
 if [[ $(uname -s) == Linux ]]; then
-  git switch -q --detach main
-  mkdir -p crates/thalvi-desktop/src
-  echo 'pub fn x() {}' > crates/thalvi-desktop/src/x.rs
-  git add -A
-  git commit -q -m change
-  out=$(PATH="$fake_bin:$PATH" GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
-  if [[ $out != *"PLAN gates windows-lint"* ]]; then
-    printf 'FAIL windows-lint not planned for desktop change with cargo-xwin: %q\n' "$out" >&2
-    status=1
-  fi
+  windows_changed() {
+    local path=$PATH
+    [[ -z $1 ]] || path="$1:$PATH"
+    PATH=$path GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1
+  }
+  expect_windows() {
+    local out=$1 present=$2 absent=$3 label=$4
+    if [[ -n $present && $out != *"$present"* ]] || [[ -n $absent && $out == *"$absent"* ]]; then
+      printf 'FAIL %s: %q\n' "$label" "$out" >&2
+      status=1
+    fi
+  }
+
+  commit_change crates/thalvi-desktop/src/x.rs
+  expect_windows "$(windows_changed "$fake_bin")" 'PLAN gates windows-lint' '' \
+    'windows-lint not planned for desktop change with cargo-xwin'
 
   # windows-lint: an app-only change also plans windows-lint with cargo-xwin.
-  git switch -q --detach main
-  mkdir -p crates/thalvi-app/src
-  echo 'pub fn y() {}' > crates/thalvi-app/src/y.rs
-  git add -A
-  git commit -q -m change
-  out=$(PATH="$fake_bin:$PATH" GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
-  if [[ $out != *"PLAN gates windows-lint"* ]]; then
-    printf 'FAIL windows-lint not planned for app change with cargo-xwin: %q\n' "$out" >&2
-    status=1
-  fi
+  commit_change crates/thalvi-app/src/y.rs
+  expect_windows "$(windows_changed "$fake_bin")" 'PLAN gates windows-lint' '' \
+    'windows-lint not planned for app change with cargo-xwin'
 
-  # windows-lint: without cargo-xwin, the SKIPPED line appears and no PLAN row is emitted.
-  git switch -q --detach main
-  mkdir -p crates/thalvi-desktop/src
-  echo 'pub fn z() {}' > crates/thalvi-desktop/src/z.rs
-  git add -A
-  git commit -q -m change
-  out=$(GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
-  if [[ $out != *"SKIPPED windows-lint (cargo-xwin is not installed)"* ]]; then
-    printf 'FAIL windows-lint SKIPPED line missing without cargo-xwin: %q\n' "$out" >&2
-    status=1
-  fi
-  if [[ $out == *"PLAN gates windows-lint"* ]]; then
-    printf 'FAIL windows-lint planned without cargo-xwin: %q\n' "$out" >&2
-    status=1
-  fi
+  commit_change crates/thalvi-desktop/src/z.rs
+  expect_windows "$(windows_changed '')" 'SKIPPED windows-lint (cargo-xwin is not installed)' \
+    'PLAN gates windows-lint' 'windows-lint SKIPPED line missing without cargo-xwin'
 
   # windows-lint: with cargo-xwin and clang-cl but without llvm-rc, the SKIPPED line names llvm-rc.
   partial_bin=$(mktemp -d)
   for tool in cargo-xwin clang-cl; do
     cp "$fake_bin/$tool" "$partial_bin/$tool"
   done
-  out=$(PATH="$partial_bin:$PATH" GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
+  expect_windows "$(windows_changed "$partial_bin")" 'SKIPPED windows-lint (llvm-rc is not installed)' \
+    'PLAN gates windows-lint' 'windows-lint SKIPPED line does not name llvm-rc when it is the missing tool'
   rm -rf "$partial_bin"
-  if [[ $out != *"SKIPPED windows-lint (llvm-rc is not installed)"* ]]; then
-    printf 'FAIL windows-lint SKIPPED line does not name llvm-rc when it is the missing tool: %q\n' "$out" >&2
-    status=1
-  fi
-  if [[ $out == *"PLAN gates windows-lint"* ]]; then
-    printf 'FAIL windows-lint planned without llvm-rc: %q\n' "$out" >&2
-    status=1
-  fi
 
   # windows-lint: a speech-only change does not plan windows-lint even with cargo-xwin.
-  git switch -q --detach main
-  mkdir -p speech/asr
-  echo 'x' > speech/asr/app.py
-  git add -A
-  git commit -q -m change
-  out=$(PATH="$fake_bin:$PATH" GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
-  if [[ $out == *"PLAN gates windows-lint"* ]]; then
-    printf 'FAIL windows-lint planned for speech-only change: %q\n' "$out" >&2
-    status=1
-  fi
+  commit_change speech/asr/app.py
+  expect_windows "$(windows_changed "$fake_bin")" '' 'PLAN gates windows-lint' \
+    'windows-lint planned for speech-only change'
 
   # windows-lint: gates all includes the row in the plan with cargo-xwin.
-  git switch -q --detach main
-  echo '# change' > Cargo.toml
-  git add -A
-  git commit -q -m change
-  out=$(PATH="$fake_bin:$PATH" GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1)
-  if [[ $out != *"PLAN gates windows-lint"* ]]; then
-    printf 'FAIL windows-lint not in gates all plan with cargo-xwin: %q\n' "$out" >&2
-    status=1
-  fi
+  commit_change Cargo.toml
+  expect_windows "$(windows_changed "$fake_bin")" 'PLAN gates windows-lint' '' \
+    'windows-lint not in gates all plan with cargo-xwin'
 fi
 
 # hooks warning: printed when core.hooksPath is unset and CI is unset.
