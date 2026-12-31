@@ -166,7 +166,7 @@ where
             match next {
                 Ok(RecognizerEvent::Final(text)) => {
                     self.keep_interrupted_final(live, &text);
-                    if !live.session.behind() {
+                    if live.session.final_completes_input() {
                         break "final";
                     }
                 }

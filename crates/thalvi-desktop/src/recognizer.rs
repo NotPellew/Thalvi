@@ -332,6 +332,12 @@ pub trait RecognizerSession: Send {
         false
     }
 
+    /// Whether the final just received accounts for all input before release. A streaming
+    /// server can confirm one phrase without knowing how much audio is still outstanding.
+    fn final_completes_input(&self) -> bool {
+        !self.behind()
+    }
+
     /// Whether a hold release needs generated silence frames to flush the last word and reach an
     /// endpoint. True for streaming servers without an end-of-input message; false for sessions
     /// that flush themselves on [`input_ended`](Self::input_ended).

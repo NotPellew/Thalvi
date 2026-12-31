@@ -541,20 +541,9 @@ fn stretches_in(text: &str) -> Vec<i16> {
         .collect()
 }
 
-/// When the echo answers the final for stretch `id`, from the frame call after its last frame.
-fn final_at(id: i16, calls: &[Logged], origin: Instant, lag_ms: u64) -> Option<u64> {
-    let (index, logged) = calls.iter().enumerate().rev().find(
-        |(_, logged)| matches!(logged.call, EchoCall::Frame(Some(stretch)) if stretch == id),
-    )?;
-    calls[index + 1..]
-        .iter()
-        .find(|after| after.session == logged.session && matches!(after.call, EchoCall::Frame(_)))
-        .map(|after| millis(after.at.duration_since(origin)).saturating_add(lag_ms))
-}
-
 /// The stretches a hold owes its text, when rule 4 applies: it was not cancelled, it lasted the
 /// minimum, and the recognizer connected and answered well inside the engine's waits.
-fn owed(case: &Case, one: &Seen, rig: &Rig) -> Option<Vec<i16>> {
+fn owed(case: &Case, one: &Seen) -> Option<Vec<i16>> {
     let released = one.steps.iter().find(|(_, step)| step == "release")?.0;
     let pressed = one.steps.first()?.0;
     let held = Duration::from_millis(released - pressed);
@@ -567,35 +556,9 @@ fn owed(case: &Case, one: &Seen, rig: &Rig) -> Option<Vec<i16>> {
             Duration::from_millis(case.lag_ms) < FINISH_LIMIT / 3
         };
     (one.hold && !one.cancelled && held >= MIN_HOLD && inside).then(|| {
-        let complete = || {
-            one.said
-                .iter()
-                .filter(|said| said.spoken_before_release == said.frames)
-        };
-        if case.shape != Shape::Server {
-            return complete().map(|said| said.id).collect();
-        }
-        // Known bug #1437: a server session never says behind(), so a released hold ends at the
-        // first final after the release and loses the complete stretches behind it, also when the
-        // pause between them is longer than the server's own 600 ms (ENDPOINT_MS in
-        // speech/asr/thalvi_asr.py, stop_history_eou in speech/asr/pipeline.yaml). Connect 1200 ms,
-        // lag 45 ms, press at 1 ms, speak 240 ms at 80 ms, pause 640 ms, speak 240 ms at 960 ms,
-        // release at 1131 ms: accepted "w1". Until #1437 is fixed, rule 4 owes only the first of
-        // the late finals.
-        let calls = rig.echo.calls();
-        // Finals come in speaking order, so the first late stretch is the earliest late final.
-        let mut late = false;
-        complete()
-            .filter(
-                |said| match final_at(said.id, &calls, rig.origin, case.lag_ms) {
-                    Some(at) if at > released => {
-                        let first = !late;
-                        late = true;
-                        first
-                    }
-                    _ => true,
-                },
-            )
+        one.said
+            .iter()
+            .filter(|said| said.spoken_before_release == said.frames)
             .map(|said| said.id)
             .collect()
     })
@@ -606,7 +569,6 @@ fn check_capture(
     number: usize,
     one: &Seen,
     returned: &Returned,
-    rig: &Rig,
 ) -> Result<(), Broken> {
     if let Some(stuck) = &one.stuck {
         return Err(broke(1, format!("capture {number}: {stuck}")));
@@ -656,7 +618,7 @@ fn check_capture(
             ));
         }
     }
-    for id in owed(case, one, rig).unwrap_or_default() {
+    for id in owed(case, one).unwrap_or_default() {
         if !accepted.contains(&id) {
             return Err(broke(
                 4,
@@ -711,7 +673,7 @@ fn check(case: &Case, seen: &[Seen], rig: &Rig) -> Result<(), Broken> {
         let Some(returned) = returned.get(index) else {
             return Err(broke(1, format!("capture {} never returned", index + 1)));
         };
-        check_capture(case, index + 1, one, returned, rig)?;
+        check_capture(case, index + 1, one, returned)?;
     }
     check_sessions(&rig.echo)
 }
@@ -886,6 +848,28 @@ fn run(case: &Case) -> Result<(), String> {
             .map_err(|error| format!("Control: {error}"))?;
     }
     Ok(())
+}
+
+#[test]
+fn server_keeps_both_phrases_when_they_arrive_after_release() -> Result<(), String> {
+    run(&Case {
+        shape: Shape::Server,
+        connect_ms: 2817,
+        lag_ms: 1,
+        cue_ms: 0,
+        captures: vec![Capture {
+            idle_ms: 0,
+            phase_ms: 64,
+            start: Start::Hold { release_ms: 1680 },
+            // 640 ms between phrases exceeds the server's 600 ms endpoint. Only two precede release.
+            speech: vec![
+                Stretch { gap: 7, frames: 3 },
+                Stretch { gap: 8, frames: 3 },
+                Stretch { gap: 8, frames: 3 },
+            ],
+            cancel_ms: None,
+        }],
+    })
 }
 
 proptest! {
