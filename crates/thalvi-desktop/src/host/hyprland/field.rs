@@ -26,8 +26,6 @@ trait Object: Send + Sync {
 trait Source: Send + Sync {
     /// Whether a listener is connected and can deliver events.
     fn connected(&self) -> bool;
-    /// Whether the bus was tried and could not be reached.
-    fn unavailable(&self) -> bool;
     /// The oldest untaken event from `window`'s process since `since`, or none at `until`.
     fn wait(&self, since: Instant, window: u32, until: Instant) -> Option<Seen>;
 }
@@ -259,7 +257,6 @@ struct A11y {
     events: Events,
     pids: PidCache,
     connected: AtomicBool,
-    unavailable: AtomicBool,
     wanted: AtomicBool,
     generation: AtomicU64,
     connection: Mutex<Option<Connection>>,
@@ -271,7 +268,6 @@ impl A11y {
             events: Events::new(),
             pids: PidCache::default(),
             connected: AtomicBool::new(false),
-            unavailable: AtomicBool::new(false),
             wanted: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             connection: Mutex::new(None),
@@ -286,7 +282,6 @@ impl A11y {
         if self.generation.load(Ordering::Acquire) != generation {
             return;
         }
-        self.unavailable.store(true, Ordering::Release);
         self.connected.store(false, Ordering::Release);
         self.events.wake_all();
     }
@@ -296,7 +291,6 @@ impl A11y {
             return;
         }
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        self.unavailable.store(false, Ordering::Release);
         let source = Arc::clone(self);
         std::thread::Builder::new()
             .name("thalvi-a11y".to_owned())
@@ -371,7 +365,6 @@ impl A11y {
         if !self.active(generation) {
             return;
         }
-        self.unavailable.store(false, Ordering::Release);
         self.connected.store(true, Ordering::Release);
         self.events.wake_all();
 
@@ -436,10 +429,6 @@ impl Source for A11y {
         self.connected.load(Ordering::Acquire)
     }
 
-    fn unavailable(&self) -> bool {
-        self.unavailable.load(Ordering::Acquire)
-    }
-
     fn wait(&self, since: Instant, window: u32, until: Instant) -> Option<Seen> {
         self.events.wait(since, window, until)
     }
@@ -481,7 +470,7 @@ impl FieldProbe for Armed {
     fn field(self: Box<Self>, pasted: &str) -> Result<Box<dyn Field>, FieldLimit> {
         let until = self.since + WAIT;
         loop {
-            if self.source.unavailable() || !self.source.connected() {
+            if !self.source.connected() {
                 return Err(FieldLimit::NoAccessibility);
             }
             if Instant::now() >= until {
@@ -604,7 +593,6 @@ mod tests {
     struct FakeSource {
         waits: Arc<AtomicUsize>,
         events: Vec<(Instant, u32, FakeObject)>,
-        unavailable: bool,
         listener: bool,
     }
 
@@ -613,7 +601,6 @@ mod tests {
             Self {
                 waits,
                 events,
-                unavailable: false,
                 listener: true,
             }
         }
@@ -621,10 +608,7 @@ mod tests {
 
     impl Source for FakeSource {
         fn connected(&self) -> bool {
-            self.listener && !self.unavailable
-        }
-        fn unavailable(&self) -> bool {
-            self.unavailable
+            self.listener
         }
         fn wait(&self, since: Instant, window: u32, until: Instant) -> Option<Seen> {
             assert_eq!(until - since, WAIT, "the probe waits at most one second");
@@ -760,19 +744,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn the_probe_reports_no_accessibility_when_the_bus_is_unreachable() {
-        let waits = Arc::new(AtomicUsize::new(0));
-        let mut fake = FakeSource::new(vec![], waits);
-        fake.unavailable = true;
-        let source: Arc<dyn Source> = Arc::new(fake);
-        let probe = arm(&source);
-        assert!(matches!(
-            probe.field("text"),
-            Err(FieldLimit::NoAccessibility)
-        ));
     }
 
     #[test]
@@ -943,13 +914,13 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_of_an_earlier_listener_does_not_mark_the_bus_unreachable() {
+    fn a_failure_of_an_earlier_listener_does_not_disconnect_the_current_one() {
         let a11y = A11y::new();
         a11y.generation.store(2, Ordering::Release);
         a11y.connected.store(true, Ordering::Release);
         a11y.fail(1);
-        assert!(a11y.connected() && !a11y.unavailable());
+        assert!(a11y.connected());
         a11y.fail(2);
-        assert!(!a11y.connected() && a11y.unavailable());
+        assert!(!a11y.connected());
     }
 }

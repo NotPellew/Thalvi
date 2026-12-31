@@ -32,8 +32,8 @@ fn process(pid: u32, executable: &str, integrity: Option<u32>) -> Process {
 }
 
 #[derive(Default)]
-struct State {
-    foreground: Option<Hwnd>,
+pub(super) struct State {
+    pub(super) foreground: Option<Hwnd>,
     /// When set, `foreground` reports `window` from this many reads on, so a poll can win focus.
     foreground_after: Option<(usize, Hwnd)>,
     foreground_reads: usize,
@@ -66,10 +66,10 @@ struct State {
     list_keys: bool,
 }
 
-struct Fake(Mutex<State>);
+pub(super) struct Fake(Mutex<State>);
 
 impl Fake {
-    fn desktop() -> Self {
+    pub(super) fn desktop() -> Self {
         Self(Mutex::new(State {
             foreground: Some(NOTEPAD),
             processes: HashMap::from([
@@ -83,7 +83,7 @@ impl Fake {
         }))
     }
 
-    fn with(&self, change: impl FnOnce(&mut State)) {
+    pub(super) fn with(&self, change: impl FnOnce(&mut State)) {
         change(&mut self.0.lock().unwrap());
     }
 
