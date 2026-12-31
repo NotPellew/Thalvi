@@ -107,6 +107,33 @@ test "a session fails once the model is three seconds behind, not while it loads
     }
 }
 
+test "words from before the quiet are owed until the model has heard past them" {
+    // How far the model is behind the microphone, the pause before a "submit" counts, and when after the last word it does.
+    let cases: Vec<(u64, u64, u64)> = [(0, 3_000, 3_000), (400, 3_000, 3_000), (1_600, 3_000, 3_600), (0, 800, 800), (400, 800, 1_200)]
+    for (lag, pause, expected) in cases {
+        provide { std.sys.Clock.Test } {
+            let speech = LocalSpeech.new()
+            defer LocalSpeech.release(move speech)
+            let settings = NEMOTRON_SETTINGS
+            let s = LocalSession.open(speech, settings)
+            defer LocalSession.close(move s)
+            let t = Transcript {}
+            let _ = speech.heard.try_send(Heard { id: 1, news: .Ready(0) })
+            // Frame after frame comes in while it is quiet, and each is heard `lag` later.
+            let (quiet, free): (u64, u64) = (0, 0)
+            while free == 0 && quiet < 5_000 {
+                s.send(Vec.filled(1_280, 0i16))?
+                if quiet >= lag { let _ = speech.heard.try_send(Heard { id: 1, news: .Heard { frames: 1, events: [] } }) }
+                let _ = s.hear(mut t, 0)?
+                if quiet >= pause && !s.owes(quiet, pause) { free = quiet }
+                std.sys.Clock.Test.advance(std.time.millis(80))
+                quiet += 80
+            }
+            assert free + 80 >= expected && free <= expected + 80
+        }
+    }
+}
+
 test "a session is told in plain words why there is no model" {
     provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, OnnxSys, Recording.Off } {
         let speech = LocalSpeech.new()

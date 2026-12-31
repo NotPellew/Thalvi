@@ -870,7 +870,9 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
                 }
                 still = std.num.min(still, since_ms(ready_at))
             }
-            if !(due is .Nothing) && still >= wait {
+            // Words said after "submit" take it back, and a slow model has them late.
+            let late = !action.is_empty() && session.owes(quiet.ms(), wait)
+            if !(due is .Nothing) && still >= wait && !late {
                 // The words stood through the quiet, so there is nothing left to wait for.
                 ended = std.sys.Clock.now()
                 capture.taken(due, still)

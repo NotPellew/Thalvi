@@ -100,6 +100,9 @@ pub fn Hearing.end(mut h: Hearing) needs { Network } fails { SpeechError } {
     if h.local { h.here.end() } else { h.send(Vec.filled(SERVER_SILENCE, 0i16))? }
 }
 
+/// Whether words from before the last `quiet_ms` may still come, as `LocalSession.owes`. A server does not say how far it is.
+pub fn Hearing.owes(h: Hearing, quiet_ms: u64, settles_ms: u64) -> bool needs { std.sys.Clock } { h.local && h.here.owes(quiet_ms, settles_ms) }
+
 /// Whether every word before `end` is there. A server does not say, so for it this is `.None`.
 pub fn Hearing.is_done(h: Hearing) -> Option<bool> { if h.local { .Some(h.here.is_done()) } else { .None } }
 
