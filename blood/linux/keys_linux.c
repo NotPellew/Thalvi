@@ -23,6 +23,8 @@
 enum { ROWS = 32, EVENTS = 64, ENTERS = 2, ENTERED = 16, ARROWS = 3 };
 // What `hyprland_key_next` counts the keys of the open list from, above every row.
 enum { LIST_KEYS = 100 };
+// How long the guard tries to give the keys back.
+enum { GUARD_MS = 10000 };
 // The submap whose binds take the keys of the open list, and what they announce, in the order of those numbers.
 #define LIST_MAP "thalvi-blood"
 static const char *const LISTED[] = {"up", "down", "enter", "escape"};
@@ -166,9 +168,15 @@ static bool unbind(const row_t *row, const owners_t *owners) {
     return done;
 }
 
-static void give_back(const row_t *row) {
+// Whether no bind of ours was left on the key that could go.
+static bool give_back(const row_t *row) {
     owners_t owners;
-    if (row->refused == WORKS && find_owners(row, &owners)) unbind(row, &owners);
+    bool clean = true;
+    if (row->refused != WORKS) return true;
+    if (!find_owners(row, &owners)) return false;
+    for (int as = 0; as < SPELLINGS; as++) clean = clean && (!owners.ours[as] || owners.others[as]);
+    unbind(row, &owners);
+    return clean;
 }
 
 // Adds the binds of `then`, which end with a semicolon, to the list's submap. In one request: other programs bind keys too.
@@ -247,10 +255,20 @@ static void bind_arrows(void) {
     }
 }
 
-// Gives the keys of the list back to the app. The user's own submaps stay.
-static void leave_list(void) {
+// Gives the keys of the list back to the app, and whether they were its already. The user's own submaps stay.
+static bool leave_list(void) {
     const char *now = hyprland_ask("submap");
-    if (now && starts_with(now, LIST_MAP)) hyprland_command("dispatch submap reset");
+    bool open = now && starts_with(now, LIST_MAP);
+    if (open) hyprland_command("dispatch submap reset");
+    return now && !open;
+}
+
+static bool give_all_back(void) {
+    bool clean = leave_list();
+    for (uint32_t i = 0; i < keys.count; i++) clean = give_back(&keys.rows[i]) && clean;
+    for (uint32_t i = 0; i < ARROWS; i++) clean = give_back(&keys.arrows[i]) && clean;
+    for (uint32_t i = 0; i < ENTERS; i++) clean = give_back(&keys.enters[i]) && clean;
+    return clean;
 }
 
 // Notes that Enter was pressed in the window in front, in place of the oldest press.
@@ -272,10 +290,14 @@ void hyprland_key_guard(void) {
     if (!clipboard_receive(STDIN_FILENO, &keys, sizeof keys)) _exit(1);
     char byte;
     while (read(STDIN_FILENO, &byte, 1) < 0 && errno == EINTR) {}
-    leave_list();
-    for (uint32_t i = 0; i < keys.count; i++) give_back(&keys.rows[i]);
-    for (uint32_t i = 0; i < ARROWS; i++) give_back(&keys.arrows[i]);
-    for (uint32_t i = 0; i < ENTERS; i++) give_back(&keys.enters[i]);
+    // Hyprland can be busy for seconds, such as after a window was killed, so this goes on until nothing is left. When Hyprland has
+    // ended, there is nobody to ask.
+    for (int64_t begun = now_ms(); !give_all_back() && now_ms() - begun < GUARD_MS;) {
+        int alive = hyprland_connect(".socket.sock");
+        if (alive < 0) break;
+        close(alive);
+        usleep(10000);
+    }
     _exit(0);
 }
 
