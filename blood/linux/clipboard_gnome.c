@@ -158,8 +158,10 @@ void gnome_clipboard_serve(void) {
     formats[1] = x11_atom(x, "text/plain;charset=utf-8");
     formats[2] = x11_atom(x, "text/plain");
     bool app = true;
-    while (app || owned) {
+    for (;;) {
         take_events();
+        // Another program copied something, and no app is left that could.
+        if (!app && !owned) break;
         struct pollfd ready[] = {{.fd = xcb_get_file_descriptor(x), .events = POLLIN}, {.fd = app ? STDIN_FILENO : -1, .events = POLLIN}};
         if (poll(ready, 2, -1) > 0 && ready[1].revents) app = obey();
     }
