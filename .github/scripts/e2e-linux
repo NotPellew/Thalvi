@@ -52,6 +52,8 @@ fake_asr=$root/.github/scripts/e2e/fake-asr
 # shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/gnome/unmount-appimage"
 # shellcheck disable=SC1091 # sourced at runtime from the repository root
+source "$root/.github/scripts/e2e/await"
+# shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/hyprland/interrupts"
 # shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/hyprland/endings"
@@ -105,18 +107,6 @@ mkdir -p "$out" "$appimages"
 source "$root/.github/scripts/e2e/speech"
 export THALVI_RIG_BASE=$probe/rig
 export THALVI_RIG_APPIMAGES=$appimages
-
-await() {
-  local deadline=$((SECONDS + $1)) label=$2
-  shift 2
-  until "$@"; do
-    if (( SECONDS >= deadline )); then
-      echo "Timed out waiting for $label" >&2
-      return 1
-    fi
-    sleep 0.2
-  done
-}
 
 # The on-device Nemotron plus the default wake head: the app fetches the wake files at start even
 # with wake disabled, so the offline run needs them cached too.

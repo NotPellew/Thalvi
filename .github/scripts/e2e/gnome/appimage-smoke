@@ -22,6 +22,8 @@ rig=$root/.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
 check=$root/.github/scripts/e2e/gnome/check
 # shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/gnome/unmount-appimage"
+# shellcheck disable=SC1091 # sourced at runtime from the repository root
+source "$root/.github/scripts/e2e/await"
 source "$root/.github/scripts/e2e/gnome/models-ready"
 wav_src=$root/.github/scripts/e2e/fixtures/dictation-feed.wav
 expected=$(tr -d '\r' < "$root/.github/scripts/e2e/fixtures/dictation.txt")
@@ -37,18 +39,6 @@ mount_at=
 
 mkdir -p "$out"
 export THALVI_RIG_BASE=$probe/rig
-
-await() {
-  local deadline=$((SECONDS + $1)) label=$2
-  shift 2
-  until "$@"; do
-    if (( SECONDS >= deadline )); then
-      echo "Timed out waiting for $label" >&2
-      return 1
-    fi
-    sleep 0.2
-  done
-}
 
 copy_models() {
   local src=$1 dst=$2
