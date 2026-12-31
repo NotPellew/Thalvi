@@ -813,6 +813,7 @@ mod tests {
     use thalvi_desktop::host::OverlayFrame;
 
     use super::*;
+    use crate::overlay::pixels::{pixel, point};
     use thalvi_desktop::{config::Look, theme::Style};
 
     fn built_in(finish: Finish) -> Theme {
@@ -843,12 +844,7 @@ mod tests {
         TEXT.with_borrow_mut(use_text)
     }
 
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the overlay's size in pixels at scale 1"
-    )]
-    const COLUMNS: usize = WIDTH as usize;
+    const COLUMNS: usize = pixel(WIDTH);
 
     /// The ink of `line` along the ticker's row: the strongest alpha in each column.
     fn ink(line: &Line, blink_on: bool) -> Vec<u8> {
@@ -857,12 +853,7 @@ mod tests {
         let mut frame = OverlayFrame::default();
         canvas.frame_into(&mut frame);
         let width = frame.width as usize;
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "the slot's rows"
-        )]
-        let rows = (SLOT.1 + 52.0) as usize..(SLOT.1 + 52.0 + 22.0) as usize;
+        let rows = pixel(SLOT.1 + 52.0)..pixel(SLOT.1 + 52.0 + 22.0);
         (0..width)
             .map(|x| {
                 rows.clone()
@@ -886,11 +877,6 @@ mod tests {
         let (left, right) = edges();
         let short = ink(&words("hello", false), true);
         let (first, last) = inked(&short);
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "the rounded-up advance of the five fixture glyphs is a nonnegative pixel count"
-        )]
         let used = with_text(|text| {
             text.measure(
                 &[("hello", built_in(Finish::Gunmetal).text)],
@@ -899,8 +885,8 @@ mod tests {
                 1.0,
             )
         })
-        .0
-        .ceil() as usize;
+        .0;
+        let used = pixel(used.ceil());
         assert!(
             (left..=left + 5).contains(&first) && last <= left + used + 1,
             "{first}..{last} for {used}"
@@ -963,13 +949,7 @@ mod tests {
 
     /// The ticker's left and right edge, in pixels.
     fn edges() -> (usize, usize) {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "the slot's columns"
-        )]
-        let edges = ((SLOT.0 + 24.0) as usize, (SLOT.0 + SLOT_W - 24.0) as usize);
-        edges
+        (pixel(SLOT.0 + 24.0), pixel(SLOT.0 + SLOT_W - 24.0))
     }
 
     /// The first and last inked column.
@@ -1042,11 +1022,7 @@ mod tests {
                     .unwrap_or(0),
             );
             if weight > 0.0 {
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "scale-1 pixel coordinates are below 460 by 200 and exact in f32"
-                )]
-                let (px, py) = ((i % width) as f32, (i / width) as f32);
+                let (px, py) = (point(i % width), point(i / width));
                 (sum, x, y) = (sum + weight, x + px * weight, y + py * weight);
                 rows = (rows.0.min(i / width), rows.1.max(i / width));
             }
@@ -1143,12 +1119,7 @@ mod tests {
         let ticker = |clock: f64| {
             let mut view = shown(capturing(), true, 0.0, 0.0);
             view.clock = clock;
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "the ticker's rows"
-            )]
-            let rows = (SLOT.1 + 52.0) as usize * COLUMNS..(SLOT.1 + 74.0) as usize * COLUMNS;
+            let rows = pixel(SLOT.1 + 52.0) * COLUMNS..pixel(SLOT.1 + 74.0) * COLUMNS;
             drawn(Finish::Gunmetal, &view)[rows].to_vec()
         };
         let cyan = |pixels: &[[u8; 4]]| {
@@ -1180,12 +1151,7 @@ mod tests {
             (x - (SLOT.0 + 24.0 + used + 2.0)).abs() <= 1.0,
             "{x} after {used}"
         );
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "the fixture caret row is the nonnegative integral offset SLOT.1 + 56 below HEIGHT"
-        )]
-        let row = (SLOT.1 + 52.0 + 4.0) as usize;
+        let row = pixel(SLOT.1 + 52.0 + 4.0);
         assert_eq!(top, row);
         let long = words(&"the newest words stay in view ".repeat(6), true);
         let on = painted(|canvas, text| ticker(canvas, text, &long, true));
@@ -1211,24 +1177,16 @@ mod tests {
             .iter()
             .enumerate()
             .filter(|(i, [b, g, r, _])| {
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "scale-1 row indices are below 200 and exact in f32"
-                )]
-                let in_slot = ((i / width) as f32) < SLOT.1 + SLOT_H;
+                let in_slot = point(i / width) < SLOT.1 + SLOT_H;
                 in_slot && *r < 120 && *g > 200 && *b > 100 && *b < 180
             })
             .map(|(i, _)| (i % width, i / width))
             .collect();
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "fixture columns and rows are below 460 and 200, respectively, and exact in f32"
-        )]
         let span = |pick: fn(&(usize, usize)) -> usize| {
             let values = green.iter().map(pick);
             (
-                values.clone().min().unwrap() as f32,
-                values.max().unwrap() as f32,
+                point(values.clone().min().unwrap()),
+                point(values.max().unwrap()),
             )
         };
         let ((left, right), (top, bottom)) = (span(|p| p.0), span(|p| p.1));
@@ -1305,21 +1263,12 @@ mod tests {
             inked.iter().map(|p| p.0).min().unwrap(),
             inked.iter().map(|p| p.0).max().unwrap(),
         );
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "two scale-1 columns sum to at most 918, exact in f32"
-        )]
-        let middle_x = (left + right) as f32 / 2.0;
+        let middle_x = point(left + right) / 2.0;
         assert!(
             (middle_x - (SLOT.0 + 5.0 + WAVE_W / 2.0)).abs() <= 1.5,
             "{left}..{right}"
         );
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "the positive tag centre is inside the 84-point module; drop the subpixel part"
-        )]
-        let middle = (top + WAVE_H / 2.0) as usize;
+        let middle = pixel(top + WAVE_H / 2.0);
         let at = |x: usize, y: usize| tagged[y * width + x][3];
         for x in [left + 20, right - 20] {
             assert!(
@@ -1332,16 +1281,8 @@ mod tests {
             .filter(|p| p.0.abs_diff(left + (right - left) / 2) < 30)
             .map(|p| p.1)
             .collect();
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "two scale-1 rows sum to at most 398, exact in f32"
-        )]
-        let words_middle = (words.iter().min().unwrap() + words.iter().max().unwrap()) as f32 / 2.0;
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "the scale-1 tag centre is below 84 pixels and exact in f32"
-        )]
-        let middle = middle as f32;
+        let words_middle = point(words.iter().min().unwrap() + words.iter().max().unwrap()) / 2.0;
+        let middle = point(middle);
         assert!(
             (words_middle - middle).abs() <= 3.0,
             "{words_middle} on {middle}"

@@ -635,24 +635,15 @@ fn shadow(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::overlay::pixels::{pixel, point};
     use thalvi_desktop::{config::Look, theme::Style};
 
     fn dark() -> Theme {
         Theme::resolve(&Style::of(Look::Neon), true)
     }
 
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the overlay's size in pixels at scale 1"
-    )]
-    const COLUMNS: usize = WIDTH as usize;
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the overlay's size in pixels at scale 1"
-    )]
-    const ROWS: usize = HEIGHT as usize;
+    const COLUMNS: usize = pixel(WIDTH);
+    const ROWS: usize = pixel(HEIGHT);
     use crate::overlay::view::HEIGHT;
 
     thread_local! {
@@ -730,12 +721,7 @@ mod tests {
             plain,
             "the words alone still fit one line"
         );
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a line's height"
-        )]
-        let line = DRAFT.line_height.round() as usize;
+        let line = pixel(DRAFT.line_height.round());
         assert!(grown.abs_diff(counting + line) <= 1, "{grown} {counting}");
     }
 
@@ -747,11 +733,7 @@ mod tests {
         let (short, long) = ("hi", "hello there");
         let (at_short, row) = caret(&words(short, true, None)).unwrap();
         let (at_long, same_row) = caret(&words(long, true, None)).unwrap();
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "the two scale-1 caret columns differ by less than 460, exact in f32"
-        )]
-        let moved = (at_long - at_short) as f32;
+        let moved = point(at_long - at_short);
         assert!(
             (moved - (width(long) - width(short))).abs() <= 1.5,
             "{moved}"
@@ -762,12 +744,7 @@ mod tests {
             None,
             "no caret without one"
         );
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a line's height"
-        )]
-        let line = DRAFT.line_height.round() as usize;
+        let line = pixel(DRAFT.line_height.round());
         // Three words at a time, far less than a line, the caret drops one line at each wrap until
         // the card shows three lines.
         let mut draft = "word".to_owned();

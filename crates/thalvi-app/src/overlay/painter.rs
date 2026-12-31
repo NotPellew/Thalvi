@@ -149,6 +149,7 @@ mod tests {
     use thalvi_desktop::capture::{CaptureRoute, EndingPauses};
 
     use super::*;
+    use crate::overlay::pixels::pixel;
 
     fn plain() -> Look {
         Look::try_from("plain".to_owned()).unwrap()
@@ -205,12 +206,7 @@ mod tests {
 
     /// The frame's colour at `(x, y)` points, at scale 1, as RGB.
     fn rgb(frame: &OverlayFrame, (x, y): (f32, f32)) -> [u8; 3] {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "test probes are nonnegative points inside the 460 by 200 scale-1 frame"
-        )]
-        let at = (y as usize * frame.width as usize + x as usize) * 4;
+        let at = (pixel(y) * frame.width as usize + pixel(x)) * 4;
         [frame.bgra[at + 2], frame.bgra[at + 1], frame.bgra[at]]
     }
 

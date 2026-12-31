@@ -6,6 +6,8 @@ mod module;
 mod neon;
 mod paint;
 mod painter;
+#[cfg(test)]
+mod pixels;
 mod view;
 mod wave;
 
