@@ -2,15 +2,17 @@
 
 use std::collections::BTreeSet;
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
 
 use serde_json::{Value, json};
+use thalvi_desktop::keyring::{Items, Keyring, KeyringError};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::*;
 use crate::app::SyncedConfig;
-use crate::settings::fakes::store_at;
-use crate::settings::settings_json;
+use crate::settings::fakes::{FakeKeyring, store_at};
+use crate::settings::{Store, settings_json};
 
 /// Folders of one test, deleted after it.
 struct Place(PathBuf);
@@ -56,7 +58,10 @@ impl Computer {
             let folder = json!({"stt": {"words_folder": place.shared()}});
             std::fs::write(path, folder.to_string()).unwrap();
         }
-        let store = store_at(path.to_owned());
+        Self::start_with(store_at(path.to_owned()))
+    }
+
+    fn start_with(store: Store) -> (Self, UnboundedReceiver<Vec<String>>) {
         let started = store.start().unwrap();
         assert_eq!(started.words_problem, None);
         let (shown, notes) = mpsc::unbounded_channel();
@@ -65,6 +70,15 @@ impl Computer {
     }
 
     fn save(&self, change: impl FnOnce(&mut Value)) {
+        self.save_while(change, || ()).unwrap();
+    }
+
+    /// Saves, and runs `meanwhile` after the files are written and before the config is in use.
+    fn save_while(
+        &self,
+        change: impl FnOnce(&mut Value),
+        meanwhile: impl FnOnce(),
+    ) -> Result<(), String> {
         self.saves
             .save_form(
                 |current| {
@@ -74,11 +88,29 @@ impl Computer {
                 },
                 |_, config, write| {
                     write()?;
+                    meanwhile();
                     self.saves.set(config);
                     Ok(())
                 },
             )
-            .unwrap();
+            .map(drop)
+    }
+
+    /// Starts the pass an earlier edit asked for, in the middle of a save, and lets it finish there
+    /// if nothing holds it up.
+    fn pass_amid_save(&self) -> JoinHandle<Vec<String>> {
+        let (running, finished) = std::sync::mpsc::channel::<()>();
+        let computer = self.clone();
+        let pass = std::thread::spawn(move || {
+            let _running = running;
+            computer.pass(Pass::Write)
+        });
+        let _ = finished.recv_timeout(Duration::from_millis(500));
+        pass
+    }
+
+    fn book(&self) -> Option<Book> {
+        self.saves.store.words()
     }
 
     fn set_words(&self, words: &[&str]) {
@@ -103,7 +135,7 @@ impl Computer {
 
     /// Its file in the shared folder.
     fn file(&self, place: &Place) -> PathBuf {
-        place.shared().join(self.copy().unwrap().file_name())
+        place.shared().join(self.book().unwrap().file_name())
     }
 }
 
@@ -113,8 +145,8 @@ impl Local for Computer {
         folder.map(|folder| folder.path().to_owned())
     }
 
-    fn copy(&self) -> Option<Book> {
-        self.saves.store.words()
+    fn copy(&self, folder: &Path) -> Option<Book> {
+        self.saves.words_for(folder)
     }
 
     fn merge(&self, folder: &Path, copies: Vec<Book>) -> Result<(), String> {
@@ -195,12 +227,12 @@ fn configs_in_one_folder_keep_their_own_words_and_only_the_one_that_syncs_writes
     let start = |name: &str| Computer::start_on(&place, &home.join(name)).0;
     let work = start("work.json");
     work.set_words(&["Thalvi"]);
-    let mut own = BTreeSet::from([work.copy().unwrap().file_name()]);
+    let mut own = BTreeSet::from([work.book().unwrap().file_name()]);
     for name in private {
         let config = start(name);
         assert_eq!(config.words(), ["Private"], "{name}");
         assert_eq!(config.folder(), None, "{name}");
-        assert!(own.insert(config.copy().unwrap().file_name()), "{name}");
+        assert!(own.insert(config.book().unwrap().file_name()), "{name}");
     }
     work.read();
     assert_eq!(work.words(), ["Thalvi"]);
@@ -239,7 +271,7 @@ fn configs_in_one_folder_keep_their_own_words_and_only_the_one_that_syncs_writes
         std::fs::write(home.join("Desktop.json"), "{}").unwrap();
     }
     let (desktop, other) = (start("desktop.json"), start("Desktop.json"));
-    assert_eq!(desktop.copy() == other.copy(), same);
+    assert_eq!(desktop.book() == other.book(), same);
     assert_eq!(same, cfg!(windows));
 }
 
@@ -261,7 +293,80 @@ fn a_computer_restored_from_a_backup_keeps_what_only_its_file_in_the_folder_has(
     words.sort();
     assert_eq!(words, ["Baseline", "Local", "Recent"]);
     let file = Book::parse(&std::fs::read(one.file(&place)).unwrap()).unwrap();
-    assert_eq!(Some(file), one.copy());
+    assert_eq!(Some(file), one.book());
+}
+
+/// A keyring that refuses to delete a key, and runs a pass of `computer` before it says so.
+#[derive(Clone, Default)]
+struct Refusing {
+    keys: FakeKeyring,
+    computer: Arc<OnceLock<Computer>>,
+    pass: Arc<Mutex<Option<JoinHandle<Vec<String>>>>>,
+}
+
+impl Items for Refusing {
+    fn get(&self, account: &str) -> Result<Option<String>, KeyringError> {
+        self.keys.get(account)
+    }
+
+    fn set(&self, account: &str, key: &str) -> Result<(), KeyringError> {
+        self.keys.set(account, key)
+    }
+
+    fn delete(&self, _: &str) -> Result<(), KeyringError> {
+        *self.pass.lock().unwrap() = Some(self.computer.get().unwrap().pass_amid_save());
+        Err(KeyringError::Refused("the item is in use".to_owned()))
+    }
+}
+
+#[test]
+fn a_pass_amid_a_save_shares_neither_words_added_while_turning_sync_off_nor_a_refused_edit() {
+    let place = Place::new("amid-save");
+    let (off, _shown) = Computer::start(&place, "off");
+    off.set_words(&["Public"]);
+    let mut pass = None;
+    off.save_while(
+        |form| {
+            let stt = form["stt"].as_object_mut().unwrap();
+            stt.remove("words_folder");
+            stt.insert("phrases".to_owned(), json!(["Public", "Private"]));
+        },
+        || pass = Some(off.pass_amid_save()),
+    )
+    .unwrap();
+    assert_eq!(pass.unwrap().join().unwrap(), Vec::<String>::new());
+    assert_eq!(off.words(), ["Public", "Private"]);
+    assert!(!off.file(&place).exists(), "sync was off before it wrote");
+
+    let keyring = Refusing::default();
+    let path = place.0.join("refused.json");
+    let entry = json!({"kind": "realtime", "id": "home", "name": "Home", "active": true,
+        "address": "ws://127.0.0.1:8012", "model": "m", "api_key": "old"});
+    let config = json!({"stt": {"words_folder": place.shared(), "entries": [entry]}});
+    std::fs::write(&path, config.to_string()).unwrap();
+    let items = keyring.clone();
+    let store = Store::new(
+        Some(path),
+        Keyring::new(move || Ok(Box::new(items.clone()))),
+    );
+    let (one, _shown) = Computer::start_with(store.unwrap());
+    let _ = keyring.computer.set(one.clone());
+    one.set_words(&["Public"]);
+    let refused = one.save_while(
+        |form| {
+            form["stt"]["entries"][0]["api_key"] = json!("");
+            form["stt"]["phrases"] = json!(["Public", "Refused"]);
+        },
+        || (),
+    );
+    assert!(refused.unwrap_err().contains("the item is in use"));
+    let pass = keyring.pass.lock().unwrap().take().unwrap();
+    assert_eq!(pass.join().unwrap(), Vec::<String>::new());
+    let (two, _shown) = Computer::start(&place, "two");
+    for computer in [&two, &one] {
+        computer.read();
+        assert_eq!(computer.words(), ["Public"]);
+    }
 }
 
 #[test]
@@ -283,7 +388,7 @@ fn a_file_that_cannot_be_used_is_named_and_its_last_good_copy_stays() {
         std::fs::write(one.file(&place), text).unwrap();
         let skipped = two.read();
         assert_eq!(skipped.len(), 1, "{skipped:?}");
-        let name = one.copy().unwrap().file_name();
+        let name = one.book().unwrap().file_name();
         assert!(
             skipped[0].contains(&name) && skipped[0].contains(reason),
             "{skipped:?}"
@@ -377,7 +482,7 @@ impl Local for Stuck {
         self.folder.lock().unwrap().clone()
     }
 
-    fn copy(&self) -> Option<Book> {
+    fn copy(&self, _: &Path) -> Option<Book> {
         let _ = self.gate.lock().unwrap().recv();
         None
     }

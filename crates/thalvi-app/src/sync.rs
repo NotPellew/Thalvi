@@ -26,8 +26,9 @@ pub(crate) enum Pass {
 pub(crate) trait Local: Clone + Send + 'static {
     /// The folder chosen now.
     fn folder(&self) -> Option<PathBuf>;
-    /// This computer's records, unless the config file still holds the lists.
-    fn copy(&self) -> Option<Book>;
+    /// This computer's records as the last save left them, unless another folder than `folder` is
+    /// chosen or the config file still holds the lists.
+    fn copy(&self, folder: &Path) -> Option<Book>;
     /// Merges the copies found in `folder`, unless another folder was chosen meanwhile.
     fn merge(&self, folder: &Path, copies: Vec<Book>) -> Result<(), String>;
     /// Shows what is wrong with the folder and its files, and the lists as they are now.
@@ -108,7 +109,7 @@ fn pass(
     local: &impl Local,
 ) -> Result<Unusable, String> {
     let failed = |error: std::io::Error| unreachable(folder, &error.to_string());
-    let Some(book) = local.copy() else {
+    let Some(book) = local.copy(folder) else {
         return Ok(known);
     };
     let mut unusable = known;
@@ -131,10 +132,7 @@ fn pass(
         Err(error) if error.kind() == ErrorKind::NotFound => (None, None),
         Err(error) => (None, Some(error.to_string())),
     };
-    let Some(book) = local
-        .copy()
-        .filter(|_| local.folder().as_deref() == Some(folder))
-    else {
+    let Some(book) = local.copy(folder) else {
         return Ok(unusable);
     };
     unusable.remove(&name);

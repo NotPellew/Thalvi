@@ -40,6 +40,7 @@
       "AppState::save_form",
       "SyncedConfig::save_form",
       "SyncedConfig::merge_words",
+      "SyncedConfig::words_for",
       "SyncedConfig::remember",
       "AppState::remember",
       "AppState::remember_login",

@@ -146,6 +146,18 @@ impl SyncedConfig {
         Ok(())
     }
 
+    /// The records to share through `folder`, unless another one is chosen or the config file
+    /// still holds the lists. Read under the save lock, because a save replaces the records before
+    /// the config that names the folder, and puts them back when it fails.
+    pub(crate) fn words_for(&self, folder: &Path) -> Option<Book> {
+        let _save = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let chosen = self.config().stt.words_folder?;
+        if chosen.path() != folder {
+            return None;
+        }
+        self.store.words()
+    }
+
     /// Runs `act` on the config in use, under the save lock, so no save changes it meanwhile.
     pub(crate) fn in_use(&self, act: impl FnOnce(&DesktopConfig)) {
         let _save = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1296,8 +1308,8 @@ impl Local for AppHandle {
         folder.map(|folder| folder.path().to_owned())
     }
 
-    fn copy(&self) -> Option<Book> {
-        self.state::<AppState>().saves.store.words()
+    fn copy(&self, folder: &Path) -> Option<Book> {
+        self.state::<AppState>().saves.words_for(folder)
     }
 
     fn merge(&self, folder: &Path, copies: Vec<Book>) -> Result<(), String> {
