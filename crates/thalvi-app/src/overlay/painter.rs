@@ -13,24 +13,26 @@ use super::paint::{Canvas, Text};
 use super::view::{CANCEL, HEIGHT, View, WIDTH};
 
 enum Skin {
-    Module(Module),
-    Neon(Neon),
+    Module(Box<Module>),
+    Neon(Box<Neon>),
 }
 
 impl Skin {
     fn new(style: &Style, dark: bool, scale: f32) -> Option<Self> {
         Some(match style.look() {
-            Look::Gunmetal => Self::Module(Module::new(
+            Look::Gunmetal => Self::Module(Box::new(Module::new(
                 Finish::Gunmetal,
                 overlay::Module::resolve(style),
                 scale,
-            )?),
-            Look::Holo => Self::Module(Module::new(
+            )?)),
+            Look::Holo => Self::Module(Box::new(Module::new(
                 Finish::Holo,
                 overlay::Module::resolve(style),
                 scale,
-            )?),
-            Look::Plain | Look::Neon => Self::Neon(Neon::new(overlay::Neon::resolve(style, dark))),
+            )?)),
+            Look::Plain | Look::Neon => {
+                Self::Neon(Box::new(Neon::new(overlay::Neon::resolve(style, dark))))
+            }
         })
     }
 }
@@ -53,14 +55,7 @@ impl Painter {
         Self::with_text(Text::new(), scale, style, dark)
     }
 
-    pub(super) fn with_text(
-        mut text: Text,
-        scale: f32,
-        style: Arc<Style>,
-        dark: bool,
-    ) -> Option<Self> {
-        let scheme = style.scheme(dark);
-        text.set_families(&scheme.font_family, &scheme.mono_family);
+    pub(super) fn with_text(text: Text, scale: f32, style: Arc<Style>, dark: bool) -> Option<Self> {
         Some(Self {
             text,
             canvas: Canvas::new(WIDTH, HEIGHT, scale)?,
@@ -94,13 +89,10 @@ impl Painter {
 
     /// Applies a new active palette on the next frame. An inactive palette can change in place.
     pub(super) fn restyle(&mut self, style: &Arc<Style>, dark: bool) -> bool {
-        let scheme = style.scheme(dark);
-        if self.style.look() != style.look() || self.style.scheme(self.dark) != scheme {
+        if self.style.look() != style.look() || self.style.scheme(self.dark) != style.scheme(dark) {
             let Some(skin) = Skin::new(style, dark, self.scale) else {
                 return false;
             };
-            self.text
-                .set_families(&scheme.font_family, &scheme.mono_family);
             self.skin = skin;
             #[cfg(test)]
             {

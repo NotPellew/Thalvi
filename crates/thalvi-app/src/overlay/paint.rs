@@ -554,7 +554,6 @@ pub struct Text {
     fonts: FontSystem,
     glyphs: SwashCache,
     shaped: HashMap<String, Buffer>,
-    families: (Option<String>, Option<String>),
 }
 
 impl Text {
@@ -598,28 +597,7 @@ impl Text {
             fonts,
             glyphs: SwashCache::new(),
             shaped: HashMap::new(),
-            families: (None, None),
         }
-    }
-
-    pub fn set_families(&mut self, sans: &str, mono: &str) {
-        let installed = |name: &str| {
-            self.fonts
-                .db()
-                .faces()
-                .flat_map(|face| &face.families)
-                .find(|(family, _)| family.eq_ignore_ascii_case(name))
-                .map(|(family, _)| family.clone())
-        };
-        let families = (installed(sans), installed(mono));
-        if self.families != families {
-            self.families = families;
-            self.shaped.clear();
-        }
-    }
-
-    pub fn has_custom_families(&self) -> bool {
-        self.families.0.is_some() || self.families.1.is_some()
     }
 
     fn shape(
@@ -628,21 +606,16 @@ impl Text {
         style: Style,
         layout: Layout,
         scale: f32,
-        built_in: bool,
     ) -> &Buffer {
-        let key = format!("{spans:?}{style:?}{layout:?}{scale}{built_in}");
+        let key = format!("{spans:?}{style:?}{layout:?}{scale}");
         if !self.shaped.contains_key(&key) {
             if self.shaped.len() >= SHAPED_KEPT {
                 self.shaped.clear();
             }
-            let (chosen, fallback) = if style.mono {
-                (self.families.1.as_deref(), Family::Monospace)
+            let family = if style.mono {
+                Family::Monospace
             } else {
-                (self.families.0.as_deref(), Family::SansSerif)
-            };
-            let family = match (built_in, chosen) {
-                (false, Some(name)) => Family::Name(name),
-                _ => fallback,
+                Family::SansSerif
             };
             let metrics = Metrics::new(style.size * scale, style.line_height * scale);
             let mut buffer = Buffer::new(&mut self.fonts, metrics);
@@ -706,7 +679,7 @@ impl Text {
         layout: Layout,
         scale: f32,
     ) -> Vec<f32> {
-        self.shape(spans, style, layout, scale, false)
+        self.shape(spans, style, layout, scale)
             .layout_runs()
             .map(|run| run.line_w / scale)
             .collect()
@@ -720,22 +693,7 @@ impl Text {
         layout: Layout,
         scale: f32,
     ) -> (f32, f32) {
-        self.measure_as(spans, style, layout, scale, false)
-    }
-
-    pub fn built_in_width(&mut self, spans: &[(&str, Rgba)], style: Style, scale: f32) -> f32 {
-        self.measure_as(spans, style, Layout::Line, scale, true).0
-    }
-
-    fn measure_as(
-        &mut self,
-        spans: &[(&str, Rgba)],
-        style: Style,
-        layout: Layout,
-        scale: f32,
-        built_in: bool,
-    ) -> (f32, f32) {
-        let buffer = self.shape(spans, style, layout, scale, built_in);
+        let buffer = self.shape(spans, style, layout, scale);
         let (width, lines) = buffer
             .layout_runs()
             .fold((0.0f32, 0usize), |(width, lines), run| {
@@ -761,8 +719,8 @@ impl Text {
         let scale = canvas.scale;
         let origin = (at.0 * scale, at.1 * scale);
         // Kept apart from the cache, so both can be borrowed at once.
-        let key = format!("{spans:?}{style:?}{layout:?}{scale}false");
-        self.shape(spans, style, layout, scale, false);
+        let key = format!("{spans:?}{style:?}{layout:?}{scale}");
+        self.shape(spans, style, layout, scale);
         let Some(buffer) = self.shaped.remove(&key) else {
             return;
         };
@@ -827,7 +785,7 @@ mod tests {
                 tracking: 0.0,
             };
             let spans = [("Pasted into the editor. Delivered.", Rgba::rgb(0, 0, 0))];
-            let buffer = text.shape(&spans, style, Layout::Line, 1.0, false);
+            let buffer = text.shape(&spans, style, Layout::Line, 1.0);
             let fonts: std::collections::BTreeSet<_> = buffer
                 .layout_runs()
                 .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.font_id))
