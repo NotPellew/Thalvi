@@ -40,7 +40,8 @@ pub enum Mic {
 }
 
 /// Which cues are switched on; all are by default.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "one switch per cue, named as in the config"
@@ -236,7 +237,6 @@ impl Playback {
 
 /// Plays cues on the default output, muting the microphone for those it must not hear.
 pub struct CueEngine {
-    cues: Cues,
     gate: InputGate,
     serial: Mutex<()>,
     last: Mutex<Option<Arc<Playback>>>,
@@ -245,11 +245,10 @@ pub struct CueEngine {
 }
 
 impl CueEngine {
-    /// An engine that plays the cues switched on in `cues`, muting `gate` while a [`Mic::Muted`] one plays.
+    /// An engine that mutes `gate` while a [`Mic::Muted`] cue plays.
     #[must_use]
-    pub fn new(cues: Cues, gate: InputGate) -> Self {
+    pub fn new(gate: InputGate) -> Self {
         Self {
-            cues,
             gate,
             serial: Mutex::new(()),
             last: Mutex::new(None),
@@ -278,66 +277,65 @@ impl CueEngine {
     /// Plays `cue` and returns when it has finished, was stopped, or failed. `called` is when the
     /// caller asked for it; the timing is none when the cue never reached the output.
     ///
-    /// Does nothing if the cue is switched off. With [`Mic::Muted`], microphone input is dropped from
-    /// the start of the cue until it ends and is restored only if it was on before. Concurrent calls
-    /// play in turn.
+    /// With [`Mic::Muted`], microphone input is dropped from the start of the cue until it ends and is
+    /// restored only if it was on before. Concurrent calls play in turn.
     /// It blocks, so call it from a blocking context.
     ///
     /// # Errors
     ///
     /// Why the cue could not be played.
     pub fn play(&self, cue: Cue, mic: Mic, called: Instant) -> Result<Option<CueTiming>, CueError> {
-        let mut timing = None;
-        self.play_gated(cue, called, |playback| {
-            let id = self.output.default_device()?;
-            let mut cache = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-            let (kept, rebuilt) = match cache.take() {
-                Some(kept) if kept.id == id && !kept.state.broken.load(Ordering::Acquire) => {
-                    (kept, false)
-                }
-                _ => (self.output.build()?, true),
-            };
-            if matches!(*playback.phase(), Phase::Cancelled) {
-                *cache = Some(kept);
-                return Ok(());
+        let _turn = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
+        let playback = Arc::new(Playback::new(called));
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&playback));
+        let id = self.output.default_device()?;
+        let mut cache = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let (kept, rebuilt) = match cache.take() {
+            Some(kept) if kept.id == id && !kept.state.broken.load(Ordering::Acquire) => {
+                (kept, false)
             }
-            let _muted = (mic == Mic::Muted).then(|| Muted::new(&self.gate));
-            let rate = kept.speaker.rate();
-            *kept
-                .state
-                .voice
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(Voice {
-                samples: synthesize(cue, rate),
-                position: 0,
-                channels: kept.channels,
-                rate,
-                rebuilt,
-                playback: Arc::clone(playback),
-            });
-            let limit =
-                Duration::from_secs_f64(notes(cue).iter().map(|note| note.1).sum()) + STALL_MARGIN;
-            let result = kept.speaker.play().and_then(|()| playback.wait(limit));
-            let paused = kept.speaker.pause();
-            if result.is_err() || paused.is_err() {
-                kept.state.broken.store(true, Ordering::Release);
-            }
-            *kept
-                .state
-                .voice
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = None;
-            timing = playback
-                .first_sample
-                .get()
-                .map(|&(at, output, rebuilt)| CueTiming {
-                    start: at.saturating_duration_since(called),
-                    output,
-                    rebuilt,
-                });
+            _ => (self.output.build()?, true),
+        };
+        if matches!(*playback.phase(), Phase::Cancelled) {
             *cache = Some(kept);
-            result.and(paused)
-        })?;
+            return Ok(None);
+        }
+        let _muted = (mic == Mic::Muted).then(|| Muted::new(&self.gate));
+        let rate = kept.speaker.rate();
+        *kept
+            .state
+            .voice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Voice {
+            samples: synthesize(cue, rate),
+            position: 0,
+            channels: kept.channels,
+            rate,
+            rebuilt,
+            playback: Arc::clone(&playback),
+        });
+        let limit =
+            Duration::from_secs_f64(notes(cue).iter().map(|note| note.1).sum()) + STALL_MARGIN;
+        let result = kept.speaker.play().and_then(|()| playback.wait(limit));
+        let paused = kept.speaker.pause();
+        if result.is_err() || paused.is_err() {
+            kept.state.broken.store(true, Ordering::Release);
+        }
+        *kept
+            .state
+            .voice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        let timing = playback
+            .first_sample
+            .get()
+            .map(|&(at, output, rebuilt)| CueTiming {
+                start: at.saturating_duration_since(called),
+                output,
+                rebuilt,
+            });
+        *cache = Some(kept);
+        result.and(paused)?;
         Ok(timing)
     }
 
@@ -364,31 +362,16 @@ impl CueEngine {
             playback.set(Phase::Cancelled);
         }
     }
-
-    fn play_gated(
-        &self,
-        cue: Cue,
-        called: Instant,
-        run: impl FnOnce(&Arc<Playback>) -> Result<(), CueError>,
-    ) -> Result<(), CueError> {
-        if !self.cues.enabled(cue) {
-            return Ok(());
-        }
-        let _turn = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
-        let playback = Arc::new(Playback::new(called));
-        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&playback));
-        run(&playback)
-    }
 }
 
 /// Keeps input off for its lifetime and turns it back on after, if it was on before.
-struct Muted<'a> {
+pub(crate) struct Muted<'a> {
     gate: &'a InputGate,
     was_enabled: bool,
 }
 
 impl<'a> Muted<'a> {
-    fn new(gate: &'a InputGate) -> Self {
+    pub(crate) fn new(gate: &'a InputGate) -> Self {
         let was_enabled = gate.is_enabled();
         gate.set_enabled(false);
         Self { gate, was_enabled }
@@ -675,7 +658,7 @@ mod tests {
 
     fn fake_engine() -> (CueEngine, Arc<FakeOutput>) {
         let output = Arc::new(FakeOutput::default());
-        let mut engine = CueEngine::new(Cues::default(), output.gate.clone());
+        let mut engine = CueEngine::new(output.gate.clone());
         engine.output = Box::new(Arc::clone(&output));
         (engine, output)
     }
@@ -932,26 +915,6 @@ mod tests {
             let seconds = f64::from(length) / f64::from(rate);
             assert!((seconds - 0.14).abs() < 0.001, "{rate} Hz: {seconds} s");
         }
-    }
-
-    #[test]
-    fn a_switched_off_cue_neither_plays_nor_touches_input() {
-        let gate = InputGate::default();
-        let cues = Cues {
-            wake: false,
-            ..Cues::default()
-        };
-        let engine = CueEngine::new(cues, gate.clone());
-        let epoch_before = gate.state().1;
-        let ran = AtomicBool::new(false);
-        engine
-            .play_gated(Cue::Wake, Instant::now(), |_| {
-                ran.store(true, Ordering::SeqCst);
-                Ok(())
-            })
-            .expect("nothing to play");
-        assert!(!ran.load(Ordering::SeqCst));
-        assert_eq!(gate.state().1, epoch_before);
     }
 
     #[test]
