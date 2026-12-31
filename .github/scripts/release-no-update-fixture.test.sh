@@ -7,7 +7,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 check=$scripts/release-no-update-fixture
 
-sed 's/tauri build --bundles/tauri build --features update-fixture --bundles/' \
+sed 's@.github/scripts/gates @.github/scripts/gates --features update-fixture @' \
   "$workflow" > "$scratch/release.yml"
 if "$check" "$scratch/release.yml"; then
   echo 'The guard accepted a release that enables update-fixture.' >&2

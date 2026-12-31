@@ -212,14 +212,7 @@ jobs:
         shell: bash
         run: |
           cargo build --release --locked -p thalvi-app
-          mkdir -p crates/thalvi-app/helpers/webgpu
-          for dll in webgpu_dawn.dll dxcompiler.dll; do
-            src="target/release/$dll"
-            if [[ ! -f $src && -n ${LOCALAPPDATA:-} ]]; then
-              src=$(find "$LOCALAPPDATA/ort.pyke.io" -name "$dll" -type f 2>/dev/null | head -n 1 || true)
-            fi
-            cp "$src" "crates/thalvi-app/helpers/webgpu/$dll"
-          done
+          .github/scripts/stage-windows-webgpu
       # One step per fixture stage (#1230): GitHub keeps step start times even when a frozen runner loses its log.
       - name: build signed package A
         if: runner.os == 'Windows'
