@@ -271,6 +271,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     if !loaded.problem.is_empty() { std.sys.Stdio.eprintln(loaded.problem) }
     let json = effective(desktop, loaded.text)
     let keyed = with_keys(json)
+    let known = keyed.keys.clone()
     let settings = Settings.parse(keyed.text, file.data)?
     Recording.choose(settings.recordings)
     chat.follow(settings.writer)
@@ -402,10 +403,11 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 try {
                     let desktop = std.sys.Fs.read_text(file.path)?
                     let loaded = ensure_words(file.path, desktop)
-                    let keyed = with_keys(effective(desktop, loaded.text))
+                    let keyed = with_keys(effective(desktop, loaded.text), known, false)
                     let next = Settings.parse(keyed.text, file.data)?
                     overlay.apply(desktop)?
                     if keyed.unread { overlay.show(.Failed(unread_key()), Transcript {}) }
+                    known = keyed.keys.clone()
                     if next.wake != settings.wake { detector = load_wake(next.wake, file.data, wanted) }
                     if next.keys != settings.keys {
                         Keys.close(move keys)
@@ -828,7 +830,7 @@ priv fn learned(settings: Settings, watched: Option<Watched>, mut last: str) nee
     std.sys.Stdio.eprintln(w.summary())
     let .Some(text) = w.corrected else { return }
     if last == w.said { last = text.clone() }
-    LastDictation { text: text.clone(), heard: w.said.clone() }.tell()
+    tell_corrected(settings.history.folder, w.said, text)
     try { settings.history.correct(w.said, text)? } catch { _ => std.sys.Stdio.eprintln("The history could not be written.") }
 }
 
@@ -1317,16 +1319,18 @@ priv fn deliver(start: Start, text: str, enter: bool, settings: Settings, links:
     }
     if learns && !enter { learning.arm(start.window, start.name) }
     let begun = std.sys.Clock.now()
-    let result: i32 = if text.is_empty() { 0 } else { settled(DesktopSys.window_paste(start.window, spaced), turn) }
+    let screen = Unlocked.now()
+    let result: i32 = if text.is_empty() { 0 } else { settled(DesktopSys.window_paste(start.window, spaced), screen, turn) }
     if !enter || result != 0 { host_call("deliver", all_or_nothing(result == 0 || result == COPIES_ONLY), begun) }
     if result == 0 && learns && !enter { learning.follow(text, settings.learning.known) }
     if result < 0 { return (.Nowhere, "The clipboard could not be set, so nothing was pasted") }
     if result == COPIES_ONLY { return (.Copied, "Copied — press Ctrl+V ${if enter { "then Enter" } else { "to paste" }}$unlinked") }
+    if result > 0 && screen.over() { return (.Nowhere, LOCKED_PASTE) }
     if result > 0 { return (.Nowhere, if Lack.Paste.reason() is .Some(why) { "$why The text is copied." } else { "Copied, because the window changed" }) }
     // Nothing continues a text that ends in a line break.
     if !enter { return (if text.ends_with("\n") { .Sent } else { .Pasted }, "Pasted$unlinked") }
     if !text.is_empty() { std.sys.Clock.sleep(std.time.millis(ENTER_AFTER_MS)) }
-    let sent = !is_locked() && settled(DesktopSys.window_enter(start.window), turn) == 0
+    let sent = !is_locked() && settled(DesktopSys.window_enter(start.window), screen, turn) == 0
     host_call("deliver", if sent { "ok" } else { "maybe_partial" }, begun)
     if sent { return (.Sent, "Sent$unlinked") }
     (.Unsent, if Lack.Paste.reason() is .Some(why) { "Not sent. $why" } else { "Not sent, because the window changed" })
@@ -1335,13 +1339,21 @@ priv fn deliver(start: Start, text: str, enter: bool, settings: Settings, links:
 /// What `window_paste` returns where a text is only ever copied, and while the user is asked for permission.
 priv const COPIES_ONLY: i32 = 2
 priv const ASKING: i32 = 3
+/// What it returns when nothing was pasted.
+priv const NOT_PASTED: i32 = 4
 /// How often it is looked whether the user answered.
 priv const ANSWER_MS: i64 = 10
 
-/// What a paste or an Enter came to, once the user answered the desktop's question.
-priv fn settled(result: i32, turn: |bool|) -> i32 needs { DesktopSys, std.sys.Clock } {
+/// What a paste or an Enter came to, once the user answered the desktop's question. A screen lock takes the question back: a yes
+/// after the unlock would press the keys in whatever window is in front then.
+priv fn settled(result: i32, screen: Unlocked, turn: |bool|) -> i32 needs { DesktopSys, ScreenSys, std.sys.Clock } {
     let now = result
     while now == ASKING {
+        if screen.over() {
+            DesktopSys.window_paste_keys(0)
+            DesktopSys.window_paste_keys(1)
+            return NOT_PASTED
+        }
         turn(true)
         std.sys.Clock.sleep(std.time.millis(ANSWER_MS))
         now = DesktopSys.window_settled()

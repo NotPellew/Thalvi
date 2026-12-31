@@ -24,7 +24,7 @@ priv struct Entry {
 
 /// Where dictations are kept, and how many. Nothing is kept when it is off.
 pub struct History {
-    priv folder: str
+    folder: str
     priv enabled: bool
     priv limit: u64
 }

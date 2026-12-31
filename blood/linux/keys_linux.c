@@ -119,7 +119,7 @@ static bool find_owners(const row_t *row, owners_t *out) {
     const char *binds = hyprland_ask("binds");
     if (!binds) return false;
     *out = (owners_t){};
-    bool plain = false;
+    bool plain = false, in_list = false;
     int as = SPELLINGS;  // How this bind spells the key, or none of the ways.
     char name[2][16];
     spelling(row, UPPER, name[0]);
@@ -130,6 +130,8 @@ static bool find_owners(const row_t *row, owners_t *out) {
         if (starts_with(line, "\tmodmask: ")) {
             plain = strtoul(line + strlen("\tmodmask: "), nullptr, 10) == 0;
             as = SPELLINGS;
+        } else if (starts_with(line, "\tsubmap: ")) {
+            in_list = starts_with(line, "\tsubmap: " LIST_MAP "\n");
         } else if (plain && starts_with(line, "\tkey: ")) {
             const char *key = line + strlen("\tkey: ");
             if ((size_t)(end - key) == name_length && strncmp(key, name[0], name_length) == 0) as = UPPER;
@@ -138,7 +140,8 @@ static bool find_owners(const row_t *row, owners_t *out) {
             if (strtoul(line + strlen("\tkeycode: "), nullptr, 10) == row->keycode) as = CODE;
         } else if (as != SPELLINGS && starts_with(line, "\targ: ")) {
             const char *arg = line + strlen("\targ: ");
-            if (is_ours(arg)) out->ours[as] = true;
+            // The bind that leaves the list's submap names no process. Another Blood that runs has others on the same key.
+            if (is_ours(arg) || (in_list && starts_with(arg, "reset"))) out->ours[as] = true;
             else {
                 out->others[as] = true;
                 out->thalvi |= is_thalvis(arg);

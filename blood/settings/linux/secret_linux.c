@@ -21,6 +21,8 @@ enum { PROMPT_S = 60 };
 
 typedef struct {
     sd_bus *bus;
+    // Whether the keyring may ask the user something.
+    bool ask;
     char session[256], item[256];
 } keyring_t;
 
@@ -31,10 +33,10 @@ static void close_keyring(keyring_t *k) {
 }
 
 // Connects to the keyring. The bus belongs to the user, so the keys cross it as they are.
-static bool open_keyring(keyring_t *k) {
+static bool open_keyring(keyring_t *k, bool ask) {
     sd_bus_message *reply = nullptr;
     const char *session;
-    *k = (keyring_t){};
+    *k = (keyring_t){.ask = ask};
     if (sd_bus_open_user(&k->bus) < 0) return false;
     bool opened = sd_bus_call_method(k->bus, SECRETS, ROOT, SERVICE, "OpenSession", nullptr, &reply, "sv", "plain", "s", "") >= 0
         && sd_bus_message_skip(reply, "v") >= 0 && sd_bus_message_read(reply, "o", &session) > 0 && strlen(session) < sizeof k->session;
@@ -60,6 +62,7 @@ static time_t seconds(void) {
 // Lets the keyring ask the user what it needs to, such as for the password; false when it got no yes.
 static bool prompted(keyring_t *k, const char *path) {
     if (strcmp(path, "/") == 0) return true;
+    if (!k->ask) return false;
     prompt_t answer = WAITS;
     sd_bus_slot *slot = nullptr;
     time_t begun = seconds();
@@ -110,12 +113,12 @@ static bool named(const char *account, size_t length, char out[256]) {
     return true;
 }
 
-// Copies the key of `account` and returns its length, or one of the above.
-int64_t thalvi_secret_get(const char *account, size_t length, uint8_t *out, size_t room) {
+// Copies the key of `account` and returns its length, or one of the above. Only if `ask`, the user may be asked to unlock it.
+int64_t thalvi_secret_get(const char *account, size_t length, int32_t ask, uint8_t *out, size_t room) {
     keyring_t k;
     char name[256];
     if (!named(account, length, name)) return REFUSED;
-    if (!open_keyring(&k)) return UNAVAILABLE;
+    if (!open_keyring(&k, ask != 0)) return UNAVAILABLE;
     int64_t result = find(&k, name);
     if (result == 0) {
         sd_bus_message *reply = nullptr;
@@ -165,7 +168,7 @@ int32_t thalvi_secret_set(const char *account, size_t length, const char *key, s
     keyring_t k;
     char name[256];
     if (!named(account, length, name)) return REFUSED;
-    if (!open_keyring(&k)) return UNAVAILABLE;
+    if (!open_keyring(&k, true)) return UNAVAILABLE;
     int32_t result = find(&k, name);
     if (result == NONE) result = create(&k, name, key, key_length);
     else if (result == 0) {
@@ -184,7 +187,7 @@ int32_t thalvi_secret_delete(const char *account, size_t length) {
     keyring_t k;
     char name[256];
     if (!named(account, length, name)) return REFUSED;
-    if (!open_keyring(&k)) return UNAVAILABLE;
+    if (!open_keyring(&k, true)) return UNAVAILABLE;
     int32_t result = find(&k, name);
     if (result == 0) {
         sd_bus_message *reply = nullptr;

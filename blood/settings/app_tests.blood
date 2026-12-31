@@ -757,3 +757,22 @@ test "typed text stays with its script when another program changes the list" {
     assert dropped && told == DROPPED_TEXT
     assert kept == r#"{"scripts":[{"phrase":"alpha","action":"open_url","destination":"https://a"},{"phrase":"beta","action":"open_url","destination":"https://b"}]}"#
 }
+
+priv fn opening(phrase: str) -> str { "{\"phrase\":\"$phrase\",\"prompt\":\"p\"}" }
+
+test "a prompt that is being typed never goes to another opening" {
+    // The openings after another program changed them, and where the text typed for the first one is then.
+    let cases: Vec<(str, Option<u64>)> = [("casual", .None), ("casual formal", .Some(1)), ("formal casual", .Some(0))]
+    for (now, place) in cases {
+        let (typed, left) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now, Secrets.Test } {
+            let writing = "\"url\":\"http://x/v1\",\"model\":\"m\""
+            let r = Rig.open("{\"writing\":{$writing,\"openings\":[${opening("formal")}]}}", "writing")?
+            r.send(.TypedIn { field: r.s.entry_field("writing.openings", 0, "prompt", .Text), text: "typed" })
+            std.sys.Fs.write("/c/desktop.json", std.bytes.of_str("{\"writing\":{$writing,\"openings\":[${std.text.join(now.split(" ").map({ p => opening(p) }), ",")}]}}"))?
+            r.send(.Tick)
+            (if place is .Some(i) { r.s.draft(r.s.entry_field("writing.openings", i, "prompt", .Text).id, "") } else { "" }, r.s.drafts.is_empty())
+        }
+        std.test.assert_eq(now, typed, if place is .Some(_) { "typed" } else { "" })
+        assert left == (place is .None)
+    }
+}

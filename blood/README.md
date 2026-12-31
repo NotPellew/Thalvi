@@ -53,6 +53,7 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   one loads them again.
 - **API keys** are in the Windows Credential Manager or the Secret Service, under the names Thalvi uses, and the settings file says
   `"key": "keyring"` (`secrets.blood`). A start moves the ones it finds in the file, all or none. Where there is no store they stay in the file.
+  Only a start and the settings window ask to unlock the store: a change of the settings keeps the keys that were read before.
 - **Tray icon:** Thalvi's seven shapes, and a menu to pause, cancel, copy the last dictation, open the settings window and quit.
   Pausing closes the microphone (`tray.blood`).
 - **Microphone:** the one chosen in Thalvi's settings, or the default one. When it goes away, Blood opens it again as soon as it

@@ -21,8 +21,8 @@ static int32_t meaning(DWORD error) {
     return error == ERROR_NO_SUCH_LOGON_SESSION ? UNAVAILABLE : REFUSED;
 }
 
-// Copies the key of `account` as UTF-8 and returns its length, or one of the above.
-int64_t thalvi_secret_get(const char *account, size_t length, uint8_t *out, size_t room) {
+// Copies the key of `account` as UTF-8 and returns its length, or one of the above. Windows never asks the user.
+int64_t thalvi_secret_get(const char *account, size_t length, int32_t, uint8_t *out, size_t room) {
     wchar_t target[ROOM], user[ROOM];
     CREDENTIALW *found;
     if (!name_of(account, length, target, user)) return REFUSED;

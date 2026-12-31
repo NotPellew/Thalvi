@@ -29,7 +29,9 @@ priv fn new_place(list: str, old: Vec<std.json.Value>, i: u64, new: Vec<std.json
     if new.len() == old.len() {
         let others = true
         for k in 0..old.len() { if k != i && !same_entry(list, old[k], new[k]) { others = false } }
-        if others && (list != "writing.apps" || text_at(old[i], ["app"], "") == text_at(new[i], ["app"], "")) { return .Some(i) }
+        // A script may have another phrase now. An opening is its phrase, and an app style belongs to its app.
+        let own = match list { "writing.openings" => "phrase", "writing.apps" => "app", _ => "" }
+        if others && (own.is_empty() || text_at(old[i], [own.clone()], "") == text_at(new[i], [own.clone()], "")) { return .Some(i) }
     }
     let twins: u64 = 0
     for e in old { if same_entry(list, e, old[i]) { twins += 1 } }

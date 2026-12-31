@@ -284,7 +284,9 @@ static int32_t press_soon(keys_t keys) {
 void gnome_window_paste_keys(int32_t on) {
     if (on && !portal.allowed) portal.refused = false;
     portal.allowed = on != 0;
-    if (!on) leave();
+    if (on) return;
+    portal.keys = NOTHING;
+    leave();
 }
 
 uint64_t gnome_window_front(void) {
