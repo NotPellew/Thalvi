@@ -103,7 +103,7 @@ def normalize_step(cmd: str) -> str:
     m = re.match(r"^(\.\S+|/\S+)\s", cmd + " ")
     if m:
         return Path(m.group(1)).name
-    m = re.match(r"^bash\s+(\S+)", cmd)
+    m = re.match(r"^(?:bash|powershell[.]exe\s.*-File)\s+(\S+)", cmd)
     if m:
         return Path(m.group(1)).name
     m = re.match(r"^cargo\s+(\S+)(?:\s+(\S+))?", cmd)

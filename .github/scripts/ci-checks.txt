@@ -62,6 +62,8 @@ release-gate.test.sh|CI only|needs jq|.github/scripts/release-gate.test.sh
 report-regressions.test.py|CI only|takes 4 s on Linux and fails on Windows|python3 .github/scripts/report-regressions.test.py
 rust-layout.test.sh|CI only|takes 18 s on Linux and over a minute in Git Bash on Windows|.github/scripts/rust-layout.test.sh
 test-hygiene.test.py|CI only|takes 21 s on Linux and a minute on Windows|python3 .github/scripts/test-hygiene.test.py
+try-pr.test.ps1|CI only|runs only on Windows, like try-pr.ps1|powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/scripts/try-pr.test.ps1
+try-pr.test.sh|CI only|needs jq and flock|.github/scripts/try-pr.test.sh
 try.test.sh|CI only|takes 27 to 30 s on Linux|.github/scripts/try.test.sh
 updater-feed.test.sh|CI only|needs npm ci, jq and minisign|.github/scripts/updater-feed.test.sh
 # CI workflow jobs and gate steps that need a build, a service, a network download or a specific OS
