@@ -218,10 +218,10 @@ async fn a_press_right_after_a_hold_that_heard_nothing_dictates() {
                 rig.cues.mutes(&rig.gate);
                 let task = tokio::task::spawn_local(async move {
                     assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
-                    let first = engine.capture(&mut frames, None).await;
+                    let first = capture(&mut engine, &mut frames, None).await;
                     tokio::time::sleep(ms(20)).await;
                     assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
-                    let second = engine.capture(&mut frames, None).await;
+                    let second = capture(&mut engine, &mut frames, None).await;
                     engine.finish().await;
                     (first, second)
                 });
@@ -274,7 +274,7 @@ async fn cancelling_a_hold_from_outside_ends_it_cancelled_and_the_release_does_n
             let task = tokio::task::spawn_local(async move {
                 let trigger = engine.listen(&mut frames).await.unwrap();
                 assert_eq!(trigger, WakeTrigger::Key);
-                let outcome = engine.capture(&mut frames, None).await;
+                let outcome = capture(&mut engine, &mut frames, None).await;
                 // The key is still down; listening goes on without starting anything.
                 let next =
                     tokio::time::timeout(Duration::from_secs(30), engine.listen(&mut frames)).await;
@@ -531,7 +531,7 @@ async fn a_tap_before_a_held_press_is_told_once_and_kept_out_of_its_capture() {
                 "the idle tap is told when the held press is taken"
             );
             let task = tokio::task::spawn_local(async move {
-                let outcome = engine.capture(&mut frames, None).await;
+                let outcome = capture(&mut engine, &mut frames, None).await;
                 let ignored = engine.take_ignored();
                 engine.finish().await;
                 (outcome, ignored)
@@ -904,7 +904,7 @@ async fn a_hold_sends_what_was_queued_before_its_release_and_nothing_queued_afte
                     let (mut rig, mut engine, mut frames) = Rig::new("{}");
                     let task = tokio::task::spawn_local(async move {
                         assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
-                        let outcome = engine.capture(&mut frames, None).await;
+                        let outcome = capture(&mut engine, &mut frames, None).await;
                         let ignored = engine.take_ignored();
                         engine.finish().await;
                         (outcome, ignored)
@@ -987,7 +987,7 @@ async fn a_hold_abandoned_before_its_capture_leaves_nothing_for_the_next_wake_ca
                     engine.listen(&mut frames).await.unwrap(),
                     WakeTrigger::Capture
                 );
-                let outcome = engine.capture(&mut frames, None).await;
+                let outcome = capture(&mut engine, &mut frames, None).await;
                 engine.finish().await;
                 outcome
             });
@@ -1020,7 +1020,7 @@ async fn presses_that_start_nothing_are_told_counted_and_left_to_the_caller() {
             let task = tokio::task::spawn_local(async move {
                 let trigger = engine.listen(&mut frames).await.unwrap();
                 assert_eq!(trigger, WakeTrigger::Capture);
-                let outcome = engine.capture(&mut frames, None).await;
+                let outcome = capture(&mut engine, &mut frames, None).await;
                 let ignored = engine.take_ignored();
                 engine.finish().await;
                 (outcome, ignored)

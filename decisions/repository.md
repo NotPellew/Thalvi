@@ -49,10 +49,10 @@ Branches, CI, checks and releases.
 - **Dependencies build optimized in tests.** `[profile.dev.package."*"]` sets `opt-level = 2`; workspace crates stay unoptimized.
   Why: rendering and audio dominated the tests: 34 s became 14 s, for a cold build of 167 s, not 145 s.
   Rejected: a list of chosen crates to keep in step with the lockfile; `debug = "line-tables-only"`, which built no faster.
-- **Mutation testing gates six high-risk desktop modules.** PR and Heavy CI fail on survivors and timeouts in `examine_globs`.
-  PR CI shards its diff, Heavy the diff since `verified`; a mutant gets 120 s (`mutants-timeout`).
-  Why: they hold state, capture, delivery and settings; one limit makes both agree.
-  Rejected: advisory workspace-wide sweeps, Windows runs, local runs by default, a baseline-derived limit.
+- **Audit changed high-risk Rust nightly on main.** Scan changes since the last completed, reported run.
+  Record survivors and timed-out mutants once as test work. Incomplete runs leave the range pending.
+  Why: these findings concern test strength. Rejected: gating PRs, releases or recovery on them and
+  using `verified` as the base (one finding kept the same range in every subsequent run).
 - **Property tests only where event order is the rule.** The hold hook, runner controls across captures, one
   engine capture (`tests/desktop/capture_order.rs`) and Settings (`crates/thalvi-app/ui/explore`, fast-check).
   Why: random orders find bugs beyond the bounded models and handwritten tests. Rejected: properties everywhere.
@@ -64,8 +64,8 @@ Branches, CI, checks and releases.
   Why: the prototype found #454, #531 and #533–#536, and every shrunk trace replayed 3 of 3.
   Rejected: Bombadil 0.7.10, which takes no seed and whose shrinker replayed #454 in 0 of 3 tries.
 - **Fuzz targets for outside input.** `fuzz/` uses a pinned nightly and line-based text seeds for spoken commands, spoken numbers,
-  settings and recognizer frames. Desktop or full PR CI builds the targets on Linux. Heavy runs each for 60 s.
-  Why: catch build failures before merge and exercise malformed input. Rejected: the root workspace (nightly for `cargo lint`),
+  settings and recognizer frames. PR CI builds them on Linux. Heavy runs each for 5 min nightly and by hand, not on pushes.
+  Why: catch build failures before merge and fuzz malformed input. Rejected: the root workspace (nightly for `cargo lint`),
   `arbitrary` structs (unreadable seeds).
 - **Pre-release break-it run on a rented sandbox.** `break-it cloud` runs the long stages (1,000,000 property cases, every fuzz
   target, optionally all mutants) on a Docker cloud sandbox, 16 vCPU at about $1.12/h, started by hand.

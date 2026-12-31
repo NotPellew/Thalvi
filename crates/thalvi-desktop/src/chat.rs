@@ -11,7 +11,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use crate::host::spawn_helper;
+use crate::host::{memory_held, spawn_helper};
+use crate::metrics::Metrics;
 use crate::models::{Asset, ModelError, ModelKind, ModelStore, SpeechProgress};
 use crate::writing::{Endpoint, WritingError};
 
@@ -410,6 +411,9 @@ pub trait Process {
     /// Whether the process has ended.
     fn exited(&mut self) -> bool;
 
+    /// The bytes of memory the process resides in, when the system tells.
+    fn memory_held(&self) -> Option<u64>;
+
     /// Whether the server answers its health request with success.
     fn healthy(&self) -> Pin<Box<dyn Future<Output = bool> + '_>>;
 }
@@ -465,6 +469,10 @@ struct Child {
 impl Process for Child {
     fn exited(&mut self) -> bool {
         !matches!(self.process.try_wait(), Ok(None))
+    }
+
+    fn memory_held(&self) -> Option<u64> {
+        memory_held(self.process.id())
     }
 
     fn healthy(&self) -> Pin<Box<dyn Future<Output = bool> + '_>> {
@@ -578,13 +586,26 @@ impl Chat {
         remove_model(&self.store, &self.files).await
     }
 
-    /// How long the server has been starting, when it is not ready yet.
-    #[must_use]
-    pub fn starting_for(&self) -> Option<Duration> {
-        self.server
-            .as_ref()
-            .filter(|server| !server.ready)
-            .map(|server| server.spawned.elapsed())
+    /// Stops a running server to free its memory, as quitting does; the next use starts one as if it were the first,
+    /// so a crash after it still gets its restart. A server that ended by itself stays a crash. Says whether one ran.
+    pub fn stop(&mut self, metrics: &Metrics) -> bool {
+        let Some(server) = self.server.as_mut() else {
+            return false;
+        };
+        if server.process.exited() {
+            return false;
+        }
+        let started = Instant::now();
+        let before = server.process.memory_held();
+        self.server = None;
+        self.starts = 0;
+        metrics.unloaded(
+            self.files.model.file_name,
+            started.elapsed(),
+            before,
+            Some(0),
+        );
+        true
     }
 
     /// A server that answers, starting one if there is none or it ended. At most one process is

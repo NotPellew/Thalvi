@@ -26,7 +26,7 @@ use super::{
 use crate::hold::{HoldChange, KeyBind, KeyName, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
 pub use announce::status_announcer;
-pub(crate) use helper::spawn_helper;
+pub(crate) use helper::{memory_held, return_freed_memory, spawn_helper};
 
 /// The desktop session Thalvi runs in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

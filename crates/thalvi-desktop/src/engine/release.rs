@@ -12,7 +12,7 @@ use super::{
 };
 use crate::audio::AudioError;
 use crate::capture::{CaptureRequest, CaptureRoute, has_words};
-use crate::frame::Queued;
+use crate::frame::{Order, Queued};
 use crate::hold::{Cutoff, KeyMode, Press, Refusal};
 use crate::metrics::Event;
 use crate::recognizer::{Recognizer, RecognizerSession};
@@ -74,6 +74,16 @@ where
         }
     }
 
+    /// Where a Stop or Toggle press ends the capture `held` started, if one waits to be taken from
+    /// before that capture's own release.
+    pub(super) fn ending_press(&self, held: &Started) -> Option<Order> {
+        let mut ahead = self.key.clone();
+        std::iter::from_fn(|| ahead.take())
+            .find(|press| matches!(press.mode, KeyMode::Stop | KeyMode::Toggle))
+            .map(|press| press.at)
+            .filter(|at| !held.end.precedes(*at))
+    }
+
     /// A key changed during a capture: a Hold key's release ends its capture, a Stop or Toggle
     /// press ends the capture running, and any other press is refused.
     pub(super) async fn on_key(
@@ -89,7 +99,11 @@ where
             }
             return None;
         };
-        if held.holds() && self.key.is_over(held.press) && matches!(live.release, Release::Down) {
+        if held.holds()
+            && self.key.is_over(held.press)
+            && matches!(live.release, Release::Down)
+            && self.ending_press(held).is_none()
+        {
             return self.on_release(live, held, None, frames).await;
         }
         // Nothing was said in the released hold, so the key held again starts the next one.
@@ -248,13 +262,18 @@ where
     pub(super) fn settle_presses(&mut self, route: Option<CaptureRoute>, outcome: &CaptureOutcome) {
         let restarts = route != Some(CaptureRoute::Control) && outcome.heard_nothing();
         if !(restarts && self.key.hold_waits()) {
-            let pressed = self.key_presses();
-            if pressed > 0 {
-                self.ignore(Refusal::Capturing, pressed, None);
-            }
+            self.refuse_presses();
         }
         if restarts {
             self.listening = ListenState::Active;
+        }
+    }
+
+    /// Refuses every press no one has taken, as made during the capture.
+    pub(super) fn refuse_presses(&mut self) {
+        let pressed = self.key_presses();
+        if pressed > 0 {
+            self.ignore(Refusal::Capturing, pressed, None);
         }
     }
 

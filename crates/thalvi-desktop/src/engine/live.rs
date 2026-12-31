@@ -67,6 +67,13 @@ pub(super) struct CueEnd {
     pub(super) result: Result<Option<CueTiming>, CueError>,
 }
 
+impl CueEnd {
+    /// How the metrics name a cue that was left to end.
+    pub(super) fn outcome(&self) -> &'static str {
+        if self.result.is_ok() { "ok" } else { "error" }
+    }
+}
+
 pub(super) fn cue_metric(metrics: &Metrics, event: Event, end: &CueEnd, outcome: &str) {
     if !end.played {
         return;
@@ -120,8 +127,8 @@ pub(super) struct Live<S> {
     pub(super) heard: Heard,
     pub(super) cues: FuturesUnordered<LocalBoxFuture<'static, CueEnd>>,
     pub(super) release: Release,
-    /// The release of the hold that opened this capture; frames queued after it are not speech
-    /// of the hold.
+    /// The release or the Stop or Toggle press that ends this key capture; frames queued after it
+    /// are not its speech.
     pub(super) cutoff: Option<Cutoff>,
     pub(super) since: Option<Order>,
     /// What the hold that opened this capture delivers; none for a wake-word capture.

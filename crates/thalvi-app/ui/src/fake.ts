@@ -384,6 +384,8 @@ export function fakeBackend(params: URLSearchParams): Backend {
     onAudio: (listener) => audioListeners.push(listener),
     getRebuilding: () => Promise.resolve(false),
     onRebuilding: () => undefined,
+    getUnloaded: () => Promise.resolve(null),
+    onUnloaded: () => undefined,
     onSettingsChangedElsewhere: (listener) => elsewhereListeners.push(listener),
     getSettings: () => Promise.resolve(structuredClone(saved)),
     setDark: () => Promise.resolve(),

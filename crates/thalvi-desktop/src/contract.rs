@@ -542,6 +542,12 @@ async fn dictate<A: Adapter>(adapter: &A, said: Said) -> Result<Dictation, Strin
             (false, Said::Nothing) => Vec::new(),
         }
     };
+    if said == Said::Words && !A::TRACKS_BACKLOG {
+        ensure!(
+            session.final_completes_input() == A::BUFFERED,
+            "only a buffered answer covers the whole input when progress is unknown"
+        );
+    }
     answers.push(("after the answer", Answers::of(session)));
     let afterwards = extra(session).await;
     Ok(Dictation {
@@ -971,7 +977,8 @@ async fn every_session_keeps_the_contract_the_engine_relies_on() {
     Box::pin(kind(realtime::Realtime, &mut failures)).await;
     Box::pin(kind(openai::OpenAi, &mut failures)).await;
     Box::pin(kind(helper::Whisper, &mut failures)).await;
-    failures.extend(rows(&echo::Echo::<false>).await.failures);
-    failures.extend(rows(&echo::Echo::<true>).await.failures);
+    failures.extend(rows(&echo::Echo::<false, true>).await.failures);
+    failures.extend(rows(&echo::Echo::<true, false>).await.failures);
+    failures.extend(rows(&echo::Echo::<false, false>).await.failures);
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }

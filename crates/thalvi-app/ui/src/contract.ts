@@ -66,7 +66,6 @@ export interface AudioStatus {
 
 export type Ending = "paste" | "write" | "submit" | "task" | "scratch" | "cancel";
 export type ScriptActionKind = "open_url" | "focus_app";
-export type SecondaryApi = "openai" | "meta";
 /** How a live OpenAI-compatible entry sends each capture. */
 export type OpenAiRequest = "transcriptions" | "chat";
 export type Look = "plain" | "gunmetal" | "holo" | "neon";
@@ -219,6 +218,8 @@ export interface Settings {
     replacements?: PhraseReplacement[];
     /** Whether Thalvi watches a field after a paste. */
     learn_from_corrections: boolean;
+    /** After how many minutes without a dictation the models are unloaded; absent when they stay loaded. */
+    unload_after_minutes?: 5 | 15 | 30 | 60;
   };
   apps: Record<string, AppSettings>;
   scripts: ScriptSettings[];
@@ -391,6 +392,9 @@ export interface Backend {
   /** Whether a saved change rebuilds the engine and the next dictation waits for it, even while a capture runs on the old one. */
   getRebuilding(): Promise<boolean>;
   onRebuilding(listener: (rebuilding: boolean) => void): void;
+  /** That the speech model was unloaded to free memory, in words to show after its name; null while it is not. */
+  getUnloaded(): Promise<string | null>;
+  onUnloaded(listener: (unloaded: string | null) => void): void;
   /** An agent changed the saved settings or a switch the window reads from the OS; the window's own saves never fire this. */
   onSettingsChangedElsewhere(listener: () => void): void;
   getSettings(): Promise<Settings>;

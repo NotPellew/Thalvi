@@ -209,6 +209,7 @@ describe("pages", () => {
         groups: {
           Recognizer: ["recognizer · speech model · on this computer"],
           "Words & corrections": ["word list", "replacements", "learn from my corrections"],
+          Memory: ["free memory when idle"],
         },
       },
       {
@@ -2399,6 +2400,7 @@ describe("the Recognition page", () => {
     expect(heads).toEqual([
       ["Recognizer", "The one that turns your speech into text."],
       ["Word list", "Names and terms, added one at a time."],
+      ["Free memory when idle", "Unloads the speech and writing models."],
     ]);
     const first = recognition().querySelector(".grp") as HTMLElement;
     const body = first.querySelector(":scope > .grp-body") as HTMLElement;
@@ -2407,7 +2409,7 @@ describe("the Recognition page", () => {
     expect(choices().getAttribute("role")).toBe("radiogroup");
     expect(document.getElementById(choices().getAttribute("aria-labelledby") ?? "")?.textContent).toBe("Recognizer");
     for (const hint of recognition().querySelectorAll<HTMLElement>(".grp .what small")) expect(hint.textContent.length).toBeLessThanOrEqual(HINT_BUDGET);
-    expect(Array.from(recognition().querySelectorAll("select"), (select) => select.getAttribute("aria-label"))).toEqual(["Model for On this computer", "App for this replacement"]);
+    expect(Array.from(recognition().querySelectorAll("select"), (select) => select.getAttribute("aria-label"))).toEqual(["Model for On this computer", "App for this replacement", null]);
     expect(recognition().textContent).not.toContain("Live streams.");
   });
 
@@ -3127,6 +3129,27 @@ describe("the next dictation summary and state words", () => {
     await settle();
     expect(summaryText()).toBe(`Next dictation: Realtime speech server · text arrives as you speak · ${state}`);
     expect(recognition().querySelector<HTMLElement>(".next-dictation")?.dataset["state"]).toBe(readiness);
+  });
+
+  it("frees memory after the chosen idle time, keeps the models when off, and says while the speech model is unloaded", async () => {
+    const stub = await open(local());
+    const choice = control("Free memory when idle", "select");
+    const state = (): string | undefined => rowOf("Free memory when idle").querySelector<HTMLElement>(".supporting[role=status]")?.textContent;
+    expect(Array.from(choice.options, (option) => option.textContent)).toEqual(["Off", "5 minutes", "15 minutes", "30 minutes", "60 minutes"]);
+    expect([choice.value, state()]).toEqual(["off", ""]);
+
+    choose(choice, "15");
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({ stt: { unload_after_minutes: 15 } });
+    choose(choice, "off");
+    await settle();
+    expect(stub.backend.saveSettings).toHaveBeenLastCalledWith({ stt: { unload_after_minutes: null } });
+
+    const note = "unloaded to free memory — loads on your next dictation (about 2 s)";
+    stub.unloaded(note);
+    expect(state()).toBe(`Speech model: ${note}`);
+    stub.unloaded(null);
+    expect(state()).toBe("");
   });
 
   it("says a queued rebuild loads after the running dictation, then shows the load itself", async () => {
@@ -4316,7 +4339,7 @@ describe("folded settings", () => {
     await open({ ...SETTINGS, stt: stt([{ ...SERVER }]) });
     goTo("recognition");
     await addKind("on_device");
-    const hints = Array.from(root.querySelectorAll<HTMLElement>(".what small, .kind-help"), (node) => node.textContent);
+    const hints = Array.from(root.querySelectorAll<HTMLElement>(".what small"), (node) => node.textContent);
     expect(hints.filter((hint) => hint.length > HINT_BUDGET)).toEqual([]);
   });
 
@@ -4358,7 +4381,7 @@ describe("search", () => {
     ["chat", "offline", "dictation style"],
     ["overlay", "pill", "show the draft"],
     ["history", "damaged", "clear history"],
-    ["app", "idle", "check for updates"],
+    ["app", "once a day", "check for updates"],
   ])("finds a setting of the %s page by the hint word “%s”, and shows that page", async (page, word, label) => {
     await open();
     type(root.querySelector<HTMLInputElement>(".search") as HTMLInputElement, word);

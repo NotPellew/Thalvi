@@ -176,6 +176,28 @@ impl CaptureOutcome {
             dictated: (!text.is_empty()).then_some(text),
         }
     }
+
+    /// The outcome once a screen lock, not the user, cancelled what was left of the capture.
+    pub(super) fn stopped_by_lock(self) -> Self {
+        match self {
+            Self::Cancelled { dictated } => Self::Failed {
+                error: AudioError::ScreenLocked.into(),
+                recoverable_text: dictated,
+            },
+            outcome => outcome,
+        }
+    }
+
+    /// The line kept of it with the capture's recorded text.
+    pub(super) fn summary(&self) -> String {
+        match self {
+            Self::Accepted(request) => {
+                format!("accepted ({}): {}", request.route.name(), request.text)
+            }
+            Self::Cancelled { .. } => "cancelled".to_owned(),
+            Self::Failed { error, .. } => format!("failed: {error}"),
+        }
+    }
 }
 
 /// Why listening stopped; `Display` is the plain notice for the user.

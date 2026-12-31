@@ -28,9 +28,9 @@ use super::{
 use crate::status::{Failure, FailureKind, Mode, load_notice};
 use crate::update::Stop;
 
-/// Whether a finished download calls for loading the model again: it is the one in use and not loaded.
+/// Whether a finished download calls for loading the model again: it is the one in use and should be loaded.
 pub(super) fn reload_wanted<P: Preload + ?Sized>(uses_downloaded: bool, local: Option<&P>) -> bool {
-    uses_downloaded && local.is_some_and(|local| local.device().is_none())
+    uses_downloaded && local.is_some_and(Preload::missing)
 }
 
 pub(super) enum Flow {
@@ -41,6 +41,8 @@ pub(super) enum Flow {
 enum Woke {
     Trigger(Result<WakeTrigger, thalvi_desktop::engine::ListenError>),
     Control(Option<Control>),
+    /// The models were not used for as long as the user keeps idle ones.
+    Idle,
     /// A file playing with no microphone has ended, before it woke a capture.
     FileEnded,
 }
@@ -102,6 +104,8 @@ pub(super) struct Runner<S: Rig> {
     pub(super) audio_copies: tokio::task::JoinSet<()>,
     /// Loads the current engine's speech model.
     loading: Option<JoinHandle<()>>,
+    /// When the models were last used, or last looked at to free their memory.
+    idle_since: Instant,
     /// The hold key, for presses the engine is not listening for.
     pub(super) key: Presses,
     pub(super) key_state: watch::Receiver<KeyState>,
@@ -158,6 +162,7 @@ impl<S: Rig> Runner<S> {
             rig: shared.rig,
             audio_copies: tokio::task::JoinSet::new(),
             loading: None,
+            idle_since: Instant::now(),
             key: Presses::new(shared.key.clone()),
             key_state: shared.key,
             screen: shared.screen,
@@ -240,6 +245,7 @@ impl<S: Rig> Runner<S> {
         if let Some(loading) = self.loading.take() {
             loading.abort();
         }
+        self.idle_since = Instant::now();
         self.publisher.load_started(self.resting_mode());
         let local = self
             .session
@@ -274,6 +280,22 @@ impl<S: Rig> Runner<S> {
         }
     }
 
+    /// When models that stay unused give their memory back; `None` when they keep it.
+    pub(super) fn idle_at(&self) -> Option<Instant> {
+        let after = self.config.stt.unload_after?;
+        Some(self.idle_since + after.duration())
+    }
+
+    /// Frees the memory of idle models. A model that is still loading is looked at after another idle time.
+    pub(super) fn free_memory(&mut self) {
+        self.idle_since = Instant::now();
+        if let Some(session) = self.session.as_mut()
+            && session.engine.free_memory()
+        {
+            println!("Unloaded the idle models to free memory.");
+        }
+    }
+
     pub(super) fn fail(&mut self, failure: Failure) {
         println!("{}", failure.notice);
         self.publisher.mode(Mode::Failed(failure));
@@ -285,6 +307,11 @@ impl<S: Rig> Runner<S> {
         if self.stopping {
             return Flow::Quit;
         }
+        let local = self
+            .session
+            .as_ref()
+            .and_then(|session| session.local.as_ref());
+        self.publisher.unloaded(local.and_then(Preload::unloaded));
         if self.screen.borrow().is_locked() {
             return self.while_locked().await;
         }
@@ -303,6 +330,7 @@ impl<S: Rig> Runner<S> {
             self.end_unopened_feed();
         }
         let feed_only = self.feed_only();
+        let idle_at = self.idle_at();
         let (
             false,
             Some(Session {
@@ -312,24 +340,7 @@ impl<S: Rig> Runner<S> {
             }),
         ) = (self.paused, self.session.as_mut())
         else {
-            let retry = (!self.paused && self.session.is_some())
-                .then_some(self.reopen.as_ref())
-                .flatten()
-                .map(|reopen| reopen.at);
-            self.key.skip();
-            return match next(&mut self.control, &mut self.key, retry).await {
-                Next::Control(Some(control)) => self.handle(control).await,
-                Next::Control(None) => Flow::Quit,
-                Next::Reopen => {
-                    self.open_microphone().await;
-                    Flow::Continue
-                }
-                Next::Key => {
-                    let pressed = pressed(&mut self.key);
-                    self.refuse_unheard(pressed);
-                    Flow::Continue
-                }
-            };
+            return self.while_not_listening(idle_at).await;
         };
         frames.resume();
         let woke = {
@@ -346,25 +357,67 @@ impl<S: Rig> Runner<S> {
                 tokio::select! {
                     trigger = engine.listen(frames) => Woke::Trigger(trigger),
                     control = self.control.recv() => Woke::Control(control),
+                    () = until(idle_at) => Woke::Idle,
                 }
             }
         };
         match woke {
             Woke::Control(Some(control)) => self.handle(control).await,
             Woke::Control(None) => Flow::Quit,
+            Woke::Idle => {
+                self.free_memory();
+                Flow::Continue
+            }
             Woke::FileEnded => {
                 self.end_unopened_feed();
                 Flow::Continue
             }
-            Woke::Trigger(Ok(WakeTrigger::Audio(hold))) => Box::pin(self.audio_hold(hold)).await,
+            Woke::Trigger(Ok(WakeTrigger::Audio(hold))) => {
+                self.publisher.unloaded(None);
+                let flow = Box::pin(self.audio_hold(hold)).await;
+                self.idle_since = Instant::now();
+                flow
+            }
             Woke::Trigger(Ok(WakeTrigger::PasteLast(release))) => {
                 Box::pin(self.paste_last(release)).await
             }
             Woke::Trigger(Ok(WakeTrigger::Capture | WakeTrigger::Key)) => {
-                Box::pin(self.capture()).await
+                self.publisher.unloaded(None);
+                let flow = Box::pin(self.capture()).await;
+                self.idle_since = Instant::now();
+                flow
             }
             Woke::Trigger(Err(ListenError::Audio(AudioError::ScreenLocked))) => Flow::Continue,
             Woke::Trigger(Err(error)) => self.stopped_listening(error, true).await,
+        }
+    }
+
+    /// Waits while paused or without a microphone.
+    async fn while_not_listening(&mut self, idle_at: Option<Instant>) -> Flow {
+        let retry = (!self.paused && self.session.is_some())
+            .then_some(self.reopen.as_ref())
+            .flatten()
+            .map(|reopen| reopen.at);
+        self.key.skip();
+        let next = tokio::select! {
+            next = next(&mut self.control, &mut self.key, retry) => next,
+            () = until(idle_at) => {
+                self.free_memory();
+                return Flow::Continue;
+            }
+        };
+        match next {
+            Next::Control(Some(control)) => self.handle(control).await,
+            Next::Control(None) => Flow::Quit,
+            Next::Reopen => {
+                self.open_microphone().await;
+                Flow::Continue
+            }
+            Next::Key => {
+                let pressed = pressed(&mut self.key);
+                self.refuse_unheard(pressed);
+                Flow::Continue
+            }
         }
     }
 
@@ -432,7 +485,12 @@ impl<S: Rig> Runner<S> {
     /// Acts on a control message while nothing is being captured.
     pub(super) async fn handle(&mut self, control: Control) -> Flow {
         match control {
-            Control::Command(request) => return Box::pin(self.command(*request)).await,
+            Control::Command(request) => {
+                self.publisher.unloaded(None);
+                let flow = Box::pin(self.command(*request)).await;
+                self.idle_since = Instant::now();
+                return flow;
+            }
             Control::SetListening(on) => self.set_listening(on).await,
             Control::ToggleListening => self.set_listening(self.paused).await,
             Control::Cancel => {
@@ -466,6 +524,7 @@ impl<S: Rig> Runner<S> {
             }
             Control::Overlay(failure) => self.overlay(failure),
             Control::ReloadSpeechModel(model) => self.reload_speech_model(model),
+            Control::ModelsUsed => self.idle_since = Instant::now(),
             Control::DismissError => self.publisher.dismiss_offer(),
             Control::OfferFailed(notice) => {
                 let offer = self.publisher.offer();
@@ -770,21 +829,23 @@ pub(super) enum Next {
     Key,
 }
 
+/// Waits until `at`, or forever without one.
+pub(super) async fn until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Waits for the next control or hold key change, or until `retry` comes.
 pub(super) async fn next(
     control: &mut mpsc::UnboundedReceiver<Control>,
     key: &mut Presses,
     retry: Option<Instant>,
 ) -> Next {
-    let reopen = async {
-        match retry {
-            Some(at) => tokio::time::sleep_until(at).await,
-            None => std::future::pending().await,
-        }
-    };
     tokio::select! {
         received = control.recv() => Next::Control(received),
-        () = reopen => Next::Reopen,
+        () = until(retry) => Next::Reopen,
         // A key that cannot change any more is no reason to wake.
         Ok(()) = key.changed() => Next::Key,
     }

@@ -1,5 +1,7 @@
 //! Desktop configuration, validated once at load.
 
+mod stt;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -11,18 +13,17 @@ use serde_json::value::RawValue;
 use crate::capture::{CaptureLimits, EndingPauses, Endings};
 use crate::cues::Cues;
 use crate::delivery::AudioConfig;
-use crate::entries::{Entries, EntryError, RawStt};
+use crate::entries::{EntryError, RawStt};
 use crate::history::HistoryConfig;
 use crate::hold::{Action, KeyBind, KeyMode, KeyName, validate_keys};
 use crate::host::{App, Desktop, HostError, Modifier, References, Shortcut, WebUrl};
 use crate::metrics::RecordKinds;
-use crate::phrases::WordList;
 use crate::recognizer::SpeechSource;
-use crate::replacements::Replacements;
 use crate::style::Style;
 use crate::tasks::validate_phrase;
 use crate::wake::WakeConfig;
 use crate::writing::Writing;
+pub use stt::{SttConfig, UnloadAfter};
 
 /// Why the desktop config could not be used. Messages are shown to the user as written.
 #[derive(Debug, thiserror::Error)]
@@ -569,42 +570,6 @@ fn nonempty(value: &str, label: &str) -> Result<String, String> {
         return Err(format!("{label} must be nonempty text."));
     }
     Ok(value.to_owned())
-}
-
-/// Speech-to-text settings.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SttConfig {
-    /// The speech servers: the live one dictation uses.
-    pub entries: Entries,
-    /// Spellings recognition favours, on this computer and on a recognizer that boosts phrases.
-    pub phrases: WordList,
-    /// Corrections to the final dictation text.
-    pub replacements: Replacements,
-    /// Whether Thalvi learns from a cleanup of the text it pasted. Off by default, so the file
-    /// keeps the switch only when it is on.
-    pub learn_from_corrections: bool,
-}
-
-impl Serialize for SttConfig {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct FileStt<'a> {
-            entries: &'a Entries,
-            #[serde(skip_serializing_if = "WordList::is_empty")]
-            phrases: &'a WordList,
-            #[serde(skip_serializing_if = "Replacements::is_empty")]
-            replacements: &'a Replacements,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            learn_from_corrections: Option<bool>,
-        }
-        FileStt {
-            entries: &self.entries,
-            phrases: &self.phrases,
-            replacements: &self.replacements,
-            learn_from_corrections: self.learn_from_corrections.then_some(true),
-        }
-        .serialize(serializer)
-    }
 }
 
 /// A config in the form of its file; `record` is never part of it.

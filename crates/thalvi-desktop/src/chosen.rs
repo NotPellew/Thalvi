@@ -2,6 +2,7 @@
 
 mod preview;
 
+use std::fmt;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -26,6 +27,23 @@ use crate::secondary::Language;
 use crate::transducer::{SpeechChoice, TransducerSource};
 use crate::whisper::{Launcher, ProcessLauncher, WhisperRecognizer, WhisperSession};
 
+/// A model unloaded to free memory, which the next dictation loads again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unloaded {
+    /// How long reading it from disk took the last time.
+    pub reload: Duration,
+}
+
+impl fmt::Display for Unloaded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "unloaded to free memory \u{2014} loads on your next dictation (about {:.0} s)",
+            self.reload.as_secs_f64().ceil().max(1.0)
+        )
+    }
+}
+
 /// A recognizer whose model loads on this computer, which can be loaded ahead of the first dictation.
 pub trait Preload: Send + Sync {
     /// The name that labels the model in metrics.
@@ -39,6 +57,17 @@ pub trait Preload: Send + Sync {
 
     /// Fetches and loads the model now instead of at the first dictation; later calls are free.
     fn load(&self) -> Pin<Box<dyn Future<Output = Result<(), RecognizerError>> + Send + '_>>;
+
+    /// That the model was unloaded to free memory, until it loads again.
+    fn unloaded(&self) -> Option<Unloaded>;
+
+    /// Drops a loaded model to free its memory. Says whether there was one.
+    fn unload(&self) -> bool;
+
+    /// Whether the model should be loaded and is not: not yet, failed to load, or lost to an error.
+    fn missing(&self) -> bool {
+        self.device().is_none() && self.unloaded().is_none()
+    }
 }
 
 impl<P: Preload + ?Sized> Preload for Arc<P> {
@@ -57,6 +86,14 @@ impl<P: Preload + ?Sized> Preload for Arc<P> {
     fn load(&self) -> Pin<Box<dyn Future<Output = Result<(), RecognizerError>> + Send + '_>> {
         (**self).load()
     }
+
+    fn unloaded(&self) -> Option<Unloaded> {
+        (**self).unloaded()
+    }
+
+    fn unload(&self) -> bool {
+        (**self).unload()
+    }
 }
 
 impl<S: ModelSource> Preload for LocalRecognizer<S> {
@@ -74,6 +111,14 @@ impl<S: ModelSource> Preload for LocalRecognizer<S> {
 
     fn load(&self) -> Pin<Box<dyn Future<Output = Result<(), RecognizerError>> + Send + '_>> {
         Box::pin(Self::load(self))
+    }
+
+    fn unloaded(&self) -> Option<Unloaded> {
+        Self::unloaded(self)
+    }
+
+    fn unload(&self) -> bool {
+        Self::unload(self)
     }
 }
 
@@ -220,6 +265,12 @@ impl Recognizer for Chosen {
         self.local().map(|local| local.steps())
     }
 
+    fn unload(&self) -> bool {
+        let dictation = self.local().is_some_and(|local| local.unload());
+        let preview = self.preview.as_ref().is_some_and(Preload::unload);
+        dictation || preview
+    }
+
     async fn retune(&mut self, config: &DesktopConfig) {
         preview::sync(&mut self.preview, config, &self.store, &self.metrics).await;
     }
@@ -254,6 +305,15 @@ impl<L: Launcher> RecognizerSession for ChosenSession<L> {
             Self::OpenAi(session) => session.behind(),
             Self::Local(session, _) => session.behind(),
             Self::Whisper(session, _) => session.behind(),
+        }
+    }
+
+    fn final_completes_input(&self) -> bool {
+        match self {
+            Self::Realtime(session) => session.final_completes_input(),
+            Self::OpenAi(session) => session.final_completes_input(),
+            Self::Local(session, _) => session.final_completes_input(),
+            Self::Whisper(session, _) => session.final_completes_input(),
         }
     }
 

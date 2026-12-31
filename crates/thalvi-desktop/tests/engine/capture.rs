@@ -245,10 +245,10 @@ async fn a_second_capture_does_not_inherit_the_voice_gate_state() {
             let (first_tx, first_rx) = oneshot::channel();
             let task = tokio::task::spawn_local(async move {
                 assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
-                let first = engine.capture(&mut frames, None).await;
+                let first = capture(&mut engine, &mut frames, None).await;
                 first_tx.send(first).unwrap();
                 assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
-                let second = engine.capture(&mut frames, None).await;
+                let second = capture(&mut engine, &mut frames, None).await;
                 engine.finish().await;
                 second
             });

@@ -4,6 +4,7 @@ set -euo pipefail
 
 rig=$(cd "$(dirname "$0")" && pwd)/thalvi-desktop-rig
 scratch=$(mktemp -d)
+UID_NUM=$(id -u)
 status=0
 stubs=()
 # The developer's own refusal file must not decide these cases.
@@ -81,7 +82,19 @@ case ${0##*/} in
       */card*/device/vendor) [ -n "${RIG_TEST_CARD_VENDOR:-}" ] && echo "$RIG_TEST_CARD_VENDOR" || exit 1 ;;
       *) exec /bin/cat "$@" ;;
     esac ;;
-  dbus-daemon) ;;
+  dbus-daemon)
+    for arg in "$@"; do
+      case $arg in
+        --config-file=*)
+          listen=$(sed -n 's|.*<listen>unix:path=\([^<]*\)</listen>.*|\1|p' "${arg#--config-file=}")
+          if [ -n "$listen" ]; then
+            cd "$RUN"
+            exec python3 -c 'import signal,socket,sys
+socket.socket(socket.AF_UNIX).bind(sys.argv[1])
+signal.pause()' "${listen##*/}"
+          fi ;;
+      esac
+    done ;;
   wayland-info) echo "interface: 'wl_output'" ;;
   kwin_wayland) cd "$RUN"; exec python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("rig-outer")' ;;
   Hyprland)
@@ -164,7 +177,7 @@ test_hyprland_startup() {
 # a fake clock, so host load cannot decide that case: sleeps return at once, and probe 151 moves the clock on;
 # shm: 1 when its Xwayland still offers MIT-SHM.
 test_gnome_startup() {
-  local shell=$1 deadline=$2 shm=${3:-0} fixture stub start elapsed rc=0 gnome_rig=$rig pid=
+  local shell=$1 deadline=$2 shm=${3:-0} controls=${4:-0} fixture stub start elapsed rc=0 gnome_rig=$rig pid=
   fixture=$(mktemp -d "$scratch/case.XXXXXX")
   stub=$fixture/stubs
   mkdir "$stub"
@@ -183,7 +196,10 @@ socket.socket(socket.AF_UNIX).bind(sys.argv[1])
 signal.pause()' "$(basename "$1")"
 }
 case ${0##*/} in
-  dbus-daemon) bind "$(sed -n 's|.*<listen>unix:path=\([^<]*\)</listen>.*|\1|p' "${1#--config-file=}")" ;;
+  dbus-daemon)
+    listen=$(sed -n 's|.*<listen>unix:path=\([^<]*\)</listen>.*|\1|p' "${1#--config-file=}")
+    case ${1#--config-file=} in */accessibility.conf) listen="$RUN/${listen##*/}" ;; esac
+    bind "$listen" ;;
   pipewire) mkfifo "$RIG_TEST_RUN/home/mic.fifo"; bind "$RUN/rig-pipewire" ;;
   wireplumber | xdg-desktop-portal | xdg-desktop-portal-gnome) hold ;;
   gdbus) echo '(true,)' ;;
@@ -231,10 +247,12 @@ STUB
     chmod +x "$gnome_rig"
   fi
 
+  local -a controls_arg=()
+  [ "$controls" = 0 ] || controls_arg+=(--controls)
   start=$(monotonic_ms)
   # The rig's own deadline (60 s by default) ends a failed start; the outer timeout only stops a rig that hangs.
   env PATH="$stub:$PATH" THALVI_RIG_STARTUP_TIMEOUT="$deadline" RIG_TEST_SHELL="$shell" RIG_TEST_SHM="$shm" RIG_TEST_PAUSE=0 \
-    RIG_TEST_CLOCK="$fixture/clock" timeout --kill-after=1s 120s "$gnome_rig" up --gnome --software \
+    RIG_TEST_CLOCK="$fixture/clock" timeout --kill-after=1s 120s "$gnome_rig" up --gnome --software "${controls_arg[@]}" \
     > "$THALVI_RIG_BASE/stdout" 2> "$THALVI_RIG_BASE/stderr" || rc=$?
   elapsed=$(( $(monotonic_ms) - start ))
   [ ! -s "$stub/compositor.pid" ] || IFS= read -r pid < "$stub/compositor.pid"
@@ -252,8 +270,18 @@ STUB
   if [ "$shell" != never ] && [ "$shell" != exit ]; then
     local run
     run=$(sed -n 's/^RUN_DIR=//p' "$THALVI_RIG_BASE/stdout")
-    if [ "$rc" = 0 ] && [ -n "$run" ] &&
-        grep -qx 1016.00 "$run/out/ready.at" &&
+    local controls_ok=1
+    if [ "$controls" = 1 ]; then
+      if ! grep -qF '<apparmor mode="disabled"/>' "$run/home/accessibility.conf" ||
+          ! grep -qF "unix:path=/run/user/$UID_NUM/atspi-bus" "$run/home/accessibility.conf" ||
+          [ ! -S "$run/rt/atspi-bus" ] ||
+          ! tr '\0' '\n' < "$run/bwrap-args" | grep -qF "$run/home/accessibility.conf" ||
+          ! tr '\0' '\n' < "$run/bwrap-args" | grep -qF 'AT_SPI_BUS_ADDRESS'; then
+        controls_ok=0
+      fi
+    fi
+    if [ "$rc" = 0 ] && [ -n "$run" ] && [ "$controls_ok" = 1 ] &&
+        { [ "$shell" != 16 ] || grep -qx 1016.00 "$run/out/ready.at"; } &&
         tr '\0' '\n' < "$run/bwrap-args" | grep -qx -- '--unshare-net'; then
       pass "$description"
     else
@@ -461,6 +489,41 @@ test_up_refused() {
   fi
 }
 
+# --controls gives every sandbox the shared accessibility bus, its AppArmor-free config and AT_SPI_BUS_ADDRESS.
+test_up_controls() {
+  local fixture stub run args rc=0
+  fixture=$(mktemp -d "$scratch/case.XXXXXX")
+  stub=$fixture/stubs
+  mkdir "$stub"
+  export THALVI_RIG_BASE=$fixture/base
+  mkdir "$THALVI_RIG_BASE"
+  stubs+=("$stub")
+  stub_bwrap "$stub"
+  write_hyprland_fixture "$stub"
+  chmod +x "$stub/bwrap"
+  local command
+  for command in cat dbus-daemon kwin_wayland wayland-info Hyprland hyprctl; do
+    ln -s fixture "$stub/$command"
+  done
+  PATH="$stub:$PATH" THALVI_RIG_RENDER=hardware THALVI_RIG_STARTUP_TIMEOUT=30 RIG_TEST_MONITOR_DELAY=0 RIG_TEST_PAUSE=0 \
+    timeout --kill-after=1s 30s "$rig" up --controls > "$THALVI_RIG_BASE/stdout" 2> "$THALVI_RIG_BASE/stderr" || rc=$?
+  run=$(sed -n 's/^RUN_DIR=//p' "$THALVI_RIG_BASE/stdout")
+  if [ "$rc" = 0 ] && [ -n "$run" ] && [ -f "$run/home/controls" ] &&
+      grep -qF '<apparmor mode="disabled"/>' "$run/home/accessibility.conf" &&
+      grep -qF "unix:path=/run/user/$UID_NUM/atspi-bus" "$run/home/accessibility.conf" &&
+      [ -S "$run/rt/atspi-bus" ] &&
+      grep -qF 'the accessibility bus' "$run/out/supervisor.log" &&
+      tr '\0' ' ' < "$run/bwrap-args" | grep -qF -- "--ro-bind $run/home/accessibility.conf /usr/share/defaults/at-spi2/accessibility.conf" &&
+      tr '\0' '\n' < "$run/bwrap-args" | grep -qxF -- 'AT_SPI_BUS_ADDRESS' &&
+      tr '\0' '\n' < "$run/bwrap-args" | grep -qF -- "unix:path=/run/user/$UID_NUM/atspi-bus"; then
+    pass 'up --controls shares an AppArmor-free accessibility bus and sets AT_SPI_BUS_ADDRESS'
+    "$rig" down "$run" > /dev/null || true
+  else
+    cat "$THALVI_RIG_BASE/stderr" >&2
+    fail "up --controls (exit $rc)"
+  fi
+}
+
 test_preflight() {
   local bin=$scratch/tools base=$scratch/new-base tool
   mkdir "$bin"
@@ -495,6 +558,8 @@ test_gnome_startup 16 ''
 test_gnome_startup never 3
 test_gnome_startup exit ''
 test_gnome_startup 0 '' 1
+test_gnome_startup 0 '' 0 1
+test_up_controls
 test_proof_gnome_netns
 test_render_node_choice render-node
 test_render_node_choice vgem

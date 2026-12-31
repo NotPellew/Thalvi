@@ -37,6 +37,7 @@ issue-hold.test.py|before push||python3 .github/scripts/issue-hold.test.py
 issue-refs.test.sh|before push||.github/scripts/issue-refs.test.sh
 lint-exceptions.test.py|before push||python3 .github/scripts/lint-exceptions.test.py
 mutants-timeout.test.py|before push||python3 .github/scripts/mutants-timeout.test.py
+report-mutants.test.py|before push||python3 .github/scripts/report-mutants.test.py
 newer-version.test.sh|before push||.github/scripts/newer-version.test.sh
 release-no-update-fixture.test.sh|before push||.github/scripts/release-no-update-fixture.test.sh
 release-version.test.sh|before push||.github/scripts/release-version.test.sh
@@ -81,8 +82,6 @@ formal-checks.py|CI only|runs formal skills that may build the Rust workspace|.g
 fuzz-build|CI only|needs the nightly toolchain and cargo-fuzz|.github/scripts/gates fuzz-build
 gnome-appimage|CI only|needs a packaged AppImage and a GNOME desktop|
 issues|CI only|CI job; ci-checks.txt lists each of its checks|.github/scripts/gates issue-sync
-mutants|CI only|builds the workspace and runs cargo-mutants|
-mutants-plan|CI only|builds the workspace to list mutants|
 node|CI only|launches Playwright browsers; needs the UI build|.github/scripts/gates desktop-ui
 npm-accessibility|CI only|needs the UI build|.github/scripts/gates desktop-ui
 npm-build|CI only|builds the UI|.github/scripts/gates desktop-ui
@@ -102,6 +101,7 @@ shellcheck|CI only|needs pipx to install shellcheck|.github/scripts/gates issue-
 speech|CI only|needs uv and the speech venv|.github/scripts/gates speech
 tauri-build|CI only|builds the desktop bundle|.github/scripts/gates package-linux
 thalvi-desktop-rig.test.sh|CI only|takes 54 s on Linux and fails on Windows|bash .agents/skills/verify-thalvi/scripts/thalvi-desktop-rig.test.sh
+try-app.test.sh|CI only|runs only on Linux, like the rig it stubs|bash .agents/skills/verify-thalvi/scripts/try-app.test.sh
 uv-pytest|CI only|needs the speech venv|.github/scripts/gates speech
 uv-ruff-check|CI only|needs the speech venv|.github/scripts/gates speech
 uv-ruff-format|CI only|needs the speech venv|.github/scripts/gates speech

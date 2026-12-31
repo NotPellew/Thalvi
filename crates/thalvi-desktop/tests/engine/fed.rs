@@ -45,7 +45,7 @@ fn fed_capture_task(
     tokio::task::spawn_local(async move {
         let trigger = engine.listen(&mut frames).await.unwrap();
         assert_eq!(trigger, WakeTrigger::Capture);
-        let outcome = engine.capture(&mut frames, None).await;
+        let outcome = capture(&mut engine, &mut frames, None).await;
         engine.finish().await;
         (outcome, frames)
     })

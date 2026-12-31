@@ -239,7 +239,7 @@ const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle
  * Holo and Gunmetal pad the group as well (16 px and 14 px a side) and draw a 1 px or 3 px
  * border, leaving 340 px and 344 px. Their hints are 11.5 px monospace (`--mono`, Noto Sans
  * Mono here) at 6.90 px a character of ordinary prose, so `floor(340 / 6.90)` is 49. Neon is
- * wider. 48 stays inside that and inside the kind-help line, which has no row padding.
+ * wider. 48 stays inside that.
  */
 export const HINT_BUDGET = 48;
 
@@ -853,6 +853,31 @@ function replacementsTable({ settings, apply, appStylesUnavailable }: PageContex
     ? unavailable({ kind: "unavailable", reason: appStylesUnavailable, line: null })
     : null;
   return el("div", { class: "stack wide" }, ...(unavailableNote ? [unavailableNote] : []), list, form, problem);
+}
+
+const IDLE_MINUTES = [5, 15, 30, 60] as const;
+
+/** When idle models give their memory back, and that the speech model has. */
+function memory({ settings, controls, backend, apply }: PageContext): HTMLElement {
+  const choice = controls.select(
+    [["off", "Off"], ...IDLE_MINUTES.map((minutes) => [String(minutes), `${String(minutes)} minutes`] as const)],
+    String(settings.stt.unload_after_minutes ?? "off"),
+    (value) => apply((next) => {
+      const minutes = IDLE_MINUTES.find((known) => String(known) === value);
+      if (minutes === undefined) delete next.stt.unload_after_minutes;
+      else next.stt.unload_after_minutes = minutes;
+    }),
+  );
+  const state = el("small", { class: "supporting", role: "status" });
+  const show = (unloaded: string | null): void => {
+    state.textContent = unloaded === null ? "" : `Speech model: ${unloaded}`;
+  };
+  backend.onUnloaded(show);
+  backend.getUnloaded().then(show, () => undefined);
+  return row("Free memory when idle", "Unloads the speech and writing models.", {
+    node: el("span", { class: "stack" }, choice.node, state),
+    field: choice.field,
+  });
 }
 
 /** The switch and the pending names, both driven by what learning holds in memory. */
@@ -3921,6 +3946,7 @@ export function buildPages(context: PageContext): Page[] {
         speechRows.recognition.replacements,
         speechRows.recognition.learning,
       ] },
+      { heading: "Memory", rows: [memory(context)] },
     ]],
     ["commands", "Paste & actions", "Ending phrases, paste and send delays, and voice commands.", [
       { heading: null, rows: [cmds.endings] },

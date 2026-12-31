@@ -55,6 +55,14 @@ pub fn get_rebuilding(state: State<'_, AppState>) -> bool {
     *state.link.rebuilding_updates().borrow()
 }
 
+/// That the speech model was unloaded to free memory, in the words Settings shows; `thalvi://unloaded` says when
+/// it changes.
+#[tauri::command]
+pub fn get_unloaded(state: State<'_, AppState>) -> Option<String> {
+    let unloaded = *state.link.unloaded_updates().borrow();
+    unloaded.map(|unloaded| unloaded.to_string())
+}
+
 #[tauri::command]
 pub fn get_audio(state: State<'_, AppState>) -> AudioStatus {
     state.link.audio()
@@ -432,6 +440,7 @@ pub async fn download_chat(
             SpeechModelProgress::of("chat", progress),
         );
     };
+    state.link.send(Control::ModelsUsed);
     let result = match state
         .downloads
         .run("chat", async {
@@ -469,6 +478,7 @@ pub async fn download_chat(
             ));
         }
     };
+    state.link.send(Control::ModelsUsed);
     recorder.metric(
         Event::ChatDownload,
         &result
@@ -706,6 +716,7 @@ pub async fn switch_speech_model(
     let Some(choice) = choice else {
         return Ok(());
     };
+    state.link.send(Control::ModelsUsed);
     let fetched = if name.contains(['/', '\\']) {
         validate_speech_model_folder(name.clone())
             .await
@@ -789,6 +800,7 @@ pub async fn download_speech(
     let emit = |progress| {
         let _ = app.emit("thalvi://speech-model-progress", progress);
     };
+    state.link.send(Control::ModelsUsed);
     let result = match state
         .downloads
         .run(name, async {
@@ -830,6 +842,7 @@ pub async fn download_speech(
             ));
         }
     };
+    state.link.send(Control::ModelsUsed);
     result?;
     state.link.send(Control::ReloadSpeechModel(model));
     Ok(())

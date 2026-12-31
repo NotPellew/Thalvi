@@ -4,7 +4,9 @@ use serde_json::json;
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::cues::Cue;
-use thalvi_desktop::engine::{CaptureOutcome, EngineState, WakeTrigger};
+use thalvi_desktop::engine::{
+    CaptureOutcome, Captured, Cleanup, EngineState, Settled, WakeTrigger,
+};
 use thalvi_desktop::host::WindowApp;
 use thalvi_desktop::metrics::{RecordKinds, Recorder};
 use thalvi_desktop::secondary::Language;
@@ -648,14 +650,10 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                         engine.listen(&mut frames).await.unwrap(),
                         WakeTrigger::Capture
                     );
-                    let outcome = engine
-                        .capture(&mut frames, Some(WindowApp::new("kitty", "secret")))
-                        .await;
-                    let cleanup_note = engine.take_cleanup_note();
-                    let record = engine.take_cleanup();
-                    let next_record = engine.take_cleanup();
+                    let window = Some(WindowApp::new("kitty", "secret"));
+                    let settled = settled(&mut engine, &mut frames, window, |_| {}).await;
                     engine.finish().await;
-                    (outcome, cleanup_note, record, next_record)
+                    settled
                 });
                 let decided = dictate(&mut rig, route).await;
                 let body = request(&mut asked).await.body;
@@ -685,10 +683,10 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                     rig.at(rig.now() + 2_500).await;
                 }
                 let text = delivered.unwrap();
-                let (outcome, cleanup_note, record, next_record) = finished(task).await;
+                let Settled { outcome, cleanup: Cleanup { note, record } } = finished(task).await;
                 assert_eq!(outcome, accepted(route, text), "{name}");
                 assert_eq!(
-                    cleanup_note.as_deref(),
+                    note.as_deref(),
                     notice,
                     "{name}: delivery can keep showing the cleanup fallback"
                 );
@@ -697,7 +695,6 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                     Some((cleanup.to_owned(), WORDS.to_owned())),
                     "{name}: the caller learns how the cleanup went and the words it rewrote"
                 );
-                assert_eq!(next_record, None, "{name}: the cleanup is taken once");
                 assert_eq!(rig.notices(), notice.into_iter().collect::<Vec<_>>(), "{name}");
                 let row = read_lines(&dir.join("metrics.jsonl"))
                     .into_iter()
@@ -714,14 +711,30 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
 
             // A cancel during cleanup pastes nothing and plays the cancelled cue.
             let (url, mut asked, _feed) = chat(Chat::Stall).await;
-            let (mut rig, engine, frames) = Rig::new(&cleaning(&url));
-            let task = capture_task(engine, frames);
+            let (mut rig, mut engine, mut frames) = Rig::new(&cleaning(&url));
+            let task = tokio::task::spawn_local(async move {
+                engine.listen(&mut frames).await.unwrap();
+                let Captured::Finishing(step) = engine.capture(&mut frames, None).await else {
+                    panic!("a paste is finished outside the capture");
+                };
+                engine.end_capture();
+                let cancel = step.canceller();
+                let finishing = tokio::task::spawn_local(step.finish(std::future::pending(), || {}));
+                (engine.listen(&mut frames).await.unwrap(), finishing, cancel)
+            });
             dictate(&mut rig, CaptureRoute::Paste).await;
             request(&mut asked).await;
             rig.state_is(EngineState::CleaningUp).await;
-            rig.handle.cancel();
+            // The accepted cue mutes the microphone until it ends.
+            rig.at(rig.now() + 100).await;
+            rig.wake_word().await;
+            assert!(task.is_finished(), "the engine hears the next wake word meanwhile");
+            let (next, finishing, cancel) = finished(task).await;
+            assert_eq!(next, WakeTrigger::Capture);
+            assert!(!finishing.is_finished(), "the cleanup has not answered yet");
+            cancel.cancel();
             assert_eq!(
-                finished(task).await,
+                finished(finishing).await.outcome,
                 CaptureOutcome::Cancelled {
                     dictated: Some(WORDS.to_owned())
                 }

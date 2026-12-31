@@ -43,10 +43,8 @@
       "Engine::end_cue",
       "Engine::end_with",
       "Engine::prepare_submit",
-      "Engine::cleans_dictation",
       "Engine::format_final_text",
-      "Engine::style_text",
-      "Engine::finish_transcript"
+      "Engine::style_text"
     ],
     "crates/thalvi-desktop/src/engine/drive.rs": [
       "Engine::drive",
@@ -57,6 +55,13 @@
       "Engine::arm_pending",
       "Engine::on_quiet",
       "Engine::start_drive"
+    ],
+    "crates/thalvi-desktop/src/engine/finish.rs": [
+      "FinishCancel::cancel",
+      "Finishing::finish",
+      "finish_words",
+      "FinalTextRules::format",
+      "FinalTextRules::style"
     ],
     "crates/thalvi-desktop/src/engine/frames.rs": [
       "Engine::on_frame",
@@ -76,13 +81,17 @@
     ],
     "crates/thalvi-desktop/src/engine/start.rs": [
       "Engine::capture",
+      "Engine::end_capture",
+      "Engine::release_capture",
       "Engine::start",
       "download_started",
       "Engine::capture_control"
     ],
     "crates/thalvi-desktop/src/engine/write.rs": [
-      "Engine::write",
-      "Engine::clean",
+      "Engine::cleans_dictation",
+      "Engine::writer",
+      "Writer::write",
+      "Writer::clean",
       "bounded"
     ],
     "crates/thalvi-desktop/src/recognizer.rs": [

@@ -731,6 +731,7 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
             commands::get_status,
             commands::get_audio,
             commands::get_rebuilding,
+            commands::get_unloaded,
             commands::get_settings,
             commands::set_dark,
             commands::preview_overlay,
@@ -1088,6 +1089,7 @@ fn follow_engine(app: &AppHandle) -> tauri::Result<()> {
     let mut level = state.link.level_updates();
     let mut audio = state.link.audio_updates();
     let mut rebuilding = state.link.rebuilding_updates();
+    let mut unloaded = state.link.unloaded_updates();
     let tray = Tray::new(
         app,
         &status.borrow(),
@@ -1126,6 +1128,13 @@ fn follow_engine(app: &AppHandle) -> tauri::Result<()> {
                 changed = rebuilding.changed() => {
                     if changed.is_ok() {
                         let _ = handle.emit("thalvi://rebuilding", *rebuilding.borrow_and_update());
+                    }
+                    changed
+                }
+                changed = unloaded.changed() => {
+                    if changed.is_ok() {
+                        let unloaded = *unloaded.borrow_and_update();
+                        let _ = handle.emit("thalvi://unloaded", unloaded.map(|unloaded| unloaded.to_string()));
                     }
                     changed
                 }
@@ -1259,6 +1268,11 @@ impl Running for Live {
 
     fn rebuilding(&self) -> watch::Receiver<bool> {
         self.0.state::<AppState>().link.rebuilding_updates()
+    }
+
+    fn unloaded(&self) -> bool {
+        let unloaded = *self.0.state::<AppState>().link.unloaded_updates().borrow();
+        unloaded.is_some()
     }
 
     fn last_error(&self) -> Option<Failure> {
