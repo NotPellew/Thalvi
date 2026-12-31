@@ -344,27 +344,15 @@ fn cancel_mark(canvas: &mut Canvas, text: &mut Text, theme: &Theme, (x, middle):
 
 /// The pill's tone, its words and the target it names.
 fn pill_words(view: &View) -> (Tone, String, Option<&str>) {
-    let words = |text: &str| text.to_owned();
-    match &view.status {
-        Status::Starting {
-            target,
-            loading: true,
-        } => (Tone::Working, words("LOADING"), target.as_deref()),
-        Status::RecordingAudio { .. } => (
-            Tone::Recording,
-            view.label.clone().unwrap_or_default(),
-            None,
-        ),
-        Status::Starting { target, .. } | Status::Capturing { target, .. } => {
-            (Tone::Live, words("LISTENING"), target.as_deref())
+    let words = match &view.status {
+        Status::Starting { loading: false, .. } | Status::Capturing { .. } => {
+            "LISTENING".to_owned()
         }
         Status::Pending {
-            target,
             waiting_for_quiet: true,
             ..
-        } => (Tone::Quiet, words("QUIET"), target.as_deref()),
+        } => "QUIET".to_owned(),
         Status::Pending {
-            target,
             route,
             copies,
             pause_ms,
@@ -374,46 +362,32 @@ fn pill_words(view: &View) -> (Tone, String, Option<&str>) {
                 .countdown
                 .as_ref()
                 .map_or(*pause_ms, |running| view.left_ms(running));
-            (
-                Tone::Pending,
-                countdown(*route, *copies, left),
-                target.as_deref(),
-            )
+            countdown(*route, *copies, left)
         }
-        Status::Writing { target, .. } => (Tone::Working, words("WRITING…"), target.as_deref()),
-        Status::Thinking { target } => (Tone::Working, words("THINKING…"), target.as_deref()),
-        Status::StartingChat { target, again } => (
-            Tone::Working,
-            words(if *again {
-                "RESTARTING MODEL…"
-            } else {
-                "STARTING MODEL…"
-            }),
-            target.as_deref(),
-        ),
-        Status::Transcribing { target, .. } => {
-            (Tone::Working, words("TRANSCRIBING…"), target.as_deref())
-        }
-        Status::Finishing { target, .. } => (Tone::Working, words("FINISHING…"), target.as_deref()),
-        Status::CleaningUp { target } => (Tone::Working, words("CLEANING UP…"), target.as_deref()),
-        Status::Working { target, .. } => (Tone::Working, words("WORKING"), target.as_deref()),
         Status::Done {
             target,
             route,
             notice,
             ..
-        } => (
-            Tone::Done,
-            done_message(*route, target.as_deref(), notice),
-            None,
-        ),
-        Status::Failed { headline, .. } => (Tone::Failed, words(headline), None),
-        Status::Loading { notice, .. } => (Tone::Working, notice.clone(), None),
-        // The list takes the pill's place.
-        Status::Picking { .. } | Status::Paused | Status::Listening | Status::KeyboardOnly => {
-            (Tone::Live, String::new(), None)
-        }
-    }
+        } => done_message(*route, target.as_deref(), notice),
+        Status::Failed { headline, .. } => headline.clone(),
+        Status::Loading { notice, .. } => notice.clone(),
+        _ => view.label.clone().unwrap_or_default(),
+    };
+    let target = match &view.status {
+        Status::Starting { target, .. }
+        | Status::Capturing { target, .. }
+        | Status::Pending { target, .. }
+        | Status::Writing { target, .. }
+        | Status::Thinking { target }
+        | Status::StartingChat { target, .. }
+        | Status::Transcribing { target, .. }
+        | Status::Finishing { target, .. }
+        | Status::CleaningUp { target }
+        | Status::Working { target, .. } => target.as_deref(),
+        _ => None,
+    };
+    (view.tone, words, target)
 }
 
 /// The pill's countdown: the action and whole seconds left, rounded down but at least one.
