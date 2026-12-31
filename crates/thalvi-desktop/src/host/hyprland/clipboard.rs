@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::host::CopyKind;
+
 /// How long reading the whole selection may take, so a program that stops answering cannot hold up
 /// the paste.
 const READ_TIME: Duration = Duration::from_secs(1);
@@ -18,6 +20,9 @@ const READ_LIMIT: usize = 32 << 20;
 
 /// The MIME type a dictation is offered as.
 const TEXT: &str = "text/plain;charset=utf-8";
+
+/// The MIME type that, holding `secret`, asks clipboard history managers not to store the offer.
+const SENSITIVE_HINT: &str = "x-kde-passwordManagerHint";
 
 /// One MIME type of a selection, and the bytes it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,16 +201,23 @@ impl Selection {
         self.snapshot_with(&mut Instant::now)
     }
 
-    /// Offers `text` as the selection, replacing what it held.
+    /// Offers `text` as the selection, replacing what it held; a dictation is marked sensitive.
     ///
     /// # Errors
     /// Why the desktop did not take the offer.
-    pub fn take(&self, text: &str) -> Result<Offer, Why> {
-        self.take_format(Format::text(text))
+    pub fn take(&self, text: &str, kind: CopyKind) -> Result<Offer, Why> {
+        let mut formats = vec![Format::text(text)];
+        match kind {
+            CopyKind::Dictation => {
+                formats.push(Format::new(SENSITIVE_HINT, b"secret".to_vec()));
+            }
+            CopyKind::Requested => {}
+        }
+        self.take_formats(formats)
     }
 
-    pub(super) fn take_format(&self, format: Format) -> Result<Offer, Why> {
-        match self.raw.set(None, vec![format])? {
+    pub(super) fn take_formats(&self, formats: Vec<Format>) -> Result<Offer, Why> {
+        match self.raw.set(None, formats)? {
             Set::Offered(Some(offer)) => Ok(offer),
             Set::Offered(None) | Set::Newer => Err(Why::Unreadable),
         }
@@ -328,7 +340,7 @@ mod tests {
             "plain text first, then the PNG, then the rest"
         );
         assert_eq!(snapshot.skipped(), 0);
-        let offer = selection.take("hi").unwrap();
+        let offer = selection.take("hi", CopyKind::Requested).unwrap();
         assert!(selection.current(&offer));
         assert_eq!(selection.restore(&offer, &snapshot), Ok(true));
         assert_eq!(sorted(fake.formats()), sorted(mine));
@@ -354,7 +366,7 @@ mod tests {
             let snapshot = selection.snapshot().unwrap();
             assert_eq!(snapshot.formats().len(), 0, "{case}");
             assert_eq!(snapshot.bytes(), 0, "{case}");
-            let offer = selection.take("hi").unwrap();
+            let offer = selection.take("hi", CopyKind::Requested).unwrap();
             assert_eq!(selection.restore(&offer, &snapshot), Ok(true), "{case}");
             assert_eq!(fake.formats().len(), 0, "{case}");
         }
@@ -368,7 +380,7 @@ mod tests {
         let snapshot = selection.snapshot().unwrap();
         assert_eq!(snapshot.formats(), &[Format::text("small")]);
         assert_eq!(snapshot.skipped(), 1);
-        let offer = selection.take("hi").unwrap();
+        let offer = selection.take("hi", CopyKind::Requested).unwrap();
         assert_eq!(selection.restore(&offer, &snapshot), Ok(true));
         assert_eq!(fake.formats(), vec![Format::text("small")]);
     }
@@ -398,7 +410,7 @@ mod tests {
         let snapshot = selection.snapshot().unwrap();
         assert_eq!(snapshot.formats(), &[Format::text("a")]);
         assert_eq!(snapshot.skipped(), 1);
-        let offer = selection.take("hi").unwrap();
+        let offer = selection.take("hi", CopyKind::Requested).unwrap();
         assert_eq!(selection.restore(&offer, &snapshot), Ok(true));
         assert_eq!(fake.formats(), vec![Format::text("a")]);
     }
@@ -425,13 +437,16 @@ mod tests {
     fn a_session_without_a_protocol_has_no_snapshot() {
         let selection = Selection::of(FakeClipboard::absent());
         assert_eq!(selection.snapshot(), Err(Why::NoProtocol));
-        assert_eq!(selection.take("hi").err(), Some(Why::NoProtocol));
+        assert_eq!(
+            selection.take("hi", CopyKind::Requested).err(),
+            Some(Why::NoProtocol)
+        );
     }
 
     #[test]
     fn an_offer_stops_being_the_selection_as_soon_as_anything_else_takes_it() {
         let (selection, fake) = selection(vec![Format::text("mine")]);
-        let offer = selection.take("hi").unwrap();
+        let offer = selection.take("hi", CopyKind::Requested).unwrap();
         assert!(selection.current(&offer));
         fake.copied(vec![Format::text("hi")]);
         assert!(!selection.current(&offer));

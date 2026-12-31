@@ -1,10 +1,12 @@
 //! GNOME Wayland host: the app's own X11 GTK clipboard and `gio`, since Mutter shows apps no focused window and takes no typed keys.
 //! With the opt-in paste-keys switch on, keys go through the `RemoteDesktop` portal instead.
 
+mod lazy;
 mod portal;
 mod toolkit;
 
-use self::portal::{Portal, PortalFailure, RemoteDesktop};
+use self::lazy::LazyPortal;
+use self::portal::{Portal, PortalFailure};
 use self::toolkit::{Gtk, Toolkit};
 
 use std::fmt;
@@ -14,10 +16,11 @@ use std::time::{Duration, Instant};
 
 use super::command::{CommandRunner, SystemRunner, tool};
 use super::{
-    App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
-    InputCall, Linking, NO_APP_KNOWN, PasteKeys, PasteText, Reference, Restored, WebUrl, WindowApp,
+    App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, HoldReport, HoldSource, Host,
+    HostError, InputCall, Linking, NO_APP_KNOWN, PasteKeys, PasteText, Reference, Restored, WebUrl,
+    WindowApp,
 };
-use crate::hold::{HoldChange, KeyBind};
+use crate::hold::{HoldChange, KeyBind, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
 
 /// How the host waits between a paste and Enter, the same pause Hyprland's `wtype -s 250` makes
@@ -109,6 +112,8 @@ impl Gnome {
     pub fn watch_hold_keys(
         _keys: &[KeyBind],
         _on_change: impl Fn(usize, HoldChange) + Send + 'static,
+        _on_list_key: impl Fn(ListKey) + Send + 'static,
+        _on_enter: impl Fn() + Send + 'static,
         _on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         Ok(HoldSource::Unavailable(
@@ -123,87 +128,6 @@ impl Gnome {
     }
 }
 
-/// Connects to the portal on the first call only, so with the paste-keys switch off the app
-/// never touches the portal; a failed connect is remembered as a [`BrokenPortal`], which
-/// answers every later call as [`PortalFailure::Missing`].
-pub struct LazyPortal {
-    connect: fn() -> std::sync::Arc<dyn Portal>,
-    connection: Mutex<Option<std::sync::Arc<dyn Portal>>>,
-}
-
-impl Default for LazyPortal {
-    fn default() -> Self {
-        Self::new(|| match RemoteDesktop::connect() {
-            Ok(portal) => std::sync::Arc::new(portal),
-            Err(_) => std::sync::Arc::new(BrokenPortal),
-        })
-    }
-}
-
-impl LazyPortal {
-    fn new(connect: fn() -> std::sync::Arc<dyn Portal>) -> Self {
-        Self {
-            connect,
-            connection: Mutex::new(None),
-        }
-    }
-
-    fn get(&self) -> std::sync::Arc<dyn Portal> {
-        let mut slot = self
-            .connection
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(portal) = slot.as_ref() {
-            return portal.clone();
-        }
-        let portal = (self.connect)();
-        *slot = Some(portal.clone());
-        portal
-    }
-}
-
-impl Portal for LazyPortal {
-    fn open(&self, restore_token: Option<&str>) -> Result<portal::Opened, PortalFailure> {
-        self.get().open(restore_token)
-    }
-
-    fn key(
-        &self,
-        session: &portal::Session,
-        keycode: i32,
-        pressed: bool,
-    ) -> Result<(), PortalFailure> {
-        self.get().key(session, keycode, pressed)
-    }
-
-    fn close(&self, session: &portal::Session) -> Result<(), PortalFailure> {
-        self.get().close(session)
-    }
-}
-
-/// A portal that cannot be reached answers every call as missing, so a desktop without one
-/// still reports the problem instead of failing to start.
-struct BrokenPortal;
-
-impl Portal for BrokenPortal {
-    fn open(&self, _restore_token: Option<&str>) -> Result<portal::Opened, PortalFailure> {
-        Err(PortalFailure::Missing)
-    }
-
-    fn key(
-        &self,
-        _session: &portal::Session,
-        _keycode: i32,
-        _pressed: bool,
-    ) -> Result<(), PortalFailure> {
-        Err(PortalFailure::Missing)
-    }
-
-    fn close(&self, _session: &portal::Session) -> Result<(), PortalFailure> {
-        Err(PortalFailure::Missing)
-    }
-}
-
 /// Where the portal's restore token lives: a file in the app's per-user data directory
 /// (`dirs::data_local_dir()/thalvi`, where the history, models and recordings already live),
 /// never the config, readable only by its owner. `None` when the platform has no per-user data
@@ -215,8 +139,7 @@ fn token_file() -> Option<PathBuf> {
 impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
     fn gio_open(&self, what: &str) -> Result<(), HostError> {
         self.run
-            .run("gio", &["open", what], None)
-            .map(|_| ())
+            .spawn_detached("gio", &["open", what])
             .map_err(|error| tool(&error))
     }
 
@@ -514,7 +437,7 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
         Err(HostError::Unsupported(NO_APP_KNOWN.to_owned()))
     }
 
-    fn copy(&self, text: &str) -> Result<(), HostError> {
+    fn copy(&self, text: &str, _kind: CopyKind) -> Result<(), HostError> {
         // An empty copy would clear the clipboard instead of keeping anything.
         if text.is_empty() {
             return Ok(());
@@ -532,6 +455,12 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
             switch.problem = None;
         }
         Ok(())
+    }
+
+    fn list_keys(&self, _on: bool) -> Result<(), HostError> {
+        Err(HostError::Unsupported(
+            "GNOME gives Thalvi no keys, so it has no list of recent dictations.".to_owned(),
+        ))
     }
 
     fn paste_keys_switch(&self) -> PasteKeys {
@@ -826,8 +755,8 @@ mod tests {
         assert_eq!(
             host_ok.run.commands(),
             [
-                "gio open https://github.com/NotPellew/Thalvi",
-                "gio open /home/me/My Notes"
+                "detached gio open https://github.com/NotPellew/Thalvi",
+                "detached gio open /home/me/My Notes"
             ]
         );
     }
@@ -841,6 +770,8 @@ mod tests {
                 KeyName::alt_z(),
             )],
             |_, _| {},
+            drop,
+            || {},
             drop,
         );
         assert!(matches!(source, Ok(HoldSource::Unavailable(reason)) if reason.contains("let go")));
@@ -1211,7 +1142,7 @@ mod tests {
 
     /// A host whose portal connects through `connect`, so a test can count the connections.
     fn lazy_host(
-        connect: fn() -> std::sync::Arc<dyn Portal>,
+        connect: fn() -> Result<std::sync::Arc<dyn Portal>, PortalFailure>,
     ) -> Gnome<FakeRunner, FakeToolkit, LazyPortal, FakeSleep> {
         Gnome {
             run: FakeRunner::new(|_, _| Ok(String::new())),
@@ -1304,9 +1235,14 @@ mod tests {
     fn the_portal_is_connected_lazily_only_when_a_paste_needs_it() {
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
         static CONNECTS: AtomicUsize = AtomicUsize::new(0);
-        fn counting() -> std::sync::Arc<dyn Portal> {
-            CONNECTS.fetch_add(1, AtomicOrdering::SeqCst);
-            std::sync::Arc::new(FakePortal::default())
+        fn counting() -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
+            let n = CONNECTS.fetch_add(1, AtomicOrdering::SeqCst);
+            if n > 0 {
+                // The test expects one connect; a second means the cache was dropped.
+                Err(PortalFailure::Other("unexpected second connect".to_owned()))
+            } else {
+                Ok(std::sync::Arc::new(FakePortal::default()))
+            }
         }
         let host = lazy_host(counting);
         // Switch off: the clipboard target, the switch and a release touch no portal.
@@ -1345,9 +1281,9 @@ mod tests {
     fn a_failed_connect_is_a_sticky_missing_portal_until_the_switch_is_turned_on_again() {
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
         static CONNECTS: AtomicUsize = AtomicUsize::new(0);
-        fn broken() -> std::sync::Arc<dyn Portal> {
+        fn broken() -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
             CONNECTS.fetch_add(1, AtomicOrdering::SeqCst);
-            std::sync::Arc::new(BrokenPortal)
+            Err(PortalFailure::Missing)
         }
         let host = lazy_host(broken);
         host.paste_keys(true).unwrap();
@@ -1371,14 +1307,58 @@ mod tests {
         assert_eq!(
             CONNECTS.load(AtomicOrdering::SeqCst),
             1,
-            "the failed connect is remembered, not retried per paste"
+            "the failed connect is not retried while sticky"
         );
+        // Turning the switch on again asks GNOME again: a second connect.
         host.paste_keys(true).unwrap();
         assert_eq!(host.capture_target(), Ok(Target::FocusedWindow));
         assert_eq!(
             host.deliver(&target, &typed("hi"), false),
             Err(HostError::NothingTyped(missing))
         );
-        assert_eq!(CONNECTS.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(
+            CONNECTS.load(AtomicOrdering::SeqCst),
+            2,
+            "the switch toggle connects again"
+        );
+    }
+
+    #[test]
+    fn a_portal_that_was_not_ready_is_connected_at_the_next_paste() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+        static CONNECTS: AtomicUsize = AtomicUsize::new(0);
+        fn late() -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
+            if CONNECTS.fetch_add(1, AtomicOrdering::SeqCst) == 0 {
+                Err(PortalFailure::NotReady)
+            } else {
+                Ok(std::sync::Arc::new(FakePortal::default()))
+            }
+        }
+        let host = lazy_host(late);
+        host.paste_keys(true).unwrap();
+        let not_ready = PortalFailure::NotReady.sentence();
+        let target = host.capture_target().unwrap();
+        assert_eq!(
+            host.deliver(&target, &typed("hi"), false),
+            Err(HostError::NothingTyped(not_ready.clone()))
+        );
+        assert_eq!(
+            host.paste_keys_switch(),
+            PasteKeys::Offered {
+                problem: Some(not_ready)
+            }
+        );
+        // The switch stays on and untouched; the portal answers now.
+        let target = host.capture_target().unwrap();
+        assert_eq!(target, Target::FocusedWindow);
+        assert_eq!(
+            host.deliver(&target, &typed("hi"), false),
+            Ok(Delivered::InWindow)
+        );
+        assert_eq!(CONNECTS.load(AtomicOrdering::SeqCst), 2);
+        assert_eq!(
+            host.paste_keys_switch(),
+            PasteKeys::Offered { problem: None }
+        );
     }
 }

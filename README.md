@@ -37,7 +37,7 @@ Recorded audio skips Last dictation, History and recording logs. Thalvi deletes 
 
 ### Terminal safety & platform support
 
-Thalvi pastes via the clipboard (**Ctrl+V**, or **Ctrl+Shift+V** in known Linux terminals), keeping line breaks intact. On Windows and on Hyprland sessions with data control, Thalvi tries to restore the previous clipboard half a second after the paste. Windows dictations stay out of clipboard history. In terminals, unconfirmed multi-line text stays on the clipboard so nothing executes unread. `"submit"` pastes after its confirmation pause, with a 250 ms delay before Enter on Hyprland.
+Thalvi pastes via the clipboard (**Ctrl+V**, or **Ctrl+Shift+V** in known Linux terminals), keeping line breaks intact. On Windows and on Hyprland sessions with data control, Thalvi tries to restore the previous clipboard half a second after the paste. Windows dictations stay out of clipboard history; on Hyprland with data control they are marked sensitive, so cliphist fed by wl-clipboard 2.3.0 or later skips them. In terminals, unconfirmed multi-line text stays on the clipboard so nothing executes unread. `"submit"` pastes after its confirmation pause, with a 250 ms delay before Enter on Hyprland.
 
 | Desktop | Support |
 | --- | --- |

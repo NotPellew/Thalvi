@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use thalvi_desktop::capture::EndingPauses;
-use thalvi_desktop::chosen::Preload;
+use thalvi_desktop::chosen::{Preload, Unloaded};
 use thalvi_desktop::device::Step;
 use thalvi_desktop::engine::{EngineState, Feedback};
 use thalvi_desktop::hold::Refusal;
@@ -37,6 +37,8 @@ pub(crate) struct Publisher {
     out: watch::Sender<Status>,
     /// Whether a rebuild is queued or running: the next dictation waits for models still to load.
     pub(super) rebuilding: watch::Sender<bool>,
+    /// That the speech model was unloaded to free memory, until something loads it again.
+    pub(super) unloaded: watch::Sender<Option<Unloaded>>,
     /// The failure the last speech model load showed, so a reload clears that and no other.
     load_failure: Mutex<Option<Failure>>,
     /// What each published status change says to a screen reader.
@@ -75,6 +77,7 @@ impl Publisher {
             }),
             out,
             rebuilding: watch::channel(false).0,
+            unloaded: watch::channel(None).0,
             load_failure: Mutex::new(None),
             announcements: Announcements::new(announcer),
         })
@@ -179,8 +182,8 @@ impl Publisher {
         )
     }
 
-    /// Whether the status shows an overlay failure, which recovery may clear.
-    pub(super) fn overlay_failed(&self) -> bool {
+    /// Whether the status shows the failure with this `headline`, which recovery may clear.
+    pub(super) fn failed_with(&self, headline: &str) -> bool {
         matches!(
             &self
                 .state
@@ -188,19 +191,7 @@ impl Publisher {
                 .unwrap_or_else(PoisonError::into_inner)
                 .view
                 .mode,
-            Mode::Failed(failure) if failure.headline == "Status overlay unavailable"
-        )
-    }
-
-    pub(super) fn hold_failed(&self) -> bool {
-        matches!(
-            &self
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .view
-                .mode,
-            Mode::Failed(failure) if failure.headline == "Hold key unavailable"
+            Mode::Failed(failure) if failure.headline == headline
         )
     }
 
@@ -233,9 +224,9 @@ impl Publisher {
             .offer
     }
 
-    /// Shows the opened microphone listening, or the speech model load failure while the model is still not loaded.
-    pub(super) fn microphone_opened(&self, model_unloaded: bool) {
-        let load_failure = model_unloaded
+    /// Shows the opened microphone listening, or the speech model load failure while the model is still missing.
+    pub(super) fn microphone_opened(&self, model_missing: bool) {
+        let load_failure = model_missing
             .then(|| {
                 self.load_failure
                     .lock()
@@ -271,7 +262,16 @@ impl Publisher {
             view.copies = copies;
             // The clipboard is no window to name; the label and the notice say what happens.
             view.target = window.filter(|_| !copies);
+            // Kept, the last capture's result would be announced again under the new window's name.
+            if matches!(view.mode, Mode::Done { .. }) {
+                view.mode = Mode::Idle;
+            }
         });
+    }
+
+    pub(super) fn unloaded(&self, unloaded: Option<Unloaded>) {
+        self.unloaded
+            .send_if_modified(|current| std::mem::replace(current, unloaded) != unloaded);
     }
 
     pub(super) fn loading(&self, load: Option<Step>) {
@@ -375,7 +375,10 @@ pub(super) async fn load_showing(local: &(impl Preload + ?Sized), publisher: &Pu
     publisher.update(|view| {
         view.loading = None;
         if let Some(failure) = failure
-            && !matches!(view.mode, Mode::Paused | Mode::Delivering(_))
+            && !matches!(
+                view.mode,
+                Mode::Paused | Mode::Picking { .. } | Mode::Delivering(_)
+            )
         {
             view.mode = Mode::Failed(failure);
             view.offer = None;

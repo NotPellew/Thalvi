@@ -13,25 +13,27 @@ use thalvi_desktop::delivery::{Bound, Delivery, Finished};
 use thalvi_desktop::draft::Draft;
 use thalvi_desktop::draft::Drafts;
 use thalvi_desktop::engine::fakes::{FakeFrames, FakeWake};
-use thalvi_desktop::engine::{CaptureOutcome, CuePlayer, Engine, Parts};
+use thalvi_desktop::engine::{CaptureOutcome, Captured, CuePlayer, Engine, FrameSource, Parts};
 use thalvi_desktop::models::ListedSpeech;
 use thalvi_desktop::feed::Feed;
 use thalvi_desktop::frame::Frame;
 use thalvi_desktop::history::{Capture, Outcome, Store as History};
-use thalvi_desktop::hold::{HoldInput, KeyState, Presses, Refusal};
+use thalvi_desktop::hold::{HoldInput, KeyState, ListKey, Presses, Refusal};
 use thalvi_desktop::host::{
-    App, AppMatchLimit, AudioDelivery, Delivered, Host, HostError, InputCall, Linking, PasteKeys, PasteText, Restored,
+    App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, Host, HostError, InputCall, Linking, PasteKeys, PasteText, Restored,
     Reference, WebUrl, WindowApp,
 };
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
-use thalvi_desktop::metrics::Recorder;
+use thalvi_desktop::metrics::{Dictation, Recorder};
 use thalvi_desktop::recognizer::{
     FakeRecognizer, FakeSession, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
-/// The app crate's overlay failure, which no replayed control carries.
+/// The app crate's overlay and lighter-model failures, which no replayed control carries.
 type Failure = ();
+fn note_overlay(_: &mut Option<Failure>, _: Option<Failure>) {}
+fn switch_failure(_: String) -> Failure {}
 
 mod command {
     //! The replay never starts a desktop command.
@@ -93,10 +95,14 @@ impl Host for RecordingHost {
         self.called("link_reference");
         Ok(Linking::NotOffered)
     }
-    fn copy(&self, _: &str) -> Result<(), HostError> {
+    fn copy(&self, _: &str, _: CopyKind) -> Result<(), HostError> {
         self.called("copy");
         Ok(())
     }
+    fn list_keys(&self, _: bool) -> Result<(), HostError> {
+        unreachable!()
+    }
+
     fn paste_keys(&self, _: bool) -> Result<(), HostError> {
         Err(HostError::Unsupported("The replay opens no input session.".to_owned()))
     }
@@ -393,7 +399,15 @@ async fn closing_capture_local(cancel: bool) {
     let consumed = Mutex::new(Some(consumed));
     let mut requests = Requests::default();
     let driven = drive(
-        engine.capture(&mut frames, None),
+        async {
+            match engine.capture(&mut frames, None).await {
+                Captured::Settled(settled) => settled.outcome,
+                Captured::Finishing(step) => {
+                    let over = || engine.end_capture();
+                    step.finish(frames.locked(), over).await.outcome
+                }
+            }
+        },
         &mut controls,
         || {
             handle.cancel();
@@ -449,6 +463,7 @@ async fn closing_capture_local(cancel: bool) {
             drafts: &drafts,
             config: &config,
             recorder: &recorder,
+            dictation: None,
             learning: &learning,
             watch_enabled: &watch_enabled,
             watch_cancel: &mut watch_cancel,

@@ -9,7 +9,7 @@ use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::entries::{self, LiveKind};
 use thalvi_desktop::feed::{Clip, FeedEnd};
-use thalvi_desktop::hold::{Action, KeyMode};
+use thalvi_desktop::hold::{Action, KeyBind, KeyMode};
 use thalvi_desktop::metrics::{self, SUMMARY_WINDOW};
 use thalvi_desktop::models::{SpeechModelInfo, SpeechProgress, WakeModelInfo};
 use thalvi_desktop::transducer::SpeechChoice;
@@ -210,6 +210,8 @@ pub trait Running {
     fn audio(&self) -> watch::Receiver<AudioStatus>;
     /// Whether the next dictation waits for the engine a saved change rebuilds.
     fn rebuilding(&self) -> watch::Receiver<bool>;
+    /// Whether the speech model was unloaded to free memory and nothing has loaded it again.
+    fn unloaded(&self) -> bool;
     /// The latest failure shown, which `copy-error` can report.
     fn last_error(&self) -> Option<Failure>;
     fn control(&self, control: Control);
@@ -217,7 +219,7 @@ pub trait Running {
     /// Presses or releases the dictation key.
     fn hold(&self, kind: Action, down: bool);
     /// Presses or releases row `row` of Settings → Listening & keys → Keys, refusing a row that does not exist.
-    fn key(&self, row: usize, down: bool) -> Result<KeyMode, String>;
+    fn key(&self, row: usize, down: bool) -> Result<KeyBind, String>;
     /// Opens the Settings window, at `page` when one is given.
     fn show_settings(&self, page: Option<&str>);
     async fn copy_error(&self) -> Result<(), String>;
@@ -348,9 +350,13 @@ fn secrets(config: &DesktopConfig, change: Option<&Value>) -> Vec<String> {
             _ => {}
         }
     }
-    let mut found = Vec::new();
-    for value in serde_json::to_value(config).iter().chain(change) {
-        collect(value, &mut found);
+    let mut found: Vec<String> = config
+        .api_keys()
+        .map(|(_, key)| key.value().to_owned())
+        .filter(|key| !key.is_empty())
+        .collect();
+    if let Some(change) = change {
+        collect(change, &mut found);
     }
     found.sort_by_key(|key| std::cmp::Reverse(key.len()));
     found
@@ -431,6 +437,7 @@ fn phase(status: &watch::Receiver<Status>) -> &'static str {
         Status::Pending { .. } => "pending",
         Status::Transcribing { .. } | Status::Finishing { .. } => "transcribing",
         Status::CleaningUp { .. } => "cleaning",
+        Status::Picking { .. } => "picking",
         Status::Working { .. } => "delivering",
         Status::Writing { .. } | Status::Thinking { .. } | Status::StartingChat { .. } => "writing",
         Status::Failed { .. } => "failed",
@@ -439,7 +446,7 @@ fn phase(status: &watch::Receiver<Status>) -> &'static str {
 
 /// What the overlay shows for `status`.
 fn overlay_word(status: &Status, on: bool) -> &'static str {
-    if !on && !status.requires_final_preview() {
+    if !on && !status.needs_overlay() {
         return "hidden";
     }
     match status {
@@ -462,6 +469,7 @@ fn overlay_word(status: &Status, on: bool) -> &'static str {
         Status::Pending { .. } => "countdown",
         Status::Writing { .. } => "writing",
         Status::Thinking { .. } => "thinking",
+        Status::Picking { .. } => "list",
         Status::Working { .. } => "working",
         Status::Transcribing { .. } => "transcribing",
         Status::Finishing { .. } => "finishing",
@@ -489,7 +497,7 @@ fn recognizer_phase(status: &watch::Receiver<Status>, phase: &'static str) -> &'
 }
 
 /// The recognizer that handles the next dictation, and whether it can, as the Recognition page says.
-fn recognizer(config: &DesktopConfig, phase: &str, rebuilding: bool) -> Value {
+fn recognizer(config: &DesktopConfig, phase: &str, rebuilding: bool, unloaded: bool) -> Value {
     let entry = config.stt.entries.active_live();
     let (kind, model) = match &entry.kind {
         LiveKind::Realtime(_) => ("realtime", None),
@@ -501,6 +509,7 @@ fn recognizer(config: &DesktopConfig, phase: &str, rebuilding: bool) -> Value {
     let ready = match phase {
         "paused" | "loading" | "failed" => phase,
         _ if rebuilding => "loading",
+        _ if unloaded => "unloaded",
         _ => "ready",
     };
     let mut recognizer = json!({"name": entry.name, "kind": kind, "status": ready});
@@ -521,7 +530,7 @@ fn state(running: &impl Running) -> String {
         "copy_error": running.last_error().is_some(),
         "feeding": *running.feeding().borrow(),
         "overlay": {"state": overlay_word(&status.borrow(), running.overlay_on())},
-        "recognizer": recognizer(&config, recognizer_phase(&status, phase), *running.rebuilding().borrow()),
+        "recognizer": recognizer(&config, recognizer_phase(&status, phase), *running.rebuilding().borrow(), running.unloaded()),
     });
     match &*status.borrow() {
         Status::Failed {
@@ -703,10 +712,18 @@ async fn key_row(running: &impl Running, row: usize, down: bool, wait: Duration)
         };
         (speaking(&current), refusal)
     };
-    let mode = match running.key(row, down) {
-        Ok(mode) => mode,
+    let bind = match running.key(row, down) {
+        Ok(bind) => bind,
         Err(error) => return refused(&error, json!({"took_effect": false})),
     };
+    let mode = bind.mode;
+    if bind.action == Action::PasteLast {
+        // The press shows nothing until its release or the list, and its bind waits for no reply.
+        return match refusal {
+            Some(refusal) => no_effect(running, refusal),
+            None => took_effect(running),
+        };
+    }
     if !down && mode != KeyMode::Hold {
         return no_effect(running, "This keybind acts when pressed.");
     }
@@ -802,6 +819,7 @@ async fn paste_last(running: &impl Running, wait: Duration) -> String {
     let refusal = match &*status.borrow_and_update() {
         Status::Paused => Some("Thalvi is paused. Resume it first."),
         current if capturing(current) => Some("A capture is already running."),
+        Status::Picking { .. } => Some("The list of recent dictations is open."),
         Status::Working { .. } => Some("The last text is still being delivered."),
         _ => None,
     };
@@ -1067,7 +1085,7 @@ mod tests {
 
     use super::*;
     use crate::app::SyncedConfig;
-    use crate::settings::Store;
+    use crate::settings::fakes::{speech_key, store_at, writing_key};
     use crate::status::FailureKind;
 
     const SECRET: &str = "SECRET-KEY-1";
@@ -1097,6 +1115,7 @@ mod tests {
         updates: watch::Receiver<Status>,
         audio: watch::Sender<AudioStatus>,
         rebuilding: watch::Sender<bool>,
+        unloaded: AtomicBool,
         saves: SyncedConfig,
         /// A Settings save that lands just before the agent's next save.
         settings_save_first: Mutex<Option<Value>>,
@@ -1139,7 +1158,10 @@ mod tests {
             ));
             let _ = std::fs::remove_dir_all(&folder);
             std::fs::create_dir_all(&folder).unwrap();
-            let config = DesktopConfig::from_json_str(config).unwrap();
+            let store = store_at(folder.join("desktop.json"));
+            // Started from the file as the app does, so its API keys come from the keyring.
+            std::fs::write(folder.join("desktop.json"), config).unwrap();
+            let config = store.start().unwrap().config;
             let (keys, state) = HoldInput::new();
             let (status, updates) = watch::channel(Status::Listening);
             Arc::new(Self {
@@ -1152,10 +1174,7 @@ mod tests {
                     problem: None,
                 })
                 .0,
-                saves: SyncedConfig::new(
-                    Store::new(Some(folder.join("desktop.json"))).unwrap(),
-                    config,
-                ),
+                saves: SyncedConfig::new(store, config),
                 settings_save_first: Mutex::new(None),
                 failure: Mutex::new(None),
                 sent: Mutex::new(Vec::new()),
@@ -1163,6 +1182,7 @@ mod tests {
                 shown: AtomicUsize::new(0),
                 pages: Mutex::new(Vec::new()),
                 rebuilding: watch::channel(false).0,
+                unloaded: AtomicBool::new(false),
                 feeding: watch::channel(false).0,
                 fed: Mutex::new(Vec::new()),
                 feed_release: Mutex::new(None),
@@ -1232,6 +1252,10 @@ mod tests {
             self.rebuilding.subscribe()
         }
 
+        fn unloaded(&self) -> bool {
+            self.unloaded.load(Ordering::SeqCst)
+        }
+
         fn last_error(&self) -> Option<Failure> {
             lock(&self.failure).clone()
         }
@@ -1256,7 +1280,7 @@ mod tests {
             }
         }
 
-        fn key(&self, row: usize, down: bool) -> Result<KeyMode, String> {
+        fn key(&self, row: usize, down: bool) -> Result<KeyBind, String> {
             lock(&self.sent).push(format!("key {row} {}", if down { "down" } else { "up" }));
             let config = self.config();
             let Some(bind) = config.keys.get(row) else {
@@ -1274,7 +1298,7 @@ mod tests {
                     notice: None,
                 });
             }
-            Ok(bind.mode)
+            Ok(bind.clone())
         }
 
         fn control_toggle(&self) -> Result<(), &'static str> {
@@ -1582,13 +1606,9 @@ mod tests {
         assert_eq!(after["settings"]["stt"]["replacements"], replacements);
         let config = rig.fake.config();
         assert_eq!(config.stt.entries.active_live().id, "cybrex2");
+        assert_eq!(speech_key(&config, "cybrex2"), SECRET, "the key is kept");
         assert_eq!(
-            config.stt.entries.key_of("cybrex2"),
-            SECRET,
-            "the key is kept"
-        );
-        assert_eq!(
-            rig.fake.saves.store.load().unwrap(),
+            rig.fake.saves.store.start().unwrap().config,
             config,
             "and written for the next start"
         );
@@ -1596,7 +1616,7 @@ mod tests {
         // A later change that leaves the entries alone keeps the key.
         let again = rig.set(json!({"look": "holo"}));
         assert_eq!(again["ok"], true);
-        assert_eq!(rig.fake.config().stt.entries.key_of("cybrex2"), SECRET);
+        assert_eq!(speech_key(&rig.fake.config(), "cybrex2"), SECRET);
         let unchanged = rig.set(json!({"look": "holo"}));
         assert_eq!(unchanged, json!({"ok": true, "changed": false}));
 
@@ -1625,7 +1645,7 @@ mod tests {
             let shown = rig.ask(&Request::SettingsGet);
             assert_eq!(shown["settings"]["stt"]["replacements"], replacements);
             assert_eq!(rig.fake.config(), config);
-            assert_eq!(rig.fake.saves.store.load().unwrap(), config);
+            assert_eq!(rig.fake.saves.store.start().unwrap().config, config);
         }
     }
 
@@ -1667,8 +1687,8 @@ mod tests {
         let set = rig.set(json!({"writing": {"prompt": "Be brief."}}));
         assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
         let config = rig.fake.config();
-        let writing = config.writing.as_ref().unwrap();
-        assert_eq!((writing.prompt(), writing.key()), ("Be brief.", SECRET));
+        let prompt = config.writing.as_ref().unwrap().prompt();
+        assert_eq!((prompt, writing_key(&config)), ("Be brief.", SECRET));
         assert_eq!(config.look, Look::Neon, "unrelated settings are kept");
         let shown = get();
         assert_eq!(shown["settings"]["writing"]["prompt"], "Be brief.");
@@ -1775,7 +1795,11 @@ mod tests {
         let writing = rig.fake.config().writing.unwrap();
         assert!(!writing.numbers_as_digits());
         assert!(!writing.has_endpoint());
-        assert_eq!(writing.key(), "", "the removed endpoint's key goes with it");
+        assert_eq!(
+            writing.api_key(),
+            None,
+            "the removed endpoint's key goes with it"
+        );
         let shown = rig.ask(&Request::SettingsGet);
         assert!(!shown.to_string().contains("secret-value"), "{shown}");
         assert_eq!(shown["settings"]["writing"]["numbers_as_digits"], false);
@@ -1936,8 +1960,9 @@ mod tests {
             json!({"ok": false, "error": message, "valid": false})
         );
         assert_eq!(rig.fake.config(), before);
-        assert!(
-            !rig.fake.folder.join("desktop.json").exists(),
+        assert_eq!(
+            std::fs::read_to_string(rig.fake.folder.join("desktop.json")).unwrap(),
+            "{}",
             "nothing was written"
         );
 
@@ -2318,6 +2343,20 @@ mod tests {
             "There is no key row 9; Settings → Listening & keys → Keys has 2 rows, numbered from 0."
         );
         assert!(lock(&rig.fake.presses).take().is_none());
+
+        let keys = r#"{"keys": [{"action": "paste_last", "mode": "start", "key": "F8"}]}"#;
+        let rig = Rig::new("key-row-paste-last", keys);
+        for (status, error) in [
+            (Status::Listening, None),
+            (Status::Paused, Some("Thalvi is paused. Resume it first.")),
+        ] {
+            for down in [true, false] {
+                rig.fake.set_status(status.clone());
+                let reply = rig.ask(&Request::Key { row: 0, down });
+                assert_eq!(reply["took_effect"], error.is_none(), "{down}");
+                assert_eq!(reply["error"].as_str(), error, "{down}");
+            }
+        }
     }
 
     #[test]
@@ -2478,6 +2517,18 @@ mod tests {
                 "thinking",
                 "ready",
             ),
+            (
+                Status::Picking {
+                    rows: vec![crate::status::PickRow {
+                        text: "my password is hunter2".to_owned(),
+                        age: "2m".to_owned(),
+                    }],
+                    selected: 0,
+                },
+                "picking",
+                "list",
+                "ready",
+            ),
             (Status::Paused, "paused", "hidden", "paused"),
             (Status::Listening, "listening", "hidden", "ready"),
             (Status::KeyboardOnly, "keyboard", "hidden", "ready"),
@@ -2604,6 +2655,22 @@ mod tests {
 
         rig.fake.rebuilding.send_replace(false);
         assert_eq!(both(&rig), (json!("capturing"), json!("ready")));
+    }
+
+    #[test]
+    fn a_model_unloaded_to_free_memory_is_no_failure_and_a_pause_still_shows() {
+        let rig = Rig::new("unloaded", "{}");
+        rig.fake.unloaded.store(true, Ordering::SeqCst);
+        let both = |rig: &Rig| {
+            let state = rig.ask(&Request::State);
+            (
+                state["state"].clone(),
+                state["recognizer"]["status"].clone(),
+            )
+        };
+        assert_eq!(both(&rig), (json!("listening"), json!("unloaded")));
+        rig.fake.pause_audio(true);
+        assert_eq!(both(&rig), (json!("paused"), json!("paused")));
     }
 
     #[test]
@@ -2827,7 +2894,7 @@ mod tests {
             settings: json!({"stt": {"entries": [{"kind": SECRET, "id": "x", "name": "x"}]}}),
         });
         assert!(!checked.to_string().contains(SECRET), "{checked}");
-        assert_eq!(rig.fake.config().stt.entries.key_of("cybrex2"), SECRET);
+        assert_eq!(speech_key(&rig.fake.config(), "cybrex2"), SECRET);
         assert_eq!(rig.fake.quit.load(Ordering::SeqCst), 0);
     }
 
@@ -3212,6 +3279,9 @@ mod tests {
                 entry("cybrex2", "realtime", true, Some(SECRET))
             ),
         );
+        let config = rig.fake.config();
+        let stored = config.stt.entries.key_of("cybrex2").unwrap();
+        assert!(stored.in_keyring() && stored.value() == SECRET);
         let check = |entry| rig.ask(&Request::SpeechCheck { entry });
         assert_eq!(
             check(entry("new", "realtime", false, Some("ANOTHER-KEY"))),

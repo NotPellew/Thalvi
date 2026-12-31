@@ -220,11 +220,7 @@ async fn writing_uses_the_bound_app_prompt_and_records_only_the_prompt_source() 
                         record_dir(&format!("app-style-{ask:?}-{source}-{}", window.is_some()));
                     let (mut rig, engine, frames) =
                         Rig::recording(&config, Recorder::in_dir(kinds, &dir).unwrap());
-                    let trigger = match ask {
-                        Ask::Ending => WakeTrigger::Capture,
-                        Ask::Key => WakeTrigger::Key,
-                    };
-                    let task = capture_in(engine, frames, trigger, window);
+                    let task = capture_in(engine, frames, ask.trigger(), window);
                     ask.say(&mut rig, words).await;
                     let body = request(&mut asked).await.body;
                     for private in ["kitty", "secret-title"] {
@@ -473,11 +469,11 @@ async fn cancelling_before_the_paste_drops_the_written_text() {
                     };
                     let (url, mut asked, feed) = chat(reply).await;
                     let (mut rig, engine, frames) = Rig::new(&with_writing(&url));
-                    let task = ask.start(engine, frames);
+                    let (task, finishing) = cancellable_task(engine, frames, ask.trigger());
                     ask.say(&mut rig, WORDS).await;
                     request(&mut asked).await;
                     streamed.feed(&feed, &rig).await;
-                    rig.handle.cancel();
+                    finishing.await.unwrap().cancel();
                     assert_eq!(
                         finished(task).await,
                         CaptureOutcome::Cancelled {

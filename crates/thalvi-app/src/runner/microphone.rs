@@ -50,7 +50,7 @@ impl<S: Rig> Session<S> {
 
     /// Selects `device` for every later open and, while the microphone is open, opens it beside the
     /// open one and swaps them once it works. A device that cannot be opened leaves the open one
-    /// running.
+    /// running; a crash while opening it loses both.
     async fn switch_microphone(
         &mut self,
         device: Option<String>,
@@ -144,13 +144,19 @@ impl<S: Rig> Runner<S> {
     pub(super) async fn open_microphone(&mut self) {
         let mut requests = Requests {
             listening_off: self.paused,
-            hold_problem: self.hold_problem.take(),
-            ..Requests::default()
+            ..Requests::carrying(
+                &mut self.hold_problem,
+                &mut self.command_problem,
+                &mut self.unshown,
+            )
         };
         requests.read_queued(&mut self.control);
         self.paused = requests.listening_off;
         self.stopping |= requests.quit;
         self.hold_problem = requests.hold_problem;
+        self.command_problem = requests.command_problem;
+        self.unshown = requests.unshown;
+        self.missed_command |= requests.refused.is_some();
         if let Some(model) = requests.reload {
             self.reload_speech_model(model);
         }
@@ -185,12 +191,9 @@ impl<S: Rig> Runner<S> {
                     .publisher
                     .failure()
                     .is_some_and(|shown| shown.kind != FailureKind::Other);
-                let model_unloaded = session
-                    .local
-                    .as_ref()
-                    .is_some_and(|local| local.device().is_none());
+                let model_missing = session.local.as_ref().is_some_and(Preload::missing);
                 if !(reopened && told) {
-                    self.publisher.microphone_opened(model_unloaded);
+                    self.publisher.microphone_opened(model_missing);
                 }
             }
             Err(failure) => self.microphone_failed(failure),
@@ -246,8 +249,8 @@ impl<S: Rig> Runner<S> {
     }
 
     /// Opens the selected microphone beside the one open, or says why it could not and leaves the
-    /// open one running.
-    pub(super) async fn switch_microphone(&mut self) {
+    /// open one running. `false` when a crash lost both; the microphone then reopens on schedule.
+    pub(super) async fn switch_microphone(&mut self) -> bool {
         self.microphone_problem = None;
         if let Some(session) = self.session.as_mut()
             && let Err(failure) = session
@@ -258,8 +261,14 @@ impl<S: Rig> Runner<S> {
                 notice = failure.notice,
                 "the selected microphone could not be opened"
             );
+            if session.microphone.is_none() {
+                self.close_microphone();
+                self.microphone_failed(failure);
+                return false;
+            }
             self.microphone_problem = Some(failure.notice);
         }
         self.publish_audio();
+        true
     }
 }

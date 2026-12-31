@@ -147,17 +147,12 @@ def compare_settings(before, after):
     return differences(after, expected), retired
 
 
-def require_unchanged_config(before, after):
-    """The file is the same, except that lists still in it moved to words.json, each entry of them."""
-    config = json.loads(before.read_bytes())
-    stt = config.get("stt", {})
-    lists = {name: stt.pop(name) for name in ("phrases", "replacements") if name in stt}
+def moved_lists(config, words):
+    """Takes the lists out of the config, after checking that words.json has every entry in order."""
+    lists = {name: config["stt"].pop(name) for name in ("phrases", "replacements") if name in config["stt"]}
     if not lists:
-        require(before.read_bytes() == after.read_bytes(), "The current package changed desktop.json on upgrade")
-        return
-    require(json.loads(after.read_bytes()) == config, "The current package changed desktop.json on upgrade")
-    records = json.loads((after.parent / "words.json").read_bytes())["records"]
-    live = sorted((record for record in records if not record["deleted"]),
+        return False
+    live = sorted((record for record in json.loads(words.read_bytes())["records"] if not record["deleted"]),
                   key=lambda record: (record["created"], record["id"]))
     fields = ("heard", "written", "app")
     moved = {
@@ -167,6 +162,26 @@ def require_unchanged_config(before, after):
     }
     for name, entries in moved.items():
         require(entries == lists.get(name, []), f"words.json holds other {name} than desktop.json did: {entries}")
+    return True
+
+
+def require_only_keys_moved(before, after):
+    """Whether the API keys moved to the credential store; else only the lists may leave the file.
+
+    Windows always has a store. The Linux rig may have none, and then the rest of the file stays.
+    """
+    expected = json.loads(before.read_text(encoding="utf-8"))
+    actual = json.loads(after.read_text(encoding="utf-8"))
+    same = actual == expected if moved_lists(expected, after.parent / "words.json") else before.read_bytes() == after.read_bytes()
+    if not WINDOWS and same:
+        return False
+    for holder in [*expected["stt"]["entries"], expected["writing"]]:
+        if holder.get("api_key"):
+            del holder["api_key"]
+            holder["key"] = "keyring"
+    require(actual == expected,
+            "The current package changed more than the API keys in desktop.json on upgrade")
+    return True
 
 
 def subset(actual, expected):
@@ -287,13 +302,13 @@ def drive(old, current, out, tag=""):
         write_json(out / "current-settings.json", after)
         lost, retired = compare_settings(before, after)
         require(not lost, "The current package lost settings the release wrote: " + ", ".join(lost))
-        require_unchanged_config(out / "release-desktop.json", desktop.config)
+        keys_moved = require_only_keys_moved(out / "release-desktop.json", desktop.config)
         receipt = {
             "extra_keys_in_current": sorted(set(after) - set(before)),
             "cleanup": {},
             "retired_settings": retired,
             "settings_kept": not lost,
-            "file_kept": True,
+            "keys_moved": keys_moved,
         }
         # The current package must quit cleanly within the same budget before this reports success.
         receipt["current_exit_code"] = desktop.stop("current")

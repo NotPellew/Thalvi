@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::{Delivery, Lock, call_host};
 use crate::engine::{AudioClip, Screen};
-use crate::host::{AudioDelivery, Host, HostError, Restored};
+use crate::host::{AudioDelivery, CopyKind, Host, HostError, Restored};
 use crate::metrics::{Event, Metrics, Recorder, wav};
 use crate::private;
 use tokio::sync::watch;
@@ -198,8 +198,10 @@ impl<H: Host + 'static> Delivery<H> {
     /// Why the clipboard could not be set.
     pub async fn copy_text(&self, recorder: &Recorder, text: &str) -> Result<(), HostError> {
         let owned = text.to_owned();
-        self.call(recorder, "copy", move |host| host.copy(&owned))
-            .await
+        self.call(recorder, "copy", move |host| {
+            host.copy(&owned, CopyKind::Requested)
+        })
+        .await
     }
 
     /// The window a recording may be pasted into, as `config` allows. A failed or unsupported

@@ -17,6 +17,7 @@ fail() {
 for secret in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
   [[ -n ${!secret:-} ]] || fail "The $secret secret is missing from the release environment, so nothing was signed or published."
 done
+command -v minisign >/dev/null || fail "minisign is required to verify release signatures. Install it and retry."
 
 pubkey=$(jq -er '.plugins.updater.pubkey' "$conf") || fail "$conf has no plugins.updater.pubkey to check the signatures against."
 scratch=$(mktemp -d)

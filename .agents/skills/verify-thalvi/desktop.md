@@ -18,7 +18,8 @@ H=.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
 ```
 
 Needs `bwrap`, `kwin_wayland`, `Hyprland`, `hyprctl`, `wayland-info`, `grim`, `wtype`, python3
-with Pillow (for image checks), and a non-NVIDIA render node (`/dev/dri`); a VM whose GPU has no
+with Pillow (for image checks), and a non-NVIDIA render node (`/dev/dri`); `try-app` also needs
+`foot`, `at-spi2-core`, `python3-gi` and `gir1.2-atspi-2.0`; a VM whose GPU has no
 3D works in software, and a host with no render node at all works through vgem with
 `THALVI_RIG_VGEM` (see A VM without GPU acceleration). Run
 `$H help` for the commands. A GNOME run (below) instead needs `gnome-shell`,
@@ -31,6 +32,12 @@ Then choose [Settings](#drive), [file input](#feed-a-file-instead-of-speaking),
 The [feature map](features/README.md) gives the expected results.
 Finish with [Evidence](#evidence) and [Teardown](#teardown).
 
+For a quick run with test settings, `try-app` ([SKILL.md](SKILL.md)) builds the
+checked-out commit, starts it, opens Settings, reads and presses its controls,
+feeds a WAV and tears down. The rig commands below remain for custom runs.
+`up --controls` starts one shared accessibility bus (AT-SPI) for every sandbox
+of the run, which `try-app` uses to read and drive the real Settings controls.
+
 ## Build the commit
 
 Build in the change's own worktree, never in a checkout someone else uses. Keep
@@ -40,7 +47,7 @@ Wayland sockets have a path limit.
 ```sh
 cd <worktree>   # at the commit to verify
 ui=crates/thalvi-app/ui
-[ -f $ui/dist/settings.html ] && [ -z "$(find $ui/src $ui/settings.html $ui/vite.config.ts $ui/package-lock.json -newer $ui/dist/settings.html)" ] ||
+[ -f $ui/dist/settings.html ] && [ -z "$(find $ui/src $ui/settings.html $ui/vite.config.ts $ui/package-lock.json $ui/palette.json $ui/tsconfig.json -newer $ui/dist/settings.html)" ] ||
   (cd $ui && { [ -d node_modules ] || npm ci; } && npm run build)
 T=target
 .github/scripts/try --local -- cargo build -p thalvi-app --locked --target-dir target &&
@@ -215,6 +222,25 @@ wake cue plays, whether it comes from the microphone or a file, so leave about h
 silence after the wake phrase. Captures fed from a file carry `"source": "file"` in
 `metrics.jsonl`. Pair it with `victim` and `--hosted` to see the text land.
 
+## Writing and cleanup without a model
+
+[writing-fixture.py](scripts/writing-fixture.py) stands in for the writing model, which is also the
+cleanup model, on the run's own loopback. `--echo` answers with the words as sent, `--reply TEXT` with
+a fixed text, `--delay SECONDS` waits before each answer; [Offline writing](features/writing.md#offline-writing)
+uses its canned replies instead. Start it in the compositor's sandbox and wait for `ready` in
+`$R/out/writing.log`, which then gets one JSON line per request:
+
+```sh
+cp .agents/skills/verify-thalvi/scripts/writing-fixture.py "$R/home/"
+$H hypr "$R" dispatch exec 'python3 /home/rig/writing-fixture.py --reply "Written by the stub." --delay 5 > /tmp/out/writing.log 2>&1'
+$H ctl "$R" settings set '{"writing":{"url":"http://127.0.0.1:18082/v1","model":"stub","clean_dictation":true}}'
+```
+
+Writing gives up after 15 s and cleanup after 3 s, so with `--delay 5` a write arrives and a cleanup
+falls back to the words as said. For a cleaned dictation use a delay under 3 s. A feed
+is refused during a capture, so for the write key feed a clip of the words alone behind 2 s of
+silence, run `ctl write-start` while the silence plays, and `ctl write-end` once the feed has replied.
+
 ## Paste with a held modifier (Hyprland, issue #780)
 
 `.github/scripts/e2e/hyprland/held-modifier BIN OUT_DIR` runs the whole proof in one command: it
@@ -374,11 +400,15 @@ a render node keeps using that render node.
 ## GNOME
 
 `$H up --gnome` starts a headless `gnome-shell` instead of kwin and Hyprland, in the
-same sandbox. Apps see `XDG_CURRENT_DESKTOP=GNOME`, `XDG_SESSION_TYPE=wayland`,
-Wayland `rig-gnome` and Xwayland (`DISPLAY` names the socket file, with the run's
-`XAUTHORITY`). That Xwayland offers no MIT-SHM, unlike a real session's: every sandbox has its own SysV
+same sandbox. The compositor's sandbox has its own network namespace, so Xwayland's
+abstract socket stays private and cannot collide with the host's `:0`; app sandboxes
+keep the host network for downloads unless the run is `--offline`. Apps see
+`XDG_CURRENT_DESKTOP=GNOME`, `XDG_SESSION_TYPE=wayland`, Wayland `rig-gnome` and
+Xwayland (`DISPLAY` names the socket file, with the run's `XAUTHORITY`). That Xwayland
+offers no MIT-SHM, unlike a real session's: every sandbox has its own SysV
 IPC, so a shared-memory attach would name another sandbox's segment and can kill the app (#1098). `proof`, `app-start`, `app-stop`, `ctl`, `sh`, `shot` and `down`
-work as above; `hypr` and `burst` do not exist.
+work as above; `hypr` and `burst` do not exist. Commands run with `hosted` run in the
+compositor's sandbox, so they have no internet access.
 
 | Need | Command |
 | --- | --- |
@@ -575,10 +605,12 @@ no `DISPLAY`, and an ALSA null device. A GNOME run has its own system bus,
 Xwayland and a private PipeWire instead (`rig-pipewire`, also in `up --mic` runs),
 and on a host with the portal packages its own `xdg-desktop-portal` and
 `xdg-desktop-portal-gnome` on the run's private session bus (the host's portal
-is never touched; `$R/out/portal.ready` marks a run that has them). The network
-namespace is shared on purpose unless the run is `--offline`, so downloads are real and local
-proxies work; it also means abstract unix sockets are shared with the host, which is why X11
-is off and the app is forced onto Wayland.
+is never touched; `$R/out/portal.ready` marks a run that has them). App sandboxes
+share the host network namespace on purpose unless the run is `--offline`, so downloads
+are real and local proxies work; a GNOME run's compositor sandbox always has its own
+network namespace, keeping its Xwayland abstract socket off the host while apps reach X
+through the run's socket file. Hyprland runs have X11 off and the app is forced onto
+Wayland.
 
 ## Evidence
 
@@ -630,7 +662,8 @@ app against the real session.
 - ALSA's `file` and `null` plugins deliver audio at CPU speed and zero-fill a short
   read, so a FIFO does not pace them. The microphone is a PipeWire source on a pipe
   that a feeder writes in real time, and the ALSA default device is PipeWire's.
-- `DISPLAY=:0` tries the host's abstract X socket first; the run's cookie makes the
-  host refuse it (`proof` shows it), and the socket-file form avoids the attempt.
+- A GNOME run's compositor has its own network namespace, so its Xwayland abstract
+  socket is not visible to the host and the host's `:0` stays its own; `proof` compares
+  the two network namespaces. Apps reach X through the run's socket-file `DISPLAY`.
 - The private D-Bus runs without AppArmor mediation, which fails inside the
   sandbox and would stop the relaunch path (`ctl`) from working.

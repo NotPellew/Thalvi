@@ -189,6 +189,8 @@ pub enum TranscriptionFailure {
     Timeout,
     /// The endpoint rejected the request with an HTTP error status.
     HttpStatus,
+    /// The endpoint reported an error inside its answer.
+    ServerError,
     /// The endpoint replied with a body that did not match its transcription API.
     BadReply,
 }
@@ -262,7 +264,9 @@ impl UserError for RecognizerError {
             Self::Transcription { failure, .. } => match failure {
                 TranscriptionFailure::Unreachable => "Can't reach speech server — Settings",
                 TranscriptionFailure::Timeout => "Speech server timed out — Settings",
-                TranscriptionFailure::HttpStatus => "Speech server error — Settings",
+                TranscriptionFailure::HttpStatus | TranscriptionFailure::ServerError => {
+                    "Speech server error — Settings"
+                }
                 TranscriptionFailure::BadReply => "Bad speech server reply — Settings",
             },
             Self::Behind { model, .. } => return format!("{model} is too slow"),
@@ -287,9 +291,12 @@ impl RecognizerError {
     }
 }
 
-/// How long a buffering session gets for its final after the capture ends: a buffered upload's 10 s
-/// timeout and a second to spare.
+/// How long a buffering session gets for its final after the capture ends, unless its own request
+/// timeout says otherwise.
 const BUFFERED_FINAL_WAIT: Duration = Duration::from_secs(11);
+
+/// How long the engine waits past a request's own timeout, so that timeout's error is the one shown.
+pub(crate) const FINAL_MARGIN: Duration = Duration::from_secs(1);
 
 /// How long after the release a streaming session's final may take before its capture is ended
 /// with what has arrived. Measured headless on the server recognizer, the last word was in the text
@@ -323,6 +330,12 @@ pub trait RecognizerSession: Send {
     /// cannot tell says no, and its release keeps the limit.
     fn behind(&self) -> bool {
         false
+    }
+
+    /// Whether the final just received accounts for all input before release. A streaming
+    /// server can confirm one phrase without knowing how much audio is still outstanding.
+    fn final_completes_input(&self) -> bool {
+        !self.behind()
     }
 
     /// Whether a hold release needs generated silence frames to flush the last word and reach an
@@ -399,6 +412,12 @@ pub trait Recognizer: Send + Sync {
     /// None for a server, whose connection is abandoned after a fixed time.
     fn loading(&self) -> Option<watch::Receiver<Step>> {
         None
+    }
+
+    /// Drops every model loaded on this computer to free its memory; the next [`connect`](Self::connect) loads it
+    /// again. Says whether there was one.
+    fn unload(&self) -> bool {
+        false
     }
 
     /// Applies settings that did not rebuild the engine, so a recognizer can prepare work they

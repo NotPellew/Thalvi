@@ -28,7 +28,7 @@ Three invariants, each one sentence:
   (`Store::save`: "replaces the file in one step").
 - `RunningMatchesFile`: once every save has returned, `AppState::config`, the
   engine's last `Control::Apply` and the two files agree, also after a save whose
-  `desktop.json` the disk refused.
+  `desktop.json` the disk refused or whose removed API key stayed in the keyring.
 - `EachFieldKeepsItsLastSave`: once every save has returned, each form setting
   is that of the last form save that set it and returned Ok (a save that sets
   one setting never undoes another's) or, for the lists, of the last merge, and the switch is that of the last
@@ -57,7 +57,7 @@ sends two settings requests at once reaches it without the user, because
 this check; whether the model still describes the changed item is for its
 author to judge.
 
-Covers: crates/thalvi-app/src/settings.rs crates/thalvi-app/src/settings/words.rs crates/thalvi-desktop/src/private.rs crates/thalvi-app/src/commands.rs crates/thalvi-app/src/app.rs crates/thalvi-app/src/agent.rs crates/thalvi-desktop/src/host/channel.rs crates/thalvi-desktop/src/host/windows/pipe.rs '.agents/skills/formal-config-save/**'
+Covers: crates/thalvi-app/src/settings.rs crates/thalvi-app/src/settings/keys.rs crates/thalvi-app/src/settings/words.rs crates/thalvi-desktop/src/private.rs crates/thalvi-app/src/commands.rs crates/thalvi-app/src/app.rs crates/thalvi-app/src/agent.rs crates/thalvi-desktop/src/host/channel.rs crates/thalvi-desktop/src/host/windows/pipe.rs '.agents/skills/formal-config-save/**'
 | Code | Model action and boundary |
 | --- | --- |
 | `crates/thalvi-app/src/commands.rs`: `save` (from `save_settings`, the Settings window), `settings_patch` | Writer `S` on the main thread, one at a time with other main-thread writers. Via `AppState::save_form` into `SyncedConfig::save_form`: `Lock` before `Snap`, `Unlock` after `Send`. `Snap`: `settings_patch` merges the window's patch (only what the user changed) over the config read under the lock, with `settings::merged`, which `plan_over` uses too; the Settings save sets its field (the look) and carries the others over. This abstracts any one Settings form field, including `update_channel`; that setting has no separate writer. `Store::write` runs through `AppState::take_effect`'s `write`, after any changed hold keys and the Control shortcut are registered; a desktop that refuses them ends the save before `Create`, like any refused save. |
@@ -68,9 +68,10 @@ Covers: crates/thalvi-app/src/settings.rs crates/thalvi-app/src/settings/words.r
 | `crates/thalvi-app/src/settings.rs`: `Store::check` (form saves), `Store::save` (switches), `prepare` | The content each writer validates: a form save keeps `current`'s switches; a switch keeps the form it read. |
 | `crates/thalvi-desktop/src/private.rs`: `write_new` (from `write_atomically`, which `settings.rs`'s `write_atomically` calls after creating the folder) | `RmTmp` (`remove_file` of the shared name), `Create` (`create_new`; fails if the name exists), `Write` (`write_all` into the opened file). Under the save lock these steps cannot interleave with another writer's. |
 | Same file: `write_atomically` | `Rename` (moves whatever `desktop.json.tmp` names now; fails if it names nothing). On any error it removes the shared name and returns Err. |
+| `crates/thalvi-app/src/settings/keys.rs`: `Store::replace` (form saves and switches) | Under the save lock, between `Snap` and `RmTmp`, it stores new API keys in the OS keyring, and undoes that when a later step fails. After `Rename` its `write` deletes the items of removed keys; when that fails it writes the lists and the config in use back through `Store::write_with` and the save fails: `PutBack`. The keyring itself is not modeled. |
 | `crates/thalvi-app/src/app.rs`: `AppState::apply` | `Apply`: `SyncedConfig::set` updates `current` under its mutex while the separate save lock remains held. `Send`: `Control::Apply` to the runner, which takes them in order. |
 | `crates/thalvi-app/src/app.rs`: `SyncedConfig::wake_head_downloaded` (from `AppState::wake_head_downloaded`, which `commands::download_wake` calls after a wake download, #616) | The model omits this redundant send. The save lock spans the read of `current` and the conditional `Control::Apply` send. Neither the file nor `current` changes. If the lock stops covering both steps, model this path explicitly because an older config could be enqueued after a newer save. |
-| `crates/thalvi-app/src/settings.rs`: `Store::start` (from `AppState::start` in `app.rs`'s `setup`) | A first start writes the defaults through `Store::write`. A file with an unreadable setting is copied to `desktop.json.ignored` without rewriting the config. `Store::open_words` then moves the lists into `words.json`. All of this is outside the model because it happens before `setup` registers the state, serves requests or opens Settings. |
+| `crates/thalvi-app/src/settings.rs`: `Store::start` (from `AppState::start` in `app.rs`'s `setup`) | A first start writes the defaults through `Store::write`, and a start moves plaintext API keys to the keyring and rewrites the file (`Store::move_keys` in `settings/keys.rs`). A file with an unreadable setting is copied to `desktop.json.ignored` without rewriting the config. `Store::open_words` moves the lists into `words.json`. All of these are outside the model because they happen before `setup` registers the state, serves requests or opens Settings. |
 | `crates/thalvi-app/src/update.rs`: `Marker::write` and update-channel reads | Not a config writer: the updater's atomic write targets the separate `update.json` marker. The channel is read from `AppState::config`; changing it is covered by the Settings form writer above. |
 | `crates/thalvi-desktop/src/host/channel.rs`: `accept`, `Serving::drop`; `windows/pipe.rs`: `accept`, `answer` | `A` and `L` run on independent request threads. On Linux, shutting down the listening socket stops acceptance and lets existing request threads finish independently. |
 
@@ -111,7 +112,7 @@ After changing the verification, check that the invariants can pass and fail:
 ```
 
 It first runs `Serialized = TRUE`, one lock held from before `Snap` until
-after `Send`, which must pass every invariant (1158 distinct states). This is the current implementation, not a proposed fix. Then
+after `Send`, which must pass every invariant (2098 distinct states). This is the current implementation, not a proposed fix. Then
 seven mutations of that design each must break their own invariant:
 
 | Mutation constant | What it breaks in the serialized design | Must break |
@@ -165,6 +166,8 @@ stateDiagram-v2
   state "merge from the sync folder updated the running app" as s19
   state "no save in progress" as s20
   [*] --> s20
+  s1 --> s11: puts both old files back, because a removed key stayed in the keyring
+  s1 --> s20: puts both old files back, because a removed key stayed in the keyring
   s1 --> s5: sets the running config
   s2 --> s4: merges its change over the config
   s3 --> s11: puts words.json back and returns an error
@@ -173,6 +176,8 @@ stateDiagram-v2
   s4 --> s3: renames the new file over words.json
   s5 --> s11: unlocks
   s5 --> s20: unlocks
+  s6 --> s11: puts both old files back, because a removed key stayed in the keyring
+  s6 --> s20: puts both old files back, because a removed key stayed in the keyring
   s6 --> s10: sets the running config
   s7 --> s9: merges its change over the config
   s8 --> s11: puts words.json back and returns an error
@@ -245,7 +250,7 @@ carrying the other fields over from the config it read, and one switch. The merg
 Assumed: each file-system call is atomic, and `write_all` of a config this size
 lands in one step, so a half-written file is not modeled; validation in `load`
 never fails; the runner applies `Control::Apply` messages in send order;
-`rename` replaces the target atomically.
+`rename` replaces the target atomically; putting the old files back after a failed key deletion succeeds.
 
 The Settings window and agent send patches merged over `current` under the
 save lock. The model checks two distinct scalar fields, the lists as one value and one switch; arrays
@@ -260,7 +265,7 @@ Not verified: two writers on the main thread at once (they cannot overlap); a
 tray switch on the main thread racing an agent save (the same steps as `L`,
 with `MainThread = {"S", "L"}`); more than four writers; a crash between the two files, or a disk that also refuses to put
 `words.json` back, after which the next start shows the new lists with the old other settings; partial writes, disk
-full and crashes beyond the empty-file state; the Settings form's own stale
+full and crashes beyond the empty-file state; what the OS keyring holds; the Settings form's own stale
 state beyond the patch it sends (`settings.ts`); a list such as `stt.entries` is replaced whole by a patch that changes it; the OS login entry that
 `startup::set` changes before `remember`; Windows file-sharing errors on
 `rename`.

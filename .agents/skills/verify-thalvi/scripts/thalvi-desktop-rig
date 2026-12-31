@@ -10,11 +10,14 @@ GNOME_HELPER=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/thalvi-gnome-rig.py
 
 usage() {
   cat <<'EOF'
-up [--size WxH] [--gnome] [--mic] [--offline] [--software] [--models NAME,...]
+preflight                  check desktop prerequisites without starting a session
+up [--size WxH] [--gnome] [--mic] [--offline] [--software] [--models NAME,...] [--controls]
                            start the compositors (or headless GNOME Shell); prints RUN_DIR=<R> last. A --gnome run also
                            starts the real xdg-desktop-portal and xdg-desktop-portal-gnome when they are installed
                            (then $R/out/portal.ready appears). --models hardlinks
                            cached NAME or NAME.* files from $BASE/models into the run, stopping if any is missing;
+                           --controls gives every sandbox one shared accessibility bus (AT-SPI) whose config disables
+                           AppArmor, which mediation refuses inside the sandbox, and points AT_SPI_BUS_ADDRESS at it;
                            --mic gives a Hyprland run the private microphone a --gnome run always has; --offline puts every sandbox
                            of the run in a network namespace with only loopback; --software is only for a --gnome run
                            and draws it without a GPU node; a host with no render node at all (only a primary node,
@@ -147,6 +150,14 @@ sandbox_args() {
     printf '%s\0' --tmpfs /run/dbus --bind "$r/x11" /tmp/.X11-unix
   fi
   [ ! -e "$r/mic" ] || printf '%s\0' --ro-bind "$GNOME_HELPER" /tmp/thalvi-gnome-rig.py
+  # --controls: every sandbox sees the same accessibility bus in the run's shared runtime directory, and
+  # the at-spi bus launcher reads a config whose bus does not try AppArmor mediation inside the sandbox.
+  if [ -e "$r/home/controls" ]; then
+    printf '%s\0' --ro-bind "$r/home/accessibility.conf" /usr/share/defaults/at-spi2/accessibility.conf \
+      --setenv AT_SPI_BUS_ADDRESS "unix:path=/run/user/$UID_NUM/atspi-bus"
+    [ ! -e /etc/at-spi2/accessibility.conf ] ||
+      printf '%s\0' --ro-bind "$r/home/accessibility.conf" /etc/at-spi2/accessibility.conf
+  fi
   # The AppImage's FUSE mount stays outside the sandbox and is bound read-only at the recorded path.
   if [ -s "$r/ro-bind" ]; then
     { IFS= read -r src && IFS= read -r dst; } < "$r/ro-bind"
@@ -245,6 +256,19 @@ context.objects = [
 EOF
 }
 
+# The accessibility bus config shared by --controls runs: the distribution's config, with AppArmor off
+# (mediation fails inside the sandbox) and its socket in the run's runtime directory, shared by every sandbox.
+write_accessibility_conf() {
+  local r=$1 src=/usr/share/defaults/at-spi2/accessibility.conf
+  [ -r "$src" ] || die "up: --controls needs $src (install at-spi2-core)"
+  sed -e "s|<listen>unix:dir=/tmp</listen>|<listen>unix:path=/run/user/$UID_NUM/atspi-bus</listen>|" \
+    -e 's|</busconfig>|  <apparmor mode="disabled"/>\n</busconfig>|' "$src" > "$r/home/accessibility.conf"
+  if ! { grep -qF "unix:path=/run/user/$UID_NUM/atspi-bus" "$r/home/accessibility.conf" &&
+      grep -qF '<apparmor mode="disabled"/>' "$r/home/accessibility.conf"; }; then
+    die "up: --controls could not adapt $src (expected the accessibility.conf layout of at-spi2-core)"
+  fi
+}
+
 # Launches the sandbox supervisor and waits for its last marker, R/out/inner.display, which it writes after
 # R/out/ready.at (the /proc/uptime of that moment). The host owns the deadline, so it can stop a blocked
 # compositor probe as well as a slow one; a marker stamped after the deadline (up was paused) is too late.
@@ -334,6 +358,11 @@ ln -s "$RUN/rig-system-bus" /run/dbus/system_bus_socket
 dbus-daemon --config-file=/home/rig/dbus-session.conf --nofork --nopidfile > /tmp/out/dbus.log 2>&1 &
 dbus-daemon --config-file=/home/rig/dbus-system.conf --nofork --nopidfile > /tmp/out/dbus-system.log 2>&1 &
 wait_until test -S /run/dbus/system_bus_socket
+if [ -e /home/rig/controls ]; then
+  stage 'the accessibility bus'
+  dbus-daemon --config-file=/home/rig/accessibility.conf --nofork --nopidfile > /tmp/out/atspi-bus.log 2>&1 &
+  wait_until test -S "$RUN/atspi-bus"
+fi
 DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket /tmp/thalvi-gnome-rig.py logind > /tmp/out/logind.log 2>&1 &
 stage 'PipeWire'
 export PIPEWIRE_CORE=rig-pipewire PIPEWIRE_REMOTE=rig-pipewire
@@ -396,7 +425,10 @@ EOF
   chmod +x "$r/xwayland"
   local -a args
   mapfile -d '' args < <(sandbox_args "$r")
-  start_supervised "$r" "$startup_timeout" gnome bwrap "${args[@]}" --setenv RIG_W "${size%x*}" --setenv RIG_H "${size#*x}" \
+  # The compositor's sandbox gets its own network namespace: Xwayland's abstract socket stays there
+  # instead of colliding with the host's :0, while app sandboxes keep the host network for downloads.
+  start_supervised "$r" "$startup_timeout" gnome bwrap "${args[@]}" --unshare-net \
+    --setenv RIG_W "${size%x*}" --setenv RIG_H "${size#*x}" \
     --ro-bind /usr/bin/Xwayland /tmp/xwayland --ro-bind "$r/xwayland" /usr/bin/Xwayland \
     --bind "$r/supervisor.sh" /tmp/supervisor.sh /tmp/supervisor.sh
   cp "$r/out/inner.display" "$r/inner.display"; cp "$r/out/x11.number" "$r/x11.number"; cp "$r/out/x11.auth" "$r/x11.auth"
@@ -446,12 +478,46 @@ link_models() {
   done
 }
 
-cmd_up() {
+check_account() {
   # A developer whose desktop an agent must not be able to end writes this file, saying where runs go instead.
   local home=${HOME:-$(getent passwd "$UID_NUM" | cut -d: -f6)}
   local refusal=$home/.config/thalvi-rig/refuse
-  [ ! -e "$refusal" ] || die "up: this account refuses rig runs ($refusal): $(cat "$refusal")"
-  local size=1920x1080 gnome=0 mic=0 offline=0 software=0 models=
+  [ ! -e "$refusal" ] || die "$1: this account refuses rig runs ($refusal): $(cat "$refusal")"
+}
+
+has_tools() {
+  local tool
+  for tool; do command -v "$tool" >/dev/null || return 1; done
+}
+
+cmd_preflight() {
+  case $OSTYPE in
+    msys*|cygwin*)
+      powershell.exe -NoProfile -NonInteractive -Command 'if ((Get-Process -Id $PID).SessionId -eq 0) { throw "Thalvi needs an interactive Windows test session" }'
+      return ;;
+  esac
+  check_account preflight
+  local dir=$BASE tool node
+  while [ ! -e "$dir" ]; do dir=$(dirname "$dir"); done
+  [ -d "$dir" ] && [ -w "$dir" ] && [ -x "$dir" ] || die "set THALVI_RIG_BASE to a writable directory ($dir is unavailable)"
+  for tool in bwrap dbus-daemon python3; do
+    command -v "$tool" >/dev/null || die "missing $tool"
+  done
+  python3 -c 'from PIL import Image' || die "image checks need Python Pillow"
+  if [ -x /usr/bin/Xwayland ] && has_tools gnome-shell pipewire wireplumber ffmpeg xdpyinfo &&
+    /usr/bin/python3 -I -c 'import gi; gi.require_version("Gdk", "3.0")' 2>/dev/null; then
+    return 0
+  fi
+  has_tools kwin_wayland Hyprland hyprctl wayland-info grim wtype ||
+    die "no complete GNOME or Hyprland setup (see verify-thalvi/desktop.md)"
+  node=${THALVI_RIG_VGEM:-}
+  if [ -z "$node" ]; then node=$(render_node); node=$(render_source "$node"); fi
+  [ -r "$node" ] && [ -w "$node" ] || die "cannot open $node"
+}
+
+cmd_up() {
+  check_account up
+  local size=1920x1080 gnome=0 mic=0 offline=0 software=0 controls=0 models=
   while [ $# -gt 0 ]; do
     case $1 in
       --size) size=$2; shift 2 ;;
@@ -459,6 +525,7 @@ cmd_up() {
       --mic) mic=1; shift ;;
       --offline) offline=1; shift ;;
       --software) software=1; shift ;;
+      --controls) controls=1; shift ;;
       --models) models=$2; shift 2 ;;
       *) die "up: unknown argument $1" ;;
     esac
@@ -502,6 +569,7 @@ cmd_up() {
   chmod 700 "$r/rt"
   [ "$offline" = 0 ] || touch "$r/offline"
   [ "$software" = 0 ] || touch "$r/software"
+  [ "$controls" = 0 ] || { touch "$r/home/controls"; write_accessibility_conf "$r"; }
   [ "$gnome" = 0 ] && [ "$mic" = 0 ] || write_mic_files "$r"
   [ "$gnome" = 0 ] || { cmd_up_gnome "$r" "$size" "$startup_timeout"; return; }
   [ -e "$r/mic" ] || printf 'pcm.!default { type null }\nctl.!default { type null }\n' > "$r/home/alsa.conf"
@@ -544,6 +612,11 @@ cat > /home/rig/dbus.conf <<CONF
 <apparmor mode="disabled"/></busconfig>
 CONF
 dbus-daemon --config-file=/home/rig/dbus.conf --nofork --nopidfile > /tmp/out/dbus.log 2>&1 &
+if [ -e /home/rig/controls ]; then
+  echo 'the accessibility bus' >> /tmp/out/supervisor.log
+  dbus-daemon --config-file=/home/rig/accessibility.conf --nofork --nopidfile > /tmp/out/atspi-bus.log 2>&1 &
+  for _ in $(seq 100); do [ -S "$RUN/atspi-bus" ] && break; sleep 0.1; done
+fi
 if [ -d /home/rig/mic-queue ]; then
   echo 'the PipeWire microphone' >> /tmp/out/supervisor.log
   export PIPEWIRE_CORE=rig-pipewire PIPEWIRE_REMOTE=rig-pipewire DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent
@@ -708,8 +781,22 @@ cmd_hosted() {
 }
 
 cmd_proof() {
-  local r=$1
-  run_inner "$r" bash -c '
+  local r=$1 host_net net=""
+  host_net=$(readlink /proc/self/ns/net)
+  if [ -e "$r/gnome" ]; then
+    net=$(cmd_hosted "$r" readlink /proc/self/ns/net | sed -n 1p)
+    case $net in net:\[*) ;; *) die "proof: could not read the compositor's network namespace (see $r/out)" ;; esac
+  fi
+  {
+    if [ -e "$r/gnome" ]; then
+      echo "--- GNOME compositor network namespace (checked from the host):"
+      if [ "$net" != "$host_net" ]; then
+        echo "    ok: $net differs from the host's $host_net; its Xwayland abstract socket is not visible to the host"
+      else
+        echo "    FAIL: $net equals the host's $host_net; the run's Xwayland abstract socket is reachable from the host"
+      fi
+    fi
+    run_inner "$r" bash -c '
     echo "pid namespace: $(readlink /proc/self/ns/pid) here, '"$(readlink /proc/self/ns/pid)"' on the host; this shell is pid $$ and sees $(ls /proc | grep -c "^[0-9]") processes"
     echo "host pid 1 comm: $(cat /proc/1/comm) (a sandbox sees bwrap or its child, not systemd)"
     echo "--- /dev/snd: $(ls /dev/snd 2>&1 | head -1)"
@@ -734,11 +821,14 @@ cmd_proof() {
       echo "--- portal: $([ -e /tmp/out/portal.ready ] && echo run-local-xdg-desktop-portal-up || echo not-started-no-portal-binaries)"
       echo "--- X on the host'"'"'s abstract :0 without the run'"'"'s cookie: $(env -u XAUTHORITY DISPLAY=:0 timeout 5 xdpyinfo 2>&1 | head -1)"
       echo "--- X on the run'"'"'s socket $DISPLAY with its cookie: $(timeout 5 xdpyinfo 2>&1 | grep -m1 "^name of display")"
-      echo "--- unless the run is --offline, abstract unix sockets share the host network namespace; DISPLAY names the socket file so the host'"'"'s X is not tried"
     else
       echo "--- unless the run is --offline, abstract unix sockets share the host network namespace; X11 is off (no DISPLAY, xwayland disabled)"
     fi
-  ' | tee "$r/out/isolation.txt"
+  '
+  } | tee "$r/out/isolation.txt"
+  if [ -e "$r/gnome" ] && [ "$net" = "$host_net" ]; then
+    die "proof: the GNOME compositor shares the host's network namespace; its Xwayland abstract socket is reachable from the host (see $r/out/isolation.txt)"
+  fi
 }
 
 not_gnome() { [ ! -e "$1/gnome" ] || die "$2 is for Hyprland runs; a --gnome run has no $2 (use gnome, shot, sh)"; }
@@ -780,6 +870,7 @@ cmd_sound_restart() {
 main() {
   local cmd=${1:-help}; shift || true
   case $cmd in
+    preflight) cmd_preflight ;;
     up) cmd_up "$@" ;;
     bind) [ $# -eq 3 ] || die "bind: usage: bind R SRC DST"; cmd_bind "$@" ;;
     app-start) cmd_app_start "$@" ;;

@@ -10,8 +10,8 @@ use tokio::task::JoinHandle;
 
 use crate::capture::CaptureRoute;
 use crate::config::DesktopConfig;
-use crate::engine::{CaptureOutcome, EngineState};
-use crate::host::{Delivered, Host, HostError, PasteText, WindowApp};
+use crate::engine::CaptureOutcome;
+use crate::host::{CopyKind, Delivered, Host, HostError, PasteText, WindowApp};
 use crate::learn::{FieldLimit, FieldProbe};
 use crate::metrics::{Event, Metrics, Recorder};
 use crate::report::{UserError, causes};
@@ -43,21 +43,6 @@ impl<T: Display> Bound<T> {
     }
 }
 
-/// The confirmation shown while a submit ending is pending, naming the window that receives it.
-#[must_use]
-pub fn submit_notice(state: &EngineState, window: &str) -> Option<String> {
-    match state {
-        EngineState::PendingEnding {
-            route: CaptureRoute::Submit,
-            text,
-            ..
-        } => Some(format!(
-            "Submit to {window}? This presses Enter. Stay quiet to confirm, or speak to continue.\n{text}"
-        )),
-        _ => None,
-    }
-}
-
 /// Why unconfirmed lines were kept on the clipboard instead of pasted into a terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
@@ -77,6 +62,9 @@ pub struct Finished {
     pub delivered: bool,
     /// It is not known whether the paste reached the window, so the text may be in it; never with `delivered`.
     pub maybe_partial: bool,
+    /// Whether the text reached the bound window, so the announcement can name it. `false` when
+    /// the text is only on the clipboard, went to a task's destination, or is an audio recording.
+    pub in_window: bool,
     /// Says what happened and where the dictated text went.
     pub notice: String,
     /// `notice` as one short line for the overlay.
@@ -94,10 +82,11 @@ pub struct Finished {
 }
 
 impl Finished {
-    fn delivered(notice: String) -> Self {
+    fn delivered(notice: String, in_window: bool) -> Self {
         Self {
             delivered: true,
             maybe_partial: false,
+            in_window,
             notice,
             headline: "Delivered".to_owned(),
             causes: Vec::new(),
@@ -110,6 +99,7 @@ impl Finished {
         Self {
             delivered: false,
             maybe_partial: false,
+            in_window: false,
             notice,
             headline,
             causes: Vec::new(),
@@ -199,6 +189,22 @@ where
             result,
             lock: Lock::default(),
         }
+    }
+
+    /// Whether the window in front is still the one `bound` names, or still none.
+    pub async fn in_front(&self, bound: &Bound<H::Target>) -> bool {
+        let host = Arc::clone(&self.host);
+        let front = tokio::task::spawn_blocking(move || host.capture_target().ok()).await;
+        front.is_ok_and(|front| front.as_ref() == bound.result.as_ref().ok())
+    }
+
+    /// Gives the open list of recent dictations its keys, or gives them back to the focused app.
+    ///
+    /// # Errors
+    /// Why the desktop could not switch the keys.
+    pub async fn list_keys(&self, recorder: &Recorder, on: bool) -> Result<(), HostError> {
+        self.call(recorder, "list_keys", move |host| host.list_keys(on))
+            .await
     }
 
     /// The bound app and its title, when this desktop can name them.
@@ -356,7 +362,7 @@ where
                 if let (Some(note), true) = (&unlinked, delivered.in_window()) {
                     return Finished {
                         headline: "Delivered — PR not linked".to_owned(),
-                        ..Finished::delivered(format!("Delivered. {note}"))
+                        ..Finished::delivered(format!("Delivered. {note}"), true)
                     };
                 }
                 let notice = match &delivered {
@@ -367,6 +373,7 @@ where
                         "Copied — the desktop was in front. Press Ctrl+V to paste."
                     }
                 };
+                let in_window = delivered.in_window();
                 let field = match (armed, delivered) {
                     (Some(Err(limit)), _) => Some(Err(limit)),
                     (Some(Ok(probe)), Delivered::InWindow | Delivered::InWindowAfterShell(_)) => {
@@ -376,7 +383,7 @@ where
                 };
                 Finished {
                     field,
-                    ..Finished::delivered(notice.to_owned())
+                    ..Finished::delivered(notice.to_owned(), in_window)
                 }
             }
             Err(error) => self.unpasted(recorder, bound, text, &error).await,
@@ -490,7 +497,7 @@ where
         {
             Ok(notice) => Finished {
                 task_target: Some(target),
-                ..Finished::delivered(notice)
+                ..Finished::delivered(notice, false)
             },
             Err(error) => Finished {
                 task_target: Some(target),
@@ -517,7 +524,7 @@ where
             match self
                 .call(recorder, "copy", move |host| {
                     guard.check()?;
-                    host.copy(&owned)
+                    host.copy(&owned, CopyKind::Dictation)
                 })
                 .await
             {
@@ -645,6 +652,51 @@ mod tests {
     async fn run(host: FakeHost, outcome: CaptureOutcome) -> (Option<String>, Vec<String>) {
         let (finished, calls) = finish(host, outcome).await;
         (finished.map(|finished| finished.notice), calls)
+    }
+
+    #[tokio::test]
+    async fn the_bound_window_is_in_front_until_another_or_none_is() {
+        let refused = HostError::Unsupported("No window.".to_owned());
+        let editor = || Ok(FakeWindow("the editor"));
+        let nothing = || FakeHost::default().failing("capture_target", refused.clone());
+        for (label, host, bound, expected) in [
+            ("same", FakeHost::default(), editor(), true),
+            (
+                "another",
+                FakeHost::default(),
+                Ok(FakeWindow("the browser")),
+                false,
+            ),
+            ("none now", nothing(), editor(), false),
+            ("some now", FakeHost::default(), Err(refused.clone()), false),
+            ("still none", nothing(), Err(refused.clone()), true),
+        ] {
+            let bound = Bound {
+                result: bound,
+                lock: Lock::default(),
+            };
+            let in_front = Delivery::new(host).in_front(&bound).await;
+            assert_eq!(in_front, expected, "{label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_list_keys_are_switched_by_the_host_which_can_refuse() {
+        let refused = HostError::Unsupported("No list keys.".to_owned());
+        for on in [true, false] {
+            for (host, expected) in [
+                (FakeHost::default(), Ok(())),
+                (
+                    FakeHost::default().failing("list_keys", refused.clone()),
+                    Err(refused.clone()),
+                ),
+            ] {
+                let delivery = Delivery::new(host.clone());
+                let switched = delivery.list_keys(&Recorder::disabled(), on).await;
+                assert_eq!(switched, expected);
+                assert_eq!(host.calls(), [format!("list_keys:{on}")]);
+            }
+        }
     }
 
     #[tokio::test]
@@ -1502,29 +1554,6 @@ mod tests {
             seen.last().map(String::as_str),
             Some("copy:\"switch to editor\"")
         );
-    }
-
-    #[test]
-    fn only_a_pending_submit_asks_for_confirmation_and_names_the_window() {
-        let pending = |route| EngineState::PendingEnding {
-            route,
-            text: "run it".to_owned(),
-            waiting_for_quiet: false,
-            preview: None,
-        };
-        assert_eq!(
-            submit_notice(&pending(CaptureRoute::Submit), "firefox").as_deref(),
-            Some(
-                "Submit to firefox? This presses Enter. Stay quiet to confirm, or speak to continue.\nrun it"
-            )
-        );
-        for state in [
-            pending(CaptureRoute::Paste),
-            pending(CaptureRoute::Task),
-            EngineState::Listening,
-        ] {
-            assert_eq!(submit_notice(&state, "firefox"), None, "{state:?}");
-        }
     }
 
     #[test]

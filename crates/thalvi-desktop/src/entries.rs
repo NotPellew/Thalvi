@@ -5,8 +5,9 @@ use std::{collections::BTreeMap, fmt, path::PathBuf};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
-use crate::config::SttConfig;
 use crate::config::words::WordsFolder;
+use crate::config::{SttConfig, UnloadAfter};
+use crate::keyring::{ApiKey, Place};
 use crate::models::CatalogSpeech;
 use crate::phrases::WordList;
 use crate::recognizer::SpeechSource;
@@ -48,7 +49,7 @@ fn fields(name: &str, reason: impl fmt::Display) -> EntryError {
 pub struct Realtime {
     address: String,
     model: String,
-    api_key: String,
+    api_key: ApiKey,
 }
 
 impl fmt::Debug for Realtime {
@@ -64,7 +65,7 @@ impl Realtime {
     /// # Errors
     /// Fails when `address` is not a `ws` or `wss` URL with a host and no credentials or
     /// fragment, or `model` is blank.
-    pub fn new(address: &str, model: &str, api_key: String) -> Result<Self, String> {
+    pub fn new(address: &str, model: &str, api_key: impl Into<ApiKey>) -> Result<Self, String> {
         let parsed = reqwest::Url::parse(address.trim()).map_err(|_| ADDRESS)?;
         if !matches!(parsed.scheme(), "ws" | "wss")
             || parsed.host_str().is_none()
@@ -83,7 +84,7 @@ impl Realtime {
         Ok(Self {
             address: address.to_owned(),
             model: model.to_owned(),
-            api_key,
+            api_key: api_key.into(),
         })
     }
 
@@ -98,7 +99,7 @@ impl Realtime {
     }
 
     #[must_use]
-    pub fn api_key(&self) -> &str {
+    pub fn api_key(&self) -> &ApiKey {
         &self.api_key
     }
 }
@@ -115,6 +116,26 @@ pub enum LiveKind {
     OpenAi(OpenAiLive),
     /// The model on this computer.
     OnDevice(SpeechChoice),
+}
+
+impl LiveKind {
+    /// The key of a kind that can have one.
+    #[must_use]
+    pub fn api_key(&self) -> Option<&ApiKey> {
+        match self {
+            Self::Realtime(realtime) => Some(&realtime.api_key),
+            Self::OpenAi(live) => Some(live.settings.api_key()),
+            Self::OnDevice(_) => None,
+        }
+    }
+
+    pub(crate) fn api_key_mut(&mut self) -> Option<&mut ApiKey> {
+        match self {
+            Self::Realtime(realtime) => Some(&mut realtime.api_key),
+            Self::OpenAi(live) => Some(live.settings.api_key_mut()),
+            Self::OnDevice(_) => None,
+        }
+    }
 }
 
 /// An entry that dictation can be recognized by, live.
@@ -188,18 +209,17 @@ impl Entries {
         &self.live
     }
 
-    /// The API key saved for the entry with `id`; empty when it has none or there is no such entry.
+    /// The API key saved for the entry with `id`.
     #[must_use]
-    pub fn key_of(&self, id: &str) -> &str {
+    pub fn key_of(&self, id: &str) -> Option<&ApiKey> {
         self.live
             .iter()
             .find(|entry| entry.id == id)
-            .and_then(|entry| match &entry.kind {
-                LiveKind::Realtime(realtime) => Some(realtime.api_key()),
-                LiveKind::OpenAi(live) => Some(live.settings.api_key()),
-                LiveKind::OnDevice(_) => None,
-            })
-            .unwrap_or_default()
+            .and_then(|entry| entry.kind.api_key())
+    }
+
+    pub(crate) fn live_mut(&mut self) -> &mut [LiveEntry] {
+        &mut self.live
     }
 
     /// Builds the list from entries in file order. Names and ids are distinct, and exactly one
@@ -272,6 +292,8 @@ enum RawEntry {
         model: String,
         #[serde(default)]
         api_key: String,
+        #[serde(default)]
+        key: Option<Place>,
     },
     OpenAi {
         id: String,
@@ -282,6 +304,8 @@ enum RawEntry {
         model: String,
         #[serde(default)]
         api_key: String,
+        #[serde(default)]
+        key: Option<Place>,
         #[serde(default)]
         request: LiveRequest,
         #[serde(default)]
@@ -332,10 +356,12 @@ impl RawEntry {
                 address,
                 model,
                 api_key,
+                key,
                 ..
             } => live(
                 LiveKind::Realtime(
-                    Realtime::new(&address, &model, api_key).map_err(|e| fields(&name, e))?,
+                    Realtime::new(&address, &model, ApiKey::from_file(api_key, key))
+                        .map_err(|e| fields(&name, e))?,
                 ),
                 active,
             )?,
@@ -344,12 +370,13 @@ impl RawEntry {
                 address,
                 model,
                 api_key,
+                key,
                 request,
                 language,
                 ..
             } => live(
                 LiveKind::OpenAi(OpenAiLive {
-                    settings: SecondaryStt::new(&address, &model, api_key)
+                    settings: SecondaryStt::new(&address, &model, ApiKey::from_file(api_key, key))
                         .map_err(|e| fields(&name, open_ai_reason(&e)))?,
                     request,
                     language: Language::parse(&language).map_err(|e| fields(&name, e))?,
@@ -397,6 +424,7 @@ pub(crate) struct RawStt {
     replacements: Replacements,
     #[serde(default)]
     words_folder: Option<WordsFolder>,
+    unload_after_minutes: Option<UnloadAfter>,
 }
 
 impl RawStt {
@@ -413,6 +441,7 @@ impl RawStt {
             app_names: BTreeMap::new(),
             words_folder: self.words_folder,
             learn_from_corrections,
+            unload_after: self.unload_after_minutes,
         })
     }
 }
@@ -426,7 +455,8 @@ enum FileEntry<'a> {
         active: bool,
         address: &'a str,
         model: &'a str,
-        api_key: &'a str,
+        #[serde(flatten)]
+        api_key: &'a ApiKey,
     },
     OpenAi {
         id: &'a str,
@@ -434,7 +464,8 @@ enum FileEntry<'a> {
         active: bool,
         address: &'a str,
         model: &'a str,
-        api_key: &'a str,
+        #[serde(flatten)]
+        api_key: &'a ApiKey,
         request: LiveRequest,
         language: String,
     },
@@ -518,7 +549,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Cybrex2", "OpenAI local", "Offline"]
         );
-        assert_eq!((got.key_of("a"), got.key_of("o")), ("live-key", "open-key"));
+        let key = |id| got.key_of(id).unwrap().value();
+        assert_eq!((key("a"), key("o")), ("live-key", "open-key"));
         let written = serde_json::to_string(&config).unwrap();
         assert_eq!(
             DesktopConfig::from_json_str(&written).unwrap(),

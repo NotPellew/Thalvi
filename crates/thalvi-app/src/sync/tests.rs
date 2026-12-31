@@ -8,7 +8,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::*;
 use crate::app::SyncedConfig;
-use crate::settings::{Store, settings_json};
+use crate::settings::fakes::store_at;
+use crate::settings::settings_json;
 
 /// Folders of one test, deleted after it.
 struct Place(PathBuf);
@@ -51,7 +52,7 @@ impl Computer {
             let folder = json!({"stt": {"words_folder": place.shared()}});
             std::fs::write(&path, folder.to_string()).unwrap();
         }
-        let store = Store::new(Some(path)).unwrap();
+        let store = store_at(path);
         let started = store.start().unwrap();
         assert_eq!(started.words_problem, None);
         let (shown, notes) = mpsc::unbounded_channel();

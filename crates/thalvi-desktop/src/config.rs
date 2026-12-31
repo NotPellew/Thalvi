@@ -1,5 +1,8 @@
 //! Desktop configuration, validated once at load.
 
+mod stt;
+pub mod words;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -11,19 +14,17 @@ use serde_json::value::RawValue;
 use crate::capture::{CaptureLimits, EndingPauses, Endings};
 use crate::cues::Cues;
 use crate::delivery::AudioConfig;
-use crate::entries::{Entries, EntryError, RawStt};
+use crate::entries::{EntryError, RawStt};
 use crate::history::HistoryConfig;
 use crate::hold::{Action, KeyBind, KeyMode, KeyName, validate_keys};
 use crate::host::{App, Desktop, HostError, Modifier, References, Shortcut, WebUrl};
 use crate::metrics::RecordKinds;
-use crate::phrases::WordList;
 use crate::recognizer::SpeechSource;
-use crate::replacements::Replacements;
 use crate::style::Style;
+use crate::tasks::validate_phrase;
 use crate::wake::WakeConfig;
 use crate::writing::Writing;
-
-pub mod words;
+pub use stt::{SttConfig, UnloadAfter};
 
 /// Why the desktop config could not be used. Messages are shown to the user as written.
 #[derive(Debug, thiserror::Error)]
@@ -343,9 +344,7 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
                 return Err(unbound_app(&destination, &label, other_labels));
             }
         };
-        if scripts.iter().any(|known| known.phrase == script.phrase) {
-            return Err("Script phrases must be distinct.".to_owned());
-        }
+        validate_phrase(&script.phrase, &scripts)?;
         scripts.push(script);
     }
     let microphone = raw
@@ -402,7 +401,7 @@ fn build(raw: RawDesktopConfig, defaults: &KeyDefaults) -> Result<DesktopConfig,
 /// A spoken phrase and the action it runs, as configured under `scripts`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Script {
-    /// Lowercase with single spaces; a spoken task matches it after the same normalizing.
+    /// Kept as typed; a spoken task matches it through `normalize`.
     pub phrase: String,
     pub action: ScriptAction,
     /// What notices call the action.
@@ -501,12 +500,7 @@ enum ScriptProblem {
 
 impl RawScript {
     fn validate(self, apps: &BTreeMap<String, App>) -> Result<Script, ScriptProblem> {
-        let phrase = nonempty(&self.phrase, "script phrase")
-            .map_err(ScriptProblem::Invalid)?
-            .to_lowercase()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let phrase = nonempty(&self.phrase, "script phrase").map_err(ScriptProblem::Invalid)?;
         let destination =
             nonempty(&self.destination, "script destination").map_err(ScriptProblem::Invalid)?;
         let label = self
@@ -577,49 +571,6 @@ fn nonempty(value: &str, label: &str) -> Result<String, String> {
         return Err(format!("{label} must be nonempty text."));
     }
     Ok(value.to_owned())
-}
-
-/// Speech-to-text settings.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SttConfig {
-    /// The speech servers: the live one dictation uses.
-    pub entries: Entries,
-    /// Spellings recognition favours, on this computer and on a recognizer that boosts phrases.
-    pub phrases: WordList,
-    /// Corrections to the final dictation text.
-    pub replacements: Replacements,
-    /// App names from the records in `words.json` that `apps` lacks; never part of this file.
-    pub app_names: BTreeMap<String, App>,
-    /// The folder the word list and replacements are synced through; `None` keeps them here.
-    pub words_folder: Option<words::WordsFolder>,
-    /// Whether Thalvi learns from a cleanup of the text it pasted. Off by default, so the file
-    /// keeps the switch only when it is on.
-    pub learn_from_corrections: bool,
-}
-
-impl Serialize for SttConfig {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct FileStt<'a> {
-            entries: &'a Entries,
-            #[serde(skip_serializing_if = "WordList::is_empty")]
-            phrases: &'a WordList,
-            #[serde(skip_serializing_if = "Replacements::is_empty")]
-            replacements: &'a Replacements,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            learn_from_corrections: Option<bool>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            words_folder: Option<&'a words::WordsFolder>,
-        }
-        FileStt {
-            entries: &self.entries,
-            phrases: &self.phrases,
-            replacements: &self.replacements,
-            learn_from_corrections: self.learn_from_corrections.then_some(true),
-            words_folder: self.words_folder.as_ref(),
-        }
-        .serialize(serializer)
-    }
 }
 
 /// A config in the form of its file; `record` is never part of it.
@@ -907,7 +858,7 @@ fn repeated_ignored(
 }
 
 /// The first repeated field found in a value, at any depth.
-fn duplicate_field(raw: &str) -> Option<String> {
+pub fn duplicate_field(raw: &str) -> Option<String> {
     let trimmed = raw.trim_start();
     if !trimmed.starts_with('{') && !trimmed.starts_with('[') {
         return None;
@@ -1860,7 +1811,7 @@ mod tests {
                     "term": {"executables": ["wt.exe"]}
                 },
                 "scripts": [
-                    {"phrase": "  Switch   To T3 ", "action": "focus_app", "destination": " t3 ",
+                    {"phrase": "  Switch   To T3? ", "action": "focus_app", "destination": " t3 ",
                      "label": " T3 Code "},
                     {"phrase": "project", "action": "open_url",
                      "destination": " https://github.com/NotPellew/Thalvi "}
@@ -1881,7 +1832,7 @@ mod tests {
             config.scripts,
             [
                 Script {
-                    phrase: "switch to t3".to_owned(),
+                    phrase: "Switch   To T3?".to_owned(),
                     action: ScriptAction::FocusApp {
                         name: "t3".to_owned(),
                         app: t3
@@ -1898,8 +1849,9 @@ mod tests {
             ]
         );
         assert_eq!(parse("{}").unwrap().scripts, []);
-        let saved = serde_json::to_string(&config).unwrap();
-        assert_eq!(parse(&saved).unwrap().apps, config.apps);
+        let saved = serde_json::to_value(&config).unwrap();
+        assert_eq!(saved["scripts"][0]["phrase"], "Switch   To T3?");
+        assert_eq!(parse(&saved.to_string()).unwrap().scripts, config.scripts);
     }
 
     #[test]
@@ -2110,6 +2062,10 @@ mod tests {
                 "script phrase must be nonempty text.",
             ),
             (
+                script(r#""phrase": " ?! ", "action": "open_url", "destination": "https://x.com""#),
+                "A script phrase needs more than punctuation.",
+            ),
+            (
                 script(
                     r#""phrase": "x", "action": "open_url", "destination": "https://x.com", "label": " ""#,
                 ),
@@ -2127,9 +2083,15 @@ mod tests {
             ),
             (
                 r#"{"scripts": [
-                    {"phrase": "Open  Site", "action": "open_url", "destination": "https://x.com"},
-                    {"phrase": "open site", "action": "open_url", "destination": "https://y.com"}
+                    {"phrase": "What's on today", "action": "open_url", "destination": "https://x.com"},
+                    {"phrase": "What's on today?", "action": "open_url", "destination": "https://y.com"}
                 ]}"#
+                .to_owned(),
+                "Script phrases must be distinct.",
+            ),
+            (
+                r#"{"scripts": [{"phrase": "Open  Site", "action": "open_url", "destination": "https://x.com"},
+                    {"phrase": "open site", "action": "open_url", "destination": "https://y.com"}]}"#
                 .to_owned(),
                 "Script phrases must be distinct.",
             ),

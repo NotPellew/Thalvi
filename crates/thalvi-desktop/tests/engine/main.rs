@@ -18,8 +18,8 @@ use thalvi_desktop::engine::fakes::{
     CueControl, CueLog, FakeCuePlayer, FakeFrames, FakeWake, FrameFeed, WakeControl,
 };
 use thalvi_desktop::engine::{
-    AudioHoldOutcome, CaptureError, CaptureOutcome, Engine, EngineHandle, EngineState, Feedback,
-    FrameSource, Parts, SubmitPreview, WakeTrigger,
+    AudioHoldOutcome, CaptureError, CaptureOutcome, Captured, Engine, EngineHandle, EngineState,
+    Feedback, FinishCancel, FrameSource, Parts, Settled, SubmitPreview, WakeTrigger,
 };
 use thalvi_desktop::frame::{FRAME_SAMPLES, Frame};
 use thalvi_desktop::hold::{Action, HoldInput, KeyBind, KeyMode, KeyName};
@@ -27,6 +27,7 @@ use thalvi_desktop::host::WindowApp;
 use thalvi_desktop::metrics::{RecordKinds, Recorder};
 use thalvi_desktop::recognizer::{FakeCall, FakeControl, FakeRecognizer, RecognizerEvent};
 use thalvi_desktop::wake::WakeEvent;
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 /// A chat answer that streams `$text` and ends.
@@ -426,6 +427,32 @@ fn frames_of(calls: Vec<FakeCall>) -> Vec<Frame> {
         .collect()
 }
 
+/// Runs a capture and finishes its words right after, as the runner does. `finishing` is given
+/// what cancels the finishing, once there is one.
+async fn settled(
+    engine: &mut TestEngine,
+    frames: &mut impl FrameSource,
+    window: Option<WindowApp>,
+    finishing: impl FnOnce(FinishCancel),
+) -> Settled {
+    match engine.capture(frames, window).await {
+        Captured::Settled(settled) => settled,
+        Captured::Finishing(step) => {
+            finishing(step.canceller());
+            step.finish(frames.locked(), || engine.end_capture()).await
+        }
+    }
+}
+
+/// What [`settled`] hands on for delivery, for a capture not cancelled while it is finished.
+async fn capture(
+    engine: &mut TestEngine,
+    frames: &mut impl FrameSource,
+    window: Option<WindowApp>,
+) -> CaptureOutcome {
+    settled(engine, frames, window, |_| {}).await.outcome
+}
+
 /// Runs a wake then a capture on the engine, as a caller would.
 fn capture_task(
     engine: TestEngine,
@@ -442,10 +469,29 @@ fn capture_in(
 ) -> JoinHandle<CaptureOutcome> {
     tokio::task::spawn_local(async move {
         assert_eq!(engine.listen(&mut frames).await.unwrap(), trigger);
-        let outcome = engine.capture(&mut frames, window).await;
+        let outcome = capture(&mut engine, &mut frames, window).await;
         engine.finish().await;
         outcome
     })
+}
+
+/// Like [`capture_in`], with what cancels the finishing once the recognizer is released.
+fn cancellable_task(
+    mut engine: TestEngine,
+    mut frames: FakeFrames,
+    trigger: WakeTrigger,
+) -> (JoinHandle<CaptureOutcome>, oneshot::Receiver<FinishCancel>) {
+    let (send, finishing) = oneshot::channel();
+    let task = tokio::task::spawn_local(async move {
+        assert_eq!(engine.listen(&mut frames).await.unwrap(), trigger);
+        let settled = settled(&mut engine, &mut frames, None, |cancel| {
+            assert!(send.send(cancel).is_ok());
+        })
+        .await;
+        engine.finish().await;
+        settled.outcome
+    });
+    (task, finishing)
 }
 
 /// The result of `task`, failing instead of waiting forever when it never ends.
@@ -894,15 +940,19 @@ impl Rig {
 }
 
 impl Ask {
+    fn trigger(self) -> WakeTrigger {
+        match self {
+            Self::Ending => WakeTrigger::Capture,
+            Self::Key => WakeTrigger::Key,
+        }
+    }
+
     fn start(
         self,
         engine: TestEngine,
         frames: impl FrameSource + 'static,
     ) -> JoinHandle<CaptureOutcome> {
-        match self {
-            Self::Ending => capture_task(engine, frames),
-            Self::Key => hold_task(engine, frames),
-        }
+        capture_in(engine, frames, self.trigger(), None)
     }
 
     /// Says `words` and asks for them to be written out, up to the moment the engine hands them

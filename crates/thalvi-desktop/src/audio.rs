@@ -1,5 +1,6 @@
 //! Owns the microphone: cpal capture, 16 kHz framing and the input gate.
 
+mod devices;
 mod error;
 mod framer;
 mod gate;
@@ -18,6 +19,8 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+pub use devices::list_microphones;
+use devices::{named, readable_name};
 pub use error::AudioError;
 pub use framer::Framer;
 pub use gate::InputGate;
@@ -255,32 +258,6 @@ impl Frames {
     }
 }
 
-/// The names of the input devices, each once, in the order the system lists them.
-///
-/// # Errors
-///
-/// [`AudioError::OpenFailed`] when the system cannot list its devices.
-pub fn list_microphones() -> Result<Vec<String>, AudioError> {
-    let devices = cpal::default_host()
-        .input_devices()
-        .map_err(AudioError::from_open)?;
-    let mut names: Vec<String> = Vec::new();
-    for name in devices.map(|device| device.to_string()) {
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    Ok(names)
-}
-
-/// The item named `name`, never another one.
-fn named<T>(items: impl IntoIterator<Item = (String, T)>, name: &str) -> Result<T, AudioError> {
-    items
-        .into_iter()
-        .find_map(|(known, item)| (known == name).then_some(item))
-        .ok_or_else(|| AudioError::DeviceMissing(name.to_owned()))
-}
-
 /// A stream that opened and is playing, not yet held by a [`Microphone`].
 struct Started {
     stream: Stream,
@@ -412,17 +389,20 @@ impl Microphone {
 
     fn try_start(&self) -> Result<Started, StartFailure> {
         let host = cpal::default_host();
-        let device = match &self.device {
-            Some(name) => named(
-                host.input_devices()
-                    .map_err(StartFailure::at("list"))?
-                    .map(|device| (device.to_string(), device)),
-                name,
+        let (device, active) = if let Some(name) = &self.device {
+            let devices = host
+                .input_devices()
+                .map_err(StartFailure::at("list"))?
+                .filter_map(|device| Some((readable_name(|| device.description())?, device)));
+            (named(devices, name)?, name.clone())
+        } else {
+            let device = host.default_input_device().ok_or(AudioError::NoDevice)?;
+            let name = readable_name(|| device.description());
+            (
+                device,
+                name.unwrap_or_else(|| "Unnamed microphone".to_owned()),
             )
-            .map_err(StartFailure::from)?,
-            None => host.default_input_device().ok_or(AudioError::NoDevice)?,
         };
-        let active = device.to_string();
         let default = device
             .default_input_config()
             .map_err(StartFailure::at("config"))?;
@@ -806,16 +786,6 @@ mod tests {
         tokio::task::yield_now().await;
         drop(sink);
         assert_eq!(waiting.await.expect("task"), Err(AudioError::Closed));
-    }
-
-    #[test]
-    fn a_chosen_device_is_found_by_name_and_never_replaced() {
-        let devices = || vec![("default".to_owned(), 1), ("USB Mic".to_owned(), 2)];
-        assert_eq!(named(devices(), "USB Mic"), Ok(2));
-        assert_eq!(
-            named(devices(), "Headset"),
-            Err(AudioError::DeviceMissing("Headset".to_owned()))
-        );
     }
 
     #[test]

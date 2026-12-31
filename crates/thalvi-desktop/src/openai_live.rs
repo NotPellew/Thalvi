@@ -2,7 +2,7 @@
 
 use std::{
     sync::{Arc, Mutex, PoisonError},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tokio::sync::{Notify, mpsc};
 
@@ -11,10 +11,10 @@ use crate::{
     metrics::{Event, Metrics},
     phrases::WordList,
     recognizer::{
-        Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, SpeechSource,
-        TranscriptionFailure,
+        FINAL_MARGIN, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
+        SpeechSource, TranscriptionFailure,
     },
-    secondary::{Language, OpenAiLive, SecondaryError, request_audio},
+    secondary::{Language, OpenAiLive, SecondaryError, request_audio, request_timeout},
     whole_clip,
 };
 
@@ -71,6 +71,12 @@ fn failure(speech: &SpeechSource, error: &SecondaryError) -> RecognizerError {
             TranscriptionFailure::HttpStatus,
             format!(
                 "{subject} returned HTTP {code}. Nothing was delivered. Check the address and API key under Settings → Providers."
+            ),
+        ),
+        SecondaryError::ServerError => (
+            TranscriptionFailure::ServerError,
+            format!(
+                "{subject} reported an error while transcribing. Nothing was delivered. Check the server's log."
             ),
         ),
         SecondaryError::BadResponse => (
@@ -131,6 +137,10 @@ impl Recognizer for OpenAiRecognizer {
 impl RecognizerSession for OpenAiSession {
     fn buffers_audio(&self) -> bool {
         true
+    }
+
+    fn final_wait(&self) -> Duration {
+        request_timeout(self.frames.len()) + FINAL_MARGIN
     }
 
     #[expect(

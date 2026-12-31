@@ -1,57 +1,26 @@
 //! Binds the hold and write keys in Hyprland at runtime, and puts them back after a config reload.
 
-use std::io::{self, BufRead, BufReader};
-use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+mod bind;
+mod events;
+
+use bind::{Bind, Key, spellings};
+pub(super) use events::Events;
+use events::follow;
+use std::io;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Deserialize;
 
-use crate::hold::{KeyBind, KeyMode, KeyName};
+use crate::hold::{Action, KeyBind, KeyName, ListKey};
 use crate::host::command::{CommandRunner, tool};
 use crate::host::{HoldReport, HoldSource, HoldWatch, HostError};
 
 /// What the user is told when Hyprland's reloads can no longer be followed.
 const RELOADS_NOT_FOLLOWED: &str = "Thalvi cannot follow Hyprland's config reloads. Thalvi's shortcuts stop working after a reload until Thalvi is restarted.";
 
-/// The XKB keycode of `key`: 8 above its evdev code, which for F1 to F12 is the scan code.
-fn keycode(key: &KeyName) -> i64 {
-    i64::from(key.scan_code()) + 8
-}
-
-/// Every way a bind can name `key`, in the order Thalvi prefers them. `unbind` removes all binds
-/// with one spelling, so Thalvi takes one the user's binds do not use.
-fn spellings(key: &KeyName) -> [String; 3] {
-    let name = key.to_string();
-    let lower = name.to_ascii_lowercase();
-    [format!("code:{}", keycode(key)), name, lower]
-}
-
-/// One bind Thalvi asks of Hyprland: a key without modifiers that runs `command`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Bind {
-    key: KeyName,
-    /// Fires when the key goes up instead of down.
-    release: bool,
-    command: String,
-}
-
-impl Bind {
-    /// The command that adds this bind with its key spelled as `name`.
-    fn keyword(&self, name: &str) -> String {
-        let bind = if self.release { "bindrti" } else { "bind" };
-        format!("keyword {bind} , {name}, exec, {}", self.command)
-    }
-
-    /// Whether `row` is this very bind.
-    fn is(&self, row: &Row) -> bool {
-        row.on(&self.key)
-            && row.release == self.release
-            && row.dispatcher == "exec"
-            && row.arg.trim() == self.command
-    }
-}
+/// The submap whose binds take the keys of the open list of recent dictations.
+pub(super) const LIST: &str = "thalvi";
 
 /// One bind as `hyprctl -j binds` prints it.
 #[derive(Deserialize)]
@@ -60,6 +29,9 @@ struct Row {
     release: bool,
     #[serde(default)]
     modmask: u32,
+    /// Empty for the default submap.
+    #[serde(default)]
+    submap: String,
     /// Empty when the bind names its key by `keycode`.
     #[serde(default)]
     key: String,
@@ -73,9 +45,8 @@ struct Row {
 
 impl Row {
     /// Whether the bind fires on `key` pressed alone, which is when a bind of Thalvi's would.
-    fn on(&self, key: &KeyName) -> bool {
-        self.modmask == 0
-            && (self.keycode == keycode(key) || self.key.eq_ignore_ascii_case(&key.to_string()))
+    fn on(&self, key: &Key) -> bool {
+        self.modmask == 0 && (self.keycode == key.code || self.key.eq_ignore_ascii_case(&key.name))
     }
 
     /// The key as `unbind` must spell it to remove this bind.
@@ -105,7 +76,8 @@ impl Row {
         let row = words.len() >= 3
             && words[words.len() - 3] == "key"
             && matches!(words[words.len() - 1], "down" | "up");
-        self.runs_thalvi() && (legacy || row)
+        let list = words.len() >= 2 && words[words.len() - 2] == "list-key";
+        self.runs_thalvi() && (legacy || row || list)
     }
 
     /// Whether the bind reports Thalvi's Control key, whoever wrote it.
@@ -168,26 +140,64 @@ fn key_alone(key: &KeyName) -> Result<(), HostError> {
     )))
 }
 
-/// The binds each row needs: a Hold key fires on its press and its release, and Toggle, Start and
-/// Stop rows only on the press, since Hyprland reports no release for them.
+/// The binds each row needs: a Hold key and the paste-last key fire on their press and their
+/// release, and every other row only on the press. A paste-last row adds the list's submap, where
+/// Hyprland runs no other bind: its own release, which also leaves the submap in case Thalvi is
+/// gone, and the keys that work the list. Enter is reported beside them all.
 fn wanted(exe: &Path, keys: &[KeyBind]) -> Result<Vec<Bind>, HostError> {
     check(keys)?;
     let exe = quoted(exe)?;
     let mut binds = Vec::new();
     for (row, bind) in keys.iter().enumerate() {
-        let mut adds = vec![(format!("key {row} down"), false)];
-        if bind.mode == KeyMode::Hold {
-            adds.push((format!("key {row} up"), true));
+        let key = Key::from(&bind.key);
+        binds.push(Bind::exec(
+            key.clone(),
+            false,
+            format!("{exe} key {row} down"),
+        ));
+        if !bind.acts_on_release() {
+            continue;
         }
-        for (command, release) in adds {
+        let release = Bind::exec(key, true, format!("{exe} key {row} up"));
+        binds.push(release.clone());
+        if bind.action == Action::PasteLast {
+            let listed = Bind {
+                submap: LIST,
+                dispatcher: "event",
+                arg: format!("thalvi-release-{row}"),
+                ..release
+            };
+            binds.push(listed.clone());
             binds.push(Bind {
-                key: bind.key.clone(),
-                release,
-                command: format!("{exe} {command}"),
+                dispatcher: "submap",
+                arg: "reset".to_owned(),
+                ..listed
             });
         }
     }
+    if keys.iter().any(|bind| bind.action == Action::PasteLast) {
+        binds.extend(ListKey::ALL.map(|key| Bind {
+            submap: LIST,
+            dispatcher: "event",
+            key: key.into(),
+            release: false,
+            passes: false,
+            arg: format!("thalvi-list-{}", key.name()),
+        }));
+    }
+    binds.extend(Bind::enters());
     Ok(binds)
+}
+
+/// Each key of `binds` once, in their order.
+fn keys_of<'a>(binds: impl IntoIterator<Item = &'a Bind>) -> Vec<&'a Key> {
+    let mut keys = Vec::new();
+    for bind in binds {
+        if !keys.contains(&&bind.key) {
+            keys.push(&bind.key);
+        }
+    }
+    keys
 }
 
 /// What Hyprland needs to hold every wanted bind.
@@ -204,8 +214,7 @@ struct Changes<'a> {
 /// of the user's shares the key. A bind identical to a wanted one is adopted, so it is neither added
 /// again nor in the way, and a leftover is replaced.
 fn missing<'a>(wanted: &[&'a Bind], rows: &[Row], owned: &[&Bind]) -> Result<Changes<'a>, String> {
-    let mut keys: Vec<&KeyName> = wanted.iter().map(|bind| &bind.key).collect();
-    keys.dedup();
+    let keys = keys_of(wanted.iter().copied());
     let (mut doubled, mut control_doubled, mut taken) = (Vec::new(), Vec::new(), Vec::new());
     let mut changes = Changes::default();
     for key in keys {
@@ -219,12 +228,26 @@ fn missing<'a>(wanted: &[&'a Bind], rows: &[Row], owned: &[&Bind]) -> Result<Cha
             .into_iter()
             .filter(|row| !wanted.iter().any(|bind| bind.is(row)))
             .collect();
-        if foreign.iter().any(|row| row.is_thalvi_hold()) {
-            doubled.push(key.to_string());
+        // A bind of another submap never fires beside a wanted one, and one that passes its key on
+        // takes nothing from another Thalvi.
+        let beside = |row: &&&Row| {
+            let mut on_key = wanted.iter().filter(|bind| bind.key == *key);
+            on_key.any(|bind| !bind.passes && bind.submap == row.submap)
+        };
+        if foreign
+            .iter()
+            .filter(beside)
+            .any(|row| row.is_thalvi_hold())
+        {
+            doubled.push(key.name.clone());
             continue;
         }
-        if foreign.iter().any(|row| row.is_thalvi_control()) {
-            control_doubled.push(key.to_string());
+        if foreign
+            .iter()
+            .filter(beside)
+            .any(|row| row.is_thalvi_control())
+        {
+            control_doubled.push(key.name.clone());
             continue;
         }
         let foreign_uses = |name: &str| foreign.iter().any(|row| row.spelled() == name);
@@ -249,11 +272,11 @@ fn missing<'a>(wanted: &[&'a Bind], rows: &[Row], owned: &[&Bind]) -> Result<Cha
             .collect();
         let free = spellings(key).into_iter().find(|name| !foreign_uses(name));
         // A stuck leftover runs nothing, but an obsolete bind of this Thalvi would start a second action.
-        if foreign.iter().any(|row| row.names_thalvi())
+        if foreign.iter().filter(beside).any(|row| row.names_thalvi())
             || stuck.iter().any(|row| !row.is_leftover())
             || (free.is_none() && !add.is_empty())
         {
-            taken.push(key.to_string());
+            taken.push(key.name.clone());
             continue;
         }
         changes.unbind.extend(unbind);
@@ -303,7 +326,7 @@ impl Installed {
     }
 }
 
-fn latest<'a>(watches: &'a [Arc<[Bind]>], key: &KeyName) -> impl Iterator<Item = &'a Bind> {
+fn latest<'a>(watches: &'a [Arc<[Bind]>], key: &Key) -> impl Iterator<Item = &'a Bind> {
     watches
         .iter()
         .rev()
@@ -330,6 +353,8 @@ struct Shared<R> {
     binds: Arc<[Bind]>,
     state: Mutex<State>,
     tell: Box<dyn Fn(HoldReport) + Send + Sync>,
+    /// What the binds report, for messages: "hold keys" or "Control key".
+    what: &'static str,
 }
 
 impl<R: CommandRunner> Shared<R> {
@@ -355,7 +380,7 @@ impl<R: CommandRunner> Shared<R> {
             .iter()
             .map(|name| format!("keyword unbind , {name}"))
             .collect();
-        commands.extend(add.iter().map(|(name, bind)| bind.keyword(name)));
+        commands.extend(add.iter().flat_map(|(name, bind)| bind.keywords(name)));
         let batch = commands.join("; ");
         let refusal = match self.run.run("hyprctl", &["--batch", &batch], None) {
             Ok(reply) => {
@@ -392,7 +417,7 @@ impl<R: CommandRunner> Shared<R> {
             if changed.contains(&name)
                 && let Some(bind) = owned.iter().find(|bind| bind.is(row))
             {
-                restore.push(bind.keyword(&name));
+                restore.extend(bind.keywords(&name));
             }
         }
         if !restore.is_empty()
@@ -405,7 +430,8 @@ impl<R: CommandRunner> Shared<R> {
             )));
         }
         Err(HostError::NothingTyped(format!(
-            "Hyprland would not bind the hold keys: {}.",
+            "Hyprland would not bind the {}: {}.",
+            self.what,
             refusal.trim_end_matches('.')
         )))
     }
@@ -440,8 +466,7 @@ impl<R: CommandRunner> Shared<R> {
     fn uninstall(&self) {
         let mut watches = self.installed.watches();
         watches.retain(|binds| !Arc::ptr_eq(binds, &self.binds));
-        let mut keys: Vec<_> = self.binds.iter().map(|bind| &bind.key).collect();
-        keys.dedup();
+        let keys = keys_of(self.binds.iter());
         let free: Vec<_> = keys
             .iter()
             .copied()
@@ -462,7 +487,7 @@ impl<R: CommandRunner> Shared<R> {
 
     /// Removes the `owned` binds on `keys`. One that shares its spelling with a bind of the user's
     /// stays, since `unbind` would take both, and the user is told.
-    fn unbind_own(&self, keys: &[&KeyName], owned: &[&Bind]) {
+    fn unbind_own(&self, keys: &[&Key], owned: &[&Bind]) {
         if keys.is_empty() {
             return;
         }
@@ -499,8 +524,7 @@ impl<R: CommandRunner> Shared<R> {
             self.install()
         } else {
             let watches = self.installed.watches();
-            let mut keys: Vec<_> = self.binds.iter().map(|bind| &bind.key).collect();
-            keys.dedup();
+            let keys = keys_of(self.binds.iter());
             let wanted: Vec<_> = keys.iter().flat_map(|key| latest(&watches, key)).collect();
             self.ensure(&wanted, &owned(&watches))
         };
@@ -510,7 +534,8 @@ impl<R: CommandRunner> Shared<R> {
                 (self.tell)(HoldReport::Working);
             }
             Err(error) => (self.tell)(HoldReport::Problem(format!(
-                "{error} The hold keys do not work until that is fixed and Hyprland reloads its config again."
+                "{error} The {} will not work until that is fixed and Hyprland reloads its config again.",
+                self.what
             ))),
         }
     }
@@ -549,64 +574,7 @@ impl<R: CommandRunner> Drop for HoldBinds<R> {
     }
 }
 
-/// Hyprland's event stream, one line per event.
-pub(super) struct Events {
-    reader: Box<dyn BufRead + Send>,
-    /// Ends a read that is waiting for the next event.
-    close: Box<dyn FnOnce() + Send>,
-}
-
-impl Events {
-    pub(super) fn connect(socket: &Path) -> io::Result<Self> {
-        Self::on(UnixStream::connect(socket)?)
-    }
-
-    fn on(stream: UnixStream) -> io::Result<Self> {
-        let closer = stream.try_clone()?;
-        Ok(Self {
-            reader: Box::new(BufReader::new(stream)),
-            close: Box::new(move || {
-                let _ = closer.shutdown(Shutdown::Both);
-            }),
-        })
-    }
-
-    /// The event socket of the running Hyprland.
-    pub(super) fn system() -> io::Result<Self> {
-        let var = |name: &str| {
-            std::env::var_os(name)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotFound, format!("{name} is not set"))
-                })
-        };
-        Self::connect(
-            &PathBuf::from(var("XDG_RUNTIME_DIR")?)
-                .join("hypr")
-                .join(var("HYPRLAND_INSTANCE_SIGNATURE")?)
-                .join(".socket2.sock"),
-        )
-    }
-}
-
-/// Calls `on_reload` for each `configreloaded` event until the stream ends or fails.
-fn follow(mut events: impl BufRead, mut on_reload: impl FnMut()) {
-    // Event lines carry window titles, which need not be UTF-8.
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        match events.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {
-                if line.starts_with(b"configreloaded>>") {
-                    on_reload();
-                }
-            }
-        }
-    }
-}
-
-/// Binds the hold and write keys in Hyprland to `exe`'s `hold-*` and `write-*` commands, and keeps
+/// Binds the keys in Hyprland with `exe`'s `key` command and picker events, and keeps
 /// them bound through config reloads announced on `events`. Dropping the watch removes them.
 ///
 /// Problems that come later, with no call to return them from, go to `tell`.
@@ -621,12 +589,17 @@ pub(super) fn bind<R: CommandRunner + 'static>(
     events: io::Result<Events>,
     tell: impl Fn(HoldReport) + Send + Sync + 'static,
 ) -> Result<HoldSource, HostError> {
+    let mut binds = wanted(exe, keys)?;
+    if !events.as_ref().is_ok_and(|events| events.picker.is_some()) {
+        binds.retain(|bind| bind.dispatcher == "exec");
+    }
     Ok(watch(
         run,
         installed,
-        wanted(exe, keys)?.into(),
+        binds.into(),
         events,
         tell,
+        "hold keys",
     ))
 }
 
@@ -646,12 +619,16 @@ pub(super) fn bind_control<R: CommandRunner + 'static>(
     tell: impl Fn(HoldReport) + Send + Sync + 'static,
 ) -> Result<HoldSource, HostError> {
     key_alone(key)?;
-    let bind = Bind {
-        key: key.clone(),
-        release: false,
-        command: format!("{} control-toggle", quoted(exe)?),
-    };
-    Ok(watch(run, installed, vec![bind].into(), events, tell))
+    let command = format!("{} control-toggle", quoted(exe)?);
+    let bind = Bind::exec(key.into(), false, command);
+    Ok(watch(
+        run,
+        installed,
+        vec![bind].into(),
+        events,
+        tell,
+        "Control key",
+    ))
 }
 
 /// Keeps `binds` in Hyprland and puts them back after a config reload announced on `events`;
@@ -663,6 +640,7 @@ fn watch<R: CommandRunner + 'static>(
     binds: Arc<[Bind]>,
     events: io::Result<Events>,
     tell: impl Fn(HoldReport) + Send + Sync + 'static,
+    what: &'static str,
 ) -> HoldSource {
     let shared = Arc::new(Shared {
         run,
@@ -670,6 +648,7 @@ fn watch<R: CommandRunner + 'static>(
         binds,
         state: Mutex::new(State::Waiting),
         tell: Box::new(tell),
+        what,
     });
     let refusal = match shared.install() {
         Ok(()) => {
@@ -678,10 +657,23 @@ fn watch<R: CommandRunner + 'static>(
         }
         Err(error) => Some(error),
     };
-    let close_events = if let Ok(Events { reader, close }) = events {
+    let close_events = if let Ok(Events {
+        reader,
+        close,
+        picker,
+    }) = events
+    {
         let shared = Arc::clone(&shared);
         std::thread::spawn(move || {
-            follow(reader, || shared.rebind());
+            follow(
+                reader,
+                || shared.rebind(),
+                |event| {
+                    if let Some(picker) = &picker {
+                        shared.picker_event(picker, event);
+                    }
+                },
+            );
             if shared.is_live() {
                 (shared.tell)(HoldReport::Problem(RELOADS_NOT_FOLLOWED.to_owned()));
             }
@@ -704,7 +696,7 @@ fn watch<R: CommandRunner + 'static>(
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
-    use std::os::unix::net::UnixListener;
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -718,7 +710,7 @@ mod tests {
     /// How long a test waits for something that must happen.
     const WAIT: Duration = Duration::from_secs(30);
 
-    /// The binds of a Hyprland that obeys `keyword bind`, `bindrti` and `unbind` through
+    /// The binds of a Hyprland that obeys `keyword bind`, `bindrti`, `unbind` and `submap` through
     /// `hyprctl --batch` and lists them as `hyprctl -j binds` does.
     struct Compositor {
         binds: Mutex<Vec<serde_json::Value>>,
@@ -765,9 +757,15 @@ mod tests {
                 }
                 [_, batch, commands] if batch == "--batch" => {
                     let mut replies = String::new();
+                    let mut submap = "";
                     for command in commands.split("; ") {
                         let command = command.strip_prefix("keyword ").unwrap();
                         let (name, arguments) = command.split_once(' ').unwrap();
+                        if name == "submap" {
+                            submap = if arguments == "reset" { "" } else { arguments };
+                            replies.push_str("ok\n");
+                            continue;
+                        }
                         let mut fields = arguments.splitn(4, ',').map(str::trim);
                         let (_mods, key) = (fields.next().unwrap(), fields.next().unwrap());
                         let refused = *self.refuses.lock().unwrap() == Some(key);
@@ -780,7 +778,8 @@ mod tests {
                             _ => {
                                 let (dispatcher, arg) =
                                     (fields.next().unwrap(), fields.next().unwrap());
-                                binds.push(row(key, name == "bindrti", dispatcher, arg));
+                                let bind = row(key, name == "bindrti", dispatcher, arg);
+                                binds.push(within(submap, bind));
                             }
                         }
                         replies.push_str("ok\n");
@@ -819,6 +818,12 @@ mod tests {
             None => (key, 0),
         };
         json!({"key": key, "keycode": keycode, "release": release, "modmask": 0, "dispatcher": dispatcher, "arg": arg})
+    }
+
+    /// `bind` in `submap`, which Hyprland lists as an empty name for the default one.
+    fn within(submap: &str, mut bind: serde_json::Value) -> serde_json::Value {
+        bind["submap"] = json!(submap);
+        bind
     }
 
     fn spelling(bind: &serde_json::Value) -> String {
@@ -888,7 +893,7 @@ mod tests {
         keys.iter()
             .enumerate()
             .flat_map(|(row, bind)| {
-                let [key, ..] = spellings(&bind.key);
+                let [key, ..] = spellings(&Key::from(&bind.key));
                 let mut binds = vec![(key.clone(), false, format!("'{exe}' key {row} down"))];
                 if bind.mode == KeyMode::Hold {
                     binds.push((key, true, format!("'{exe}' key {row} up")));
@@ -982,6 +987,109 @@ mod tests {
                 "{mode:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_paste_last_row_adds_the_list_keys_in_a_submap_of_their_own() {
+        let paste = KeyBind::new(
+            Action::PasteLast,
+            KeyMode::Start,
+            KeyName::parse("F8").unwrap(),
+        );
+        // Another submap of the user's leaves with Escape, spelled as Thalvi would.
+        let users = vec![within("resize", row("code:9", false, "submap", "reset"))];
+        let hypr = Compositor::new(users.clone());
+        let (mut events, ours) = UnixStream::pair().unwrap();
+        let (told, reports) = mpsc::channel();
+        let (sent, received) = mpsc::channel();
+        let changes = sent.clone();
+        let (entered, enters) = mpsc::channel();
+        let source = bind(
+            Arc::clone(&hypr.runner),
+            Installed::default(),
+            Path::new(EXE),
+            &[paste],
+            Events::on(ours).map(|events| {
+                events.with_picker(
+                    move |row, change| changes.send(Err((row, change))).unwrap(),
+                    move |key| sent.send(Ok(key)).unwrap(),
+                    move || entered.send(()).unwrap(),
+                )
+            }),
+            move |report| told.send(report).unwrap(),
+        );
+        let watch = source.and_then(watching).unwrap();
+        let bound = || {
+            let binds = hypr.binds.lock().unwrap();
+            let field = |bind: &serde_json::Value, name| bind[name].as_str().unwrap().to_owned();
+            let mut rows: Vec<_> = binds
+                .iter()
+                .map(|bind| {
+                    let up = bind["release"] == true;
+                    let does = format!("{} {}", field(bind, "dispatcher"), field(bind, "arg"));
+                    (field(bind, "submap"), spelling(bind), up, does)
+                })
+                .collect();
+            rows.sort();
+            rows
+        };
+        let row = |submap: &str, key: &str, up, does: &str| {
+            let does = does.replace("thalvi key", &format!("exec '{EXE}' key"));
+            (submap.to_owned(), key.to_owned(), up, does)
+        };
+        let expected = [
+            row("", "code:104", false, "event thalvi-enter"),
+            row("", "code:36", false, "event thalvi-enter"),
+            row("", "code:74", false, "thalvi key 0 down"),
+            row("", "code:74", true, "thalvi key 0 up"),
+            row("resize", "code:9", false, "submap reset"),
+            row("thalvi", "Escape", false, "event thalvi-list-escape"),
+            row("thalvi", "code:111", false, "event thalvi-list-up"),
+            row("thalvi", "code:116", false, "event thalvi-list-down"),
+            row("thalvi", "code:36", false, "event thalvi-list-enter"),
+            row("thalvi", "code:74", true, "event thalvi-release-0"),
+            row("thalvi", "code:74", true, "submap reset"),
+        ];
+        assert_eq!(bound(), expected);
+        assert!(
+            hypr.commands()
+                .concat()
+                .contains("keyword bindni , code:36, event, thalvi-enter"),
+            "Enter still reaches the app, with Shift too"
+        );
+        writeln!(events, "custom>>thalvi-enter").unwrap();
+        assert_eq!(enters.recv_timeout(WAIT), Ok(()));
+        let position = |arg: &str| {
+            let binds = hypr.binds.lock().unwrap();
+            binds
+                .iter()
+                .position(|bind| bind["submap"] == LIST && bind["arg"] == arg)
+        };
+        assert!(
+            position("thalvi-release-0") < position("reset"),
+            "Hyprland looks at no bind after the one that leaves the submap"
+        );
+
+        for key in ListKey::ALL {
+            writeln!(
+                events,
+                "custom>>thalvi-release-1\ncustom>>thalvi-list-{}\ncustom>>thalvi-release-0",
+                key.name()
+            )
+            .unwrap();
+            assert_eq!(received.recv_timeout(WAIT).unwrap(), Ok(key));
+            assert_eq!(
+                received.recv_timeout(WAIT).unwrap(),
+                Err((0, crate::hold::HoldChange::Up))
+            );
+        }
+        hypr.binds.lock().unwrap().clone_from(&users);
+        events.write_all(b"configreloaded>>\n").unwrap();
+        assert_eq!(reports.recv_timeout(WAIT).unwrap(), HoldReport::Working);
+        assert_eq!(bound(), expected, "reloaded");
+
+        drop(watch);
+        assert_eq!(*hypr.binds.lock().unwrap(), users, "quit");
     }
 
     #[test]
@@ -1618,7 +1726,7 @@ mod tests {
         *hypr.binds.lock().unwrap() = vec![conflict];
         events.write_all(b"configreloaded>>\n").unwrap();
         assert_eq!(reports.recv_timeout(WAIT).unwrap(), HoldReport::Problem(
-            "Hyprland already binds F9 to Thalvi with binds this Thalvi did not add, so one press would start two holds. Remove the hold-start, hold-end, write-start, write-end and key lines from hyprland.conf, or quit the other Thalvi that holds them. The hold keys do not work until that is fixed and Hyprland reloads its config again.".to_owned()
+            "Hyprland already binds F9 to Thalvi with binds this Thalvi did not add, so one press would start two holds. Remove the hold-start, hold-end, write-start, write-end and key lines from hyprland.conf, or quit the other Thalvi that holds them. The hold keys will not work until that is fixed and Hyprland reloads its config again.".to_owned()
         ));
         assert_eq!(&hypr.commands()[before..], ["hyprctl -j binds"]);
         assert_eq!(hypr.bound().len(), 1);
@@ -1978,10 +2086,10 @@ mod tests {
             .unwrap();
 
         let (reloads, counted) = mpsc::channel();
-        let Events { reader, close } = events;
+        let Events { reader, close, .. } = events;
         let (ended, ending) = mpsc::channel();
         std::thread::spawn(move || {
-            follow(reader, || reloads.send(()).unwrap());
+            follow(reader, || reloads.send(()).unwrap(), |_| {});
             ended.send(()).unwrap();
         });
         assert_eq!(counted.recv_timeout(WAIT), Ok(()));

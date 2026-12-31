@@ -12,6 +12,7 @@ workspace = true
 getrandom.workspace = true
 base64.workspace = true
 jiff.workspace = true
+keyring-core.workspace = true
 cpal.workspace = true
 dirs.workspace = true
 futures-util.workspace = true
@@ -35,6 +36,7 @@ webrtc-vad.workspace = true
 accesskit.workspace = true
 accesskit_unix.workspace = true
 gtk.workspace = true
+libc.workspace = true
 nix.workspace = true
 rustix.workspace = true
 smithay-client-toolkit.workspace = true
@@ -48,10 +50,12 @@ wayland-scanner.workspace = true
 x11rb.workspace = true
 xkbcommon.workspace = true
 zbus.workspace = true
+zbus-secret-service-keyring-store.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
 windows-core.workspace = true
+windows-native-keyring-store.workspace = true
 
 [build-dependencies]
 serde_json.workspace = true
@@ -60,3 +64,7 @@ serde_json.workspace = true
 axum.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# A test's fake portal answers on a private connection, without a bus.
+zbus = { workspace = true, features = ["p2p"] }

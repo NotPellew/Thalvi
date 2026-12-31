@@ -1,5 +1,7 @@
 //! What the UI is told: the engine's state, the pause switch and the delivery outcome as one typed status.
 
+mod pick_row;
+
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -8,6 +10,8 @@ use thalvi_desktop::capture::{CaptureRoute, EndingPauses};
 use thalvi_desktop::device::{Export, Step};
 use thalvi_desktop::engine::{EngineState, SubmitPreview};
 use thalvi_desktop::report::{UserError, causes};
+
+pub use pick_row::PickRow;
 
 pub const STARTING_NOTICE: &str = "Starting listening. The microphone is not ready yet.";
 pub const WAKE_DOWNLOAD_NOTICE: &str = "Downloading the wake word model.";
@@ -47,6 +51,14 @@ pub enum Status {
         /// Overlay only. Settings and control clients receive no transcript.
         #[serde(skip)]
         preview: Option<String>,
+    },
+    /// The held paste-last key lists the recent dictations.
+    Picking {
+        /// Overlay only, newest first. Settings and control clients receive no transcript.
+        #[serde(skip)]
+        rows: Vec<PickRow>,
+        #[serde(skip)]
+        selected: usize,
     },
     Capturing {
         target: Option<String>,
@@ -155,6 +167,11 @@ impl Status {
         self.final_preview().is_some()
     }
 
+    /// Whether the overlay shows this even when it is switched off: the user answers what it shows.
+    pub(crate) const fn needs_overlay(&self) -> bool {
+        self.requires_final_preview() || matches!(self, Self::Picking { .. })
+    }
+
     /// The lighter model this failure offers, if any.
     #[must_use]
     pub fn offer(&self) -> Option<LighterModel> {
@@ -205,6 +222,11 @@ impl Failure {
             causes: causes(error),
             kind: FailureKind::Other,
         }
+    }
+
+    /// Whether the status overlay failed, which its recovery clears.
+    pub(crate) fn is_overlay(&self) -> bool {
+        self.headline == "Status overlay unavailable"
     }
 }
 
@@ -257,10 +279,7 @@ impl LastError {
     /// Drops the overlay failure once the surface is showing again.
     pub fn clear_overlay(&self) {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if held
-            .as_ref()
-            .is_some_and(|failure| failure.headline == "Status overlay unavailable")
-        {
+        if held.as_ref().is_some_and(Failure::is_overlay) {
             *held = None;
         }
     }
@@ -309,10 +328,17 @@ pub enum Mode {
     WakeDownload,
     /// The microphone is closed.
     Paused,
+    /// The held paste-last key lists the recent dictations, newest first.
+    Picking { rows: Vec<PickRow>, selected: usize },
     /// An accepted capture is being delivered.
     Delivering(CaptureRoute),
     /// The last capture was delivered, until the next one starts.
-    Done { route: CaptureRoute, notice: String },
+    Done {
+        route: CaptureRoute,
+        notice: String,
+        /// Whether the text reached the bound window, so the status names it.
+        in_window: bool,
+    },
     /// The last capture or the microphone failed, until the next one starts or listening resumes.
     Failed(Failure),
 }
@@ -343,7 +369,7 @@ impl View {
             && matches!(self.engine, EngineState::Listening)
             && !matches!(
                 self.mode,
-                Mode::Paused | Mode::WakeDownload | Mode::Delivering(_)
+                Mode::Paused | Mode::WakeDownload | Mode::Picking { .. } | Mode::Delivering(_)
             )
         {
             return Some(Status::Loading {
@@ -378,12 +404,23 @@ impl View {
                 downloading: true,
             },
             (Mode::Paused, _) => Status::Paused,
+            (Mode::Picking { rows, selected }, _) => Status::Picking {
+                rows: rows.clone(),
+                selected: *selected,
+            },
             (Mode::Delivering(route), _) => Status::Working {
                 target,
                 route: *route,
             },
-            (Mode::Done { route, notice }, EngineState::Listening) => Status::Done {
-                target,
+            (
+                Mode::Done {
+                    route,
+                    notice,
+                    in_window,
+                },
+                EngineState::Listening,
+            ) => Status::Done {
+                target: if *in_window { target } else { None },
                 route: *route,
                 notice: notice.clone(),
                 wake_words: self.wake_words,
@@ -540,6 +577,7 @@ mod tests {
                 Mode::Done {
                     route: CaptureRoute::Paste,
                     notice: "Pasted.".to_owned(),
+                    in_window: true,
                 },
                 EngineState::Listening,
                 false,
@@ -669,6 +707,7 @@ mod tests {
         let done = Mode::Done {
             route: CaptureRoute::Paste,
             notice: "Delivered.".to_owned(),
+            in_window: true,
         };
         let failed = Mode::Failed(Failure {
             kind: FailureKind::Other,
@@ -835,6 +874,7 @@ mod tests {
             Mode::Done {
                 route: CaptureRoute::Paste,
                 notice: String::new(),
+                in_window: false,
             },
         ] {
             assert_eq!(
@@ -888,6 +928,7 @@ mod tests {
                 Mode::Done {
                     route: CaptureRoute::Paste,
                     notice: "Pasted.".to_owned(),
+                    in_window: true,
                 },
                 EngineState::Listening,
                 starting.clone(),
@@ -954,6 +995,16 @@ mod tests {
                     preview: Some("private words".to_owned()),
                 },
                 json!({"state": "recordingAudio"}),
+            ),
+            (
+                Status::Picking {
+                    rows: vec![PickRow {
+                        text: "secret words".to_owned(),
+                        age: "2m".to_owned(),
+                    }],
+                    selected: 0,
+                },
+                json!({"state": "picking"}),
             ),
             (Status::Paused, json!({"state": "paused"})),
             (Status::Listening, json!({"state": "listening"})),
@@ -1123,6 +1174,7 @@ mod tests {
                 | Status::Starting { .. }
                 | Status::Capturing { .. }
                 | Status::RecordingAudio { .. }
+                | Status::Picking { .. }
                 | Status::Pending { .. }
                 | Status::Writing { .. }
                 | Status::Thinking { .. }

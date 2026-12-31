@@ -2,7 +2,8 @@
 
 use std::convert::Infallible;
 
-use super::{Target, VK_TAB, Win32, Windows, nothing_typed, tap};
+use super::keys::{VK_TAB, tap};
+use super::{Target, Win32, Windows, nothing_typed};
 use crate::host::{HostError, Linking, Reference};
 
 impl<A: Win32> Windows<A> {
@@ -21,7 +22,7 @@ impl<A: Win32> Windows<A> {
         let offered = super::super::offered(
             reference,
             locked,
-            |list| Ok::<_, Infallible>(self.api.selected_in_list(window, list)),
+            |list, _remaining| Ok::<_, Infallible>(self.api.selected_in_list(window, list)),
             |pause| self.api.sleep(pause),
         )
         .unwrap_or_else(|never| match never {});

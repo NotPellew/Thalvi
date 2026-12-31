@@ -1,18 +1,24 @@
 //! Cleaning dictation and writing text through the writing model.
 
 use std::future::Future;
+use std::rc::Rc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
 use tokio::time::Instant;
 
+use super::live::cue_metric;
+use super::start::play_cue;
 use super::{
-    CaptureError, CaptureOutcome, CuePlayer, Engine, EngineState, WakeDetector, millis, until,
+    CaptureError, CaptureOutcome, Cleanup, CuePlayer, Engine, EngineState, Feedback, WakeDetector,
+    millis, publish_state, until,
 };
 use crate::capture::{CaptureRequest, CaptureRoute, has_words};
-use crate::cues::{Cue, Mic};
-use crate::metrics::Event;
+use crate::chat::Chat;
+use crate::cues::{Cue, Cues, Mic};
+use crate::host::WindowApp;
+use crate::metrics::{Event, Metrics};
 use crate::recognizer::Recognizer;
 use crate::writing::{self, Destination, Endpoint, Piece, Writing, WritingError};
 
@@ -65,6 +71,23 @@ async fn bounded<T>(
     }
 }
 
+/// Puts one capture's words through the writing model, without the engine.
+pub(super) struct Writer<C> {
+    writing: Option<Writing>,
+    chat: Option<Rc<Mutex<Chat>>>,
+    http: reqwest::Client,
+    /// The window the capture was bound to, for choosing a prompt.
+    pub(super) window: Option<WindowApp>,
+    cues: Rc<C>,
+    cues_on: Cues,
+    pub(super) metrics: Metrics,
+    notice: Rc<dyn Fn(&str)>,
+    status: Rc<dyn Fn(Feedback<'_>)>,
+    state: watch::Sender<EngineState>,
+    cancel: watch::Receiver<u64>,
+    pub(super) cleanup: Cleanup,
+}
+
 impl<R, W, C> Engine<R, W, C>
 where
     R: Recognizer + 'static,
@@ -72,6 +95,45 @@ where
     W: WakeDetector,
     C: CuePlayer + 'static,
 {
+    /// A writer for the capture in progress that stops on a change of `cancel`. It takes along what
+    /// the capture's cleanup came to so far.
+    pub(super) fn writer(&mut self, cancel: watch::Receiver<u64>) -> Writer<C> {
+        Writer {
+            writing: self.writing.clone(),
+            chat: self.chat.clone(),
+            http: self.http.clone(),
+            window: self.writing_window.clone(),
+            cues: Rc::clone(&self.cues),
+            cues_on: self.cues_on,
+            metrics: self.recorder.metrics(),
+            notice: Rc::clone(&self.notice),
+            status: Rc::clone(&self.status),
+            state: self.state.clone(),
+            cancel,
+            cleanup: std::mem::take(&mut self.cleanup),
+        }
+    }
+
+    /// Whether there are words to send through the configured cleanup model.
+    pub(super) fn cleans_dictation(&self, text: &str) -> bool {
+        cleans(self.writing.as_ref(), text)
+    }
+}
+
+fn cleans(writing: Option<&Writing>, text: &str) -> bool {
+    writing.is_some_and(Writing::clean_dictation) && has_words(text)
+}
+
+impl<C: CuePlayer + 'static> Writer<C> {
+    fn set_state(&self, next: &EngineState) {
+        publish_state(&self.state, self.status.as_ref(), next);
+    }
+
+    /// Whether there are words to send through the configured cleanup model.
+    pub(super) fn cleans(&self, text: &str) -> bool {
+        cleans(self.writing.as_ref(), text)
+    }
+
     /// Sends the text that would be delivered through the writing endpoint with the built-in
     /// cleanup prompt. The whole wait, including the endpoint becoming ready, is bounded by
     /// [`writing::CLEANUP_LIMIT`] from `decided` (the dictation final). A complete reply inside
@@ -87,7 +149,7 @@ where
         let Some(settings) = self.writing.clone() else {
             return CaptureOutcome::Accepted(request);
         };
-        let endpoint = match self.endpoint_by(&settings, Some(deadline)).await {
+        let (endpoint, client) = match self.endpoint_by(&settings, Some(deadline)).await {
             Ok(endpoint) => endpoint,
             Err(None) => return self.cleanup_cancelled(request.route, raw).await,
             Err(Some(error)) => return self.cleanup_fell_back(request, error, decided, None),
@@ -100,7 +162,7 @@ where
         let mut reply = match bounded(
             &mut self.cancel,
             deadline,
-            endpoint.ask(&self.http, writing::CLEANUP_PROMPT, &raw),
+            endpoint.ask(&client, writing::CLEANUP_PROMPT, &raw),
         )
         .await
         {
@@ -143,7 +205,7 @@ where
             return self.cleanup_fell_back(request, WritingError::Empty, decided, Some(started));
         }
         self.record_cleanup("cleaned", decided, Some(started));
-        self.cleanup_record = Some(("cleaned".to_owned(), raw.clone()));
+        self.cleanup.record = Some(("cleaned".to_owned(), raw.clone()));
         CaptureOutcome::Accepted(CaptureRequest {
             route: request.route,
             text: cleaned.to_owned(),
@@ -158,10 +220,18 @@ where
         if route == CaptureRoute::Submit {
             return CaptureOutcome::cancelled_with(raw);
         }
-        let started = Instant::now();
-        let end = self.cue(Cue::Cancelled, Mic::Muted, started).await;
-        self.cue_metric(Event::EndCue, &end);
-        self.cue_failed(&end, "Nothing was pasted.");
+        let end = play_cue(
+            &self.cues,
+            self.cues_on,
+            Cue::Cancelled,
+            Mic::Muted,
+            Instant::now(),
+        )
+        .await;
+        cue_metric(&self.metrics, Event::EndCue, &end, end.outcome());
+        if let Err(error) = &end.result {
+            (self.notice)(&format!("{error} Nothing was pasted."));
+        }
         CaptureOutcome::cancelled_with(raw)
     }
 
@@ -185,9 +255,9 @@ where
         };
         let note = format!("Cleanup failed: {reason} — pasted as said");
         (self.notice)(&note);
-        self.cleanup_note = Some(note);
+        self.cleanup.note = Some(note);
         self.record_cleanup(error.kind(), decided, asked);
-        self.cleanup_record = Some((format!("raw: {reason}"), request.text.clone()));
+        self.cleanup.record = Some((format!("raw: {reason}"), request.text.clone()));
         CaptureOutcome::Accepted(request)
     }
 
@@ -197,7 +267,7 @@ where
         let Some(settings) = &self.writing else {
             return;
         };
-        self.recorder.metric(
+        self.metrics.metric(
             Event::Cleanup,
             outcome,
             asked.map(|asked| asked.elapsed()),
@@ -222,7 +292,7 @@ where
         let Some(settings) = self.writing.clone() else {
             return self.not_written(&words, Some(WritingError::NotSetUp), None);
         };
-        let endpoint = match self.endpoint(&settings).await {
+        let (endpoint, client) = match self.endpoint(&settings).await {
             Ok(endpoint) => endpoint,
             Err(stop) => return self.not_written(&words, stop, None),
         };
@@ -233,12 +303,12 @@ where
         let deadline = started + writing::LIMIT;
         let mut first = FirstPieces::default();
         let mut text = String::new();
-        let prompt = settings.prompt_for(&words, self.writing_window.as_ref());
-        let source = settings.prompt_source(&words, self.writing_window.as_ref());
+        let prompt = settings.prompt_for(&words, self.window.as_ref());
+        let source = settings.prompt_source(&words, self.window.as_ref());
         let mut reply = match bounded(
             &mut self.cancel,
             deadline,
-            endpoint.ask(&self.http, prompt, &words),
+            endpoint.ask(&client, prompt, &words),
         )
         .await
         .finish()
@@ -289,7 +359,7 @@ where
     async fn endpoint<'a>(
         &mut self,
         writing: &'a Writing,
-    ) -> Result<std::borrow::Cow<'a, Endpoint>, Option<WritingError>> {
+    ) -> Result<(std::borrow::Cow<'a, Endpoint>, reqwest::Client), Option<WritingError>> {
         self.endpoint_by(writing, None).await
     }
 
@@ -299,15 +369,22 @@ where
         &mut self,
         writing: &'a Writing,
         deadline: Option<Instant>,
-    ) -> Result<std::borrow::Cow<'a, Endpoint>, Option<WritingError>> {
+    ) -> Result<(std::borrow::Cow<'a, Endpoint>, reqwest::Client), Option<WritingError>> {
         if let Destination::Manual(endpoint) = writing.destination() {
-            return Ok(std::borrow::Cow::Borrowed(endpoint));
+            return Ok((std::borrow::Cow::Borrowed(endpoint), self.http.clone()));
         }
         if matches!(writing.destination(), Destination::None) {
             return Err(Some(WritingError::NotSetUp));
         }
-        let Some(chat) = self.chat.as_mut() else {
+        let Some(chat) = self.chat.clone() else {
             return Err(Some(WritingError::NotInstalled));
+        };
+        // Another capture's words may be waiting for the same child to start.
+        let mut chat = tokio::select! {
+            biased;
+            _ = self.cancel.changed() => return Err(None),
+            () = until(deadline) => return Err(Some(WritingError::Timeout)),
+            chat = chat.lock() => chat,
         };
         let state = &self.state;
         let status = self.status.as_ref();
@@ -315,26 +392,26 @@ where
         let result = tokio::select! {
             biased;
             _ = self.cancel.changed() => {
-                self.recorder.metric(Event::ChatLoad, "cancelled", Some(started.elapsed()), json!({"build": chat.build().name()}));
+                self.metrics.metric(Event::ChatLoad, "cancelled", Some(started.elapsed()), json!({"build": chat.build().name()}));
                 return Err(None);
             }
             () = until(deadline) => return Err(Some(WritingError::Timeout)),
-            result = chat.ready(|again| Self::publish_state(state, status, &EngineState::StartingChat { again })) => result,
+            result = chat.ready(|again| publish_state(state, status, &EngineState::StartingChat { again })) => result,
         };
         match result {
             Ok(ready) => {
                 if let Some(took) = ready.started {
-                    self.recorder.metric(
+                    self.metrics.metric(
                         Event::ChatLoad,
                         "ok",
                         Some(took),
                         json!({"build": chat.build().name()}),
                     );
                 }
-                Ok(std::borrow::Cow::Owned(ready.endpoint))
+                Ok((std::borrow::Cow::Owned(ready.endpoint), ready.client))
             }
             Err(failed) => {
-                self.recorder.metric(
+                self.metrics.metric(
                     Event::ChatLoad,
                     failed.error.kind(),
                     failed.after,
@@ -363,7 +440,7 @@ where
         if let Some(source) = source {
             fields["prompt_source"] = json!(source.as_str());
         }
-        self.recorder
+        self.metrics
             .metric(Event::Writing, outcome, Some(started.elapsed()), fields);
     }
 
@@ -380,7 +457,7 @@ where
         match call {
             Some((started, first, source)) => self.writing_metric(outcome, started, first, source),
             None => self
-                .recorder
+                .metrics
                 .metric(Event::Writing, outcome, None, Value::Null),
         }
         match error {

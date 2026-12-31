@@ -1,7 +1,9 @@
 //! The Linux desktop host: picks Hyprland or GNOME Wayland at startup and forwards every call to it.
 
 mod announce;
+mod helper;
 mod hyprland;
+mod keyring;
 mod layer;
 mod lock;
 mod place;
@@ -16,13 +18,14 @@ use std::time::{Duration, Instant};
 use super::gnome::{Gnome, Target as GnomeTarget};
 use super::hyprland::{Hyprland, Window};
 use super::{
-    App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError,
-    InputCall, Linking, OverlayEvent, OverlayFrame, PasteKeys, PasteText, Reference, RequestServer,
-    Restored, WebUrl, WindowApp, channel,
+    App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, HoldReport, HoldSource, Host,
+    HostError, InputCall, Linking, OverlayEvent, OverlayFrame, PasteKeys, PasteText, Reference,
+    RequestServer, Restored, WebUrl, WindowApp, channel,
 };
-use crate::hold::{HoldChange, KeyBind, KeyName};
+use crate::hold::{HoldChange, KeyBind, KeyName, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
 pub use announce::status_announcer;
+pub(crate) use helper::{memory_held, return_freed_memory, spawn_helper};
 
 /// The desktop session Thalvi runs in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,7 +238,8 @@ impl Desktop {
     }
 
     /// Reports the hold keys as the desktop allows: through binds Thalvi adds to Hyprland, not at
-    /// all on GNOME. Problems found after this returns go to `on_problem`.
+    /// all on GNOME. `on_enter` hears each press of Enter that reaches an app. Problems found after
+    /// this returns go to `on_problem`.
     ///
     /// # Errors
     /// [`HostError::Unsupported`] when this desktop cannot detect a key's release, or is none
@@ -243,11 +247,17 @@ impl Desktop {
     pub fn watch_hold_keys(
         keys: &[KeyBind],
         on_change: impl Fn(usize, HoldChange) + Send + 'static,
+        on_list_key: impl Fn(ListKey) + Send + 'static,
+        on_enter: impl Fn() + Send + 'static,
         on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         match Session::detect()? {
-            Session::Hyprland => Hyprland::watch_hold_keys(keys, on_change, on_problem),
-            Session::Gnome => Gnome::watch_hold_keys(keys, on_change, on_problem),
+            Session::Hyprland => {
+                Hyprland::watch_hold_keys(keys, on_change, on_list_key, on_enter, on_problem)
+            }
+            Session::Gnome => {
+                Gnome::watch_hold_keys(keys, on_change, on_list_key, on_enter, on_problem)
+            }
         }
     }
 
@@ -448,10 +458,10 @@ impl Host for Desktop {
         }
     }
 
-    fn copy(&self, text: &str) -> Result<(), HostError> {
+    fn copy(&self, text: &str, kind: CopyKind) -> Result<(), HostError> {
         match self {
-            Self::Hyprland(host) => host.copy(text),
-            Self::Gnome(host) => host.copy(text),
+            Self::Hyprland(host) => host.copy(text, kind),
+            Self::Gnome(host) => host.copy(text, kind),
         }
     }
 
@@ -459,6 +469,13 @@ impl Host for Desktop {
         match self {
             Self::Hyprland(host) => host.paste_keys(on),
             Self::Gnome(host) => host.paste_keys(on),
+        }
+    }
+
+    fn list_keys(&self, on: bool) -> Result<(), HostError> {
+        match self {
+            Self::Hyprland(host) => host.list_keys(on),
+            Self::Gnome(host) => host.list_keys(on),
         }
     }
 

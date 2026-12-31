@@ -237,31 +237,31 @@ async fn a_released_buffered_hold_waits_as_long_as_its_recognizer_needs_for_the_
     let too_long = CaptureError::Recognizer(RecognizerError::said(
         "The speech server took too long to transcribe this capture. Nothing was delivered.",
     ));
+    let in_time = accepted(CaptureRoute::Paste, "slow but in time");
     let cases = [
-        (
-            30_000,
-            15_000,
-            accepted(CaptureRoute::Paste, "slow but in time"),
-        ),
-        (30_000, 30_001, failed(too_long.clone())),
-        (11_000, 11_001, failed(too_long)),
+        (2_100, 30_000, 15_000, in_time.clone()),
+        // Released five seconds before the capture limit, which does not cut the wait short.
+        (55_100, 30_000, 15_000, in_time),
+        (2_100, 30_000, 30_001, failed(too_long.clone())),
+        (2_100, 11_000, 11_001, failed(too_long)),
     ];
-    for (wait, arrives_after, outcome) in cases {
+    for (released, wait, arrives_after, outcome) in cases {
         LocalSet::new()
             .run_until(async {
-                let (mut rig, engine, frames) = Rig::new("{}");
+                let (mut rig, engine, frames) = Rig::new(r#"{"capture_limits": {"max": 60}}"#);
                 rig.server.buffer_audio();
                 rig.server.final_wait(ms(wait));
                 let task = hold_task(engine, frames);
                 rig.hold().await;
                 rig.feed_until(2_000, Kind::Voice).await;
-                rig.release(2_100).await;
-                rig.at(2_100 + arrives_after).await;
+                rig.feed_until(released - 100, Kind::Quiet).await;
+                rig.release(released).await;
+                rig.at(released + arrives_after).await;
                 rig.finals("slow but in time").await;
                 assert_eq!(
                     finished(task).await,
                     outcome,
-                    "wait {wait} ms, final after {arrives_after} ms"
+                    "released at {released} ms, wait {wait} ms, final after {arrives_after} ms"
                 );
             })
             .await;
@@ -306,7 +306,7 @@ async fn a_hold_release_returns_the_paste_before_the_accepted_cue_finishes() {
                 rig.cues.mutes(&rig.gate);
                 let task = tokio::task::spawn_local(async move {
                     assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
-                    let outcome = engine.capture(&mut frames, None).await;
+                    let outcome = capture(&mut engine, &mut frames, None).await;
                     (outcome, engine)
                 });
                 rig.hold().await;
@@ -354,7 +354,7 @@ async fn a_microphone_error_while_listening_does_not_cut_the_previous_accepted_c
             let task = tokio::task::spawn_local(async move {
                 assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
                 assert_eq!(
-                    engine.capture(&mut frames, None).await,
+                    capture(&mut engine, &mut frames, None).await,
                     accepted(CaptureRoute::Paste, "hello world")
                 );
                 let next = engine.listen(&mut frames).await;
@@ -395,7 +395,7 @@ async fn the_next_hold_cuts_the_old_end_cue_and_hears_words_from_the_press() {
             rig.cues.set_length(Cue::Accepted, ms(10_000));
             let task = tokio::task::spawn_local(async move {
                 assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
-                let outcome = engine.capture(&mut frames, None).await;
+                let outcome = capture(&mut engine, &mut frames, None).await;
                 (outcome, engine, frames)
             });
             rig.hold().await;
@@ -429,7 +429,7 @@ async fn the_next_hold_cuts_the_old_end_cue_and_hears_words_from_the_press() {
                 assert_eq!(listen.await.unwrap(), WakeTrigger::Key);
             }
             let task = tokio::task::spawn_local(async move {
-                let outcome = engine.capture(&mut frames, None).await;
+                let outcome = capture(&mut engine, &mut frames, None).await;
                 (outcome, engine)
             });
             rig.server.ready();

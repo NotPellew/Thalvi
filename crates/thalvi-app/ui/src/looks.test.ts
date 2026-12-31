@@ -333,4 +333,30 @@ describe("the settings stylesheets", () => {
     expect(css).toContain("--bg:var(--palette-neon-background)");
     expect(css).not.toContain("--lightningcss-");
   }, 60_000);
+
+  it("uses every class its stylesheet defines", () => {
+    const sources = import.meta.glob<string>(["./*.ts", "!./*.test.ts", "!./testing.ts", "!./fake.ts", "!./contract*.ts"], {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+    const created = new Set<string>();
+    const tokens = /\/\*[\s\S]*?\*\/|\/\/[^\n]*|"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|`((?:\\.|[^`\\])*)`/g;
+    for (const source of Object.values(sources)) {
+      for (const match of source.matchAll(tokens)) {
+        const body = match[1] ?? match[2] ?? match[3];
+        if (body === undefined) continue;
+        for (const word of body.split(/\s+/)) created.add(word);
+      }
+    }
+    const defined = new Set<string>();
+    const css = settingsCss
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, "");
+    for (const [prelude] of css.matchAll(/[^{};]+(?=\{)/g)) {
+      if (prelude.trim().startsWith("@")) continue;
+      for (const [, className = ""] of prelude.matchAll(/\.(-?[_a-zA-Z][\w-]*)/g)) defined.add(className);
+    }
+    expect(Array.from(defined).filter((name) => !created.has(name)).sort()).toEqual([]);
+  });
 });

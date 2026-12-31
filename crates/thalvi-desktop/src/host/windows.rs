@@ -3,6 +3,9 @@
 mod announce;
 mod clipboard;
 mod field;
+mod helper;
+mod keyring;
+mod keys;
 mod menu;
 mod overlay;
 mod pipe;
@@ -16,14 +19,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{
-    App, AppMatchLimit, AudioDelivery, Delivered, HoldReport, HoldSource, Host, HostError, Linking,
-    MAYBE_PASTED, Modifier, PasteText, Reference, RequestServer, Restored, ShellCheck, WebUrl,
-    WindowApp,
+    App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, HoldReport, HoldSource, Host,
+    HostError, Linking, MAYBE_PASTED, PasteText, Reference, RequestServer, Restored, ShellCheck,
+    WebUrl, WindowApp,
 };
-use crate::hold::{HoldChange, KeyBind, KeyName};
+use crate::hold::{HoldChange, KeyBind, KeyName, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
 pub use announce::status_announcer;
 use clipboard::dictation;
+pub(crate) use helper::{memory_held, return_freed_memory, spawn_helper};
+pub use keys::KeyEvent;
+use keys::{paste_events, releases, shortcut_events};
 pub use overlay::{OverlayPlan, OverlaySurface, OverlayWaker};
 pub use win32::Real;
 
@@ -45,14 +51,6 @@ pub struct Process {
     identity: Identity,
     /// The mandatory integrity level (RID); `None` when Windows refused to say.
     integrity: Option<u32>,
-}
-
-/// One keyboard event.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KeyEvent {
-    /// A virtual-key code.
-    key: u16,
-    release: bool,
 }
 
 /// The Win32 calls the host rules depend on. The real and the test implementation are the only two.
@@ -100,6 +98,8 @@ pub trait Win32: Send + Sync + 'static {
     /// The name of the selected item in the list named `list` inside `window`, read through UI
     /// Automation; `None` when there is no such list or item, or the app shares none.
     fn selected_in_list(&self, window: Hwnd, list: &str) -> Option<String>;
+    /// Whether the keyboard hook takes the open list's keys from now on.
+    fn list_keys(&self, on: bool);
 }
 
 /// A clipboard format: a standard or registered format's ID, or a marker registered by name.
@@ -372,17 +372,27 @@ impl Windows {
         Ok(())
     }
 
-    /// Reports each press and release of `keys` to `on_change` until the guard is dropped, and
-    /// keeps them from the focused app. `on_change` runs inside the keyboard hook: it must not block.
+    /// Reports each press and release of `keys` to `on_change`, and of the open list's keys to
+    /// `on_list_key`, until the guard is dropped, and keeps them from the focused app. `on_enter`
+    /// hears each press of Enter that an app gets. All run
+    /// inside the keyboard hook: they must not block.
     ///
     /// # Errors
     /// [`HostError::Unsupported`] when Windows refuses the keyboard hook.
     pub fn watch_hold_keys(
         keys: &[KeyBind],
         on_change: impl Fn(usize, HoldChange) + Send + 'static,
+        on_list_key: impl Fn(ListKey) + Send + 'static,
+        on_enter: impl Fn() + Send + 'static,
         _on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
-        win32::watch_hold_keys(keys.to_vec(), Box::new(on_change)).map(HoldSource::Watching)
+        win32::watch_hold_keys(
+            keys.to_vec(),
+            Box::new(on_change),
+            Box::new(on_list_key),
+            Box::new(on_enter),
+        )
+        .map(HoldSource::Watching)
     }
 
     /// Reports each press of the Control key `key` to `on_press` until the returned watch is
@@ -411,19 +421,6 @@ impl Windows {
     /// detected desktop, so a failure to detect one can be shown.
     pub fn show_error(title: &str, message: &str) {
         win32::message_box(title, message);
-    }
-
-    /// Where the status overlay's window goes.
-    ///
-    /// # Errors
-    /// Never on Windows; the signature matches the Linux desktops'.
-    #[expect(
-        clippy::unused_self,
-        clippy::unnecessary_wraps,
-        reason = "one signature for every desktop's host"
-    )]
-    pub fn overlay_plan(&self) -> Result<OverlayPlan, HostError> {
-        Ok(OverlayPlan)
     }
 
     /// Chooses the windowing backend the windows run on. Windows has no toolkit backend to choose.
@@ -659,7 +656,7 @@ impl<A: Win32> Host for Windows<A> {
         let paste = !text.as_str().is_empty();
         if let Some(shell) = target.shell() {
             if paste {
-                self.copy(text.as_str())?;
+                self.copy(text.as_str(), CopyKind::Dictation)?;
             }
             return Ok(Delivered::CopiedFromShell(shell.clone()));
         }
@@ -707,7 +704,7 @@ impl<A: Win32> Host for Windows<A> {
         self.pick_reference(target, reference, locked)
     }
 
-    fn copy(&self, text: &str) -> Result<(), HostError> {
+    fn copy(&self, text: &str, _kind: CopyKind) -> Result<(), HostError> {
         self.set_copy(&dictation(text)).map(drop)
     }
 
@@ -746,6 +743,11 @@ impl<A: Win32> Host for Windows<A> {
             "Windows always presses the paste keys itself, so there is no switch to set."
                 .to_owned(),
         ))
+    }
+
+    fn list_keys(&self, on: bool) -> Result<(), HostError> {
+        self.api.list_keys(on);
+        Ok(())
     }
 
     fn paste_keys_switch(&self) -> super::PasteKeys {
@@ -909,92 +911,4 @@ impl<A: Win32> Host for Windows<A> {
 
 pub(super) fn nothing_typed(notice: &str) -> HostError {
     HostError::NothingTyped(notice.to_owned())
-}
-
-pub(super) const VK_TAB: u16 = 0x09;
-const VK_RETURN: u16 = 0x0D;
-const VK_CONTROL: u16 = 0x11;
-const VK_V: u16 = 0x56;
-
-pub(super) fn tap(key: u16) -> [KeyEvent; 2] {
-    [false, true].map(|release| KeyEvent { key, release })
-}
-
-/// Ctrl+V when `paste`, then Enter when `enter`.
-fn paste_events(paste: bool, enter: bool) -> Vec<KeyEvent> {
-    let ctrl = |release| KeyEvent {
-        key: VK_CONTROL,
-        release,
-    };
-    let mut events = Vec::new();
-    if paste {
-        events.push(ctrl(false));
-        events.extend(tap(VK_V));
-        events.push(ctrl(true));
-    }
-    if enter {
-        events.extend(tap(VK_RETURN));
-    }
-    events
-}
-
-/// Key-ups for every key that `sent` pressed and did not release, the last pressed first.
-fn releases(sent: &[KeyEvent]) -> Vec<KeyEvent> {
-    let mut held: Vec<u16> = Vec::new();
-    for event in sent {
-        if event.release {
-            held.retain(|key| *key != event.key);
-        } else {
-            held.push(event.key);
-        }
-    }
-    held.into_iter()
-        .rev()
-        .map(|key| KeyEvent { key, release: true })
-        .collect()
-}
-
-fn shortcut_events(modifiers: &[Modifier], key: &str) -> Result<Vec<KeyEvent>, HostError> {
-    let code = virtual_key(key).ok_or_else(|| {
-        HostError::Unsupported(format!(
-            "Windows has no key called {key}, so the shortcut was not pressed."
-        ))
-    })?;
-    let held = modifiers.iter().map(|modifier| match modifier {
-        Modifier::Shift => 0x10,
-        Modifier::Ctrl => VK_CONTROL,
-        Modifier::Alt => 0x12,
-        Modifier::Logo => 0x5B,
-    });
-    let down = |key| KeyEvent {
-        key,
-        release: false,
-    };
-    let up = |key| KeyEvent { key, release: true };
-    Ok(held
-        .clone()
-        .map(down)
-        .chain(tap(code))
-        .chain(held.rev().map(up))
-        .collect())
-}
-
-/// Letters, digits, function keys and the common named keys; `None` for any other name.
-fn virtual_key(name: &str) -> Option<u16> {
-    let lower = name.to_ascii_lowercase();
-    match lower.as_bytes() {
-        [letter @ b'a'..=b'z'] => Some(u16::from(letter.to_ascii_uppercase())),
-        [digit @ b'0'..=b'9'] => Some(u16::from(*digit)),
-        _ => match lower.as_str() {
-            "return" | "enter" => Some(VK_RETURN),
-            "tab" => Some(0x09),
-            "escape" => Some(0x1B),
-            "space" => Some(0x20),
-            "backspace" => Some(0x08),
-            function => {
-                let number: u16 = function.strip_prefix('f')?.parse().ok()?;
-                (1..=24).contains(&number).then_some(0x6F + number)
-            }
-        },
-    }
 }

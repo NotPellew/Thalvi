@@ -1,7 +1,6 @@
 //! Opt-in local metrics and the recordings of each dictation, written off the capture path.
 
 use std::collections::BTreeMap;
-use std::fmt::{self, Display};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -16,6 +15,12 @@ use serde_json::{Value, json};
 
 use crate::private;
 use crate::report::UserError;
+
+mod dictation;
+
+use dictation::Names;
+pub(crate) use dictation::delete_recording;
+pub use dictation::{Dictation, NotADictation};
 
 /// How many events may wait for the writer before new ones are dropped.
 pub const QUEUE_CAPACITY: usize = 256;
@@ -74,6 +79,11 @@ pub enum Event {
     Numbers,
     /// Fetching and loading the local speech model.
     SpeechLoad,
+    /// A model was unloaded to free memory: the memory held by its process before and after.
+    ModelUnload,
+    /// How long a dictation waited for a speech model that had been unloaded to free memory. The load's and the
+    /// model's own latency stay in their own events.
+    ReloadWait,
     /// Downloading a catalog speech model from the settings window.
     SpeechDownload,
     /// Installing the local chat model and prebuilt runtime.
@@ -147,6 +157,8 @@ impl Event {
             Self::Cleanup => "desktop_cleanup",
             Self::Numbers => "desktop_numbers",
             Self::SpeechLoad => "desktop_speech_load",
+            Self::ModelUnload => "desktop_model_unload",
+            Self::ReloadWait => "desktop_reload_wait",
             Self::SpeechDownload => "desktop_speech_download",
             Self::ChatDownload => "desktop_chat_download",
             Self::ChatLoad => "desktop_chat_load",
@@ -205,37 +217,6 @@ enum Message {
         pcm: Vec<i16>,
     },
     Shutdown,
-}
-
-/// The folder of one wake's recordings: `<date>/<time>` in local time, with `-2`, `-3` for
-/// wakes within the same second. Nothing exists on disk until a file is written into it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Dictation(String);
-
-impl Display for Dictation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Names dictation folders by the second they began.
-#[derive(Default)]
-struct Names {
-    last: String,
-    repeats: u32,
-}
-
-impl Names {
-    fn next(&mut self, at: &ZonedDateTime) -> Dictation {
-        let name = at.strftime("%Y-%m-%d/%H-%M-%S").to_string();
-        if name == self.last {
-            self.repeats += 1;
-            return Dictation(format!("{name}-{}", self.repeats + 1));
-        }
-        self.last.clone_from(&name);
-        self.repeats = 0;
-        Dictation(name)
-    }
 }
 
 /// The kinds that are on, shared by a recorder and its handles so a change reaches them all.
@@ -366,7 +347,7 @@ impl Recorder {
         self.metrics().metric(event, outcome, duration, fields);
     }
 
-    /// A handle that records metrics from other threads, for as long as the writer runs.
+    /// A handle that records metrics and text without the recorder, for as long as the writer runs.
     #[must_use]
     pub fn metrics(&self) -> Metrics {
         Metrics {
@@ -386,12 +367,7 @@ impl Recorder {
 
     /// Queues one line for the dictation's `text.txt`.
     pub fn text(&self, dictation: &Dictation, line: String) {
-        if self.kinds().text {
-            self.send(Message::Text {
-                dictation: dictation.clone(),
-                line,
-            });
-        }
+        self.metrics().text(dictation, line);
     }
 
     /// Queues the 16 kHz mono audio heard up to the wake as the dictation's `wake.wav`.
@@ -443,7 +419,7 @@ fn send(sender: Option<&SyncSender<Message>>, dropped: &AtomicU64, message: Mess
     }
 }
 
-/// Records metrics like [`Recorder::metric`] from a thread that does not own the recorder.
+/// Records metrics and text like [`Recorder`] for one that does not own the recorder.
 #[derive(Clone)]
 pub struct Metrics {
     kinds: Arc<LiveKinds>,
@@ -466,6 +442,47 @@ impl Metrics {
             self.sender.as_ref(),
             &self.dropped,
             Message::Metric(finish_line(line, fields)),
+        );
+    }
+
+    /// Queues one line for the dictation's `text.txt`.
+    pub fn text(&self, dictation: &Dictation, line: String) {
+        if self.kinds.get().text {
+            send(
+                self.sender.as_ref(),
+                &self.dropped,
+                Message::Text {
+                    dictation: dictation.clone(),
+                    line,
+                },
+            );
+        }
+    }
+
+    /// Records that `model` was unloaded, which `took` this long, and the memory in bytes that the process with
+    /// the model held `before` and `after`.
+    pub(crate) fn unloaded(
+        &self,
+        model: &str,
+        took: Duration,
+        before: Option<u64>,
+        after: Option<u64>,
+    ) {
+        self.metric(
+            Event::ModelUnload,
+            "ok",
+            Some(took),
+            json!({"model": model, "memory_before_bytes": before, "memory_after_bytes": after}),
+        );
+    }
+
+    /// Records how long a dictation `waited` for `model` to load again, and whether it did.
+    pub(crate) fn reload_wait(&self, model: &str, waited: Duration, ok: bool) {
+        self.metric(
+            Event::ReloadWait,
+            if ok { "ok" } else { "error" },
+            Some(waited),
+            json!({"model": model}),
         );
     }
 }
@@ -540,7 +557,7 @@ impl Writer {
     }
 
     fn folder(&self, dictation: &Dictation) -> io::Result<PathBuf> {
-        let dir = self.root.join(&dictation.0);
+        let dir = self.root.join(dictation.to_string());
         private::create_dir(&dir)?;
         Ok(dir)
     }

@@ -1,10 +1,10 @@
 //! Moving the lists out of the config file, saving them together with it, and merging into them.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 use serde_json::json;
 
+use super::super::fakes::store_at;
 use super::super::{StartedSettings, settings_json};
 use super::*;
 
@@ -24,11 +24,7 @@ impl Home {
 
     /// The store as a start of the app makes it.
     fn store(&self) -> Store {
-        Store {
-            path: self.0.join("desktop.json"),
-            required: false,
-            words: Mutex::default(),
-        }
+        store_at(self.0.join("desktop.json"))
     }
 
     fn started(&self) -> (Store, DesktopConfig) {

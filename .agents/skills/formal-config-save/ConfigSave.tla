@@ -1,7 +1,7 @@
 ------------------------------- MODULE ConfigSave -------------------------------
 (* Concurrent writers of the desktop config, as crates/thalvi-app/src/settings.rs
-   (Store::save, write_atomically, write_private), settings/words.rs (Store::write_with,
-   Store::merge_words), commands.rs (save),
+   (Store::save, write_atomically, write_private), settings/keys.rs (Store::replace), settings/words.rs
+   (Store::write_with, Store::merge_words), commands.rs (save),
    app.rs (AppState::remember, AppState::apply) and agent.rs (settings_set) do it.
    Each action is one file-system call, one lock of AppState::config, or one
    channel send. SKILL.md maps them. *)
@@ -12,7 +12,7 @@ CONSTANTS FormSaves, SwitchFlips, Merges, MainThread,
           MergeOutsideLock, KeepsWordsOnFailure, RenameBeforeWrite
 
 Ops == FormSaves \cup SwitchFlips \cup Merges
-MaxInode == 1 + 3          \* the file at start, then at most one temporary per writer
+MaxInode == 1 + 3 + 2      \* the file at start, one temporary per config writer, one put back per form save
 \* A form save sets its own fields and carries the others over from the config it read
 \* (settings.rs `merged`, used by commands.rs `settings_patch` and agent.rs `plan_over`).
 \* The lists live in words.json, all other fields in desktop.json.
@@ -78,7 +78,8 @@ MayRun(o) ==
 
 Advance(o) == pc' = [pc EXCEPT ![o] = pc[o] + 1]
 
-\* Store::write_with puts words.json back when desktop.json could not be written.
+\* Store::write_with puts words.json back when desktop.json could not be written, Store::replace
+\* when the item of a removed API key could not be deleted.
 Fail(o) ==
     /\ failed' = [failed EXCEPT ![o] = TRUE]
     /\ book' = IF o \in FormSaves /\ ~KeepsWordsOnFailure THEN mem.form["words"] ELSE book
@@ -199,6 +200,19 @@ Refuse(o) ==
     /\ Fail(o)
     /\ UNCHANGED <<pc, mem, engine, path, inodes, nextInode, fd, content, lastField, lastSwitch>>
 
+\* Store::replace: the item of a removed API key could not be deleted after the rename, so `write`
+\* puts words.json (in Fail) and the config in use back and the save fails. A switch removes no key.
+\* These writes are one step, because their writer still holds the lock.
+PutBack(o) ==
+    /\ MayRun(o)
+    /\ o \in FormSaves
+    /\ Step(o) \in {"apply", "unlock"} /\ Flow(o)[pc[o] - 1] \in {"rename", "write"}
+    /\ inodes' = [inodes EXCEPT ![nextInode] = mem]
+    /\ path' = nextInode
+    /\ nextInode' = nextInode + 1
+    /\ Fail(o)
+    /\ UNCHANGED <<pc, mem, engine, tmp, fd, content, lastField, lastSwitch>>
+
 \* AppState::apply (form saves and merges) or AppState::remember: `*config = ...` under its lock.
 \* Resolving and sending the overlay style adds no file or config write and takes no save lock.
 \* A save that gets here returns Ok.
@@ -234,6 +248,7 @@ Next ==
     \/ \E o \in Ops : Write(o)
     \/ \E o \in Ops : Rename(o)
     \/ \E o \in Ops : Refuse(o)
+    \/ \E o \in Ops : PutBack(o)
     \/ \E o \in Ops : Apply(o)
     \/ \E o \in Ops : Send(o)
     \/ Done

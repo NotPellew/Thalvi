@@ -1,7 +1,7 @@
 //! Sets off a dictation that continues another in the same window.
 
 use std::borrow::Cow;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -38,6 +38,25 @@ impl<H: Host + 'static> Delivery<H> {
             continued(text)
         } else {
             Cow::Borrowed(text)
+        }
+    }
+
+    /// Notes that the user pressed Enter: the next dictation into the window in front starts a line
+    /// or a message, so it continues nothing.
+    pub async fn enter_pressed(&self) {
+        let pastes = || {
+            self.continuable
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        if pastes().is_empty() {
+            return;
+        }
+        let host = Arc::clone(&self.host);
+        let front = tokio::task::spawn_blocking(move || host.capture_target()).await;
+        if let Ok(Ok(front)) = front {
+            pastes().retain(|(window, _)| *window != front);
         }
     }
 
@@ -144,6 +163,37 @@ mod tests {
                 r#"b:" Four.""#,
                 r#"b:"Five.""#,
             ]
+        );
+        let delivery = Delivery::new(FakeHost::default());
+        for (window, enter) in [
+            ("the editor", false),
+            ("the browser", false),
+            ("the editor", true),
+            ("the browser", false),
+            ("the editor", false),
+        ] {
+            if enter {
+                delivery.enter_pressed().await;
+            }
+            let bound = Bound {
+                result: Ok(FakeWindow(window)),
+                lock: Lock::default(),
+            };
+            delivery
+                .finish(&accepted(Paste, "One."), &bound, &config, &recorder)
+                .await;
+        }
+        let pasted: Vec<_> = delivery
+            .host()
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("deliver:"))
+            .map(|call| call.contains("\" One."))
+            .collect();
+        assert_eq!(
+            pasted,
+            [false, false, false, true, true],
+            "only the window where Enter was pressed starts afresh"
         );
         let twice: &[_] = &[(0, "a", Paste, "One."), (1, "a", Paste, "Two.")];
         for (case, host) in [

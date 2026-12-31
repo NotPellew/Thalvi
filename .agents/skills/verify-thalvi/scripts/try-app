@@ -1,0 +1,844 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+root=$(cd "$script_dir/../../../.." && pwd)
+rig="$script_dir/thalvi-desktop-rig"
+atspi_helper="$script_dir/try-app-atspi.py"
+models_helper="$root/.github/scripts/e2e/gnome/models-ready"
+SELF="bash $0"
+
+if [ "$(uname -s)" != Linux ]; then
+  echo "try-app requires Linux. For Windows, see .agents/skills/verify-thalvi/windows.md." >&2
+  exit 1
+fi
+
+usage() {
+  cat <<'EOF'
+usage: try-app check [--desktop hyprland|gnome]
+       try-app up [--desktop hyprland|gnome] [--config FILE]
+       try-app look
+       try-app press NAME
+       try-app type NAME TEXT
+       try-app feed WAV
+       try-app down
+EOF
+}
+
+fail() {
+  local message=$1
+  shift
+  printf 'try-app: %s\n' "$message" >&2
+  if [ $# -gt 0 ] && [ -n "$1" ]; then
+    printf 'next: %s\n' "$1" >&2
+  fi
+  exit 1
+}
+
+resolve_bases() {
+  local base=${THALVI_RIG_BASE:-}
+  if [ -z "$base" ]; then
+    base=/var/tmp/thalvi-rig
+    if ! dir_writable "$base"; then
+      base="/var/tmp/thalvi-rig-$(id -un 2>/dev/null || id -u)"
+    fi
+  fi
+  shared_base=$base
+  shared_models="$shared_base/models"
+  local id
+  id=$(printf '%s' "$root" | sha256sum | cut -c1-10)
+  wt_base="$shared_base/w-$id"
+}
+
+dir_writable() {
+  local dir=$1 probe=$1
+  while [ ! -e "$probe" ]; do
+    probe=$(dirname "$probe")
+    [ "$probe" != / ] || break
+  done
+  [ -d "$probe" ] && [ -w "$probe" ] && [ -x "$probe" ]
+}
+
+validate_desktop() {
+  case $1 in
+    hyprland | gnome) ;;
+    *) fail "unknown desktop \"$1\" (use hyprland or gnome)" "$SELF up --desktop hyprland" ;;
+  esac
+}
+
+need_tool() {
+  local tool=$1 hint=$2
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    missing+=("$tool (install: $hint)")
+  fi
+}
+
+ui_needs_build() {
+  local ui="$root/crates/thalvi-app/ui"
+  [ -f "$ui/dist/settings.html" ] || return 0
+  [ -n "$(find "$ui/src" "$ui/settings.html" "$ui/vite.config.ts" "$ui/package-lock.json" \
+    "$ui/palette.json" "$ui/tsconfig.json" -type f -newer "$ui/dist/settings.html" -print -quit 2>/dev/null)" ]
+}
+
+collect_missing() {
+  local desktop=$1
+  missing=()
+  resolve_bases
+  if [ -e "$HOME/.config/thalvi-rig/refuse" ]; then
+    missing+=("this account refuses rig runs ($HOME/.config/thalvi-rig/refuse): $(cat "$HOME/.config/thalvi-rig/refuse")")
+  fi
+  if ! dir_writable "$shared_base"; then
+    missing+=("a writable rig base (run: export THALVI_RIG_BASE=/var/tmp/thalvi-rig-$(id -un 2>/dev/null || id -u), or make $shared_base writable)")
+  fi
+  need_tool git "sudo apt-get install -y git"
+  need_tool cargo "install Rust from https://rustup.rs"
+  need_tool bwrap "sudo apt-get install -y bubblewrap"
+  need_tool dbus-daemon "sudo apt-get install -y dbus-daemon"
+  need_tool python3 "sudo apt-get install -y python3"
+  need_tool foot "sudo apt-get install -y foot"
+  if ! command -v python3 >/dev/null 2>&1 ||
+    ! python3 -c 'import gi; gi.require_version("Atspi", "2.0"); from gi.repository import Atspi' >/dev/null 2>&1; then
+    missing+=("the python3 Atspi binding (run: sudo apt-get install -y python3-gi gir1.2-atspi-2.0)")
+  fi
+  if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'from PIL import Image' >/dev/null 2>&1; then
+    missing+=("python3 Pillow (run: sudo apt-get install -y python3-pil)")
+  fi
+  if [ ! -x /usr/libexec/at-spi2-registryd ] && ! command -v at-spi2-registryd >/dev/null 2>&1; then
+    missing+=("at-spi2-registryd (run: sudo apt-get install -y at-spi2-core)")
+  fi
+  if ui_needs_build; then
+    need_tool node "install Node.js from https://nodejs.org"
+    need_tool npm "install Node.js from https://nodejs.org"
+  fi
+  case $desktop in
+    hyprland)
+      need_tool kwin_wayland "sudo apt-get install -y kwin-wayland"
+      need_tool Hyprland "sudo apt-get install -y hyprland"
+      need_tool hyprctl "sudo apt-get install -y hyprland"
+      need_tool wayland-info "sudo apt-get install -y wayland-utils"
+      need_tool grim "sudo apt-get install -y grim"
+      need_tool wtype "sudo apt-get install -y wtype"
+      local usable=0 node vendor dev
+      if [ -n "${THALVI_RIG_VGEM:-}" ]; then
+        if [ -r "$THALVI_RIG_VGEM" ] && [ -w "$THALVI_RIG_VGEM" ]; then usable=1; fi
+      else
+        for node in /sys/class/drm/renderD*; do
+          [ -e "$node" ] || continue
+          vendor=$(cat "$node/device/vendor" 2>/dev/null || true)
+          [ -n "$vendor" ] || continue
+          [ "$vendor" = 0x10de ] && continue
+          dev="/dev/dri/${node##*/}"
+          if [ -r "$dev" ] && [ -w "$dev" ]; then
+            usable=1
+            break
+          fi
+        done
+      fi
+      if [ "$usable" = 0 ]; then
+        missing+=("a usable render node (run: join the video and render groups, or modprobe vgem and export THALVI_RIG_VGEM=/dev/dri/cardN)")
+      fi
+      ;;
+    gnome)
+      need_tool gnome-shell "sudo apt-get install -y gnome-shell"
+      need_tool pipewire "sudo apt-get install -y pipewire"
+      need_tool wireplumber "sudo apt-get install -y wireplumber"
+      need_tool ffmpeg "sudo apt-get install -y ffmpeg"
+      need_tool xdpyinfo "sudo apt-get install -y x11-utils"
+      if [ ! -x /usr/bin/Xwayland ]; then
+        missing+=("/usr/bin/Xwayland (run: sudo apt-get install -y xwayland)")
+      fi
+      if ! command -v python3 >/dev/null 2>&1 ||
+        ! python3 -I -c 'import gi; gi.require_version("Gdk", "3.0"); gi.require_version("Gtk", "3.0"); from gi.repository import Gdk, Gtk' >/dev/null 2>&1; then
+        missing+=("GTK 3 Python bindings for the GNOME rig (run: sudo apt-get install -y python3-gi gir1.2-gtk-3.0)")
+      fi
+      ;;
+  esac
+  if [ -f "$models_helper" ]; then
+    # shellcheck disable=SC1090 # repository helper with the pinned model list
+    . "$models_helper"
+    local pins name size path
+    if ! pins=$(models_pinned 2>/dev/null); then
+      missing+=("the pinned model list from $models_helper (run: python3 $models_helper)")
+    else
+      while read -r name size; do
+        [ -n "$name" ] || continue
+        path="$shared_models/$name"
+        if [ ! -f "$path" ] || [ "$(stat -c%s "$path" 2>/dev/null || echo 0)" != "$size" ]; then
+          missing+=("model $name in $shared_models (run: install -D -m 444 -t $shared_models ~/.local/share/thalvi/models/$name, or download it in Thalvi)")
+        fi
+      done <<< "$pins"
+    fi
+  else
+    missing+=("the model helper $models_helper (run: from the repository root)")
+  fi
+}
+
+report_missing() {
+  local desktop=$1 item
+  printf 'try-app check: missing for %s:\n' "$desktop" >&2
+  for item in "${missing[@]}"; do
+    printf '  - %s\n' "$item" >&2
+  done
+  printf 'next: install the missing items, then run %s check\n' "$SELF" >&2
+}
+
+cmd_check() {
+  local desktop=hyprland
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --desktop)
+        shift
+        [ $# -gt 0 ] || fail "--desktop needs hyprland or gnome" "$SELF check"
+        desktop=$1
+        shift
+        ;;
+      -h | --help) usage; exit 0 ;;
+      *) fail "unknown argument: $1" "$SELF check" ;;
+    esac
+  done
+  validate_desktop "$desktop"
+  collect_missing "$desktop"
+  if [ ${#missing[@]} -gt 0 ]; then
+    report_missing "$desktop"
+    exit 1
+  fi
+  printf 'check: ready (%s)\n' "$desktop"
+}
+
+stop_worktree_runs() {
+  local quiet=${1:-0} dir
+  local -a dirs=()
+  if [ -d "$wt_base" ]; then
+    while IFS= read -r -d '' dir; do
+      if [ -s "$dir/compositor.pid" ] || [ -s "$dir/app.pid" ]; then
+        dirs+=("$dir")
+      fi
+    done < <(find "$wt_base" -mindepth 1 -maxdepth 1 -type d -name 'run-*' -print0 2>/dev/null || true)
+  fi
+  for dir in "${dirs[@]}"; do
+    if [ "$quiet" = 1 ]; then
+      "$rig" down "$dir" >/dev/null 2>&1 || true
+    else
+      "$rig" down "$dir" >/dev/null || fail "could not stop run $dir" "$SELF down"
+    fi
+  done
+  rm -f "$wt_base/run" "$wt_base/desktop"
+  STOPPED_RUNS=${#dirs[@]}
+}
+
+# When the process with this PID started, or nothing once it has ended.
+process_start() {
+  local stat
+  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+  awk '$1 != "Z" {print $20}' <<< "${stat##*) }"
+}
+
+# Pausing each process before listing its children keeps it from starting more. The process group would not do:
+# it can hold the shell of whoever ran `up`. TERM lets dev-job cancel its build.
+stop_tree() {
+  local pid=$1 child children
+  kill -STOP "$pid" 2>/dev/null || return 0
+  children=$(cat "/proc/$pid"/task/*/children 2>/dev/null) || true
+  for child in $children; do stop_tree "$child"; done
+  kill -TERM "$pid" 2>/dev/null || true
+  kill -CONT "$pid" 2>/dev/null || true
+}
+
+# Ends an `up` of this worktree that still runs. Returns 1 when there is none.
+stop_running_up() {
+  local pid start
+  read -r pid start 2>/dev/null < "$wt_base/up.pid" || return 1
+  [ "$(process_start "$pid")" = "$start" ] || return 1
+  stop_tree "$pid"
+  for _ in $(seq 50); do
+    [ "$(process_start "$pid")" = "$start" ] || return 0
+    sleep 0.1
+  done
+  fail "could not stop the running up (pid $pid)" "$SELF down"
+}
+
+ensure_build() {
+  local bin="$wt_base/bin/thalvi-desktop"
+  local lib="$wt_base/bin/libwebgpu_dawn.so"
+  local stamp="$wt_base/build.stamp"
+  local rebuild=0
+  if [ ! -x "$bin" ] || [ ! -f "$lib" ] || [ ! -f "$stamp" ]; then
+    rebuild=1
+  elif [ -n "$(find "$root/crates" "$root/Cargo.toml" "$root/Cargo.lock" "$root/rust-toolchain.toml" "$root/.cargo" \
+    \( -name node_modules -o -name target \) -prune -o -type f -newer "$stamp" -print -quit 2>/dev/null)" ]; then
+    rebuild=1
+  fi
+  [ "$rebuild" = 1 ] || return 0
+  mkdir -p "$wt_base/bin"
+  local log="$wt_base/build.log"
+  : > "$log"
+  if ui_needs_build; then
+    printf 'try-app: building the UI...\n' >&2
+    (
+      cd "$root/crates/thalvi-app/ui"
+      [ -d node_modules ] || npm ci
+      npm run build
+    ) >>"$log" 2>&1 || {
+      tail -n 15 "$log" >&2 || true
+      fail "the UI build failed (log: $log)" "$SELF up"
+    }
+  fi
+  printf 'try-app: building the app...\n' >&2
+  local -a build_prefix=()
+  if [ -x "$root/.github/scripts/try" ] && command -v dev-job >/dev/null 2>&1; then
+    build_prefix=(.github/scripts/try --local --)
+  fi
+  (cd "$root" && "${build_prefix[@]}" cargo build -p thalvi-app --locked --target-dir target) >>"$log" 2>&1 || {
+    tail -n 15 "$log" >&2 || true
+    fail "the app build failed (log: $log)" "$SELF up"
+  }
+  [ -x "$root/target/debug/thalvi-desktop" ] || fail "the build did not produce target/debug/thalvi-desktop" "$SELF up"
+  [ -f "$root/target/debug/libwebgpu_dawn.so" ] || fail "the build did not produce target/debug/libwebgpu_dawn.so" "$SELF up"
+  cp -f "$root/target/debug/thalvi-desktop" "$wt_base/bin/thalvi-desktop.tmp"
+  chmod +x "$wt_base/bin/thalvi-desktop.tmp"
+  mv -f "$wt_base/bin/thalvi-desktop.tmp" "$bin"
+  cp -Lf "$root/target/debug/libwebgpu_dawn.so" "$wt_base/bin/libwebgpu_dawn.so.tmp"
+  mv -f "$wt_base/bin/libwebgpu_dawn.so.tmp" "$lib"
+  touch "$stamp"
+}
+
+run_atspi() {
+  local run=$1
+  shift
+  cp -f "$atspi_helper" "$run/out/try-app-atspi.py"
+  "$rig" sh "$run" python3 /tmp/out/try-app-atspi.py "$@"
+}
+
+hypr_has_title() {
+  "$rig" hypr "$1" clients -j 2>/dev/null | python3 -c '
+import json, sys
+try:
+    clients = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+sys.exit(0 if any(c.get("title") == sys.argv[1] for c in clients) else 1)
+' "$2"
+}
+
+gnome_has_title() {
+  "$rig" gnome "$1" windows 2>/dev/null | python3 -c '
+import sys
+title = sys.argv[1]
+for line in sys.stdin:
+    parts = line.rstrip("\n").split("\t")
+    if parts and parts[-1] == title:
+        sys.exit(0)
+sys.exit(1)
+' "$2"
+}
+
+settings_window_present() {
+  if [ "$DESKTOP" = gnome ]; then
+    gnome_has_title "$RUN" "Thalvi settings"
+  else
+    hypr_has_title "$RUN" "Thalvi settings"
+  fi
+}
+
+ensure_settings_shown() {
+  local deadline=$((SECONDS + 15))
+  while :; do
+    "$rig" ctl "$RUN" show >/dev/null 2>&1 || true
+    if settings_window_present; then return 0; fi
+    (( SECONDS < deadline )) || return 1
+    sleep 0.3
+  done
+}
+
+focus_settings() {
+  local deadline=$((SECONDS + 10))
+  while :; do
+    if [ "$DESKTOP" = gnome ]; then
+      if "$rig" gnome "$RUN" focus 2>/dev/null | grep -q 'Thalvi settings'; then return 0; fi
+      "$rig" ctl "$RUN" show >/dev/null 2>&1 || true
+    else
+      if "$rig" hypr "$RUN" activewindow 2>/dev/null | grep -q 'Thalvi settings'; then return 0; fi
+      "$rig" hypr "$RUN" dispatch focuswindow 'title:^Thalvi settings$' >/dev/null 2>&1 || true
+    fi
+    (( SECONDS < deadline )) || return 1
+    sleep 0.25
+  done
+}
+
+state_busy() {
+  python3 -c '
+import json, sys
+try:
+    state = json.loads(sys.argv[1])
+except Exception:
+    print("busy")
+    sys.exit(0)
+word = str(state.get("state", ""))
+busy = bool(state.get("feeding")) or word in ("capturing", "processing", "delivering")
+print("busy" if busy else "idle")
+' "$1"
+}
+
+settled_state() {
+  python3 -c '
+import json, sys
+try:
+    state = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(2)
+if not state.get("ok"):
+    sys.exit(2)
+status = (state.get("recognizer") or {}).get("status")
+if status == "ready":
+    sys.exit(0)
+if status in ("failed", "unavailable"):
+    sys.exit(1)
+sys.exit(2)
+' "$1"
+}
+
+cmd_up() {
+  local desktop=hyprland config=
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --desktop)
+        shift
+        [ $# -gt 0 ] || fail "--desktop needs hyprland or gnome" "$SELF up"
+        desktop=$1
+        shift
+        ;;
+      --config)
+        shift
+        [ $# -gt 0 ] || fail "--config needs a file" "$SELF up"
+        config=$1
+        shift
+        ;;
+      -h | --help) usage; exit 0 ;;
+      *) fail "unknown argument: $1" "$SELF up" ;;
+    esac
+  done
+  validate_desktop "$desktop"
+  collect_missing "$desktop"
+  if [ ${#missing[@]} -gt 0 ]; then
+    report_missing "$desktop"
+    exit 1
+  fi
+  if [ -n "$config" ]; then
+    [ -f "$config" ] || fail "config file not found: $config" "$SELF up"
+    python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$config" 2>/dev/null ||
+      fail "config file is not valid JSON: $config" "$SELF up"
+    config="$(cd "$(dirname "$config")" && pwd)/$(basename "$config")"
+  fi
+  mkdir -p "$wt_base"
+  stop_running_up || true
+  printf '%s %s\n' "$$" "$(process_start "$$")" > "$wt_base/up.pid"
+  stop_worktree_runs 1
+  if [ ! -L "$wt_base/models" ] || [ "$(readlink "$wt_base/models" 2>/dev/null || true)" != "$shared_models" ]; then
+    if [ -e "$wt_base/models" ] && [ ! -L "$wt_base/models" ]; then
+      fail "$wt_base/models is not a link to the shared models" "$SELF down"
+    fi
+    ln -sfn "$shared_models" "$wt_base/models"
+  fi
+  local app_config="$wt_base/config.json"
+  if [ -n "$config" ]; then
+    app_config=$config
+  else
+    printf '%s\n' '{"wake":{"enabled":true},"cues":{"wake":false,"provisional":false,"cancelled":false,"accepted":false,"error":false},"recordings":{"metrics":true,"text":false,"audio":false},"microphone":"Thalvi test microphone not connected","stt":{"entries":[{"kind":"on_device","id":"try","name":"On this computer","active":true,"model":"nemotron_160ms"}]}}' > "$wt_base/config.json"
+  fi
+  ensure_build
+  local bin="$wt_base/bin/thalvi-desktop"
+  local -a model_names=()
+  mapfile -t model_names < <(models_pinned | awk '{print $1}')
+  local models_arg
+  models_arg=$(IFS=,; printf '%s' "${model_names[*]}")
+  local -a up_args=(up --controls --offline --models "$models_arg")
+  [ "$desktop" = gnome ] && up_args+=(--gnome)
+  export THALVI_RIG_BASE="$wt_base"
+  # About one start in ten the nested Hyprland never gets its monitor, and waiting longer does not help. Later tries
+  # wait longer for a machine that is only slow.
+  local up_out='' started=0 limit rig_err="$wt_base/rig-up.err"
+  for limit in 30 60 120; do
+    if up_out=$(THALVI_RIG_STARTUP_TIMEOUT=$limit "$rig" "${up_args[@]}" 2>"$rig_err"); then
+      started=1
+      break
+    fi
+    grep -q 'timed out waiting' "$rig_err" || break
+    echo "try-app: the $desktop rig did not start within $limit s"
+  done
+  if [ "$started" = 0 ]; then
+    tail -n 10 "$rig_err" >&2 || true
+    fail "the rig could not start ($desktop); see $rig_err" "$SELF up"
+  fi
+  local run
+  run=$(printf '%s\n' "$up_out" | sed -n 's/^RUN_DIR=//p' | tail -n 1)
+  [ -n "$run" ] && [ -d "$run" ] || fail "the rig did not report a run directory" "$SELF up"
+  RUN=$run
+  DESKTOP=$desktop
+  printf '%s\n' "$run" > "$wt_base/run"
+  printf '%s\n' "$desktop" > "$wt_base/desktop"
+  local -a start_args=(app-start "$run" "$bin" --config "$app_config" --tag try)
+  [ "$desktop" = hyprland ] && start_args+=(--hosted)
+  if ! "$rig" "${start_args[@]}" >/dev/null 2>"$wt_base/app-start.err"; then
+    tail -n 10 "$wt_base/app-start.err" >&2 || true
+    fail "the app could not be started in the rig" "$SELF down"
+  fi
+  local deadline=$((SECONDS + 120)) state_json=
+  while :; do
+    if state_json=$(timeout 10 "$rig" ctl "$run" state 2>/dev/null); then break; fi
+    if (( SECONDS >= deadline )); then
+      tail -n 15 "$run/out/app-try.log" >&2 2>/dev/null || true
+      fail "the app did not answer state within 120 s" "$SELF down"
+    fi
+    sleep 0.4
+  done
+  deadline=$((SECONDS + 120))
+  local settled_rc=2
+  while :; do
+    settled_rc=0
+    settled_state "$state_json" || settled_rc=$?
+    [ "$settled_rc" = 2 ] || break
+    if (( SECONDS >= deadline )); then
+      fail "the app did not become ready within 120 s (state: $state_json)" "$SELF down"
+    fi
+    sleep 0.3
+    state_json=$(timeout 10 "$rig" ctl "$run" state 2>/dev/null || true)
+    [ -n "$state_json" ] || state_json='{}'
+  done
+  if [ "$settled_rc" = 1 ]; then
+    tail -n 10 "$run/out/app-try.log" >&2 2>/dev/null || true
+    fail "the speech model did not become ready (state: $state_json)" "$SELF down"
+  fi
+  ensure_settings_shown || fail "the Settings window did not open" "$SELF down"
+  focus_settings || fail "the Settings window did not take focus" "$SELF down"
+  deadline=$((SECONDS + 15))
+  while :; do
+    if [ -n "$(run_atspi "$run" look 2>/dev/null || true)" ]; then break; fi
+    (( SECONDS < deadline )) || break
+    sleep 0.3
+  done
+  local commit sha
+  commit=$(git -C "$root" rev-parse HEAD)
+  sha=$(sha256sum "$bin" | awk '{print $1}')
+  printf 'commit: %s\n' "$commit"
+  printf 'binary: %s\n' "$bin"
+  printf 'binary sha256: %s\n' "$sha"
+  printf 'run: %s\n' "$run"
+  if printf '%s' "$state_json" | grep -q 'Microphone not connected'; then
+    printf 'state: failed (Microphone not connected is expected with the test settings)\n'
+  fi
+}
+
+require_up() {
+  resolve_bases
+  if [ ! -s "$wt_base/run" ]; then
+    fail "no app is running for this worktree" "$SELF up"
+  fi
+  RUN=$(cat "$wt_base/run")
+  DESKTOP=$(cat "$wt_base/desktop" 2>/dev/null || printf 'hyprland\n')
+  if [ ! -d "$RUN" ]; then
+    fail "the recorded run $RUN is gone" "$SELF up"
+  fi
+}
+
+hypr_window_geometry() {
+  "$rig" hypr "$1" clients -j 2>/dev/null | python3 -c '
+import json, sys
+try:
+    clients = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+for client in clients:
+    if client.get("title") == "Thalvi settings":
+        at = client.get("at") or [0, 0]
+        size = client.get("size") or [0, 0]
+        if len(at) == 2 and len(size) == 2 and size[0] > 0 and size[1] > 0:
+            print("%d,%d %dx%d" % (int(at[0]), int(at[1]), int(size[0]), int(size[1])))
+            sys.exit(0)
+sys.exit(1)
+'
+}
+
+close_hypr_victim() {
+  "$rig" hypr "$RUN" dispatch killwindow 'title:^victim$' >/dev/null 2>&1 || true
+}
+
+close_gnome_victim() {
+  local hosted_pid=${1:-}
+  if gnome_has_title "$RUN" victim; then
+    if "$rig" gnome "$RUN" focus 2>/dev/null | grep -q 'victim'; then
+      "$rig" gnome "$RUN" down Alt_L >/dev/null 2>&1 || true
+      "$rig" gnome "$RUN" key F4 >/dev/null 2>&1 || true
+      "$rig" gnome "$RUN" up Alt_L >/dev/null 2>&1 || true
+    fi
+    local deadline=$((SECONDS + 5))
+    while gnome_has_title "$RUN" victim && (( SECONDS < deadline )); do sleep 0.15; done
+  fi
+  if gnome_has_title "$RUN" victim; then
+    "$rig" hosted "$RUN" bash -c "pkill -f 'thalvi-gnome-rig.py victim'" >/dev/null 2>&1 || true
+    sleep 0.3
+  fi
+  if [ -n "$hosted_pid" ]; then
+    kill "$hosted_pid" 2>/dev/null || true
+    wait "$hosted_pid" 2>/dev/null || true
+  fi
+}
+
+cmd_look() {
+  [ $# -eq 0 ] || fail "look takes no arguments" "$SELF look"
+  require_up
+  local state
+  if ! state=$(timeout 10 "$rig" ctl "$RUN" state 2>/dev/null); then
+    fail "the app is not answering state" "$SELF up"
+  fi
+  printf 'state:\n'
+  printf '%s\n' "$state" | python3 -m json.tool 2>/dev/null || printf '%s\n' "$state"
+  ensure_settings_shown || fail "the Settings window is not open" "$SELF up"
+  local controls_out=
+  if controls_out=$(run_atspi "$RUN" look 2>/dev/null) && [ -n "$controls_out" ]; then
+    printf 'controls:\n%s\n' "$controls_out"
+  else
+    printf 'controls: this webview did not expose its controls over AT-SPI (state and picture follow)\n'
+  fi
+  rm -f "$RUN/out/look.png"
+  if [ "$DESKTOP" = gnome ]; then
+    focus_settings || fail "the Settings window did not take focus for the picture" "$SELF up"
+    "$rig" gnome "$RUN" shot-window /tmp/out/look.png >/dev/null 2>&1 || true
+  else
+    local geom
+    geom=$(hypr_window_geometry "$RUN" 2>/dev/null || true)
+    if [ -z "$geom" ]; then
+      "$rig" ctl "$RUN" show >/dev/null 2>&1 || true
+      sleep 0.3
+      geom=$(hypr_window_geometry "$RUN" 2>/dev/null || true)
+    fi
+    [ -n "$geom" ] || fail "the Settings window is not on screen" "$SELF up"
+    "$rig" sh "$RUN" grim -g "$geom" /tmp/out/look.png >/dev/null 2>&1 || true
+  fi
+  [ -s "$RUN/out/look.png" ] || fail "could not save a picture of the Settings window" "$SELF up"
+  printf 'picture: %s\n' "$RUN/out/look.png"
+}
+
+cmd_press() {
+  [ $# -eq 1 ] || fail "press takes one control name (quote names with spaces)" "$SELF look"
+  require_up
+  ensure_settings_shown || fail "the Settings window is not open" "$SELF up"
+  local name=$1 err="$RUN/out/press.err" out message
+  if out=$(run_atspi "$RUN" press "$name" 2>"$err"); then
+    printf '%s\n' "$out"
+  else
+    message=$(cat "$err" 2>/dev/null || true)
+    [ -n "$message" ] || message="pressing \"$name\" failed"
+    fail "$message" "$SELF look"
+  fi
+}
+
+cmd_type() {
+  [ $# -eq 2 ] || fail "type takes a control name and text" "$SELF look"
+  local name=$1 text=$2
+  require_up
+  ensure_settings_shown || fail "the Settings window is not open" "$SELF up"
+  focus_settings || fail "the Settings window did not take focus" "$SELF up"
+  local err="$RUN/out/type.err" out message kind
+  if out=$(run_atspi "$RUN" focus "$name" 2>"$err"); then
+    kind=$out
+  else
+    message=$(cat "$err" 2>/dev/null || true)
+    [ -n "$message" ] || message="could not find control \"$name\""
+    fail "$message" "$SELF look"
+  fi
+  case $kind in
+    "text field" | "number field" | "drop-down") ;;
+    *) fail "control \"$name\" is a $kind, not a text field or drop-down" "$SELF press \"$name\"" ;;
+  esac
+  if [ "$kind" = "drop-down" ]; then
+    if out=$(run_atspi "$RUN" choose "$name" "$text" 2>"$err"); then
+      printf 'typed: %s = %s\n' "$name" "$text"
+    else
+      message=$(cat "$err" 2>/dev/null || true)
+      [ -n "$message" ] || message="could not choose \"$text\" in \"$name\""
+      fail "$message" "$SELF look"
+    fi
+    return 0
+  fi
+  if [ "$DESKTOP" = gnome ]; then
+    "$rig" gnome "$RUN" down Control_L >/dev/null
+    "$rig" gnome "$RUN" key a >/dev/null
+    "$rig" gnome "$RUN" up Control_L >/dev/null
+    "$rig" gnome "$RUN" type "$text" >/dev/null
+    "$rig" gnome "$RUN" key Tab >/dev/null
+  elif [[ $text == -* ]]; then
+    "$rig" sh "$RUN" wtype -M ctrl a -m ctrl -s 80 -- "${text}"$'\t' >/dev/null
+  else
+    "$rig" sh "$RUN" wtype -M ctrl a -m ctrl -s 80 "$text" -s 80 -k Tab >/dev/null
+  fi
+  if out=$(run_atspi "$RUN" wait-value "$name" "$text" 6 2>"$err"); then
+    printf 'typed: %s = %s\n' "$name" "$text"
+  else
+    message=$(cat "$err" 2>/dev/null || true)
+    [ -n "$message" ] || message="text in \"$name\" did not become \"$text\""
+    fail "$message" "$SELF look"
+  fi
+}
+
+feed_hyprland() {
+  local wav=$1 typed="$RUN/out/typed.txt"
+  close_hypr_victim
+  "$rig" victim "$RUN" >/dev/null
+  local deadline=$((SECONDS + 10)) found=0
+  while (( SECONDS < deadline )); do
+    if hypr_has_title "$RUN" victim; then found=1; break; fi
+    sleep 0.2
+  done
+  [ "$found" = 1 ] || fail "the scratch window did not open" "$SELF feed $wav"
+  deadline=$((SECONDS + 5))
+  found=0
+  while (( SECONDS < deadline )); do
+    if "$rig" hypr "$RUN" activewindow 2>/dev/null | grep -q 'victim'; then found=1; break; fi
+    "$rig" hypr "$RUN" dispatch focuswindow 'title:^victim$' >/dev/null 2>&1 || true
+    sleep 0.2
+  done
+  [ "$found" = 1 ] || fail "the scratch window did not take focus" "$SELF feed $wav"
+  local reply
+  if ! reply=$(timeout 300 "$rig" ctl "$RUN" feed /tmp/out/feed.wav 2>/dev/null); then
+    close_hypr_victim
+    fail "the app refused the feed: $reply" "$SELF feed $wav"
+  fi
+  deadline=$((SECONDS + 45))
+  local arrived='' state=''
+  while (( SECONDS < deadline )); do
+    if [ -s "$typed" ]; then
+      state=$(timeout 8 "$rig" ctl "$RUN" state 2>/dev/null || true)
+      if [ -n "$state" ] && [ "$(state_busy "$state")" = idle ]; then
+        arrived=$(cat "$typed")
+        [ -n "$arrived" ] && break
+      fi
+    fi
+    sleep 0.25
+  done
+  if [ -z "$arrived" ]; then
+    timeout 10 "$rig" ctl "$RUN" cancel >/dev/null 2>&1 || true
+    close_hypr_victim
+    fail "no text arrived from $(basename "$wav"); feed needs a 16 kHz mono PCM WAV that starts with the wake phrase \"Hey Thalvi\" and ends with an ending phrase such as \"Finish dictation.\"" "$SELF feed $wav"
+  fi
+  printf 'text: %s\n' "$arrived"
+  close_hypr_victim
+}
+
+feed_gnome() {
+  local wav=$1 readback="$RUN/out/victim.txt" victim_log="$RUN/out/victim-focus.log" hostlog="$RUN/out/victim-host.log"
+  rm -f "$readback" "$victim_log" "$hostlog"
+  "$rig" gnome "$RUN" clip-set '' >/dev/null 2>&1 || true
+  "$rig" hosted "$RUN" /tmp/thalvi-gnome-rig.py victim /tmp/out/victim-focus.log >"$hostlog" 2>&1 &
+  local hosted_pid=$!
+  local deadline=$((SECONDS + 10)) found=0
+  while (( SECONDS < deadline )); do
+    if gnome_has_title "$RUN" victim; then found=1; break; fi
+    sleep 0.2
+  done
+  if [ "$found" != 1 ]; then
+    kill "$hosted_pid" 2>/dev/null || true
+    fail "the scratch window did not open" "$SELF feed $wav"
+  fi
+  deadline=$((SECONDS + 8))
+  found=0
+  while (( SECONDS < deadline )); do
+    if "$rig" gnome "$RUN" focus 2>/dev/null | grep -q 'victim'; then found=1; break; fi
+    sleep 0.2
+  done
+  if [ "$found" != 1 ]; then
+    close_gnome_victim "$hosted_pid"
+    fail "the scratch window did not take focus" "$SELF feed $wav"
+  fi
+  local reply
+  if ! reply=$(timeout 300 "$rig" ctl "$RUN" feed /tmp/out/feed.wav 2>/dev/null); then
+    close_gnome_victim "$hosted_pid"
+    fail "the app refused the feed: $reply" "$SELF feed $wav"
+  fi
+  deadline=$((SECONDS + 45))
+  local arrived='' state='' clip=''
+  while (( SECONDS < deadline )); do
+    if clip=$("$rig" gnome "$RUN" clip 2>/dev/null) && [ -n "$clip" ]; then
+      state=$(timeout 8 "$rig" ctl "$RUN" state 2>/dev/null || true)
+      if [ -n "$state" ] && [ "$(state_busy "$state")" = idle ]; then
+        arrived=$clip
+        break
+      fi
+    fi
+    sleep 0.25
+  done
+  if [ -z "$arrived" ]; then
+    timeout 10 "$rig" ctl "$RUN" cancel >/dev/null 2>&1 || true
+    close_gnome_victim "$hosted_pid"
+    fail "no text arrived from $(basename "$wav"); feed needs a 16 kHz mono PCM WAV that starts with the wake phrase \"Hey Thalvi\" and ends with an ending phrase such as \"Finish dictation.\"" "$SELF feed $wav"
+  fi
+  "$rig" gnome "$RUN" down Control_L >/dev/null
+  "$rig" gnome "$RUN" key v >/dev/null
+  "$rig" gnome "$RUN" up Control_L >/dev/null
+  deadline=$((SECONDS + 8))
+  local typed=
+  while (( SECONDS < deadline )); do
+    if [ -s "$readback" ]; then
+      typed=$(cat "$readback")
+      [ -n "$typed" ] && break
+    fi
+    sleep 0.2
+  done
+  if [ -z "$typed" ]; then
+    close_gnome_victim "$hosted_pid"
+    fail "Ctrl+V into the scratch window delivered nothing; the clipboard holds: $arrived" "$SELF feed $wav"
+  fi
+  printf 'note: GNOME delivered to the clipboard; try-app sent Ctrl+V into the scratch window.\n'
+  printf 'text: %s\n' "$typed"
+  close_gnome_victim "$hosted_pid"
+}
+
+cmd_feed() {
+  [ $# -eq 1 ] || fail "feed takes one WAV file" "$SELF feed <wav>"
+  local wav=$1
+  [ -f "$wav" ] || fail "no WAV file: $wav" "$SELF feed <wav>"
+  wav="$(cd "$(dirname "$wav")" && pwd)/$(basename "$wav")"
+  require_up
+  cp -f "$wav" "$RUN/out/feed.wav" || fail "could not copy $wav into the run" "$SELF feed $wav"
+  if [ "$DESKTOP" = gnome ]; then
+    feed_gnome "$wav"
+  else
+    feed_hyprland "$wav"
+  fi
+}
+
+cmd_down() {
+  [ $# -eq 0 ] || fail "down takes no arguments" "$SELF down"
+  resolve_bases
+  local stopped_up=0
+  if stop_running_up; then
+    stopped_up=1
+    printf 'down: stopped the up that was still running\n'
+  fi
+  stop_worktree_runs 0
+  if [ "$STOPPED_RUNS" = 0 ] && [ "$stopped_up" = 1 ]; then
+    return
+  elif [ "$STOPPED_RUNS" = 0 ]; then
+    printf 'down: nothing to stop\n'
+  else
+    printf 'down: stopped %s run(s)\n' "$STOPPED_RUNS"
+  fi
+}
+
+main() {
+  local command=${1:-}
+  [ $# -eq 0 ] || shift
+  case $command in
+    check) cmd_check "$@" ;;
+    up) cmd_up "$@" ;;
+    look) cmd_look "$@" ;;
+    press) cmd_press "$@" ;;
+    type) cmd_type "$@" ;;
+    feed) cmd_feed "$@" ;;
+    down) cmd_down "$@" ;;
+    help | -h | --help) usage ;;
+    "") usage >&2; exit 2 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+main "$@"

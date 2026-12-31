@@ -16,6 +16,7 @@
   {"id": "recognition-fix-word", "goal": "It always writes one word where I mean another; make it swap them automatically.", "page": "recognition", "row": "Replacements"},
   {"id": "recognition-share-words", "goal": "Names I taught it on my laptop should also be known on my desktop PC.", "page": "recognition", "row": "Sync folder"},
   {"id": "recognition-remember-fixes", "goal": "When I fix a pasted sentence, keep that fix in mind for next time.", "page": "recognition", "row": "Learn from my corrections"},
+  {"id": "recognition-idle-memory", "goal": "My computer runs short of RAM while I'm not talking; have the app let go of it after a quarter of an hour.", "page": "recognition", "row": "Free memory when idle"},
   {"id": "commands-finish-phrase", "goal": "I want to finish by saying \"send it\" instead of the phrase I use now.", "page": "commands", "row": "Ending phrases"},
   {"id": "commands-pause-before-send", "goal": "Give me a moment to correct myself before it inserts my words without sending them.", "page": "commands", "row": "Quiet before paste"},
   {"id": "commands-pause-before-enter", "goal": "Let me reconsider before it inserts my words and sends the message.", "page": "commands", "row": "Quiet before paste and Enter"},

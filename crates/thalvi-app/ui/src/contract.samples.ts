@@ -18,7 +18,8 @@ export const HistoryEntry = [
     "route": "paste",
     "outcome": "cancelled",
     "cleanup": "",
-    "corrected": ""
+    "corrected": "",
+    "dictation": "2026-12-27/04-21-00"
   },
   {
     "id": 0,
@@ -36,7 +37,8 @@ export const HistoryEntry = [
     "text": "text",
     "target": null,
     "route": "submit",
-    "outcome": "accepted"
+    "outcome": "accepted",
+    "dictation": "2026-12-27/04-21-00"
   },
   {
     "id": 0,
@@ -56,7 +58,8 @@ export const HistoryEntry = [
     "route": "control",
     "outcome": "failed",
     "cleanup": "text",
-    "corrected": "text"
+    "corrected": "text",
+    "dictation": "2026-12-27/04-21-00"
   }
 ] satisfies Contract.HistoryEntry[];
 

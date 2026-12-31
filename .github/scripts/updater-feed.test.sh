@@ -29,8 +29,11 @@ run() {
   if out=$(TAURI_SIGNING_PRIVATE_KEY=$key TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$password \
     "$feed" "$work/app.conf.json" 1.2.3 desktop-v1.2.3 "$dir" 2>&1); then
     [[ -z $want ]] || { printf 'FAIL %s: succeeded, want error %q\n' "$name" "$want" >&2; status=1; }
-  elif [[ -z $want || $out != *"$want"* ]]; then
-    printf 'FAIL %s: got %q, want %q\n' "$name" "$out" "${want:-success}" >&2
+  elif [[ -z $want ]]; then
+    printf 'FAIL %s: %s\n' "$name" "$out" >&2
+    exit 1
+  elif [[ $out != *"$want"* ]]; then
+    printf 'FAIL %s: got %q, want %q\n' "$name" "$out" "$want" >&2
     status=1
   fi
   if [[ -n $want && -e $dir/latest.json ]]; then
@@ -40,6 +43,9 @@ run() {
 }
 
 run signed 1.2.3 app pw-app ""
+mkdir "$work/bin"
+ln -s "$(command -v bash)" "$(command -v dirname)" "$(command -v mkdir)" "$work/bin/"
+PATH="$work/bin" run no-minisign 1.2.3 app pw-app "minisign is required"
 run no-key 1.2.3 "" pw-app "TAURI_SIGNING_PRIVATE_KEY secret is missing"
 run no-password 1.2.3 app "" "TAURI_SIGNING_PRIVATE_KEY_PASSWORD secret is missing"
 DROP=x64-setup.exe run no-windows 1.2.3 app pw-app "windows-x86_64 package Thalvi_1.2.3_x64-setup.exe is missing"

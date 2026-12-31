@@ -20,6 +20,10 @@
       "Store::merge_words",
       "over_merged"
     ],
+    "crates/thalvi-app/src/settings/keys.rs": [
+      "Store::move_keys",
+      "Store::replace"
+    ],
     "crates/thalvi-desktop/src/private.rs": [
       "write_atomically",
       "write_new"

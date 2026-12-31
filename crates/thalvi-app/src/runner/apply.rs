@@ -22,6 +22,7 @@ impl<S: Rig> Runner<S> {
         // No engine runs (the first start failed): a saved config starts one, even when nothing
         // changed, so a downloaded model takes effect. `apply_engine` holds back while paused.
         let start = self.session.is_none();
+        let mut microphone_lost = false;
         if start || config != self.config {
             // The engine is rebuilt with the microphone it has; a changed one is opened beside it afterwards.
             let wanted = config.microphone.clone();
@@ -37,12 +38,14 @@ impl<S: Rig> Runner<S> {
             }
             if !self.stopping && wanted != self.config.microphone {
                 self.config.microphone = wanted;
-                self.switch_microphone().await;
+                microphone_lost = !self.switch_microphone().await;
             }
         }
         // A session left without an open microphone (a retune, or a start or rebuild whose
-        // open deferred to a pending config) opens it now, unless paused or stopping.
-        if !self.paused
+        // open deferred to a pending config) opens it now, unless paused or stopping. One lost in
+        // the switch waits for its scheduled reopening.
+        if !microphone_lost
+            && !self.paused
             && !self.stopping
             && self
                 .session
@@ -151,6 +154,7 @@ fn retunes_only(old: &DesktopConfig, new: &DesktopConfig) -> bool {
         stt: thalvi_desktop::config::SttConfig {
             learn_from_corrections: old.stt.learn_from_corrections,
             words_folder: old.stt.words_folder.clone(),
+            unload_after: old.stt.unload_after,
             ..new.stt.clone()
         },
         desktop_control: old.desktop_control,

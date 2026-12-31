@@ -21,6 +21,6 @@ What Thalvi is, the desktops it runs on and what it is built from.
 - **Self-hosted; parts swap by endpoint.** Settings names each speech server and the writing model by
   address on a standard protocol (Meta realtime ASR, OpenAI transcriptions, Chat Completions). Why: any
   provider or local server plugs in without code. Rejected: a plugin system (no faster, much more code).
-- **The overlay shows on the monitor under the pointer.** One kept surface per monitor; each show asks Hyprland which monitor has focus and draws at the top of that monitor's usable area at its scale, with a failed query falling back to the surface with no output that Hyprland places itself.
-  Why: the user looks where they point, and destroying a layer surface makes Hyprland move keyboard focus (#814). GNOME keeps the primary monitor: `XWayland` keeps the pointer where it last left an X11 window, and a Mutter-placed X11 window ignored the pointer.
-  Rejected: destroying and remaking the surface on each show, putting focus back after hiding, changing `float_switch_override_focus` at runtime, following the overlay while it shows (it would jump mid-sentence), a GNOME Shell extension.
+- **The overlay shows on the monitor under the pointer.** One surface per monitor. Each show uses the focused monitor’s scale and usable area, falling back to Hyprland placement.
+  Why: the user looks where they point, and destroying a layer surface moves Hyprland's keyboard focus (#814). GNOME keeps the primary monitor: `XWayland` does not know the pointer outside X11 windows, and a Mutter-placed X11 window ignored it.
+  Rejected: destroying and remaking the surface on each show, putting focus back after hiding, changing `float_switch_override_focus` at runtime, following the overlay while it shows, a GNOME Shell extension.

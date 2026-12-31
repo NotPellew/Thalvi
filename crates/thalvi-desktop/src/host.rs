@@ -35,11 +35,15 @@ pub const OVERLAY_TITLE: &str = "Thalvi overlay";
 pub use linux::{
     Desktop, OverlayPlan, OverlaySurface, OverlayWaker, Session, pid_running, status_announcer,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use linux::{memory_held, return_freed_memory, spawn_helper};
 /// The host for the desktop Thalvi runs on, and its status overlay's own surface and waker.
 #[cfg(target_os = "windows")]
 pub use windows::{
     Desktop, OverlayPlan, OverlaySurface, OverlayWaker, pid_running, status_announcer,
 };
+#[cfg(target_os = "windows")]
+pub(crate) use windows::{memory_held, return_freed_memory, spawn_helper};
 
 /// One overlay frame: `width` × `height` pixels of premultiplied BGRA, row by row.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -443,30 +447,35 @@ pub(crate) const NO_APP_KNOWN: &str =
 /// moment after the first read.
 const LINK_WAIT: Duration = Duration::from_secs(3);
 const LINK_POLL: Duration = Duration::from_millis(50);
+/// The least time left of `LINK_WAIT` that starts a read; one started with less can time out on a
+/// healthy app and be mistaken for an unreadable menu.
+const LINK_READ: Duration = Duration::from_millis(500);
 /// Caps the reads when they return at once, as test fakes' do.
 const LINK_POLLS: u32 = 60;
 
 /// Reads the menu `reference` is listed in with `selected` until its selected entry is that
 /// reference, pausing with `pause` between reads; whether it was before the wait ran out or the
 /// screen was `locked`.
+/// Each `selected` call gets the time left of `LINK_WAIT`, so a frozen app cannot block past it.
 fn offered<E>(
     reference: Reference,
     locked: &dyn Fn() -> bool,
-    mut selected: impl FnMut(&str) -> Result<Option<String>, E>,
+    mut selected: impl FnMut(&str, Duration) -> Result<Option<String>, E>,
     mut pause: impl FnMut(Duration),
 ) -> Result<bool, E> {
     let started = Instant::now();
     for _ in 0..LINK_POLLS {
-        let found = selected(reference.kind.menu())?
+        let remaining = LINK_WAIT.saturating_sub(started.elapsed());
+        if remaining < LINK_READ {
+            break;
+        }
+        let found = selected(reference.kind.menu(), remaining)?
             .is_some_and(|entry| reference.kind.names(&entry, reference.number));
         if locked() {
             break;
         }
         if found {
             return Ok(true);
-        }
-        if started.elapsed() >= LINK_WAIT {
-            break;
         }
         pause(LINK_POLL);
     }
@@ -489,6 +498,16 @@ impl AudioDelivery {
             Err(_) => Self::Copied,
         }
     }
+}
+
+/// Why [`Host::copy`] puts text on the clipboard, which decides whether clipboard history
+/// managers are asked to skip it. Windows marks every write and GNOME cannot mark one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyKind {
+    /// A dictation or writing result.
+    Dictation,
+    /// A copy the user asked for.
+    Requested,
 }
 
 /// What a desktop can do for Thalvi. Calls block; run them off the capture loop.
@@ -574,11 +593,11 @@ pub trait Host: Send + Sync {
         locked: &dyn Fn() -> bool,
     ) -> Result<Linking, HostError>;
 
-    /// Puts `text` on the clipboard.
+    /// Puts `text` on the clipboard, offered as `kind` says.
     ///
     /// # Errors
     /// Why the clipboard could not be set.
-    fn copy(&self, text: &str) -> Result<(), HostError>;
+    fn copy(&self, text: &str, kind: CopyKind) -> Result<(), HostError>;
 
     /// The focused window a recording may be pasted into, without the shell fallback used for
     /// dictation.
@@ -608,6 +627,13 @@ pub trait Host: Send + Sync {
 
     /// Whether this desktop offers the paste-keys switch, with the last problem in plain words.
     fn paste_keys_switch(&self) -> PasteKeys;
+
+    /// Gives Up, Down, Enter and Escape to the open list of recent dictations, or back to the
+    /// focused app. The presses arrive where the hold keys' do.
+    ///
+    /// # Errors
+    /// Why the desktop could not switch the keys.
+    fn list_keys(&self, on: bool) -> Result<(), HostError>;
 
     /// Closes the open input session, so the desktop's remote-control indicator goes off.
     ///
@@ -690,7 +716,7 @@ mod tests {
                     number: 1114,
                 },
                 &|| locked_at.is_some_and(|read| count.get() >= read),
-                |menu| {
+                |menu, _remaining| {
                     count.set(count.get() + 1);
                     Ok::<_, ()>(shown.and_then(|(after, list, entry)| {
                         (count.get() >= after && list == menu).then(|| entry.to_owned())

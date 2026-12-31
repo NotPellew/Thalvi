@@ -31,8 +31,8 @@ impl Endpoint {
             .post(format!("{}/chat/completions", self.url))
             .header("Accept", "text/event-stream")
             .json(&body);
-        if !self.key.is_empty() {
-            request = request.bearer_auth(&self.key);
+        if !self.key.value().is_empty() {
+            request = request.bearer_auth(self.key.value());
         }
         let response = request.send().await.map_err(|error| {
             crate::report::CertificateProblem::from_error(&error)

@@ -72,7 +72,7 @@ failure run [Doctor](../desktop.md#doctor) and preserve the failed attempt.
 ## Layout checks
 
 The real window (WebKitGTK) exposes no DOM, so boxes are measured in Chromium
-with the UI's fake backend:
+with the UI's fake backend. On Linux, `try-app look` reads the real controls over AT-SPI.
 
 ```sh
 .agents/skills/verify-thalvi/scripts/settings-boxes PAGE 400x680,780x680,1280x900 OUT.json ROLE=NAME...
@@ -104,9 +104,10 @@ Each file: an H1 and one paragraph, a `Spec:` line, then `Sub-features`,
 - [Settings](settings.md): open, keyboard navigation, autosave with **Applied.**, persistence across restarts.
 - [Dictation](dictation.md): wake word or file feed, recognition, spoken ending, delivery into the focused window.
 - [Listening controls](controls.md): pause, resume, toggle, hold, cancel and the overlay that shows them.
-- [Recognition](recognition.md): Speech & spelling, Providers and what a capture does when one is unreachable.
+- [Recognition](recognition.md): Speech & spelling, Providers and what a capture does when one is unreachable or reports an error in its stream.
 - [Model downloads](downloads.md): the wake model Download button, its notices, failure and success through the proxy.
 - [Submit](submit.md) checks the preview, cancellation and Enter in the right window.
 - [History & privacy](history.md) checks recovery, retention, deletion and diagnostic files.
 - [Writing & formatting](writing.md) checks replacements, spoken commands, prompts and cleanup.
 - [Clipboard](clipboard.md) checks restoration, newer copies and the lifetime of a copied WAV.
+- [Try app](try-app.md): drive Settings and feed a WAV on an isolated Linux desktop.

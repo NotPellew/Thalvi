@@ -13,6 +13,7 @@ Spec: none — the packaged smoke checks open Settings but do not change Wake so
 - `settings-autosave` a change saves at once and shows **Applied.**, or **Applied. From the next dictation.** during a capture.
 - `settings-persist` the saved value is in `desktop.json` (word list and replacements: `words.json` beside it) and returns after a restart.
 - `settings-sync-folder` two profiles with the same `stt.words_folder` get each other's words, replacements and deletions at a start and when Settings opens.
+- `settings-keys` a start moves plain API keys from `desktop.json` to the keyring and says so; without a keyring they stay and **Providers** warns beside each.
 
 ## How to get to it (user POV)
 
@@ -41,6 +42,11 @@ Two config folders and one shared folder in the run's home; the profiles run one
 - **Read on the second.** Start on profile two with the same folder. `settings get` shows the word, and `words.json` beside its config has it.
 - **Read without a restart.** Copy profile one's file, edited by a second start of profile one, into place while profile two runs; `show recognition` brings the entry in, **Speech & spelling** shows it, and a deleted one is gone.
 - **Unreachable.** Rename the shared folder and `show recognition`: the **Sync folder** row names it, and a dictation still pastes.
+**API keys** (`settings-keys`) need `gnome-keyring-daemon` and `secret-tool` (package `libsecret-tools`) on the host, and a made-up key in the `--config` file. The run has its own bus and home, so your own keyring is not touched.
+
+- **Start a keyring.** `$H sh $R bash -c 'printf rig | gnome-keyring-daemon --foreground --unlock --components=secrets' &`, before `app-start`.
+- **Proof.** The **API keys moved** dialog; the entry in `desktop.json` has `"key": "keyring"` and no `api_key`; `$H sh $R secret-tool lookup service thalvi account ID >/dev/null` exits 0 (`writing` is the writing model's account).
+- **Without one.** Stop that daemon and restart the app: **Providers** warns beside every key. A key saved now goes to the file, and the next start with a keyring moves it.
 
 ## Layout and timing
 

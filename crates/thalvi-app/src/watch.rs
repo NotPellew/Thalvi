@@ -298,6 +298,7 @@ fn phase_word(phase: &str) -> &'static str {
         "pending" => "Ending",
         "transcribing" => "Transcribing",
         "cleaning" => "Cleaning up",
+        "picking" => "Choosing a dictation to paste",
         "delivering" => "Delivering",
         "writing" => "Writing",
         "failed" => "Failed",
@@ -317,6 +318,7 @@ fn recognizer_line(recognizer: &Value) -> String {
     let name = recognizer["name"].as_str().unwrap_or("None");
     let status = match recognizer["status"].as_str() {
         Some("ready") => "Ready",
+        Some("unloaded") => "Unloaded to free memory",
         Some("loading") => "Loading",
         Some("failed") => "Failed",
         Some("paused") => "Paused",

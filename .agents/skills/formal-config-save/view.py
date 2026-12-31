@@ -46,6 +46,7 @@ ACTIONS = {
     'Write': None,
     'Rename': 'renames the new file over desktop.json',
     'Refuse': 'puts words.json back and returns an error',
+    'PutBack': 'puts both old files back, because a removed key stayed in the keyring',
     'Apply': 'sets the running config',
     'Send': None,
     'Unlock': 'unlocks',

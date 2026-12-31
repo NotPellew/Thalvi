@@ -146,6 +146,7 @@ export function stubBackend(settings: Settings = SETTINGS, initial: Status = { s
   const levelListeners: ((level: number) => void)[] = [];
   const audioListeners: ((audio: AudioStatus) => void)[] = [];
   const rebuildingListeners: ((rebuilding: boolean) => void)[] = [];
+  const unloadedListeners: ((unloaded: string | null) => void)[] = [];
   const elsewhereListeners: (() => void)[] = [];
   const wordsListeners: (() => void)[] = [];
   const schemeListeners: ((dark: boolean) => void)[] = [];
@@ -180,6 +181,8 @@ export function stubBackend(settings: Settings = SETTINGS, initial: Status = { s
     onAudio: vi.fn((listener: (audio: AudioStatus) => void) => audioListeners.push(listener)),
     getRebuilding: vi.fn(() => Promise.resolve(false)),
     onRebuilding: vi.fn((listener: (rebuilding: boolean) => void) => rebuildingListeners.push(listener)),
+    getUnloaded: vi.fn<() => Promise<string | null>>(() => Promise.resolve(null)),
+    onUnloaded: vi.fn((listener: (unloaded: string | null) => void) => unloadedListeners.push(listener)),
     onSettingsChangedElsewhere: vi.fn((listener: () => void) => elsewhereListeners.push(listener)),
     getSettings: vi.fn(() => Promise.resolve(structuredClone(settings))),
     setDark: vi.fn<(value: boolean) => Promise<void>>(() => Promise.resolve()),
@@ -222,7 +225,7 @@ export function stubBackend(settings: Settings = SETTINGS, initial: Status = { s
     onLearningChanged: vi.fn((listener: (learning: Learning) => void) => { learningListeners.push(listener); }),
     editDraft: vi.fn<(text: string) => Promise<void>>(() => Promise.resolve()),
     copyText: vi.fn<(text: string) => Promise<void>>(() => Promise.resolve()),
-    discardDraft: vi.fn<() => Promise<void>>(() => Promise.resolve()),
+    deleteDraft: vi.fn<(id: number) => Promise<void>>(() => Promise.resolve()),
     onOpenPage: vi.fn((listener: (page: string) => void) => pageListeners.push(listener)),
     getHoldKeyUnavailable: vi.fn<() => Promise<string | null>>(() => Promise.resolve(null)),
     getAppStylesUnavailable: vi.fn<() => Promise<string | null>>(() => Promise.resolve(null)),
@@ -293,6 +296,9 @@ export function stubBackend(settings: Settings = SETTINGS, initial: Status = { s
     audio: emitAudio,
     rebuilding: (rebuilding: boolean) => {
       for (const listener of rebuildingListeners) listener(rebuilding);
+    },
+    unloaded: (unloaded: string | null) => {
+      for (const listener of unloadedListeners) listener(unloaded);
     },
     audioState: () => structuredClone(audioState),
     level: (level: number) => {

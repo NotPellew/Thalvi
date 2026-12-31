@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Heavy workflow's range step picks the base for mutation testing: a scoped dispatch on a
+"""The Heavy workflow's range step picks the base for regression reports: a scoped dispatch on a
 branch behind `verified` runs from the merge base, a full run, push or schedule on the same
 commit is refused, and a commit that contains `verified` is unchanged."""
 

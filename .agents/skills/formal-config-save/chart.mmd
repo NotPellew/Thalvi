@@ -20,6 +20,8 @@ stateDiagram-v2
   state "merge from the sync folder updated the running app" as s19
   state "no save in progress" as s20
   [*] --> s20
+  s1 --> s11: puts both old files back, because a removed key stayed in the keyring
+  s1 --> s20: puts both old files back, because a removed key stayed in the keyring
   s1 --> s5: sets the running config
   s2 --> s4: merges its change over the config
   s3 --> s11: puts words.json back and returns an error
@@ -28,6 +30,8 @@ stateDiagram-v2
   s4 --> s3: renames the new file over words.json
   s5 --> s11: unlocks
   s5 --> s20: unlocks
+  s6 --> s11: puts both old files back, because a removed key stayed in the keyring
+  s6 --> s20: puts both old files back, because a removed key stayed in the keyring
   s6 --> s10: sets the running config
   s7 --> s9: merges its change over the config
   s8 --> s11: puts words.json back and returns an error

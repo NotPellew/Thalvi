@@ -350,7 +350,6 @@
   --track-section: 0;
   --warn: var(--palette-plain-failed);
   --weight-label: 600;
-  --why-margin-top: 4px;
 }
 
 #settings[data-look="plain"] ::selection { background: var(--selection); color: var(--on-accent); }
@@ -453,7 +452,7 @@
 
 #settings[data-look="plain"] details.fold .row > .what { font-size: var(--fs-body); color: var(--fg); }
 #settings[data-look="plain"] details.fold .row > .ctl :is(input, select, textarea) { font-size: var(--fs-body); }
-#settings[data-look="plain"] :is(.badge, .lk, .brand, .preview-cap) { font-family: var(--sans); }
+#settings[data-look="plain"] :is(.badge, .lk, .brand) { font-family: var(--sans); }
 #settings[data-look="plain"] .lk { text-transform: none; font-size: var(--fs-12); }
 #settings[data-look="plain"] .entries > .note { padding-inline: 0; }
 #settings[data-look="plain"] .row[data-label="version"] {
@@ -543,7 +542,7 @@
   #settings[data-look="plain"] .server-list > .trow.server > .supporting { grid-area: 2 / 1; }
   #settings[data-look="plain"] .server-list > .trow.server > .tail { grid-area: 1 / 2 / span 2; margin: 0; }
 }
-#settings[data-look="plain"] :is(.supporting, .choice :is(.device, .facts), .grp-body :is(.note, .applied), .editor .about, .entry header, .kind-help, .suggestions .suggested, .mini) {
+#settings[data-look="plain"] :is(.supporting, .choice :is(.device, .facts), .grp-body :is(.note, .applied), .editor .about, .entry header, .suggestions .suggested, .mini) {
   font-size: var(--fs-13);
   line-height: 1.4;
 }

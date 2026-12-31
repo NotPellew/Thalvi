@@ -15,10 +15,9 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, State};
 use thalvi_desktop::audio;
 use thalvi_desktop::config::DesktopConfig;
-use thalvi_desktop::draft::DraftView;
 use thalvi_desktop::entries::{self, Realtime};
-use thalvi_desktop::history::{Entry, HistoryError, Store as History};
-use thalvi_desktop::host::{AppMatchLimit, Desktop, Host, WebUrl, WindowApp};
+use thalvi_desktop::host::{AppMatchLimit, CopyKind, Desktop, Host, WebUrl, WindowApp};
+use thalvi_desktop::keyring::ApiKey;
 use thalvi_desktop::learn::LearningView;
 use thalvi_desktop::metrics::{Event, Recorder};
 use thalvi_desktop::models::{
@@ -41,6 +40,8 @@ use crate::status::Status;
 use crate::switch::{SwitchState, Unavailable};
 use crate::update::Snapshot;
 
+pub mod history;
+
 #[tauri::command]
 pub fn get_status(state: State<'_, AppState>) -> Status {
     state.link.status()
@@ -50,6 +51,14 @@ pub fn get_status(state: State<'_, AppState>) -> Status {
 #[tauri::command]
 pub fn get_rebuilding(state: State<'_, AppState>) -> bool {
     *state.link.rebuilding_updates().borrow()
+}
+
+/// That the speech model was unloaded to free memory, in the words Settings shows; `thalvi://unloaded` says when
+/// it changes.
+#[tauri::command]
+pub fn get_unloaded(state: State<'_, AppState>) -> Option<String> {
+    let unloaded = *state.link.unloaded_updates().borrow();
+    unloaded.map(|unloaded| unloaded.to_string())
 }
 
 #[tauri::command]
@@ -276,7 +285,8 @@ pub async fn copy(
     let text = report.text(unknown_settings);
     let host = state.host();
     tauri::async_runtime::spawn_blocking(move || {
-        host.copy(&text).map_err(|error| error.to_string())
+        host.copy(&text, CopyKind::Requested)
+            .map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| format!("The report could not be copied: {error}"))?
@@ -446,6 +456,7 @@ pub async fn download_chat(
             SpeechModelProgress::of("chat", progress),
         );
     };
+    state.link.send(Control::ModelsUsed);
     let result = match state
         .downloads
         .run("chat", async {
@@ -483,6 +494,7 @@ pub async fn download_chat(
             ));
         }
     };
+    state.link.send(Control::ModelsUsed);
     recorder.metric(
         Event::ChatDownload,
         &result
@@ -666,7 +678,8 @@ pub async fn word_list_support(entry: Value, state: State<'_, AppState>) -> Resu
         api_key,
     } = serde_json::from_value::<Asked>(entry).map_err(|error| error.to_string())?;
     let config = state.config();
-    let key = api_key.unwrap_or_else(|| config.stt.entries.key_of(&id).to_owned());
+    let saved = config.stt.entries.key_of(&id);
+    let key = api_key.map_or_else(|| saved.cloned().unwrap_or_default(), ApiKey::from);
     let realtime = Realtime::new(&address, &model, key)?;
     let recorder = Recorder::per_user(config.recordings).map_err(|error| error.to_string())?;
     thalvi_desktop::phrases::realtime_boosts(&realtime, &recorder.metrics()).await
@@ -719,6 +732,7 @@ pub async fn switch_speech_model(
     let Some(choice) = choice else {
         return Ok(());
     };
+    state.link.send(Control::ModelsUsed);
     let fetched = if name.contains(['/', '\\']) {
         validate_speech_model_folder(name.clone())
             .await
@@ -802,6 +816,7 @@ pub async fn download_speech(
     let emit = |progress| {
         let _ = app.emit("thalvi://speech-model-progress", progress);
     };
+    state.link.send(Control::ModelsUsed);
     let result = match state
         .downloads
         .run(name, async {
@@ -843,6 +858,7 @@ pub async fn download_speech(
             ));
         }
     };
+    state.link.send(Control::ModelsUsed);
     result?;
     state.link.send(Control::ReloadSpeechModel(model));
     Ok(())
@@ -914,42 +930,6 @@ pub async fn open_recordings(state: State<'_, AppState>) -> Result<(), String> {
     .map_err(|error| format!("The folder could not be opened: {error}"))?
 }
 
-/// Runs one history operation off the UI thread; errors reach the UI as plain strings.
-async fn with_history<T: Send + 'static>(
-    state: &AppState,
-    operation: impl FnOnce(&History) -> Result<T, HistoryError> + Send + 'static,
-) -> Result<T, String> {
-    let history = std::sync::Arc::clone(&state.history);
-    tauri::async_runtime::spawn_blocking(move || {
-        operation(&history).map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| format!("The history could not be reached: {error}"))?
-}
-
-/// The kept dictations, newest first.
-#[tauri::command]
-pub async fn get_history(state: State<'_, AppState>) -> Result<Vec<Entry>, String> {
-    with_history(&state, History::list).await
-}
-
-#[tauri::command]
-pub async fn delete_history_entry(id: u64, state: State<'_, AppState>) -> Result<(), String> {
-    with_history(&state, move |history| history.delete(id)).await
-}
-
-/// Removes every entry, and a damaged history file with them.
-#[tauri::command]
-pub async fn clear_history(state: State<'_, AppState>) -> Result<(), String> {
-    with_history(&state, History::clear).await
-}
-
-/// The last dictation, if there is one.
-#[tauri::command]
-pub fn get_draft(state: State<'_, AppState>) -> Option<DraftView> {
-    state.drafts.view()
-}
-
 /// The pending name suggestions and why the last field could not be watched.
 #[tauri::command]
 pub fn get_learning(state: State<'_, AppState>) -> LearningView {
@@ -990,12 +970,6 @@ fn add_to_word_list(current: &DesktopConfig, word: &str) -> Result<Value, String
     merged(current, &json!({"stt": {"phrases": phrases}}))
 }
 
-/// Keeps the edited text. Nothing is recognized, copied or pasted.
-#[tauri::command]
-pub fn edit_draft(text: String, state: State<'_, AppState>) -> Result<(), String> {
-    state.drafts.edit(text).map_err(|error| error.to_string())
-}
-
 /// Puts `text` on the clipboard through the desktop.
 #[tauri::command]
 pub async fn copy_text(text: String, state: State<'_, AppState>) -> Result<(), String> {
@@ -1006,11 +980,6 @@ pub async fn copy_text(text: String, state: State<'_, AppState>) -> Result<(), S
         .copy_text(&recorder, &text)
         .await
         .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-pub fn discard_draft(state: State<'_, AppState>) {
-    state.drafts.discard();
 }
 
 /// Why this desktop offers no hold key, or `None` where it does.
@@ -1082,7 +1051,8 @@ pub async fn copy_login_line(app: AppHandle, state: State<'_, AppState>) -> Resu
     };
     let host = state.host();
     tauri::async_runtime::spawn_blocking(move || {
-        host.copy(&line).map_err(|error| error.to_string())
+        host.copy(&line, CopyKind::Requested)
+            .map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| format!("The line could not be copied: {error}"))?
@@ -1138,7 +1108,7 @@ mod tests {
     fn accepting_a_suggestion_saves_the_word_through_the_settings_form() {
         let dir = std::env::temp_dir().join(format!("thalvi-accept-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let store = crate::settings::Store::new(Some(dir.join("desktop.json"))).unwrap();
+        let store = crate::settings::fakes::store_at(dir.join("desktop.json"));
         let config = DesktopConfig::from_json_str("{}").unwrap();
         let form = add_to_word_list(&config, "Cybrex2").unwrap();
         let saved = store.save(form, &config).unwrap();

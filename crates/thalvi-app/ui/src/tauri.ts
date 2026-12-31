@@ -41,6 +41,12 @@ export function tauriBackend(): Backend {
         listener(event.payload);
       });
     },
+    getUnloaded: () => invoke<string | null>("get_unloaded"),
+    onUnloaded: (listener) => {
+      void listen<string | null>("thalvi://unloaded", (event) => {
+        listener(event.payload);
+      });
+    },
     onSettingsChangedElsewhere: (listener) => {
       void listen("thalvi://settings-elsewhere", () => {
         listener();
@@ -81,7 +87,7 @@ export function tauriBackend(): Backend {
     },
     editDraft: (text) => invoke<undefined>("edit_draft", { text }),
     copyText: (text) => invoke<undefined>("copy_text", { text }),
-    discardDraft: () => invoke<undefined>("discard_draft"),
+    deleteDraft: (id) => invoke<undefined>("delete_draft", { id }),
     onOpenPage: (listener) => {
       void listen<string>("thalvi://open-page", (event) => {
         listener(event.payload);
