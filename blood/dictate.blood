@@ -54,6 +54,8 @@ priv const LOCAL_FINISH_MS: u64 = 20_000
 /// How long the server must stay quiet before a dictation counts as complete.
 priv const QUIET_AFTER_FINAL_MS: u64 = 150
 priv const QUIET_WITHOUT_FINAL_MS: u64 = 700
+/// A final ends one phrase, and the next one may still be on its way, so nothing ends sooner than this after the last audio.
+priv const LATE_PHRASES_MS: u64 = 250
 /// A shorter press is a tap, which starts a hands-free dictation.
 priv const TAP_MS: u64 = 300
 /// The same when the key was already up once the server was connected, so that nobody saw it go.
@@ -1224,6 +1226,7 @@ priv fn last_words(mut session: Hearing, mut framer: Framer, mut transcript: Tra
     overlay.show(.Finishing, transcript)
     let finals = transcript.finals
     let last = released
+    let sent = std.sys.Clock.now()
     // The model says when it is done, but it may still be loading or behind.
     let limit = if session.is_done() is .Some(_) { LOCAL_FINISH_MS } else { FINISH_MS }
     while since_ms(released) < limit {
@@ -1237,8 +1240,14 @@ priv fn last_words(mut session: Hearing, mut framer: Framer, mut transcript: Tra
             if done { return true }
             continue
         }
-        let quiet = if transcript.finals > finals { QUIET_AFTER_FINAL_MS } else { QUIET_WITHOUT_FINAL_MS }
-        if !transcript.is_open() && since_ms(last) >= quiet { return true }
+        if is_whole(transcript, finals, since_ms(last), since_ms(sent)) { return true }
     }
     false
+}
+
+/// Whether a server has written everything: `finals` were there when the audio ended `sent_ms` ago, and it said the last thing
+/// `quiet_ms` ago.
+priv fn is_whole(t: Transcript, finals: u64, quiet_ms: u64, sent_ms: u64) -> bool {
+    if t.is_open() { return false }
+    if t.finals > finals { quiet_ms >= QUIET_AFTER_FINAL_MS && sent_ms >= LATE_PHRASES_MS } else { quiet_ms >= QUIET_WITHOUT_FINAL_MS }
 }
