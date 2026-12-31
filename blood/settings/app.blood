@@ -732,7 +732,7 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
             if !app.is_empty() {
                 // Carry this app's local names with the replacement so another computer can recognise it.
                 for name in keys_at(s.store.used, ["apps"]) {
-                    if std.text.eq_ignore_ascii_case(name, app) {
+                    if same_app(name, app) {
                         let entry = lookup(s.store.used, at_in("apps", name)) ?? .Null
                         let classes = texts_at(entry, ["classes"])
                         let executables = texts_at(entry, ["executables"])
@@ -764,7 +764,7 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
         }
         .RemoveApp { name } => {
             let heard: Vec<str> = []
-            for r in replacements_of(s.words.book) { if std.text.eq_ignore_ascii_case(r.app, name) { heard.push(r.heard.clone()) } }
+            for r in replacements_of(s.words.book) { if same_app(r.app, name) { heard.push(r.heard.clone()) } }
             if !heard.is_empty() {
                 let first = heard[0].clone()
                 let reason = if heard.len() == 1 { "The replacement \"$first\" still uses $name. Remove that replacement or point it at another app first." } else { "The replacement \"$first\" and ${heard.len() - 1} more still use $name. Remove those replacements or point them at another app first." }

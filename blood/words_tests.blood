@@ -271,4 +271,14 @@ test "a replacement for an app in another case still loads and matches" {
     let desktop = r#"{"apps":{"T3 Code":{"classes":["old"],"input_keys":[]}}}"#
     let rules = Rules.from_settings(effective(desktop, encode(book)))?
     assert rules.format("use Neon", "t3code") == "use Gemini 4 Neon"
+
+    let mixed = Book { device: wrid(10), records: [
+        Record { id: wrid(3), created: 1, changed: 1, deleted: false, kind: .AppName, app: "Über", name: "class1" },
+        Record { id: wrid(4), created: 2, changed: 2, deleted: false, kind: .AppName, app: "über", name: "class2" },
+        Record { id: wrid(5), created: 3, changed: 3, deleted: false, kind: .Replacement, heard: "hello", written: "hey", app: "ÜBER" },
+    ] }
+    let settings = effective(r#"{"apps":{"über":{"classes":["local"]}}}"#, encode(mixed))
+    let matched = Rules.from_settings(settings)?
+    for window in ["local", "class1", "class2"] { assert matched.format("hello", window) == "hey" }
+    assert matched.format("hello", "other") == "hello"
 }

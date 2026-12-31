@@ -459,10 +459,13 @@ pub fn delete_record(book: Book, id: str, now: u64) -> Book {
     out
 }
 
+/// Match app keys the same way as the synced records.
+pub fn same_app(a: str, b: str) -> bool { std.text.lower(a) == std.text.lower(b) }
+
 /// Whether a replacement may name `app`: a local app (case-insensitive) or a synced name for it.
 pub fn app_known(book: Book, apps_root: std.json.Value, app: str) -> bool {
-    if keys_at(apps_root, ["apps"]).any({ name => std.text.eq_ignore_ascii_case(name, app) }) { return true }
-    for r in app_names_of(book) { if std.text.eq_ignore_ascii_case(r.app, app) { return true } }
+    if keys_at(apps_root, ["apps"]).any({ name => same_app(name, app) }) { return true }
+    for r in app_names_of(book) { if same_app(r.app, app) { return true } }
     false
 }
 
@@ -472,7 +475,7 @@ pub fn app_choices(book: Book, apps_root: std.json.Value) -> Vec<str> {
     let out: Vec<str> = []
     for name in local { out.push(name.clone()) }
     for r in app_names_of(book) {
-        let known = out.any({ name => std.text.eq_ignore_ascii_case(name, r.app) })
+        let known = out.any({ name => same_app(name, r.app) })
         if !known { out.push(r.app.clone()) }
     }
     out

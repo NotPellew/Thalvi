@@ -758,7 +758,8 @@ pub fn without_old_lists(desktop_text: str) -> Option<str> {
 }
 
 priv fn app_index(keys: [str], name: str) -> Option<u64> {
-    for i in 0..keys.len() { if std.text.eq_ignore_ascii_case(keys[i], name) { return .Some(i) } }
+    let key = std.text.lower(name)
+    for i in 0..keys.len() { if std.text.lower(keys[i]) == key { return .Some(i) } }
     .None
 }
 
@@ -817,10 +818,10 @@ pub fn effective(desktop_text: str, words_text: str) -> str {
     // Synced names join the local app of the same name, ignoring case.
     let done_apps: Set<str> = Set.new()
     for r in app_names {
-        if done_apps.contains(fold_case(r.app.clone())) { continue }
+        let key = std.text.lower(r.app)
+        if !done_apps.insert(key.clone()) { continue }
         let names: Vec<Record> = []
-        for other in app_names_of(book) { if std.text.eq_ignore_ascii_case(other.app, r.app) { names.push(other.clone()) } }
-        let _ = done_apps.insert(fold_case(r.app.clone()))
+        for other in app_names { if std.text.lower(other.app) == key { names.push(other.clone()) } }
         match app_index(keys.view_of(), r.app) {
             .Some(i) => values[i.clone()] = with_app_names(values[i.clone()], names),
             .None => {
@@ -835,11 +836,9 @@ pub fn effective(desktop_text: str, words_text: str) -> str {
         let exact = false
         for k in 0..keys.len() { if keys[k] == r.app { exact = true } }
         if exact { continue }
-        let mut_names: Vec<Record> = []
-        for other in app_names_of(book) { if std.text.eq_ignore_ascii_case(other.app, r.app) { mut_names.push(other.clone()) } }
-        let base = match app_index(keys.view_of(), r.app) {
-            .Some(i) => with_app_names(values[i.clone()], mut_names)
-            .None => with_app_names(.Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }, mut_names)
+        let base: std.json.Value = match app_index(keys.view_of(), r.app) {
+            .Some(i) => values[i.clone()].clone()
+            .None => .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
         }
         keys.push(r.app.clone())
         values.push(base)

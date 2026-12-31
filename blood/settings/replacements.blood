@@ -64,7 +64,10 @@ priv const EDGE: f32 = 8.0
 /// The app chosen for a new entry; empty for everywhere, also once the app is gone.
 pub fn App.replacement_app(s: App) -> str {
     let app = s.draft(NEW_APP, "")
-    if app_choices(s.words.book, s.store.used).contains(app) { app } else { "" }
+    let choices = app_choices(s.words.book, s.store.used)
+    if choices.contains(app) { return app }
+    for name in choices { if same_app(name, app) { return name.clone() } }
+    ""
 }
 
 pub fn replacements(s: App, mut v: ui.View<Msg>, f: Frame, w: f32, names_apps: bool) {

@@ -199,6 +199,15 @@ test "app names follow edits to one app" {
         assert after.len() == 2
         assert !after.any({ r => r.name == "t3code" })
         assert after.any({ r => r.class && r.name == "newclass" })
+
+        let mixed = sync_app_names(base, "Über", ["class1"], [], 100)?
+        let local = std.json.Value.parse(r#"{"apps":{"über":{"classes":["local"]}}}"#)?
+        assert app_choices(mixed, local) == ["über"]
+        assert app_known(mixed, .Null, "über")
+        // A sync can change the spelling while a replacement is being written.
+        let s = App { store: Store { path: "", used: local }, data: "" }
+        s.drafts.insert(NEW_APP.clone(), "Über")
+        assert s.replacement_app() == "über"
     }
 }
 

@@ -605,17 +605,25 @@ test "over the limit the window says how many entries are not used" {
 }
 
 test "an app still used by a replacement cannot be removed" {
-    let (told, still_there) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
-        let book = Book { device: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", records: [Record { id: rid(1), created: 1, changed: 1, deleted: false, kind: .Replacement, heard: "Neon", written: "Gemini", app: "T3" }] }
-        std.sys.Fs.make_dir_all("/c")?
-        std.sys.Fs.write("/c/words.json", std.bytes.of_str("${encode(book)}\n"))?
-        let r = Rig.open(r#"{"apps":{"T3":{"classes":["t3"]}}}"#, "commands")?
-        r.click(r.at(2, "apps/lines/app.T3/body/card/end/remove"))
-        let told = r.w.a11y.speak(r.at(2, "apps/lines/note/words/text"))
-        (told, keys_at(r.s.store.used, ["apps"]).contains("T3"))
+    for (local, remote, settings) in [
+        ("T3", "T3", r#"{"apps":{"T3":{"classes":["t3"]}}}"#),
+        ("Über", "über", r#"{"apps":{"Über":{"classes":["class1"]}}}"#),
+    ] {
+        let (told, still_there) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
+            let book = Book { device: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", records: [Record { id: rid(1), created: 1, changed: 1, deleted: false, kind: .Replacement, heard: "Neon", written: "Gemini", app: remote.clone() }] }
+            std.sys.Fs.make_dir_all("/c")?
+            std.sys.Fs.write("/c/words.json", std.bytes.of_str("${encode(book)}\n"))?
+            let r = Rig.open(settings, "commands")?
+            r.click(r.at(2, "apps/lines/app.$local/body/card/end/remove"))
+            let told = r.w.a11y.speak(r.at(2, "apps/lines/note/words/text"))
+            let warning = r.s.notes.get("apps") ?? Note { ok: true, text: "" }
+            assert warning.text.contains("still uses $local")
+            (told, keys_at(r.s.store.used, ["apps"]).contains(local))
+        }
+        // The headless reader substitutes a question mark for each non-ASCII byte.
+        assert told.contains(if local.is_ascii() { "still uses $local" } else { "still uses " })
+        assert still_there
     }
-    assert told.contains("still uses T3")
-    assert still_there
 }
 
 test "adding a replacement for an app carries its window names into words.json" {
