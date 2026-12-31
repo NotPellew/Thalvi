@@ -40,26 +40,13 @@ include!(concat!(env!("OUT_DIR"), "/palette.rs"));
 
 /// One scheme of a look.
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "one flag per fixed decoration or effect"
-)]
 pub struct Scheme {
     pub palette: Palette,
     pub font_scale: f32,
-    pub font_weight: u16,
-    pub tracking: f32,
     pub spacing: f32,
-    pub radius: u8,
-    pub chamfer: u8,
     pub border_width: u8,
     pub opacity: f32,
-    pub glow: f32,
     pub mesh: f32,
-    pub scanlines: bool,
-    pub corners: bool,
-    pub shine: bool,
-    pub pulse: bool,
 }
 
 /// A look's fixed palette, with a light scheme for Neon and Plain.
@@ -127,20 +114,11 @@ impl Style {
 fn plain_dark() -> Scheme {
     Scheme {
         palette: PLAIN_DARK_PALETTE,
-        chamfer: 0,
         border_width: 1,
         opacity: 1.0,
-        glow: 0.0,
         mesh: 0.0,
-        scanlines: false,
-        corners: false,
-        shine: false,
         font_scale: 1.0,
-        font_weight: 400,
-        tracking: 0.0,
         spacing: 1.0,
-        radius: 6,
-        pulse: false,
     }
 }
 
@@ -154,20 +132,11 @@ fn plain_light() -> Scheme {
 fn neon_dark() -> Scheme {
     Scheme {
         palette: NEON_DARK_PALETTE,
-        chamfer: 0,
         border_width: 1,
         opacity: 0.92,
-        glow: 0.25,
         mesh: 0.0,
-        scanlines: false,
-        corners: false,
-        shine: false,
         font_scale: 1.0,
-        font_weight: 700,
-        tracking: 0.12,
         spacing: 1.0,
-        radius: 6,
-        pulse: true,
     }
 }
 
@@ -182,40 +151,22 @@ fn neon_light() -> Scheme {
 fn holo() -> Scheme {
     Scheme {
         palette: HOLO_DARK_PALETTE,
-        chamfer: 7,
         border_width: 1,
         opacity: 0.45,
-        glow: 0.6,
         mesh: 0.05,
-        scanlines: true,
-        corners: true,
-        shine: true,
         font_scale: 1.0,
-        font_weight: 700,
-        tracking: 0.18,
         spacing: 1.0,
-        radius: 0,
-        pulse: true,
     }
 }
 
 fn gunmetal() -> Scheme {
     Scheme {
         palette: GUNMETAL_DARK_PALETTE,
-        chamfer: 9,
         border_width: 5,
         opacity: 1.0,
-        glow: 0.6,
         mesh: 0.06,
-        scanlines: false,
-        corners: false,
-        shine: false,
         font_scale: 1.0,
-        font_weight: 700,
-        tracking: 0.18,
         spacing: 1.0,
-        radius: 2,
-        pulse: true,
     }
 }
 
