@@ -162,16 +162,8 @@ describe("the settings stylesheets", () => {
     expect(literalColors).toEqual([]);
   });
 
-  const sharedDefinitions = new Set([
-    ...Array.from((themeCss + settingsLooksCss).matchAll(/(--[\w-]+):/g), (match) => match[1]),
-    ...Object.entries(palettes).flatMap(([look, schemes]) =>
-      Object.keys(schemes.dark).map((role) => `--palette-${look}-${role.replaceAll("_", "-")}`),
-    ),
-  ]);
-  const used = new Set(
-    [themeCss, settingsCss, settingsLooksCss]
-      .flatMap((css) => Array.from(css.matchAll(/var\((--[\w-]+)/g), (match) => match[1]))
-      .filter((name) => name !== "--p" && !sharedDefinitions.has(name)),
+  const paletteNames = Object.entries(palettes).flatMap(([look, schemes]) =>
+    Object.keys(schemes.dark).map((role) => `--palette-${look}-${role.replaceAll("_", "-")}`),
   );
 
   it.each([
@@ -179,12 +171,15 @@ describe("the settings stylesheets", () => {
     ["plain", plainCss],
     ["holo", holoCss],
     ["gunmetal", gunmetalCss],
-  ] as const)("the %s stylesheet defines every property the rules read", (look, css) => {
-    const defined = new Set(Array.from(css.matchAll(/^\s*(--[\w-]+):/gm), (match) => match[1]));
-    expect(defined.size).toBeGreaterThan(0);
-    for (const name of used) {
-      expect(defined.has(name), `${look} has no ${String(name)}`).toBe(true);
-    }
+  ] as const)("the %s look defines every property its rules read", (look, css) => {
+    const rules = [themeCss, settingsCss, settingsLooksCss, css].join("\n").replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{};]+)\{([^{}]*)\}/g);
+    const bodies = Array.from(rules, ([, selector = "", body = ""]) =>
+      !selector.includes("data-look=") || selector.includes(`data-look="${look}"`) ? body : "",
+    ).join("\n");
+    const defined = new Set([...paletteNames, ...Array.from(bodies.matchAll(/(--[\w-]+):/g), ([, name]) => name)]);
+    const read = Array.from(bodies.matchAll(/var\((--[\w-]+)/g), ([, name]) => name);
+    expect(read).toContain("--bg");
+    expect(read.filter((name) => !defined.has(name))).toEqual([]);
   });
 
   const previews = /^\s*(--(?:lk-(?:chamfer|gm-[\w-]+|holo-[\w-]+|mini-bg|mini-border|module-[\w-]+|neon-[\w-]+|plain-[\w-]+)|radius-pill)):\s*([^;]+);$/gm;
