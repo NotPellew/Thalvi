@@ -306,7 +306,7 @@ async fn a_hold_release_returns_the_paste_before_the_accepted_cue_finishes() {
                 rig.cues.mutes(&rig.gate);
                 let task = tokio::task::spawn_local(async move {
                     assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
-                    let outcome = engine.capture(&mut frames, None).await;
+                    let outcome = capture(&mut engine, &mut frames, None).await;
                     (outcome, engine)
                 });
                 rig.hold().await;
@@ -354,7 +354,7 @@ async fn a_microphone_error_while_listening_does_not_cut_the_previous_accepted_c
             let task = tokio::task::spawn_local(async move {
                 assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
                 assert_eq!(
-                    engine.capture(&mut frames, None).await,
+                    capture(&mut engine, &mut frames, None).await,
                     accepted(CaptureRoute::Paste, "hello world")
                 );
                 let next = engine.listen(&mut frames).await;
@@ -395,7 +395,7 @@ async fn the_next_hold_cuts_the_old_end_cue_and_hears_words_from_the_press() {
             rig.cues.set_length(Cue::Accepted, ms(10_000));
             let task = tokio::task::spawn_local(async move {
                 assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
-                let outcome = engine.capture(&mut frames, None).await;
+                let outcome = capture(&mut engine, &mut frames, None).await;
                 (outcome, engine, frames)
             });
             rig.hold().await;
@@ -429,7 +429,7 @@ async fn the_next_hold_cuts_the_old_end_cue_and_hears_words_from_the_press() {
                 assert_eq!(listen.await.unwrap(), WakeTrigger::Key);
             }
             let task = tokio::task::spawn_local(async move {
-                let outcome = engine.capture(&mut frames, None).await;
+                let outcome = capture(&mut engine, &mut frames, None).await;
                 (outcome, engine)
             });
             rig.server.ready();

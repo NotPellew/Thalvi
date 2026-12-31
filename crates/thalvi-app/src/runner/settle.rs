@@ -1,6 +1,6 @@
 //! What becomes of a finished capture: its delivery, its place in the history and the status it leaves.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::future::Future;
 use std::pin::pin;
 use std::sync::{Arc, PoisonError};
@@ -10,7 +10,8 @@ use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::{AudioCopy, Bound, Delivery, Finished};
 use thalvi_desktop::draft::{Draft, Drafts};
 use thalvi_desktop::engine::{
-    AudioClip, AudioHold, AudioHoldOutcome, CaptureError, CaptureOutcome, Screen,
+    AudioClip, AudioHold, AudioHoldOutcome, CaptureError, CaptureOutcome, Captured, FrameSource,
+    Screen,
 };
 use thalvi_desktop::entries::LiveKind;
 use thalvi_desktop::history::{Capture, Store as History};
@@ -85,18 +86,38 @@ impl<S: Rig> Runner<S> {
                 return Flow::Continue;
             };
             requests = Requests::carrying(hold_problem, command_problem, unshown);
-            let outcome = Box::pin(drive(
-                engine.capture(frames, window),
+            let finishing = OnceCell::new();
+            let settled = Box::pin(drive(
+                async {
+                    let step = match engine.capture(frames, window).await {
+                        Captured::Settled(settled) => return settled,
+                        Captured::Finishing(step) => step,
+                    };
+                    finishing.get_or_init(|| step.canceller());
+                    let locked = async {
+                        frames.locked().await;
+                        // Cuts the capture's cue, as a cancel does.
+                        handle.cancel();
+                    };
+                    step.finish(locked, || engine.end_capture()).await
+                },
                 control,
                 || {
                     handle.cancel();
+                    if let Some(cancel) = finishing.get() {
+                        cancel.cancel();
+                    }
                     feeder.cancel();
                 },
                 &mut requests,
             ))
             .await;
             let mut ignored = engine.take_ignored();
-            let note = [engine.take_cleanup_note(), engine.take_release_note()]
+            let (outcome, cleanup) = settled
+                .map(|settled| (settled.outcome, settled.cleanup))
+                .unzip();
+            let cleanup = cleanup.unwrap_or_default();
+            let note = [cleanup.note, engine.take_release_note()]
                 .into_iter()
                 .flatten()
                 .reduce(|said, next| format!("{said} {next}"));
@@ -137,7 +158,6 @@ impl<S: Rig> Runner<S> {
                         publisher.mode(Mode::Delivering(route));
                     }
                     let refused = RefCell::new(Vec::new());
-                    let cleanup = engine.take_cleanup();
                     let dictation = engine.take_dictation();
                     let length_stop = engine.take_length_stop();
                     let finished = Settling {
@@ -154,7 +174,7 @@ impl<S: Rig> Runner<S> {
                     }
                     .settle(
                         &outcome,
-                        cleanup.as_ref(),
+                        cleanup.record.as_ref(),
                         requests.ended || locked,
                         &bound,
                         key,

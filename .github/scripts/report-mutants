@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Check the whole nightly batch and add new findings to one open test issue."""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+TITLE = "Nightly mutation testing: uncovered behavior and timeouts"
+BOT = "github-actions[bot]"
+
+
+def finding(kind: str, entry: str) -> str:
+    # Two operators in one function can have the same description. Anchor each to
+    # the surrounding source so inserting lines above the function keeps its identity.
+    path, line, column, _ = entry.split(":", 3)
+    source = Path(path).resolve().relative_to(Path.cwd()).read_text().splitlines()
+    index = int(line) - 1
+    context = "\n".join(source[max(0, index - 1):index + 2])
+    anchor = hashlib.sha256(f"{column}:{context}".encode()).hexdigest()[:16]
+    return f"- {kind}: `{entry}` <!-- {anchor} -->"
+
+
+def findings(root: Path, shards: int, expected: int) -> list[str]:
+    lines = []
+    tested = 0
+    for index in range(shards):
+        # download-artifact extracts a single match directly into the destination.
+        folder = root if shards == 1 else root / f"mutants-{index}"
+        summary = json.loads((folder / "outcomes.json").read_text())
+        tested += summary["total_mutants"]
+        for kind in ("missed", "timeout"):
+            entries = (folder / f"{kind}.txt").read_text().splitlines()
+            if len(entries) != summary[kind]:
+                sys.exit(f"Incomplete {kind} report from shard {index}")
+            lines.extend(finding(kind, entry) for entry in entries)
+    if tested != expected:
+        sys.exit(f"Tested {tested} of {expected} planned mutations")
+    return sorted(lines)
+
+
+def identity(line: str) -> str:
+    # Moving a function in its file should not report the same finding again.
+    return re.sub(r":\d+:\d+: ", ": ", line, count=1)
+
+
+def main() -> None:
+    lines = findings(Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]))
+    if not lines:
+        print("No missed mutations or timeouts.")
+        return
+
+    repo = os.environ["GITHUB_REPOSITORY"]
+    run = f"{os.environ['GITHUB_SERVER_URL']}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    issues = f"repos/{repo}/issues"
+
+    def pages(url: str):
+        result = subprocess.check_output(["gh", "api", "--paginate", "--slurp", url])
+        for page in json.loads(result):
+            yield from page
+
+    issue = next((item for item in pages(f"{issues}?state=open&creator=github-actions%5Bbot%5D&per_page=100")
+                  if item["title"] == TITLE and "pull_request" not in item), None)
+    if issue:
+        comments = f"{issues}/{issue['number']}/comments"
+        bodies = [issue["body"]]
+        bodies.extend(c["body"] for c in pages(f"{comments}?per_page=100") if c["user"]["login"] == BOT)
+        seen = {identity(line) for body in bodies for line in (body or "").splitlines()}
+        lines = [line for line in lines if identity(line) not in seen]
+        if not lines:
+            print(f"Already tracked in #{issue['number']}.")
+            return
+
+    body = f"[Nightly scan]({run}) on {os.environ['GITHUB_SHA']}\n\n" + "\n".join(lines)
+    if issue:
+        command = ["gh", "api", comments]
+    else:
+        body = "Check whether these changes affect observable behavior. Strengthen tests where needed.\n\n" + body
+        command = ["gh", "api", issues, "-f", f"title={TITLE}"]
+    subprocess.run([*command, "-f", f"body={body}", "--jq", ".html_url"], check=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -332,6 +332,12 @@ pub trait RecognizerSession: Send {
         false
     }
 
+    /// Whether the final just received accounts for all input before release. A streaming
+    /// server can confirm one phrase without knowing how much audio is still outstanding.
+    fn final_completes_input(&self) -> bool {
+        !self.behind()
+    }
+
     /// Whether a hold release needs generated silence frames to flush the last word and reach an
     /// endpoint. True for streaming servers without an end-of-input message; false for sessions
     /// that flush themselves on [`input_ended`](Self::input_ended).
@@ -411,6 +417,12 @@ pub trait Recognizer: Send + Sync {
     /// None for a server, whose connection is abandoned after a fixed time.
     fn loading(&self) -> Option<watch::Receiver<Step>> {
         None
+    }
+
+    /// Drops every model loaded on this computer to free its memory; the next [`connect`](Self::connect) loads it
+    /// again. Says whether there was one.
+    fn unload(&self) -> bool {
+        false
     }
 
     /// Applies settings that did not rebuild the engine, so a recognizer can prepare work they

@@ -72,7 +72,7 @@ failure run [Doctor](../desktop.md#doctor) and preserve the failed attempt.
 ## Layout checks
 
 The real window (WebKitGTK) exposes no DOM, so boxes are measured in Chromium
-with the UI's fake backend:
+with the UI's fake backend. On Linux, `try-app look` reads the real controls over AT-SPI.
 
 ```sh
 .agents/skills/verify-thalvi/scripts/settings-boxes PAGE 400x680,780x680,1280x900 OUT.json ROLE=NAME...
@@ -110,3 +110,4 @@ Each file: an H1 and one paragraph, a `Spec:` line, then `Sub-features`,
 - [History & privacy](history.md) checks recovery, retention, deletion, diagnostic files and the **Cut short** history badge.
 - [Writing & formatting](writing.md) checks replacements, spoken commands, prompts and cleanup.
 - [Clipboard](clipboard.md) checks restoration, newer copies and the lifetime of a copied WAV.
+- [Try app](try-app.md): drive Settings and feed a WAV on an isolated Linux desktop.

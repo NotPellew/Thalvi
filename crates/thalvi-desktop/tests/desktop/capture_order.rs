@@ -15,12 +15,13 @@ use thalvi_desktop::control::{CommandCapture, command_input};
 use thalvi_desktop::cues::Cue;
 use thalvi_desktop::engine::fakes::{FakeCuePlayer, FakeFrames, FakeWake, FrameFeed, WakeControl};
 use thalvi_desktop::engine::{
-    CaptureOutcome, Engine, EngineHandle, EngineState, FINISH_LIMIT, MIN_HOLD, Parts,
-    READY_TIMEOUT, WakeTrigger,
+    CaptureOutcome, Captured, Engine, EngineHandle, EngineState, FINISH_LIMIT, FrameSource,
+    MIN_HOLD, Parts, READY_TIMEOUT, WakeTrigger,
 };
 use thalvi_desktop::frame::{FRAME_SAMPLES, Frame};
 use thalvi_desktop::hold::HoldInput;
 use thalvi_desktop::metrics::Recorder;
+use thalvi_desktop::recognizer::RELEASE_LIMIT;
 use thalvi_desktop::recognizer::echo::{
     EchoCall, EchoControl, EchoRecognizer, Logged, Shape, marked,
 };
@@ -144,7 +145,11 @@ fn captures() -> impl Strategy<Value = Capture> {
 
 /// Connecting and answering take under a few seconds, or longer than any wait the engine makes.
 fn cases() -> impl Strategy<Value = Case> {
-    let shape = prop_oneof![Just(Shape::Streaming), Just(Shape::Buffered)];
+    let shape = prop_oneof![
+        Just(Shape::Streaming),
+        Just(Shape::Buffered),
+        Just(Shape::Server)
+    ];
     let connect = prop_oneof![14 => 0..1_500_u64, 4 => 1_500..4_000_u64, 1 => 8_500..9_500_u64];
     let lag = prop_oneof![14 => 0..600_u64, 4 => 600..5_000_u64, 1 => 15_500..17_000_u64];
     (
@@ -543,7 +548,13 @@ fn owed(case: &Case, one: &Seen) -> Option<Vec<i16>> {
     let pressed = one.steps.first()?.0;
     let held = Duration::from_millis(released - pressed);
     let inside = Duration::from_millis(case.connect_ms) < READY_TIMEOUT / 2
-        && Duration::from_millis(case.lag_ms) < FINISH_LIMIT / 3;
+        && if case.shape == Shape::Server {
+            // A server session uses the default release_limit; only Parakeet's replaying decoder
+            // returns REPLAYED_RELEASE_LIMIT.
+            Duration::from_millis(case.lag_ms) < RELEASE_LIMIT
+        } else {
+            Duration::from_millis(case.lag_ms) < FINISH_LIMIT / 3
+        };
     (one.hold && !one.cancelled && held >= MIN_HOLD && inside).then(|| {
         one.said
             .iter()
@@ -716,6 +727,20 @@ fn report(case: &Case, seen: &[Seen], rig: &Rig, broken: &Broken) -> String {
     text
 }
 
+/// Runs a capture and finishes its words right after, as the runner does.
+async fn capture(
+    engine: &mut Engine<EchoRecognizer, FakeWake, FakeCuePlayer>,
+    frames: &mut FakeFrames,
+) -> CaptureOutcome {
+    match engine.capture(frames, None).await {
+        Captured::Settled(settled) => settled.outcome,
+        Captured::Finishing(step) => {
+            let over = || engine.end_capture();
+            step.finish(frames.locked(), over).await.outcome
+        }
+    }
+}
+
 async fn drive(case: &Case, commands: bool) -> Result<(), String> {
     let config = DesktopConfig::from_json_str(CONFIG).map_err(|error| error.to_string())?;
     let gate = InputGate::default();
@@ -780,7 +805,7 @@ async fn drive(case: &Case, commands: bool) -> Result<(), String> {
                     .listen(&mut frames)
                     .await
                     .map_err(|error| error.to_string());
-                (trigger, engine.capture(&mut frames, None).await)
+                (trigger, capture(&mut engine, &mut frames).await)
             };
             log.borrow_mut().push(Returned {
                 trigger,
@@ -837,6 +862,28 @@ fn run(case: &Case) -> Result<(), String> {
             .map_err(|error| format!("Control: {error}"))?;
     }
     Ok(())
+}
+
+#[test]
+fn server_keeps_both_phrases_when_they_arrive_after_release() -> Result<(), String> {
+    run(&Case {
+        shape: Shape::Server,
+        connect_ms: 2817,
+        lag_ms: 1,
+        cue_ms: 0,
+        captures: vec![Capture {
+            idle_ms: 0,
+            phase_ms: 64,
+            start: Start::Hold { release_ms: 1680 },
+            // 640 ms between phrases exceeds the server's 600 ms endpoint. Only two precede release.
+            speech: vec![
+                Stretch { gap: 7, frames: 3 },
+                Stretch { gap: 8, frames: 3 },
+                Stretch { gap: 8, frames: 3 },
+            ],
+            cancel_ms: None,
+        }],
+    })
 }
 
 proptest! {

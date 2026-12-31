@@ -922,6 +922,36 @@ mod tests {
     }
 
     #[test]
+    fn the_idle_time_that_frees_memory_is_one_of_four_and_off_leaves_the_file() {
+        let (store, dir) = store("idle-memory");
+        let defaults = store_defaults();
+        let file = || -> Value {
+            serde_json::from_str(&std::fs::read_to_string(&store.path).unwrap()).unwrap()
+        };
+        let mut settings = settings_json(&defaults).unwrap();
+        for minutes in [5, 15, 30, 60] {
+            settings["stt"]["unload_after_minutes"] = json!(minutes);
+            store.save(settings.clone(), &defaults).unwrap();
+            assert_eq!(file()["stt"]["unload_after_minutes"], json!(minutes));
+            let after = store.load().unwrap().stt.unload_after.unwrap();
+            assert_eq!(after.duration(), std::time::Duration::from_mins(minutes));
+        }
+        for refused in [json!(0), json!(10), json!("15")] {
+            settings["stt"]["unload_after_minutes"] = refused.clone();
+            let error = store.save(settings.clone(), &defaults).unwrap_err();
+            assert!(
+                error.contains("stt.unload_after_minutes must be 5, 15, 30 or 60."),
+                "{refused}: {error}"
+            );
+        }
+        settings["stt"]["unload_after_minutes"] = Value::Null;
+        store.save(settings, &defaults).unwrap();
+        let absent = file()["stt"].get("unload_after_minutes").cloned();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(absent, None);
+    }
+
+    #[test]
     fn a_start_writes_the_first_defaults() {
         let dir = std::env::temp_dir().join(format!("thalvi-app-first-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

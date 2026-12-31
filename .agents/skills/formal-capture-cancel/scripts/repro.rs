@@ -13,7 +13,7 @@ use thalvi_desktop::delivery::{Bound, Delivery, Finished};
 use thalvi_desktop::draft::Draft;
 use thalvi_desktop::draft::Drafts;
 use thalvi_desktop::engine::fakes::{FakeFrames, FakeWake};
-use thalvi_desktop::engine::{CaptureOutcome, CuePlayer, Engine, Parts};
+use thalvi_desktop::engine::{CaptureOutcome, Captured, CuePlayer, Engine, FrameSource, Parts};
 use thalvi_desktop::models::ListedSpeech;
 use thalvi_desktop::feed::Feed;
 use thalvi_desktop::frame::Frame;
@@ -399,7 +399,15 @@ async fn closing_capture_local(cancel: bool) {
     let consumed = Mutex::new(Some(consumed));
     let mut requests = Requests::default();
     let driven = drive(
-        engine.capture(&mut frames, None),
+        async {
+            match engine.capture(&mut frames, None).await {
+                Captured::Settled(settled) => settled.outcome,
+                Captured::Finishing(step) => {
+                    let over = || engine.end_capture();
+                    step.finish(frames.locked(), over).await.outcome
+                }
+            }
+        },
         &mut controls,
         || {
             handle.cancel();

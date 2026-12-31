@@ -12,21 +12,23 @@ use serde_json::json;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use super::conclude::Concluded;
 use super::interrupt::{interrupts_capture, take_interrupted_frames};
 use super::live::{
     CueEnd, Done, Heard, Interruption, Live, Ready, Release, Started, Woke, cue_metric,
 };
 use super::release::take_queued_before;
 use super::{
-    CaptureError, CaptureOutcome, CuePlayer, Engine, EngineState, FrameSource, MIN_HOLD,
-    READY_TIMEOUT, WakeDetector, until,
+    CaptureError, CaptureOutcome, Captured, CuePlayer, Engine, EngineState, FinishCancel,
+    Finishing, FrameSource, MIN_HOLD, READY_TIMEOUT, Settled, WakeDetector, until,
 };
 #[cfg(doc)]
 use super::{EngineHandle, WakeTrigger};
 use crate::capture::{CaptureRoute, CaptureSession};
-use crate::cues::{Cue, Mic};
+use crate::cues::{Cue, Cues, Mic};
 use crate::frame::Queued;
-use crate::metrics::Event;
+use crate::hold::Cutoff;
+use crate::metrics::{Dictation, Event, Metrics};
 use crate::recognizer::{Recognizer, RecognizerSession};
 use crate::vad::VadDetector;
 
@@ -57,6 +59,91 @@ async fn download_started(load: &mut Option<watch::Receiver<crate::device::Step>
         return percent;
     }
     pending().await
+}
+
+/// What [`Engine::cue`] plays, for one without the engine.
+pub(super) fn play_cue<C: CuePlayer + 'static>(
+    player: &Rc<C>,
+    cues_on: Cues,
+    cue: Cue,
+    mic: Mic,
+    trigger: Instant,
+) -> LocalBoxFuture<'static, CueEnd> {
+    let player = Rc::clone(player);
+    let on = cues_on.enabled(cue);
+    async move {
+        let started = Instant::now();
+        let result = if on {
+            player.play(cue, mic).await
+        } else {
+            Ok(None)
+        };
+        CueEnd {
+            cue,
+            played: on,
+            took: started.elapsed(),
+            waited: started.saturating_duration_since(trigger),
+            result,
+        }
+    }
+    .boxed_local()
+}
+
+/// One capture from its start until its outcome is known, for the metrics.
+pub(super) struct CaptureFlow {
+    pub(super) dictation: Dictation,
+    source: &'static str,
+    started: Instant,
+    held: Option<Started>,
+    hold_end: Option<&'static str>,
+    held_for: Option<Duration>,
+}
+
+impl CaptureFlow {
+    /// Records how the capture ended.
+    pub(super) fn end(self, metrics: &Metrics, outcome: &CaptureOutcome) {
+        let (flow, mut fields) = match outcome {
+            CaptureOutcome::Accepted(_) => ("ok", json!({"source": self.source})),
+            CaptureOutcome::Cancelled { .. } => ("cancelled", json!({"source": self.source})),
+            CaptureOutcome::Failed { error, .. } => (
+                "failed",
+                json!({"reason": error.kind(), "source": self.source}),
+            ),
+        };
+        let route = match outcome {
+            CaptureOutcome::Accepted(request) => Some(request.route),
+            _ => self.held.as_ref().map(|held| held.route),
+        };
+        if let Some(route) = route {
+            fields["route"] = json!(route.name());
+        }
+        metrics.metric(
+            Event::CaptureFlow,
+            flow,
+            Some(self.started.elapsed()),
+            fields,
+        );
+        if let Some(held) = self.held {
+            metrics.metric(
+                Event::HoldEnd,
+                self.hold_end.unwrap_or("other"),
+                Some(self.held_for.unwrap_or_else(|| held.at.elapsed())),
+                json!({
+                    "dictation": self.dictation.to_string(),
+                    "action": held.action_name(),
+                    "mode": held.mode.name(),
+                }),
+            );
+        }
+        if let Some(reason) = nothing_delivered(outcome) {
+            metrics.metric(
+                Event::WakeNothing,
+                reason,
+                None,
+                json!({"dictation": self.dictation.to_string()}),
+            );
+        }
+    }
 }
 
 /// Why a capture ended with nothing to deliver; `None` when something was.
@@ -131,9 +218,12 @@ where
                 .collect(),
         });
         let keys = std::mem::replace(&mut self.key, input.keys);
-        let result = self.capture(frames, None).await;
+        let settled = match self.capture(frames, None).await {
+            Captured::Settled(settled) => settled,
+            Captured::Finishing(step) => step.finish(frames.locked(), || self.end_capture()).await,
+        };
         self.key = keys;
-        match result {
+        match settled.outcome {
             CaptureOutcome::Accepted(request) => CommandCapture::Settled(request.text),
             CaptureOutcome::Cancelled { dictated } => CommandCapture::Cancelled(dictated),
             CaptureOutcome::Failed {
@@ -150,16 +240,21 @@ where
     ///
     /// Call after [`listen`](Self::listen) returned [`WakeTrigger::Capture`] or
     /// [`WakeTrigger::Key`]. Cancellation through [`EngineHandle::cancel`] applies to this call
-    /// only. Returns to listening in every case. `window` is the app bound at wake, used only to
-    /// choose a writing prompt; `None` when nothing was bound or this desktop names no app.
+    /// only. `window` is the app bound at wake, used only to choose a writing prompt; `None` when
+    /// nothing was bound or this desktop names no app.
+    ///
+    /// Returns to listening once the outcome is settled. An accepted Paste or Write returns as soon
+    /// as its recognizer is released: [`Finishing::finish`] turns its words into the text to deliver,
+    /// and [`end_capture`](Self::end_capture) returns the engine to listening.
     /// Run within a [`tokio::task::LocalSet`] so the ending cue can continue during delivery.
     pub async fn capture(
         &mut self,
         frames: &mut impl FrameSource,
         window: Option<crate::host::WindowApp>,
-    ) -> CaptureOutcome {
+    ) -> Captured<C> {
         self.writing_window = window;
         self.length_stop = super::LengthStop::No;
+        self.ended.set(false);
         self.cancel.borrow_and_update();
         // An adapted detector hears quiet noise as speech; each capture's voice gate starts fresh.
         self.gate_vad = VadDetector::new();
@@ -187,7 +282,7 @@ where
             );
         }
         let route = held.as_ref().map(|held| held.route);
-        let outcome = match self.start(frames, &woke, held.as_ref()).await {
+        let concluded = match self.start(frames, &woke, held.as_ref()).await {
             Ok(Ready {
                 mut live,
                 backlog,
@@ -211,50 +306,55 @@ where
                     .await
             }
         };
-        self.settle_presses(route, &outcome);
+        let flow = CaptureFlow {
+            dictation: woke.dictation,
+            source,
+            started,
+            held,
+            hold_end: self.hold_end.take(),
+            held_for: self.held_for.take(),
+        };
+        match concluded {
+            Concluded::Settled(outcome) => {
+                self.settle_presses(route, &outcome);
+                self.release_capture();
+                flow.end(&self.recorder.metrics(), &outcome);
+                Captured::Settled(Settled {
+                    outcome,
+                    cleanup: std::mem::take(&mut self.cleanup),
+                })
+            }
+            Concluded::Finishing { request, decided } => {
+                let (cancel, cancelled) = FinishCancel::new();
+                Captured::Finishing(Box::new(Finishing {
+                    request,
+                    decided,
+                    rules: Rc::clone(&self.final_text_rules),
+                    language: self.language,
+                    writer: self.writer(cancelled),
+                    cancel,
+                    flow,
+                }))
+            }
+        }
+    }
+
+    /// Ends a capture whose words are finished outside the engine: refuses the presses made since
+    /// and opens the microphone. Call it as [`Finishing::finish`] ends, or before that to
+    /// [`listen`](Self::listen) meanwhile.
+    pub fn end_capture(&mut self) {
+        self.refuse_presses();
+        self.release_capture();
+    }
+
+    fn release_capture(&mut self) {
+        self.ended.set(true);
         while self.ending_cues.try_join_next().is_some() {}
         if self.ending_cues.is_empty() {
             self.gate.set_enabled(true);
         }
         self.level.send_replace(0.0);
         self.set_state(&EngineState::Listening);
-        let route = match &outcome {
-            CaptureOutcome::Accepted(request) => Some(request.route.name()),
-            _ => held.as_ref().map(|h| h.route.name()),
-        };
-        let (flow, mut fields) = match &outcome {
-            CaptureOutcome::Accepted(_) => ("ok", json!({"source": source})),
-            CaptureOutcome::Cancelled { .. } => ("cancelled", json!({"source": source})),
-            CaptureOutcome::Failed { error, .. } => {
-                ("failed", json!({"reason": error.kind(), "source": source}))
-            }
-        };
-        if let Some(route) = route {
-            fields["route"] = json!(route);
-        }
-        self.recorder
-            .metric(Event::CaptureFlow, flow, Some(started.elapsed()), fields);
-        if let Some(held) = held {
-            self.recorder.metric(
-                Event::HoldEnd,
-                self.hold_end.take().unwrap_or("other"),
-                Some(self.held_for.take().unwrap_or_else(|| held.at.elapsed())),
-                json!({
-                    "dictation": woke.dictation.to_string(),
-                    "action": held.action_name(),
-                    "mode": held.mode.name(),
-                }),
-            );
-        }
-        if let Some(reason) = nothing_delivered(&outcome) {
-            self.recorder.metric(
-                Event::WakeNothing,
-                reason,
-                None,
-                json!({"dictation": woke.dictation.to_string()}),
-            );
-        }
-        outcome
     }
 
     /// A future that plays `cue` unless it is switched off; `trigger` is when the event that
@@ -265,29 +365,11 @@ where
         mic: Mic,
         trigger: Instant,
     ) -> LocalBoxFuture<'static, CueEnd> {
-        let player = Rc::clone(&self.cues);
-        let on = self.cues_on.enabled(cue);
-        async move {
-            let started = Instant::now();
-            let result = if on {
-                player.play(cue, mic).await
-            } else {
-                Ok(None)
-            };
-            CueEnd {
-                cue,
-                played: on,
-                took: started.elapsed(),
-                waited: started.saturating_duration_since(trigger),
-                result,
-            }
-        }
-        .boxed_local()
+        play_cue(&self.cues, self.cues_on, cue, mic, trigger)
     }
 
     pub(super) fn cue_metric(&self, event: Event, end: &CueEnd) {
-        let outcome = if end.result.is_ok() { "ok" } else { "error" };
-        cue_metric(&self.recorder.metrics(), event, end, outcome);
+        cue_metric(&self.recorder.metrics(), event, end, end.outcome());
     }
 
     /// Reports a cue that failed to play; the capture goes on without it.
@@ -309,9 +391,9 @@ where
 
     /// Plays the wake cue while the recognizer connects, then returns the open recognition, the
     /// frames that arrived meanwhile (after the cue for a wake word, from the press for a hold, which
-    /// the user talks over), and when the hold's key
-    /// came up in the meantime, if speech was already waiting. A recognizer that loads a model on
-    /// this computer is waited for as long as the load reads from disk, and refused as soon as it
+    /// the user talks over), and when the hold's key came up in the meantime, if speech was already
+    /// waiting and no Stop or Toggle press came first. A recognizer that loads a model on this
+    /// computer is waited for as long as the load reads from disk, and refused as soon as it
     /// downloads.
     #[expect(
         clippy::too_many_lines,
@@ -439,6 +521,11 @@ where
         let Some(session) = session else {
             return Err((Done::Failed(self.not_ready()), decided));
         };
+        // The capture loop takes this press first; until then its place already cuts the backlog.
+        let ending = held.and_then(|held| self.ending_press(held));
+        if ending.is_some() {
+            released = None;
+        }
         self.language = self.final_text_rules.language_hint;
         let buffers_audio = session.buffers_audio();
         let live = Live {
@@ -469,7 +556,9 @@ where
             heard: Heard::default(),
             cues: FuturesUnordered::new(),
             release: held.map_or(Release::Over, |_| Release::Down),
-            cutoff: held.map(|held| held.end.clone()),
+            cutoff: ending
+                .map(Cutoff::at)
+                .or_else(|| held.map(|held| held.end.clone())),
             hold_route: held.map(|held| held.route),
             notice: None,
             submit_preview: None,

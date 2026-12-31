@@ -267,9 +267,8 @@ where
                     self.lag(Event::FinalLag, live.heard.last.take());
                 }
                 let done = self.on_final(live, &text);
-                // A wake capture's upload ends with this final. An armed submit or task goes
-                // through the same pending ending as any other recognizer; paste and write, and
-                // every hold, still end here.
+                // A wake capture's upload ends with this final. An armed submit or task
+                // still waits for its pending ending.
                 let settled_upload = held.is_none()
                     && live.session.buffers_audio()
                     && matches!(live.release, Release::Tail(_))
@@ -282,9 +281,7 @@ where
                 }
                 done.or_else(|| {
                     let released = live.released()?;
-                    // A final covers one stretch of speech. While the recognizer has audio from
-                    // before the release left, this one is not the hold's last word.
-                    if live.session.behind() {
+                    if !live.session.final_completes_input() {
                         return None;
                     }
                     if matches!(live.release, Release::Behind(_)) {

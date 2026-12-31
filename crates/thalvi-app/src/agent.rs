@@ -210,6 +210,8 @@ pub trait Running {
     fn audio(&self) -> watch::Receiver<AudioStatus>;
     /// Whether the next dictation waits for the engine a saved change rebuilds.
     fn rebuilding(&self) -> watch::Receiver<bool>;
+    /// Whether the speech model was unloaded to free memory and nothing has loaded it again.
+    fn unloaded(&self) -> bool;
     /// The latest failure shown, which `copy-error` can report.
     fn last_error(&self) -> Option<Failure>;
     fn control(&self, control: Control);
@@ -495,7 +497,7 @@ fn recognizer_phase(status: &watch::Receiver<Status>, phase: &'static str) -> &'
 }
 
 /// The recognizer that handles the next dictation, and whether it can, as the Recognition page says.
-fn recognizer(config: &DesktopConfig, phase: &str, rebuilding: bool) -> Value {
+fn recognizer(config: &DesktopConfig, phase: &str, rebuilding: bool, unloaded: bool) -> Value {
     let entry = config.stt.entries.active_live();
     let (kind, model) = match &entry.kind {
         LiveKind::Realtime(_) => ("realtime", None),
@@ -507,6 +509,7 @@ fn recognizer(config: &DesktopConfig, phase: &str, rebuilding: bool) -> Value {
     let ready = match phase {
         "paused" | "loading" | "failed" => phase,
         _ if rebuilding => "loading",
+        _ if unloaded => "unloaded",
         _ => "ready",
     };
     let mut recognizer = json!({"name": entry.name, "kind": kind, "status": ready});
@@ -527,7 +530,7 @@ fn state(running: &impl Running) -> String {
         "copy_error": running.last_error().is_some(),
         "feeding": *running.feeding().borrow(),
         "overlay": {"state": overlay_word(&status.borrow(), running.overlay_on())},
-        "recognizer": recognizer(&config, recognizer_phase(&status, phase), *running.rebuilding().borrow()),
+        "recognizer": recognizer(&config, recognizer_phase(&status, phase), *running.rebuilding().borrow(), running.unloaded()),
     });
     match &*status.borrow() {
         Status::Failed {
@@ -1112,6 +1115,7 @@ mod tests {
         updates: watch::Receiver<Status>,
         audio: watch::Sender<AudioStatus>,
         rebuilding: watch::Sender<bool>,
+        unloaded: AtomicBool,
         saves: SyncedConfig,
         /// A Settings save that lands just before the agent's next save.
         settings_save_first: Mutex<Option<Value>>,
@@ -1178,6 +1182,7 @@ mod tests {
                 shown: AtomicUsize::new(0),
                 pages: Mutex::new(Vec::new()),
                 rebuilding: watch::channel(false).0,
+                unloaded: AtomicBool::new(false),
                 feeding: watch::channel(false).0,
                 fed: Mutex::new(Vec::new()),
                 feed_release: Mutex::new(None),
@@ -1245,6 +1250,10 @@ mod tests {
 
         fn rebuilding(&self) -> watch::Receiver<bool> {
             self.rebuilding.subscribe()
+        }
+
+        fn unloaded(&self) -> bool {
+            self.unloaded.load(Ordering::SeqCst)
         }
 
         fn last_error(&self) -> Option<Failure> {
@@ -2646,6 +2655,22 @@ mod tests {
 
         rig.fake.rebuilding.send_replace(false);
         assert_eq!(both(&rig), (json!("capturing"), json!("ready")));
+    }
+
+    #[test]
+    fn a_model_unloaded_to_free_memory_is_no_failure_and_a_pause_still_shows() {
+        let rig = Rig::new("unloaded", "{}");
+        rig.fake.unloaded.store(true, Ordering::SeqCst);
+        let both = |rig: &Rig| {
+            let state = rig.ask(&Request::State);
+            (
+                state["state"].clone(),
+                state["recognizer"]["status"].clone(),
+            )
+        };
+        assert_eq!(both(&rig), (json!("listening"), json!("unloaded")));
+        rig.fake.pause_audio(true);
+        assert_eq!(both(&rig), (json!("paused"), json!("paused")));
     }
 
     #[test]
