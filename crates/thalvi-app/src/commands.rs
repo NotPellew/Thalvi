@@ -5,6 +5,7 @@
     reason = "platform: Tauri's generated IPC adapters pass decoded arguments and State handles by value"
 )]
 
+use std::fmt::Display;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -43,6 +44,16 @@ use crate::switch::{SwitchState, Unavailable};
 use crate::update::Snapshot;
 
 pub mod history;
+
+/// Runs `work` off the UI thread; its error, or `failure` when it could not finish, reaches the UI as plain text.
+async fn blocking<T: Send + 'static, E: Display>(
+    failure: &str,
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || work().map_err(|error| error.to_string()))
+        .await
+        .map_err(|error| format!("{failure}: {error}"))?
+}
 
 #[tauri::command]
 pub fn get_status(state: State<'_, AppState>) -> Status {
@@ -195,11 +206,7 @@ pub async fn open_release_notes(state: State<'_, AppState>) -> Result<(), String
 
 async fn open_web_page(state: &AppState, url: WebUrl) -> Result<(), String> {
     let host = state.host();
-    tauri::async_runtime::spawn_blocking(move || {
-        host.open_url(&url).map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| format!("The page could not be opened: {error}"))?
+    blocking("The page could not be opened", move || host.open_url(&url)).await
 }
 
 #[tauri::command]
@@ -252,31 +259,28 @@ pub async fn copy(
     );
     let text = report.text(unknown_settings);
     let host = state.host();
-    tauri::async_runtime::spawn_blocking(move || {
+    blocking("The report could not be copied", move || {
         host.copy(&text, CopyKind::Requested)
-            .map_err(|error| error.to_string())
     })
     .await
-    .map_err(|error| format!("The report could not be copied: {error}"))?
 }
 
 #[tauri::command]
 pub async fn list_microphones() -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        audio::list_microphones().map_err(|error| error.to_string())
-    })
+    blocking(
+        "The microphones could not be listed",
+        audio::list_microphones,
+    )
     .await
-    .map_err(|error| format!("The microphones could not be listed: {error}"))?
 }
 
 /// Checks that a folder holds a speech model, before it is saved as `stt.model`.
 #[tauri::command]
 pub async fn validate_speech_model_folder(path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        check_folder(Path::new(path.trim())).map_err(|error| error.to_string())
+    blocking("The folder could not be checked", move || {
+        check_folder(Path::new(path.trim()))
     })
     .await
-    .map_err(|error| format!("The folder could not be checked: {error}"))?
 }
 
 /// The catalog wake heads and whether each is downloaded.
@@ -300,11 +304,10 @@ pub async fn wake_models() -> Result<Vec<WakeModelInfo>, String> {
 /// The plain reason a choice cannot be used.
 #[tauri::command]
 pub async fn validate_wake_model_choices(capture: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        validate_wake_model(&capture).map_err(|error| error.to_string())
+    blocking("The wake models could not be checked", move || {
+        validate_wake_model(&capture)
     })
     .await
-    .map_err(|error| format!("The wake models could not be checked: {error}"))?
 }
 
 /// Downloads one catalog wake head, so its badge can show it ready before first use.
@@ -891,11 +894,10 @@ pub async fn open_recordings(state: State<'_, AppState>) -> Result<(), String> {
         );
     }
     let host = state.host();
-    tauri::async_runtime::spawn_blocking(move || {
-        host.open_folder(&folder).map_err(|error| error.to_string())
+    blocking("The folder could not be opened", move || {
+        host.open_folder(&folder)
     })
     .await
-    .map_err(|error| format!("The folder could not be opened: {error}"))?
 }
 
 /// The pending name suggestions and why the last field could not be watched.
@@ -1034,12 +1036,10 @@ pub async fn copy_login_line(app: AppHandle, state: State<'_, AppState>) -> Resu
         return Err("There is no line to copy.".to_owned());
     };
     let host = state.host();
-    tauri::async_runtime::spawn_blocking(move || {
+    blocking("The line could not be copied", move || {
         host.copy(&line, CopyKind::Requested)
-            .map_err(|error| error.to_string())
     })
     .await
-    .map_err(|error| format!("The line could not be copied: {error}"))?
 }
 
 /// Adds or removes the startup entry and remembers the choice; fails unless the OS then holds it as
