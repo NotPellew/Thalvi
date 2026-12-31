@@ -204,7 +204,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: spoken-clips-cache
-          key: spoken-clips-v1-${{ hashFiles('.github/scripts/e2e/gnome/spoken-endings', '.github/scripts/e2e/gnome/spoken-endings-cases', '.github/scripts/e2e/speech') }}
+          key: spoken-clips-v1-${{ hashFiles('.github/scripts/e2e/gnome/spoken-endings-cases', '.github/scripts/e2e/speech') }}
       - if: needs.changes.outputs.bundle != 'false'
         id: apt-week
         run: printf 'week=%s\n' "$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
