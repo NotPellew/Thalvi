@@ -30,7 +30,7 @@ use crate::update::Stop;
 pub(crate) use apply::needs_rebuild;
 use publisher::Publisher;
 use rig::{DesktopRig, Rig};
-use run::{Runner, Shared};
+use run::Runner;
 
 mod apply;
 mod command;
@@ -260,7 +260,6 @@ impl EngineLink {
             problem: None,
         });
         let (feeding_tx, feeding) = watch::channel(false);
-        let (watch_enabled, watch_enabled_rx) = watch::channel(config.stt.learn_from_corrections);
         let (quitting, quitting_rx) = watch::channel(false);
         let (key, key_state) = HoldInput::new();
         let (screen, screen_state) = watch::channel(Screen::default());
@@ -291,8 +290,7 @@ impl EngineLink {
             quitting: quitting_rx,
             last_writing_window,
             learning,
-            watch_enabled,
-            watch_enabled_rx,
+            watch_enabled: watch::Sender::new(config.stt.learn_from_corrections),
             learn_fields: switches.learn_fields,
             paste_keys: switches.paste_keys,
         };
@@ -444,19 +442,21 @@ impl EngineLink {
     }
 }
 
+/// The runner's side of an [`EngineLink`].
 struct RunnerEnds {
     control: mpsc::UnboundedReceiver<Control>,
     publisher: Arc<Publisher>,
     level: Arc<watch::Sender<f32>>,
     audio: watch::Sender<AudioStatus>,
+    /// Whether a file's audio is being fed in place of the microphone's.
     feeding: Arc<watch::Sender<bool>>,
+    /// Whether the hold key is down.
     key: watch::Receiver<KeyState>,
     screen: watch::Receiver<Screen>,
     quitting: watch::Receiver<bool>,
     last_writing_window: Arc<Mutex<Option<WindowApp>>>,
     learning: Arc<Learning>,
     watch_enabled: watch::Sender<bool>,
-    watch_enabled_rx: watch::Receiver<bool>,
     learn_fields: LearnFields,
     paste_keys: SetPasteKeys,
 }
@@ -471,32 +471,9 @@ impl RunnerEnds {
         history: Arc<History>,
         drafts: Arc<Drafts>,
     ) {
-        let _watch_guard = self.watch_enabled_rx;
-        Runner::new(
-            config,
-            delivery,
-            self.control,
-            self.publisher,
-            self.level,
-            self.audio,
-            Shared {
-                rig,
-                key: self.key,
-                screen: self.screen,
-                quitting: self.quitting,
-                history,
-                drafts,
-                feeding: self.feeding,
-                paused,
-                last_writing_window: self.last_writing_window,
-                learning: self.learning,
-                watch_enabled: self.watch_enabled,
-                learn_fields: self.learn_fields,
-                paste_keys: self.paste_keys,
-            },
-        )
-        .run()
-        .await;
+        Runner::new(self, config, paused, rig, delivery, history, drafts)
+            .run()
+            .await;
     }
 }
 

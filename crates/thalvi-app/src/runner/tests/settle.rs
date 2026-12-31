@@ -451,30 +451,16 @@ impl GatedWatch {
         let (link, ends, _) = EngineLink::wire(&on, false);
         let history = Arc::new(History::at(dir.join("history.json")));
         let drafts = Arc::new(Drafts::default());
-        let learning = Arc::new(Learning::default());
+        let learning = Arc::clone(&ends.learning);
         let changed = learning.changed();
         let mut runner = Runner::new(
+            ends,
             on.clone(),
+            true,
+            NoticeRig,
             Arc::clone(&delivery),
-            ends.control,
-            ends.publisher,
-            ends.level,
-            ends.audio,
-            Shared {
-                rig: NoticeRig,
-                key: ends.key,
-                screen: ends.screen,
-                quitting: ends.quitting,
-                history: Arc::clone(&history),
-                drafts: Arc::clone(&drafts),
-                feeding: ends.feeding,
-                paused: true,
-                last_writing_window: ends.last_writing_window,
-                learning: Arc::clone(&learning),
-                watch_enabled: ends.watch_enabled,
-                learn_fields: ends.learn_fields,
-                paste_keys: ends.paste_keys,
-            },
+            Arc::clone(&history),
+            Arc::clone(&drafts),
         );
         runner.set_learning(true);
         Self {
