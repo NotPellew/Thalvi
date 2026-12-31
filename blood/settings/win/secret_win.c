@@ -46,6 +46,9 @@ int32_t thalvi_secret_set(const char *account, size_t length, const char *key, s
     return result;
 }
 
+// Windows never asks the user, so nothing waits.
+void thalvi_secret_stop(void) {}
+
 // One that is gone already is fine.
 int32_t thalvi_secret_delete(const char *account, size_t length) {
     wchar_t target[ROOM], user[ROOM];

@@ -1,5 +1,6 @@
 // The user's API keys in the session's Secret Service, such as GNOME Keyring or KWallet, with the attributes Thalvi gives them,
 // so that both find them. The dictating program has this file too.
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -27,6 +28,13 @@ typedef struct {
 } keyring_t;
 
 typedef enum { WAITS, GIVEN, DISMISSED } prompt_t;
+
+// Set once the program ends.
+static atomic_bool stopped;
+
+void thalvi_secret_stop(void) {
+    stopped = true;
+}
 
 static void close_keyring(keyring_t *k) {
     k->bus = sd_bus_flush_close_unref(k->bus);
@@ -62,13 +70,13 @@ static time_t seconds(void) {
 // Lets the keyring ask the user what it needs to, such as for the password; false when it got no yes.
 static bool prompted(keyring_t *k, const char *path) {
     if (strcmp(path, "/") == 0) return true;
-    if (!k->ask) return false;
+    if (!k->ask || stopped) return false;
     prompt_t answer = WAITS;
     sd_bus_slot *slot = nullptr;
     time_t begun = seconds();
     int err = sd_bus_match_signal(k->bus, &slot, SECRETS, path, PROMPT, "Completed", on_completed, &answer);
     if (err >= 0) err = sd_bus_call_method(k->bus, SECRETS, path, PROMPT, "Prompt", nullptr, nullptr, "s", "");
-    while (err >= 0 && answer == WAITS && seconds() - begun < PROMPT_S) {
+    while (err >= 0 && answer == WAITS && !stopped && seconds() - begun < PROMPT_S) {
         err = sd_bus_process(k->bus, nullptr);
         if (err == 0) err = sd_bus_wait(k->bus, 200000);
     }

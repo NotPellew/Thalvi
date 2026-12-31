@@ -26,4 +26,5 @@ pub struct ScreenLocked {}
 pub const LOCKED_NOTE: str = "Your recording stopped because you locked your screen. Start again if you want to go on."
 pub const LOCKED_KEPT: str = "Your recording stopped because you locked your screen. The words so far are in Last dictation. Start again if you want to go on."
 pub const LOCKED_PASTE: str = "Thalvi stopped pasting because you locked your screen. Part of the text may already be in the window. The whole text is in Last dictation."
+pub const LOCKED_UNPASTED: str = "Nothing was pasted, because you locked your screen. The whole text is in Last dictation."
 pub const LOCKED_CLIP: str = "Your recording stopped because you locked your screen. It is on the clipboard."

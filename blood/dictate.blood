@@ -198,12 +198,12 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>, notes: std.sync.
     let initial = std.sys.Fs.read_text(file.path)?
     let loaded = ensure_words(file.path, initial)
     if !loaded.problem.is_empty() { std.sys.Stdio.eprintln(loaded.problem) }
-    let moved = move_keys(file.path, std.sys.Fs.read_text(file.path)?)
-    if !moved.note.is_empty() { std.sys.Stdio.eprintln(moved.note) }
     let wanted: std.sync.Channel<WakeSettings> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move wanted)
     let news: std.sync.Channel<Supply> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move news)
+    let unlocked: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move unlocked)
     let chat = LocalChat.new(file.data)
     defer LocalChat.release(move chat)
     let speech = LocalSpeech.new()
@@ -225,6 +225,11 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>, notes: std.sync.
         // A sync folder that does not answer must not hold up dictating.
         let syncing = fork { let _ = sync_once(file.path.clone()) }
         defer std.tasks.Task.cancel(move syncing)
+        let unlocking = fork { unlock_keys(file.path); let _ = unlocked.try_send(true) }
+        defer {
+            Secrets.stop()
+            std.tasks.Task.cancel(move unlocking)
+        }
         let orders = speech.orders
         let heard = speech.heard
         let recognizing = fork { recognize(orders, heard, file.data, speech_runtime(file.data)) }
@@ -249,11 +254,11 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>, notes: std.sync.
         }
         // Two at once would both paste.
         std.sys.Fs.make_dir_all(file.data)?
-        std.sys.Fs.with_lock(std.path.join(file.data, LOCK), .ExclusiveNonBlocking) { listen(file, clip, speech, chat, updates, arrival.paused, wanted, news)? }?
+        std.sys.Fs.with_lock(std.path.join(file.data, LOCK), .ExclusiveNonBlocking) { listen(file, clip, speech, chat, updates, arrival.paused, wanted, news, unlocked)? }?
     }
 }
 
-priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpeech, chat: LocalChat, updates: Updates, was_paused: bool, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>)
+priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpeech, chat: LocalChat, updates: Updates, was_paused: bool, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>, unlocked: std.sync.Channel<bool>)
     needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, Installer, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let uses_mic = clip is .None
@@ -270,7 +275,10 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let loaded = ensure_words(file.path, desktop)
     if !loaded.problem.is_empty() { std.sys.Stdio.eprintln(loaded.problem) }
     let json = effective(desktop, loaded.text)
-    let keyed = with_keys(json)
+    // The user is asked to unlock the store beside this, so that the keys and the wake word work meanwhile.
+    let keyed = with_keys(json, [], false)
+    let asking = true
+    let locked = keyed.unread
     let known = keyed.keys.clone()
     let settings = Settings.parse(keyed.text, file.data)?
     Recording.choose(settings.recordings)
@@ -284,7 +292,6 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let overlay = Overlay.new()
     overlay.follow_system()
     overlay.apply(desktop)?
-    if keyed.unread { overlay.show(.Failed(unread_key()), Transcript {}) }
     let detector = load_wake(settings.wake, file.data, wanted)
     let stats = WakeStats {}
     listen_afresh(mut detector, mut stats)
@@ -397,7 +404,9 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             overlay.follow_system()
             let now = file.stamp()
             let words_now = modified(words_path)
-            if now != stamp || words_now != words_stamp {
+            let answered = asking && unlocked.try_recv() is .Ok(_)
+            if answered { asking = false }
+            if now != stamp || words_now != words_stamp || answered && locked {
                 stamp = now
                 words_stamp = words_now
                 try {
@@ -406,7 +415,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                     let keyed = with_keys(effective(desktop, loaded.text), known, false)
                     let next = Settings.parse(keyed.text, file.data)?
                     overlay.apply(desktop)?
-                    if keyed.unread { overlay.show(.Failed(unread_key()), Transcript {}) }
+                    locked = keyed.unread
+                    if locked && !asking { overlay.show(.Failed(unread_key()), Transcript {}) }
                     known = keyed.keys.clone()
                     if next.wake != settings.wake { detector = load_wake(next.wake, file.data, wanted) }
                     if next.keys != settings.keys {
@@ -512,7 +522,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 source.forget()
                 framer = Framer.new(source.rate(), SAMPLE_RATE)
                 listen_afresh(mut detector, mut stats)
-                let again = match picked { .Newest => last.clone(), .Listed(text) => text.clone(), .Nothing => continue }
+                let again = match picked { .Newest => last.clone(), .Listed(text) => text.clone(), .Nothing => continue, .Quit => return }
                 if again.is_empty() {
                     refused_key("nothing_to_paste", .Some(event.mode))
                     overlay.show(.Failed("No dictation to paste yet"), Transcript {})
@@ -556,7 +566,10 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             ScreenLocked {} => {
                 capture.read(mut transcript)
                 capture.read_rest(transcript)
-                withhold(settings, start, settings.endings.corrected(transcript.text()), mut last, mut capture, mut overlay)
+                let said = settings.endings.corrected(transcript.text())
+                // The phrase that would have ended it. A task's may be words of the text.
+                if settings.endings.find(said) is .Some((ending, before)) && ending != .Task { said = before.clone() }
+                withhold(settings, start, said, mut last, mut capture, mut overlay)
             }
             MicError { code } => rescue(settings, start, "The microphone failed.", "error $code", "audio", mut transcript, mut capture, mut overlay)
             MicStalled {} => rescue(settings, start, "The microphone failed.", "it stopped delivering audio", "audio", mut transcript, mut capture, mut overlay)
@@ -583,6 +596,7 @@ priv enum Picked {
     Newest
     Listed(str)
     Nothing
+    Quit
 }
 
 /// How long that key is held before the list opens, how long the list waits for a key in case the release never comes, and how
@@ -620,6 +634,7 @@ priv fn pick(settings: Settings, pressed: KeyEvent, window: u64, keys: Keys, las
             if open { overlay.show(.Picking { rows: rows.clone(), selected }, Transcript {}) }
         }
         if screen.over() || since_ms(touched) >= LIST_CLOSES_MS { picked = .Some(.Nothing) }
+        if TrayItem.Quit.clicked() { picked = .Some(.Quit) }
         if open && since_ms(looked) >= LIST_LOOKS_MS {
             looked = std.sys.Clock.now()
             if DesktopSys.window_front() != window { picked = .Some(.Nothing) }
@@ -1289,7 +1304,7 @@ priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hand
         if asking { overlay.note(.Working("ANSWER YOUR DESKTOP'S QUESTION…"), transcript) }
         overlay.tick(transcript)
     }
-    if screen.over() && landed is .Nowhere | .Unsent { result = LOCKED_PASTE }
+    if screen.over() && landed is .Nowhere | .Unsent && result != LOCKED_UNPASTED { result = LOCKED_PASTE }
     let worked = landed is .Pasted | .Sent | .Copied
     // That it was not cleaned up matters more than that it was pasted.
     if note.is_empty() || !worked { note = result }
@@ -1325,7 +1340,7 @@ priv fn deliver(start: Start, text: str, enter: bool, settings: Settings, links:
     if result == 0 && learns && !enter { learning.follow(text, settings.learning.known) }
     if result < 0 { return (.Nowhere, "The clipboard could not be set, so nothing was pasted") }
     if result == COPIES_ONLY { return (.Copied, "Copied — press Ctrl+V ${if enter { "then Enter" } else { "to paste" }}$unlinked") }
-    if result > 0 && screen.over() { return (.Nowhere, LOCKED_PASTE) }
+    if result > 0 && screen.over() { return (.Nowhere, LOCKED_UNPASTED) }
     if result > 0 { return (.Nowhere, if Lack.Paste.reason() is .Some(why) { "$why The text is copied." } else { "Copied, because the window changed" }) }
     // Nothing continues a text that ends in a line break.
     if !enter { return (if text.ends_with("\n") { .Sent } else { .Pasted }, "Pasted$unlinked") }
