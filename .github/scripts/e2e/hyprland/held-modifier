@@ -32,8 +32,7 @@
 # Rows: "none" (no second keyboard), "keyboard" (second keyboard, full keymap,
 # no modifier held — separates the keyboard's presence from the modifier),
 # Ctrl/Alt/Shift (held with vkhold), and "Ctrl via wtype" (the stub-keymap
-# artifact). A compositor probe A/B/A tests `sendshortcut` itself with and
-# without each keyboard, recorded in OUT_DIR/compositor-probe.txt.
+# artifact).
 #
 # A connected keyboard is not proof a modifier is held, so each proof case also
 # asserts the real state: modwatch.c (built at run time like vkhold) maps a tiny
@@ -171,7 +170,7 @@ save_state() { tail -n 1 "$out/watch.jsonl" > "$1" 2>/dev/null || true; }
 # 0.53.3 write "active_layout_index": none (unquoted), which no JSON parser
 # accepts; a vkhold keyboard keeps the JSON valid. The app itself sends no
 # keyboard input in this flow (the paste is a sendshortcut, and "paste that"
-# sends no Enter), so every virtual keyboard here is a hold or a probe.
+# sends no Enter), so every virtual keyboard here is a hold.
 vk_keyboards() { "$rig" hypr "$run" devices -j 2>/dev/null | { grep -c 'hl-virtual-keyboard' || true; }; }
 keyboards_above() { (( $(vk_keyboards) > $1 )); }
 keyboards_at() { (( $(vk_keyboards) == $1 )); }
@@ -332,48 +331,6 @@ await 10 "a held modifier to register a second keyboard" keyboards_above "$base_
 hold_end
 await 10 "the held modifier to release its keyboard" keyboards_at "$base_keyboards"
 printf 'usable: input reaches both targets; vkhold hold registers and releases (virtual keyboards at rest=%s)\n' "$base_keyboards" | tee "$out/usability.txt"
-
-# --- compositor probe ------------------------------------------------------------
-# What does sendshortcut itself do with each keyboard connected? Rows into the
-# victim terminal with an explicit keycode (38 = "a" in the us keymap) and with
-# the key name, recording reply and read-back per row. This separates the
-# compositor's behavior from the app's keymap fallback, which the end-to-end
-# rows alone cannot distinguish, and records the wtype stub-keymap artifact.
-probe_row() {
-  local name=$1 setup=$2 shortcut=$3 out base
-  : > "$run/out/typed.txt"
-  base=$(vk_keyboards)
-  if [[ -n $setup ]]; then
-    "$rig" hypr "$run" dispatch exec "$setup" > /dev/null
-    await 10 "the probe keyboard to register ($name)" keyboards_above "$base"
-  fi
-  out=$("$rig" hypr "$run" dispatch sendshortcut "$shortcut" 2>&1 || true)
-  # Bounded wait for the read-back; a row that delivers nothing waits it out.
-  await 3 "the probe key to arrive ($name)" test -s "$run/out/typed.txt" || true
-  printf '%s: reply=[%s] typed=[%s]\n' "$name" "$out" "$(cat "$run/out/typed.txt")"
-  if [[ -n $setup ]]; then
-    hold_end
-    await 10 "the probe keyboard to release ($name)" keyboards_at "$base"
-  fi
-}
-
-compositor_probe() {
-  local victim
-  victim=$(victim_address)
-  "$rig" hypr "$run" dispatch focuswindow "address:$victim" > /dev/null
-  await 10 "the victim terminal to take focus (probe)" focused_is "$victim"
-  {
-    probe_row "no keyboard, code:38" "" ",code:38,address:$victim"
-    probe_row "wtype stub keymap, code:38" "wtype -s 30000" ",code:38,address:$victim"
-    probe_row "vkhold full keymap, code:38" "/home/rig/e2e/vkhold 0" ",code:38,address:$victim"
-    probe_row "vkhold full keymap, ctrl held, code:38" "/home/rig/e2e/vkhold 4" ",code:38,address:$victim"
-    probe_row "no keyboard again, code:38" "" ",code:38,address:$victim"
-    probe_row "wtype stub keymap, name a" "wtype -s 30000" ",a,address:$victim"
-  } | tee "$out/compositor-probe.txt"
-  : > "$run/out/typed.txt"
-}
-
-compositor_probe
 
 # --- the cases -------------------------------------------------------------------
 
