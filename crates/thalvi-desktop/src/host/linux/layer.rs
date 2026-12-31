@@ -25,7 +25,7 @@ use wayland_client::{Connection, Proxy, QueueHandle};
 use crate::host::{HostError, OVERLAY_TITLE, OverlayFrame};
 
 use super::hyprland;
-use super::place::{self, Configure, Seat};
+use super::place::{self, Configure, Step};
 
 type Outputs = Mutex<Vec<(String, wl_output::WlOutput)>>;
 
@@ -161,39 +161,27 @@ impl Layer {
     /// on the one already placed. A configure still outstanding leaves it unplaced, so the caller
     /// retries later instead of waiting here.
     fn step(&mut self, frame: &OverlayFrame, show: bool) -> Result<(), HostError> {
-        self.drain();
-        let (_, step) = match self.surfaces.get_mut(&self.target) {
-            None => place::show_step(Seat::None, []),
-            Some(surface) => {
-                let seat = surface.since.map_or(Seat::Placed, |since| Seat::Pending {
-                    waited: since.elapsed(),
-                });
-                place::show_step(seat, surface.configures.drain(..))
-            }
-        };
-        match step {
-            place::Step::Create if show => {
-                self.make_surface()?;
-                return self.step(frame, false);
-            }
-            place::Step::NotYet => return Err(failed("the layer surface is not placed yet")),
-            place::Step::Create => return Err(failed("Hyprland did not place it")),
-            place::Step::Attach { gave_up: true } => {
-                // Keep the surface: a later show draws onto it instead of leaving another layer.
-                if let Some(surface) = self.surfaces.get_mut(&self.target) {
-                    surface.since = None;
-                }
-                return Err(failed("Hyprland did not place it"));
-            }
-            place::Step::Closed => {
-                self.surfaces.remove(&self.target);
-                return Err(failed("the layer surface closed"));
-            }
-            place::Step::Attach { gave_up: false } => {}
+        if show && !self.surfaces.contains_key(&self.target) {
+            self.make_surface()?;
         }
+        self.drain();
         let Some(surface) = self.surfaces.get_mut(&self.target) else {
             return Err(failed("Hyprland did not place it"));
         };
+        let waited = surface.since.map(|since| since.elapsed());
+        match place::step(waited, surface.configures.drain(..)) {
+            Step::Attach => {}
+            Step::NotYet => return Err(failed("the layer surface is not placed yet")),
+            Step::GaveUp => {
+                // Keep the surface: a later show draws onto it instead of leaving another layer.
+                surface.since = None;
+                return Err(failed("Hyprland did not place it"));
+            }
+            Step::Closed => {
+                self.surfaces.remove(&self.target);
+                return Err(failed("the layer surface closed"));
+            }
+        }
         surface.since = None;
         let layer = &surface.layer;
         let (width, height) = (
