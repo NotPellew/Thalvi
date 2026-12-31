@@ -353,7 +353,9 @@ static void handle(const char *event) {
     if (sscanf(event + 8 + strlen(keys.prefix), "%u-%7s", &at, what) != 2 || at >= keys.count) return;
     row_t *row = &keys.rows[at];
     if (strcmp(what, "down") == 0) {
-        if (!row->down) report(at, true);
+        // Hyprland keeps back a release while the screen is locked, so the key may still count as down.
+        if (row->down) report(at, false);
+        report(at, true);
         row->down = row->hold;
     } else if (row->down) {
         report(at, false);
