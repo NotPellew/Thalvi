@@ -163,7 +163,7 @@ describe("the settings stylesheets", () => {
   });
 
   const sharedDefinitions = new Set([
-    ...Array.from(settingsLooksCss.matchAll(/(--[\w-]+):/g), (match) => match[1]),
+    ...Array.from((themeCss + settingsLooksCss).matchAll(/(--[\w-]+):/g), (match) => match[1]),
     ...Object.entries(palettes).flatMap(([look, schemes]) =>
       Object.keys(schemes.dark).map((role) => `--palette-${look}-${role.replaceAll("_", "-")}`),
     ),
@@ -192,11 +192,13 @@ describe("the settings stylesheets", () => {
     Object.fromEntries(Array.from(css.matchAll(previews), ([, name = "", value = ""]) => [name, value.trim()]));
 
   it.each([
+    ["gunmetal", gunmetalCss],
     ["holo", holoCss],
     ["neon", neonCss],
     ["plain", plainCss],
-  ] as const)("the %s window previews every look as the gunmetal window does", (_look, css) => {
-    expect(previewValues(css)).toEqual(previewValues(gunmetalCss));
+  ] as const)("the %s window previews every look with the shared values", (_look, css) => {
+    expect(Object.keys(previewValues(themeCss))).toContain("--lk-plain-accent");
+    expect(previewValues(css)).toEqual({});
   });
 
   const plainValues = new Map(
