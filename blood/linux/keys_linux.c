@@ -1,5 +1,6 @@
 // The user's keys, as Hyprland binds that announce a press and a release on its event socket. Every call
 // comes from the same thread.
+#include "clipboard_linux.h"
 #include "desktop.h"
 #include "hyprland.h"
 #include "overlay_linux.h"
@@ -266,6 +267,18 @@ static void note_enter(void) {
     entered[at].time = keys.now;
 }
 
+void hyprland_key_guard(void) {
+    // What `start_guard` sends first. Without it the app died before it bound a key.
+    if (!clipboard_receive(STDIN_FILENO, &keys, sizeof keys)) _exit(1);
+    char byte;
+    while (read(STDIN_FILENO, &byte, 1) < 0 && errno == EINTR) {}
+    leave_list();
+    for (uint32_t i = 0; i < keys.count; i++) give_back(&keys.rows[i]);
+    for (uint32_t i = 0; i < ARROWS; i++) give_back(&keys.arrows[i]);
+    for (uint32_t i = 0; i < ENTERS; i++) give_back(&keys.enters[i]);
+    _exit(0);
+}
+
 // Hyprland keeps a bind after its program ends, however that happens, so a process that outlives this
 // one removes them: it waits until this process closes the pipe or dies.
 static bool start_guard(void) {
@@ -275,23 +288,21 @@ static bool start_guard(void) {
     if (keys.guard_pid == 0) {
         setsid();
         // So that `pkill thalvi` leaves it alive to clean up.
-        prctl(PR_SET_NAME, "blood-key-guard");
+        prctl(PR_SET_NAME, KEY_GUARD_NAME);
         signal(SIGHUP, SIG_IGN);
         signal(SIGINT, SIG_IGN);
         signal(SIGTERM, SIG_IGN);
         dup2(ends[0], STDIN_FILENO);
         close_range(STDOUT_FILENO, ~0U, 0);
-        char byte;
-        while (read(STDIN_FILENO, &byte, 1) < 0 && errno == EINTR) {}
-        leave_list();
-        for (uint32_t i = 0; i < keys.count; i++) give_back(&keys.rows[i]);
-        for (uint32_t i = 0; i < ARROWS; i++) give_back(&keys.arrows[i]);
-        for (uint32_t i = 0; i < ENTERS; i++) give_back(&keys.enters[i]);
-        _exit(0);
+        open("/dev/null", O_RDWR);
+        dup(STDOUT_FILENO);
+        helper_begin(KEY_GUARD_NAME);
+        hyprland_key_guard();
     }
     close(ends[0]);
     keys.guard = ends[1];
-    if (keys.guard_pid > 0) return true;
+    // The pipe has room for all of it.
+    if (keys.guard_pid > 0 && write(keys.guard, &keys, sizeof keys) == (ssize_t)sizeof keys) return true;
     close(keys.guard);
     keys.guard = -1;
     return false;

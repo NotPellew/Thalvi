@@ -61,6 +61,16 @@ DESKTOP_CALLS(DECLARE_GNOME)
 #undef DECLARE_HYPRLAND
 #undef DECLARE_GNOME
 
+// The processes that outlive this one or its models.
+#define CLIPBOARD_NAME "blood-clipboard"
+#define KEY_GUARD_NAME "blood-key-guard"
+
+// Has a forked child begin this program anew as the process `name`, with only its standard input: a fork shares the memory of the
+// speech model and would hold it after the app freed it. Returns when that fails.
+void helper_begin(const char *name);
+
 const char *gnome_lacks(int32_t what);
 void hyprland_clipboard_serve(void);
 void gnome_clipboard_serve(void);
+// The work of the process that gives the keys back. It never returns.
+[[noreturn]] void hyprland_key_guard(void);

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -38,6 +39,20 @@ const desktop_t *desktop(void) {
 
 #define PASS_ON(result, name, parameters, arguments) result thalvi_##name parameters { return desktop()->name arguments; }
 DESKTOP_CALLS(PASS_ON)
+
+void helper_begin(const char *name) {
+    execv("/proc/self/exe", (char *const[]){(char *)name, nullptr});
+}
+
+// Runs before the program itself, which a helper never reaches.
+[[gnu::constructor]] static void run_helper(int count, char **arguments) {
+    if (count != 1) return;
+    bool clipboard = strcmp(arguments[0], CLIPBOARD_NAME) == 0;
+    if (!clipboard && strcmp(arguments[0], KEY_GUARD_NAME) != 0) return;
+    prctl(PR_SET_NAME, arguments[0]);
+    if (clipboard) desktop()->clipboard_serve();
+    else hyprland_key_guard();
+}
 
 // Writes why this desktop lacks something and returns the length, or 0 when it does not.
 uint64_t thalvi_app_lacks(int32_t what, char *out, size_t room) {
