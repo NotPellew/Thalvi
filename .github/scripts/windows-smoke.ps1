@@ -395,13 +395,6 @@ function Invoke-FileDelivery {
         (ConvertTo-DictationComparable $read.text) -eq (ConvertTo-DictationComparable $expected)
     } 'Notepad to show the timing fixture' 180
     Wait-Until { @(Get-DeliveryMs $metrics).Count -gt $before } 'the Notepad delivery timing' 30
-    return @{ ms = (Get-DeliveryMs $metrics | Select-Object -Last 1) }
-  }
-
-  function Set-CorrectionLearning([bool]$Enabled) {
-    $change = @{ stt = @{ learn_from_corrections = $Enabled } } | ConvertTo-Json -Compress
-    $reply = Read-Thalvi settings set $change
-    if ($reply.ok -ne $true) { throw "Could not set Learn from my corrections: $($reply | ConvertTo-Json -Compress)" }
   }
 
   function Invoke-Clipboard([string]$Mode) {
@@ -507,7 +500,6 @@ function Invoke-FileDelivery {
     }
 
     $metrics = Join-Path $env:LOCALAPPDATA 'thalvi\recordings\metrics.jsonl'
-    $before = @(Get-DeliveryMs $metrics).Count
     $fed = Read-Thalvi feed $wav
     if ($fed.ok -ne $true) { throw "thalvi-desktop feed was refused: $($fed | ConvertTo-Json -Compress)" }
     $script:shellNotice = ''
@@ -697,19 +689,6 @@ function Invoke-FileDelivery {
         }
       }
       Write-StepNote 'Watched field check: passed. Neither app log holds it.'
-
-      Set-CorrectionLearning $false
-      try {
-        $learningOff = Invoke-NotepadPaste
-      } finally {
-        Set-CorrectionLearning $true
-      }
-      if ($learningOff.error) {
-        Write-StepNote "Delivery timing with learning on: $($learningOn.ms) ms. Delivery timing without learning: not run. $($learningOff.error)"
-      } else {
-        $delta = $learningOn.ms - $learningOff.ms
-        Write-StepNote "Notepad deliver host call with learning on: $($learningOn.ms) ms. With learning off: $($learningOff.ms) ms. On minus off: $delta ms."
-      }
     }
     . (Join-Path $PSScriptRoot 'e2e/windows/control.ps1')
   } finally {
