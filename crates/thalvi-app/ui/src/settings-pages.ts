@@ -342,6 +342,13 @@ function say(target: HTMLElement, message: string): void {
   target.hidden = message === "";
 }
 
+/** A rejection handler that shows the error in `target`. */
+function sayError(target: HTMLElement): (error: unknown) => void {
+  return (error) => {
+    say(target, errorText(error));
+  };
+}
+
 function listText(values: readonly string[]): string {
   return values.join(", ");
 }
@@ -628,9 +635,7 @@ function endingsTable({ settings, controls, apply }: PageContext): HTMLElement {
     say(problem, "");
     return apply((next) => {
       edit(next.endings);
-    }).then(render, (error: unknown) => {
-      say(problem, errorText(error));
-    });
+    }).then(render, sayError(problem));
   }
 
   let removes: [string, HTMLButtonElement][] = [];
@@ -911,16 +916,12 @@ function learning({ settings, controls, backend, apply, reloadWordList }: PageCo
       ...next.suggestions.map(({ word, heard }) => {
         const add = button("Add", () => {
           say(problem, "");
-          backend.acceptSuggestion(word).then(reloadWordList, (error: unknown) => {
-            say(problem, errorText(error));
-          });
+          backend.acceptSuggestion(word).then(reloadWordList, sayError(problem));
         });
         add.setAttribute("aria-label", `Add ${word}`);
         const dismiss = button("Dismiss", () => {
           say(problem, "");
-          backend.dismissSuggestion(word).catch((error: unknown) => {
-            say(problem, errorText(error));
-          });
+          backend.dismissSuggestion(word).catch(sayError(problem));
         }, "quiet");
         dismiss.setAttribute("aria-label", `Dismiss ${word}`);
         return el("div", { class: "suggestion", "data-word": word },
@@ -1160,9 +1161,7 @@ function keybindRow(
     clear();
     apply((next) => {
       next.keys.splice(index, 1);
-    }).then(rebuilt, (error: unknown) => {
-      say(problem, errorText(error));
-    });
+    }).then(rebuilt, sayError(problem));
   }, "destructive");
   const editorId = `keys-editor-${String(index + 1)}`;
   const editor = el("div", { class: "trow keys-editor", id: editorId, role: "group", "aria-label": `Edit ${label}`, hidden: true },
@@ -1225,17 +1224,13 @@ function gnomeKeys(backend: Backend): { node: HTMLElement; show: (grant: KeyGran
   };
   const setUp = button("Set up keys in GNOME…", () => {
     clear();
-    backend.setUpKeys().catch((error: unknown) => {
-      say(problem, errorText(error));
-    });
+    backend.setUpKeys().catch(sayError(problem));
   });
   const change = button("Change in GNOME…", () => {
     clear();
     backend.changeKeys().then((opened) => {
       if (!opened) say(where, "Change them in GNOME’s own Settings: Apps → Thalvi → Global Shortcuts.");
-    }, (error: unknown) => {
-      say(problem, errorText(error));
-    });
+    }, sayError(problem));
   });
   const hint = el("small", {});
   const node = row("Keys in GNOME", null, el("span", { class: "stack" }, setUp, change, where, problem), el("div", {}, hint, failure));
@@ -1297,9 +1292,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
           () => {
             render();
           },
-          (error: unknown) => {
-            say(problem, errorText(error));
-          },
+          sayError(problem),
         );
       },
       () => {
@@ -1315,9 +1308,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
       () => {
         render(0);
       },
-      (error: unknown) => {
-        say(problem, errorText(error));
-      },
+      sayError(problem),
     );
   }, "destructive");
   render();
@@ -1395,9 +1386,7 @@ function audioPaste({ keyGrant, settings, controls, apply, backend }: PageContex
   const problem = note();
   const setAudio = (change: (audio: Settings["audio"]) => Settings["audio"]): Promise<void> => {
     say(problem, "");
-    return apply((next) => { next.audio = change(next.audio); }).then(render, (error: unknown) => {
-      say(problem, errorText(error));
-    });
+    return apply((next) => { next.audio = change(next.audio); }).then(render, sayError(problem));
   };
   const toggle = controls.toggle(settings.audio.paste, (wanted) => apply((next) => {
     next.audio = { ...next.audio, paste: wanted };
@@ -1454,9 +1443,7 @@ function audioPaste({ keyGrant, settings, controls, apply, backend }: PageContex
         return;
       }
       add(app.app);
-    }, (error: unknown) => {
-      say(problem, errorText(error));
-    });
+    }, sayError(problem));
   }, "quiet");
   render();
   return [
@@ -1661,9 +1648,7 @@ function speech(context: PageContext): SpeechRows {
     if (switching === null) return;
     cancelledByUser = true;
     busy(cancelLighter, true);
-    backend.cancelSpeechDownload(switching).catch((error: unknown) => {
-      say(lighterProblem, errorText(error));
-    });
+    backend.cancelSpeechDownload(switching).catch(sayError(lighterProblem));
   }, "quiet");
   cancelLighter.hidden = true;
   const lighter = button("Use the lighter model", () => {
@@ -2473,9 +2458,7 @@ function speech(context: PageContext): SpeechRows {
           closeEditor();
           checkWordList();
         })
-        .catch((error: unknown) => {
-          say(message, errorText(error));
-        });
+        .catch(sayError(message));
     }, "primary");
     const cancel = button("Cancel", () => {
       closeEditor();
@@ -2509,9 +2492,7 @@ function speech(context: PageContext): SpeechRows {
           const edits = Array.from(servers.values(), (server) => server.edit);
           focusOrSearch(edits[position] ?? edits.at(-1) ?? addServer);
         },
-        (error: unknown) => {
-          say(message, errorText(error));
-        },
+        sayError(message),
       );
     };
     const label = `Remove ${entry.name}`;
@@ -2637,9 +2618,7 @@ function speech(context: PageContext): SpeechRows {
       const hadFocus = document.activeElement === clearWritingKey;
       clearWritingKey.hidden = true;
       if (hadFocus) input.focus();
-    }, (error: unknown) => {
-      say(clearProblem, errorText(error));
-    });
+    }, sayError(clearProblem));
   }, "destructive");
   clearWritingKey.hidden = writing?.has_key !== true;
   const writingKeyField = { node: el("div", { class: "stack" }, writingKey.node, clearWritingKey, writingKeyWarning, clearProblem), field: writingKey.field };
@@ -2715,9 +2694,7 @@ function speech(context: PageContext): SpeechRows {
           setOpenings((known) => known.map((other) => (other.phrase === opening.phrase ? { ...other, prompt: value } : other)), false),
         { rows: 5, label: `Prompt for “${opening.phrase}”` });
         const remove = button("Remove", () => {
-          void setOpenings((known) => known.filter((other) => other.phrase !== opening.phrase)).catch((error: unknown) => {
-            say(openingProblem, errorText(error));
-          });
+          void setOpenings((known) => known.filter((other) => other.phrase !== opening.phrase)).catch(sayError(openingProblem));
         }, "destructive");
         remove.setAttribute("aria-label", `Remove “${opening.phrase}”`);
         return el("div", { class: "stack wide" }, el("div", { class: "trow" }, el("span", { class: "phrase" }, `“${opening.phrase}”`), remove), prompt.node);
@@ -2744,9 +2721,7 @@ function speech(context: PageContext): SpeechRows {
       if (!(settings.writing?.openings ?? []).some((known) => known.phrase === phrase)) return;
       input.value = "";
       input.focus();
-    }, (error: unknown) => {
-      say(openingProblem, errorText(error));
-    });
+    }, sayError(openingProblem));
   });
   const openingsField = el(
     "div",
@@ -2798,9 +2773,7 @@ function speech(context: PageContext): SpeechRows {
       }), { label: `Title contains for “${style.app}”`, placeholder: "—" });
       const prompt = controls.text(style.prompt, (value) => update((other) => ({ ...other, prompt: value })), { rows: 4, label: `Prompt for app “${style.app}”` });
       const remove = button("Remove", () => {
-        void setAppStyles((known) => known.filter((_, at) => at !== index)).catch((error: unknown) => {
-          say(appStyleProblem, errorText(error));
-        });
+        void setAppStyles((known) => known.filter((_, at) => at !== index)).catch(sayError(appStyleProblem));
       }, "destructive");
       remove.setAttribute("aria-label", `Remove app style for “${style.app}”`);
       return el("div", { class: "stack wide", "data-entry": "" }, el("div", { class: "trow kind-add" }, miniField("App", app), miniField("Title contains (optional)", title), remove), miniField("Prompt", prompt));
@@ -2825,9 +2798,7 @@ function speech(context: PageContext): SpeechRows {
       titleInput.value = "";
       addRow.hidden = true;
       byName.focus();
-    }, (error: unknown) => {
-      say(appStyleProblem, errorText(error));
-    });
+    }, sayError(appStyleProblem));
   });
   const addRow = el("div", { class: "trow kind-add", hidden: true }, miniField("App", newApp), miniField("Title contains (optional)", newTitle), add);
   const byName = button("Add by name", () => {
@@ -2848,9 +2819,7 @@ function speech(context: PageContext): SpeechRows {
       titleInput.value = current.title;
       addRow.hidden = false;
       titleInput.focus();
-    }, (error: unknown) => {
-      say(appStyleProblem, errorText(error));
-    });
+    }, sayError(appStyleProblem));
   }, "quiet");
   if (context.appStylesUnavailable !== null) {
     appStylesField.prepend(unavailable({ kind: "unavailable", reason: context.appStylesUnavailable, line: null }));
@@ -3413,9 +3382,7 @@ function unavailable({ reason, line }: Extract<SwitchState, { kind: "unavailable
         .then(() => {
           copyButton.textContent = "Copied";
         })
-        .catch((error: unknown) => {
-          say(problem, errorText(error));
-        });
+        .catch(sayError(problem));
     });
     node.append(el("code", { class: "line" }, line), copyButton, problem);
   }
@@ -3455,9 +3422,7 @@ function recordings({ settings, backend, controls, apply }: PageContext): Record
   const problem = note();
   const open = button("Open folder", () => {
     say(problem, "");
-    backend.openRecordings().catch((error: unknown) => {
-      say(problem, errorText(error));
-    });
+    backend.openRecordings().catch(sayError(problem));
   });
   const recording = (kind: keyof Settings["recordings"], label: string, hint: string): HTMLElement =>
     row(`${label} recording`, hint,
@@ -3577,17 +3542,13 @@ function lastDictation({ backend, live }: PageContext, deleted: () => void): { r
     backend.deleteDraft(current.id).then(() => {
       refresh();
       deleted();
-    }, (error: unknown) => {
-      say(problem, errorText(error));
-    });
+    }, sayError(problem));
   }, "Delete the last dictation");
   const editor = el("div", { class: "stack wide", hidden: true }, newer, outcome, text, heardLine, beforeCleanupLine, el("span", { class: "trow" }, copy, reset, useBeforeCleanup, remove), done);
 
   function saveEdit(): void {
     latestRefresh += 1;
-    backend.editDraft(text.value).catch((error: unknown) => {
-      say(problem, errorText(error));
-    });
+    backend.editDraft(text.value).catch(sayError(problem));
   }
   function sync(): void {
     if (current === null) return;
@@ -3683,9 +3644,7 @@ function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement
     done.then(() => {
       refresh();
       last.refresh();
-    }, (error: unknown) => {
-      say(problem, errorText(error));
-    });
+    }, sayError(problem));
   }
   const before = live.opened;
   live.opened = (id) => {
@@ -3744,9 +3703,7 @@ function about({ backend }: PageContext, build: Promise<BuildInfo>): HTMLElement
       link.addEventListener("click", (event) => {
         event.preventDefault();
         say(problem, "");
-        backend.openBuildPullRequest().catch((error: unknown) => {
-          say(problem, errorText(error));
-        });
+        backend.openBuildPullRequest().catch(sayError(problem));
       });
       testBuild.append(document.createTextNode("Test build · "), link, document.createTextNode(` · ${info.test.commit}`));
       testBuild.hidden = false;
@@ -3815,15 +3772,11 @@ function updates({ settings, backend, controls, live, apply }: PageContext, buil
     .catch(() => undefined);
   const check = button("Check for updates", () => {
     say(problem, "");
-    backend.checkForUpdates().catch((error: unknown) => {
-      say(problem, errorText(error));
-    });
+    backend.checkForUpdates().catch(sayError(problem));
   }, "primary");
   const notes = button("Release notes", () => {
     say(problem, "");
-    backend.openReleaseNotes().catch((error: unknown) => {
-      say(problem, errorText(error));
-    });
+    backend.openReleaseNotes().catch(sayError(problem));
   }, "quiet");
   notes.hidden = true;
 
@@ -3863,9 +3816,7 @@ function updates({ settings, backend, controls, live, apply }: PageContext, buil
       show(latest);
     })
     .catch(() => undefined);
-  backend.getUpdateState().then(show, (error: unknown) => {
-    say(problem, errorText(error));
-  });
+  backend.getUpdateState().then(show, sayError(problem));
   live.update = show;
   show(latest);
 
