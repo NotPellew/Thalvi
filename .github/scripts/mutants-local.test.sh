@@ -7,6 +7,7 @@
 set -euo pipefail
 
 script="$(cd "$(dirname "$0")" && pwd)/mutants-local"
+scripts=$(dirname "$script")
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 status=0
@@ -103,6 +104,9 @@ if "$script" > "$scratch/out1" 2>&1; then
   check_isolated_env 'default base' 1
   block=$(awk '/^args: /{ n++ } n == 1 ' "$CARGO_LOG" 2>/dev/null || true)
   [[ $block == *'--in-diff'* ]] || fail 'default base: missing --in-diff'
+  expected_timeout=$(sed -n 's/^MUTANTS_TIMEOUT=//p' "$scripts/mutants-timeout")
+  [[ -n $expected_timeout && $block == *"--timeout $expected_timeout"* ]] ||
+    fail "default base: --timeout does not match mutants-timeout ($expected_timeout)"
   [[ $block == *'diff-content-begin'* && $block == *'+fn changed() {}'* ]] ||
     fail 'default base: the diff is not origin/main...HEAD'
   grep -Fxq "runner: $repo/.github/scripts/capped" <<< "$block" ||
