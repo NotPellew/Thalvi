@@ -22,6 +22,8 @@ pub struct Capture {
     priv spoke: bool = false
     priv answered: bool = false
     priv connected: bool = false
+    /// Whether the model on this computer has to be loaded again, because its memory was freed.
+    pub reloads: bool = false
     /// Whether an ending waits, and whether its quiet goes on.
     priv armed: bool = false
     priv counting: bool = false
@@ -105,6 +107,7 @@ priv fn Capture.connection(mut c: Capture, outcome: str) needs { Recording, std.
     if c.connected { return }
     c.connected = true
     metric(.TranscriptionReady, outcome, .Some(std.sys.Clock.now() - c.started), [("entry", .Word(c.entry.clone()))])
+    if c.reloads { metric(.ReloadWait, outcome, .Some(std.sys.Clock.now() - c.started), []) }
 }
 
 /// Takes in what the recognizer brought since the last call.

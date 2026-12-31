@@ -54,6 +54,8 @@ pub struct LiveStatus {
     /// Names the user corrected since the program started, and why the last field could not be watched.
     names: Vec<LiveName> = []
     limit: str = ""
+    /// Whether the speech model's memory was freed and nothing has loaded it again.
+    unloaded: bool = false
 }
 
 /// The last dictation, also one that failed or was cancelled.

@@ -293,6 +293,9 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     defer Fields.listen(false)
     // The last text pasted or sent, for the key that pastes it again.
     let last = ""
+    // When the models were used last, and whether their memory was freed since.
+    let used = std.sys.Clock.now()
+    let freed = false
     let packet: Vec<f32> = Vec.filled(MAX_PACKET, 0.0)
     std.sys.Stdio.write_out("${keys.hint()} Ctrl+C quits.\n")?
     let framer = Framer.new(source.rate(), SAMPLE_RATE)
@@ -332,6 +335,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 problem: if told { "The microphone could not be opened. Trying again until it works." } else { "" }
                 names: live_names(learning.suggestions)
                 limit: learning.limit.clone() ?? ""
+                unloaded: freed && settings.recognizer.local() is .Some(_)
             })
         }
         if pause != paused {
@@ -411,6 +415,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                     let local = next.recognizer.local()
                     if local != settings.recognizer.local() {
                         if local is .Some(l) { speech.warm(l) } else { speech.unload() }
+                        used = std.sys.Clock.now()
+                        freed = false
                     }
                     settings = move next
                     Recording.choose(settings.recordings)
@@ -421,6 +427,14 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                     std.sys.Stdio.eprintln("The settings changed.")
                 } catch { _ => std.sys.Stdio.eprintln("The changed settings cannot be used, so the ones before stay.") }
             }
+        }
+        if settings.unload_ms is .Some(limit) && !freed && since_ms(used) >= limit {
+            freed = true
+            let speaks = settings.recognizer.local() is .Some(_)
+            let writes = if settings.writer is .Some(w) { w.here is .Some(_) } else { false }
+            if speaks { speech.unload() }
+            if writes { chat.follow(.None); chat.follow(settings.writer) }
+            if speaks || writes { metric(.ModelUnload, "ok", .None, [("speech", .Word("$speaks")), ("writing", .Word("$writes")), ("idle_minutes", .Count(limit / 60_000))]) }
         }
         match news.try_recv() {
             .Ok(.Arrived) => detector = load_wake(settings.wake, file.data, wanted)
@@ -509,6 +523,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         stats.summarize()
         let capture = Capture.start(start.key, if uses_mic { "microphone" } else { "file" }, settings.entry, source.rate())
         if called { stats.save(capture.folder) }
+        capture.reloads = freed && settings.recognizer.local() is .Some(_)
+        freed = false
         let transcript = Transcript {}
         tell_hearing(true)
         try {
@@ -529,6 +545,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             _ => ?
         }
         tell_hearing(false)
+        used = std.sys.Clock.now()
         Capture.save(move capture)
         // Nobody sees now how it went.
         if is_locked() && overlay.later is .None && (overlay.stage is .Done(_) || overlay.stage is .Failed(_)) { overlay.later = .Some(overlay.stage.clone()) }

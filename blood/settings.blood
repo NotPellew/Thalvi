@@ -21,6 +21,8 @@ pub struct Settings {
     microphone: str
     /// Whether Thalvi may ask GNOME to let it press the paste keys.
     paste_keys: bool
+    /// How many milliseconds the models may stay unused before their memory is freed; `.None` keeps them.
+    unload_ms: Option<u64>
 }
 
 /// `data` is Thalvi's data folder.
@@ -41,6 +43,13 @@ pub fn Settings.parse(json: str, data: str) -> Settings fails { std.json.Bad, No
         wake: WakeSettings.from_settings(json)?
         microphone: std.json.Cursor.new(json).opt_str("microphone")? ?? ""
         paste_keys: std.json.Cursor.new(json).bool_or("gnome_paste", false)?
+        unload_ms: idle_ms(json)?
         keys: keys_from_settings(json, std.os.target() is .Windows)?
     }
+}
+
+priv fn idle_ms(json: str) -> Option<u64> fails { std.json.Bad } {
+    let .Some(stt) = std.json.Cursor.new(json).opt_field("stt")? else { return .None }
+    let .Some(minutes) = stt.opt_field("unload_after_minutes")? else { return .None }
+    .Some(minutes.decode<u64>()? * 60_000)
 }

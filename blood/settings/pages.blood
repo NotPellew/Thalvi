@@ -314,6 +314,14 @@ priv fn recognition(s: App, gnome: bool) -> Vec<Group> {
                 warning: text_at(s.live.news, at("status.limit"), "")
             } },
         ] },
+        Group { title: "Memory", items: [.Row { row: Row {
+            id: "stt.unload_after_minutes", title: "Free memory when idle", hints: ["Unloads the speech and writing models."]
+            control: .Choice {
+                path: at("stt.unload_after_minutes"), picked: number_at(s.store.used, at("stt.unload_after_minutes"), "off")
+                options: [("off", "Off"), ("5", "5 minutes"), ("15", "15 minutes"), ("30", "30 minutes"), ("60", "60 minutes")]
+            }
+            state: if s.live.running && flag_at(s.live.news, at("status.unloaded"), false) { "Speech model: unloaded to free memory. It loads on your next dictation." } else { "" }
+        } }] },
     ]
 }
 
