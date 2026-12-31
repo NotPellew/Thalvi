@@ -12,6 +12,7 @@
 #include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <xkbcommon/xkbcommon.h>
 
 enum { PASTED = 0, COPIED = 1 };
 enum { NOT_OPEN = 1, NOT_FOCUSED = 2, NO_SUCH_KEY = 3 };
@@ -80,13 +81,81 @@ static bool front_is_terminal(void) {
     return false;
 }
 
+// The text between the quotes that follow `name`, from `at` on; cuts `at` there.
+static const char *quoted(char **at, const char *name) {
+    char *start = *at ? strstr(*at, name) : nullptr, *end = start ? strchr(start + strlen(name), '"') : nullptr;
+    *at = end ? end + 1 : nullptr;
+    if (!end) return nullptr;
+    *end = 0;
+    return start + strlen(name);
+}
+
+// The keymap the main keyboard types with: the user's `kb_file`, else the one its layout names describe. Null when Hyprland does not
+// say or it cannot be read.
+static struct xkb_keymap *keymap_in_use(struct xkb_context *context) {
+    char path[PATH_MAX], *set;
+    if (!ask("getoption input:kb_file") || strncmp(reply, "str: ", 5) != 0 || !(set = strstr(reply, "\nset: "))) return nullptr;
+    *set = 0;
+    const char *file = reply + 5;
+    if (strcmp(set + 6, "true") == 0 && *file && strcmp(file, "[[EMPTY]]") != 0) {
+        const char *home = getenv("HOME");
+        bool in_home = strncmp(file, "~/", 2) == 0;
+        // Hyprland takes another path from its config's folder.
+        if (in_home ? !home : *file != '/') return nullptr;
+        snprintf(path, sizeof path, "%s%s", in_home ? home : "", in_home ? file + 1 : file);
+        FILE *opened = fopen(path, "r");
+        if (!opened) return nullptr;
+        struct xkb_keymap *map = xkb_keymap_new_from_file(context, opened, XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+        fclose(opened);
+        return map;
+    }
+    if (!ask("devices")) return nullptr;
+    char *at = strstr(reply, "\n\t\t\trules: r \"");
+    for (char *next = at; next; next = strstr(next + 1, "\n\t\t\trules: r \"")) {
+        char *main = strstr(next, "\n\t\t\tmain: ");
+        if (!main || strncmp(main + 10, "yes", 3) != 0) continue;
+        at = next;
+        break;
+    }
+    struct xkb_rule_names names;
+    names.rules = quoted(&at, " r \"");
+    names.model = quoted(&at, " m \"");
+    names.layout = quoted(&at, " l \"");
+    names.variant = quoted(&at, " v \"");
+    names.options = quoted(&at, " o \"");
+    return at ? xkb_keymap_new_from_names(context, &names, XKB_KEYMAP_COMPILE_NO_FLAGS) : nullptr;
+}
+
+// How `sendshortcut` names the key that types `symbol`. By `name`, Hyprland finds none while Caps Lock is on, and after a layout
+// change the old one. It sends the key in the first layout, and programs match shortcuts against the first Latin one.
+static void name_key(xkb_keysym_t symbol, const char *name, char out[16]) {
+    struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    struct xkb_keymap *map = context ? keymap_in_use(context) : nullptr;
+    snprintf(out, 16, "%s", name);
+    for (xkb_layout_index_t layout = 0; map && layout < xkb_keymap_num_layouts(map); layout++) {
+        for (xkb_keycode_t code = xkb_keymap_min_keycode(map); code <= xkb_keymap_max_keycode(map); code++) {
+            const xkb_keysym_t *symbols;
+            int count = xkb_keymap_key_get_syms_by_level(map, code, layout, 0, &symbols);
+            for (int i = 0; i < count; i++) {
+                if (symbols[i] != symbol) continue;
+                snprintf(out, 16, "code:%u", code);
+                goto found;
+            }
+        }
+    }
+found:
+    xkb_keymap_unref(map);
+    xkb_context_unref(context);
+}
+
 // Presses the paste keys in `window` if it is still in front.
 static bool press_paste(uint64_t window) {
+    char request[128], key[16];
+    name_key(XKB_KEY_v, "V", key);
     if (window == 0 || hyprland_window_front() != window) return false;
-    char request[128];
     // Hyprland sends this to the window itself, so a switch right now cannot misdirect it.
-    snprintf(request, sizeof request, "dispatch sendshortcut %s, V, address:0x%llx",
-        front_is_terminal() ? "CTRL SHIFT" : "CTRL", (unsigned long long)window);
+    snprintf(request, sizeof request, "dispatch sendshortcut %s, %s, address:0x%llx",
+        front_is_terminal() ? "CTRL SHIFT" : "CTRL", key, (unsigned long long)window);
     return hyprland_command(request);
 }
 
@@ -116,9 +185,10 @@ int32_t hyprland_window_paste_file(uint64_t window, const char *path, size_t len
 
 // Presses Enter in `window` if it is still in front.
 int32_t hyprland_window_enter(uint64_t window) {
-    char request[96];
+    char request[96], key[16];
+    name_key(XKB_KEY_Return, "Return", key);
     if (window == 0 || hyprland_window_front() != window) return 1;
-    snprintf(request, sizeof request, "dispatch sendshortcut , Return, address:0x%llx", (unsigned long long)window);
+    snprintf(request, sizeof request, "dispatch sendshortcut , %s, address:0x%llx", key, (unsigned long long)window);
     return hyprland_command(request) ? 0 : 1;
 }
 

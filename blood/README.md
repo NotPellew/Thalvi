@@ -211,7 +211,7 @@ blood build thalvi_settings.main -o thalvi-settings.exe
 ### Linux
 
 Needs Clang 18 or newer, the ALSA headers (`libasound2-dev`), the Wayland client headers (`libwayland-dev`), the headers
-of XCB (`libxcb1-dev`) and systemd (`libsystemd-dev`) and, to dictate, Hyprland or GNOME with XWayland. The tray icon needs a panel with a tray, such as Waybar. The overlay takes its fonts from fixed paths listed in `overlay.blood`: Noto Sans, Liberation Sans or
+of XCB (`libxcb1-dev`), xkbcommon (`libxkbcommon-dev`) and systemd (`libsystemd-dev`) and, to dictate, Hyprland or GNOME with XWayland. The tray icon needs a panel with a tray, such as Waybar. The overlay takes its fonts from fixed paths listed in `overlay.blood`: Noto Sans, Liberation Sans or
 DejaVu Sans, and DejaVu Sans Mono or Liberation Mono, and for Chinese, Japanese and Korean Noto Sans CJK. Without them it shows no text; dictation still works.
 
 Unpack `blood-0.0.28-linux-x86_64.tar.gz` of the release, for example in `~/.local/opt/blood-0.0.28`.
