@@ -37,6 +37,8 @@ pub enum WritingError {
     Certificate(CertificateProblem)
     Status(u16)
     BadResponse
+    /// The reply reached the length the server allows.
+    CutOff
     Empty
 }
 
@@ -53,6 +55,7 @@ pub fn WritingError.kind(e: WritingError) -> str {
         .Certificate(_) => "certificate"
         .Status(_) => "status"
         .BadResponse => "bad_response"
+        .CutOff => "cut_off"
         .Empty => "empty"
     }
 }
@@ -70,6 +73,7 @@ pub fn WritingError.message(e: WritingError) -> str {
         .Certificate(problem) => "The writing model's secure connection failed. ${problem.message()}"
         .Status(code) => "The writing model failed with status $code."
         .BadResponse => "The writing model sent an answer Thalvi could not read."
+        .CutOff => "The writing model cut the reply off at its length limit."
         .Empty => "The writing model returned no text."
     }
 }
@@ -551,6 +555,7 @@ priv fn Answer.read_line(mut a: Answer, line: str) fails { WritingError } {
     if piece.get_view("error") is .Some(_) { fail .BadResponse }
     let .Some(choices) = piece.get_view("choices") else { return }
     let .Some(choice) = choices.at_view(0) else { return }
+    if said(choice, "finish_reason") == "length" { fail .CutOff }
     let .Some(delta) = choice.get_view("delta") else { return }
     let content = said(delta, "content")
     // llama.cpp names the field `reasoning_content`; newer vLLM and others name it `reasoning`.
