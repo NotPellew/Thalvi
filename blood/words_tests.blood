@@ -67,6 +67,48 @@ priv fn orders(n: u64) -> Vec<Vec<u64>> {
     }
 }
 
+test "the desktop sync examples show the same lists after each order of arrival" {
+    provide { std.sys.Host } {
+        for name in "one-of-two-deleted same-thing-twice different-entries equal-times newest-wins deleted-stays-deleted over-the-limit".split(" ") {
+            let text = std.sys.Fs.read_text("../crates/thalvi-desktop/tests/fixtures/words/$name.json")?
+            let case = std.json.Value.parse(text)?
+            let copies: Vec<Book> = []
+            for item in w_items_at(case, "copies") { copies.push(parse(item.encode())?) }
+            let shown = w_lookup(case, "shown") ?? .Null
+            let expected = w_items_at(shown, "replacements")
+            for order in orders(copies.len()) {
+                let book = copies[order[0]].clone()
+                for at in order[1..order.len()] { book = parse(encode(merge([book.clone(), copies[at].clone()])))? }
+                let words = used_words(book)
+                let phrases = w_items_at(shown, "phrases")
+                assert words.len() == phrases.len()
+                for i in 0..words.len() { assert w_text_value(words[i]).encode() == phrases[i].encode() }
+                let rules = used_replacements(book)
+                assert rules.len() == expected.len()
+                for i in 0..rules.len() {
+                    assert rules[i].heard == w_str_at(expected[i], "heard", "")
+                    assert rules[i].written == w_str_at(expected[i], "written", "")
+                    assert rules[i].app == w_str_at(expected[i], "app", "")
+                }
+            }
+        }
+    }
+}
+
+test "word case survives sync and removing a word removes only its known copies" {
+    let a = Book { device: wrid(10), records: [] }
+    let b = Book { device: wrid(11), records: [] }
+    let first = with_word(a, "Neon", 10, wrid(1))?
+    let second = with_word(b, "neon", 20, wrid(2))?
+    let both = merge([first.clone(), second.clone()])
+    assert used_words(both) == ["Neon", "neon"]
+    let again = with_word(second, "Neon", 30, wrid(3))?
+    let merged = merge([first.clone(), again.clone()])
+    assert used_words(merged) == ["neon", "Neon"]
+    let gone = delete_record(merged, wrid(3), 40)
+    assert used_words(merge([gone, first, again])) == ["neon"]
+}
+
 test "shared merge examples give the expected result in every order" {
     provide { std.sys.Host } {
         for name in FIXTURES.split(" ") {

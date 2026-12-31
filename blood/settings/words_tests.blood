@@ -54,6 +54,46 @@ priv fn orders(n: u64) -> Vec<Vec<u64>> {
     }
 }
 
+test "the desktop sync examples show the same lists after each order of arrival" {
+    provide { std.sys.Host } {
+        for name in "one-of-two-deleted same-thing-twice different-entries equal-times newest-wins deleted-stays-deleted over-the-limit".split(" ") {
+            let text = std.sys.Fs.read_text("../../crates/thalvi-desktop/tests/fixtures/words/$name.json")?
+            let case = std.json.Value.parse(text)?
+            let copies: Vec<Book> = []
+            for item in items_at(case, ["copies"]) { copies.push(parse(item.encode())?) }
+            let shown = lookup(case, ["shown"]) ?? .Null
+            let expected = items_at(shown, ["replacements"])
+            for order in orders(copies.len()) {
+                let book = copies[order[0]].clone()
+                for at in order[1..order.len()] { book = parse(encode(merge([book.clone(), copies[at].clone()])))? }
+                let words = used_words(book)
+                assert words == texts_at(shown, ["phrases"])
+                let rules = used_replacements(book)
+                assert rules.len() == expected.len()
+                for i in 0..rules.len() {
+                    assert rules[i].heard == text_at(expected[i], ["heard"], "")
+                    assert rules[i].written == text_at(expected[i], ["written"], "")
+                    assert rules[i].app == text_at(expected[i], ["app"], "")
+                }
+            }
+        }
+    }
+}
+
+test "word case survives sync and removing a word removes only its known copies" {
+    let a = Book { device: rid(10), records: [] }
+    let b = Book { device: rid(11), records: [] }
+    let first = with_word(a, "Neon", 10, rid(1))?
+    let second = with_word(b, "neon", 20, rid(2))?
+    let both = merge([first.clone(), second.clone()])
+    assert used_words(both) == ["Neon", "neon"]
+    let again = with_word(second, "Neon", 30, rid(3))?
+    let merged = merge([first.clone(), again.clone()])
+    assert used_words(merged) == ["neon", "Neon"]
+    let gone = delete_record(merged, rid(3), 40)
+    assert used_words(merge([gone, first, again])) == ["neon"]
+}
+
 test "shared merge examples give the expected result in every order" {
     provide { std.sys.Host } {
         for name in FIXTURES.split(" ") {
@@ -114,14 +154,14 @@ test "adding and deleting records keeps validation and stamps a later change" {
     let base: Book = book_of(Vec.new())
     let one = with_word(base, "  Zug ", 100, rid(1))?
     assert one.records[0].word == "Zug"
-    let twice = try { with_word(one.clone(), "zug", 200, rid(2))?; "" } catch { BadWords { reason } => reason }
+    let twice = try { with_word(one.clone(), "Zug", 200, rid(2))?; "" } catch { BadWords { reason } => reason }
     assert twice.contains("already in the list")
     let gone = delete_record(one.clone(), rid(1), 90)
     assert gone.records[0].deleted && gone.records[0].changed == 101
     let replaced = with_replacement(base, "Neon", "Neon Lights", "", 100, rid(2))?
     let in_app = with_replacement(replaced.clone(), "neon", "Gemini", "T", 200, rid(3))?
     assert in_app.records.len() == 2
-    let dup = try { with_replacement(in_app.clone(), "NEON", "Other", "T", 300, rid(4))?; "" } catch { BadWords { reason } => reason }
+    let dup = try { with_replacement(in_app.clone(), "NEON", "Other", "t", 300, rid(4))?; "" } catch { BadWords { reason } => reason }
     assert dup.contains("Each heard phrase must be unique")
     let bad = try { with_replacement(base, "?!", "x", "", 100, rid(5))?; "" } catch { BadWords { reason } => reason }
     assert bad.contains("letter or digit")
@@ -136,6 +176,11 @@ test "app names follow edits to one app" {
         let has_class = names.any({ r => r.class && r.name == "t3code" })
         let has_exec = names.any({ r => !r.class && r.name == "T3 Code.exe" })
         assert has_class && has_exec
+        let remote = Book { device: rid(22), records: [
+            Record { id: rid(30), created: 110, changed: 110, deleted: false, kind: .AppName, app: "t3 code", name: "T3CODE" },
+        ] }
+        let joined = merge([added.clone(), remote])
+        assert app_names_of(joined).len() == 2
         let changed = sync_app_names(added, "t3 code", ["newclass"], ["T3 Code.exe"], 200)?
         let live = app_names_of(changed)
         assert live.len() == 3
