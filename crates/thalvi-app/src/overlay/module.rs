@@ -65,7 +65,7 @@ impl Module {
 
     /// How long until the look itself moves again while the view is still; holo's shine.
     pub(super) fn motion(&self, clock: f64) -> Option<Duration> {
-        if self.finish != Finish::Holo {
+        if !self.theme.shine {
             return None;
         }
         let at = clock % art::SHINE_CYCLE;
@@ -89,8 +89,8 @@ impl Module {
         }
         canvas.copy(&self.background);
         let theme = &self.theme;
-        if self.finish == Finish::Holo {
-            shine(canvas, clock);
+        if theme.shine {
+            shine(canvas, theme, clock);
         }
         canvas.clip(Some((SLOT.0, SLOT.1, SLOT_W, SLOT_H)));
         let tone_color = color(theme, view.tone);
@@ -299,18 +299,24 @@ fn background(finish: Finish, theme: &Theme, scale: f32, hangs: [f32; 3]) -> Opt
     let mut shadow = Canvas::new(WIDTH, HEIGHT, scale)?;
     let shoulder = art::SHOULDER;
     let slant = art::SLANT;
-    shadow.polygon(
+    let radius = 0.0;
+    shadow.rounded_polygon(
         &trapezoid([x, art::SHADOW_OFFSET, across, down], shoulder),
+        radius,
         &Fill::Solid(theme.shadow),
     );
     shadow.blur(art::SHADOW_BLUR);
     canvas.draw(&shadow, (0.0, 0.0), 1.0);
     let outer = [x, 0.0, across, down];
-    let panel = panel(hangs);
+    let width = match finish {
+        Finish::Gunmetal => art::FRAME_EDGE,
+        Finish::Holo => theme.measures.border,
+    };
+    let panel = panel(width, hangs)?;
     match finish {
         Finish::Gunmetal => {
-            shade(&mut canvas, outer, shoulder, &theme.metal);
-            shade(&mut canvas, panel, shoulder, &theme.face);
+            shade(&mut canvas, outer, shoulder, radius, &theme.metal);
+            shade(&mut canvas, panel, shoulder, radius, &theme.face);
             hexes(&mut canvas, panel, shoulder, theme.mesh);
             let bezel = art::FRAME_EDGE;
             shade(
@@ -322,9 +328,10 @@ fn background(finish: Finish, theme: &Theme, scale: f32, hangs: [f32; 3]) -> Opt
                     slot[3] + bezel,
                 ],
                 slant,
+                radius,
                 &theme.bezel,
             );
-            shade(&mut canvas, slot, slant, &theme.glass);
+            shade(&mut canvas, slot, slant, radius, &theme.glass);
             let inset = [(0.0, art::SLOT_SHADE), (1.0, TRANSPARENT)];
             canvas.clip(Some((slot[0], slot[1], slot[2], slot[3])));
             canvas.rect(
@@ -339,19 +346,27 @@ fn background(finish: Finish, theme: &Theme, scale: f32, hangs: [f32; 3]) -> Opt
             canvas.clip(None);
         }
         Finish::Holo => {
-            canvas.polygon(&trapezoid(outer, shoulder), &Fill::Solid(theme.rim));
-            shade(&mut canvas, panel, shoulder, &theme.field);
+            if width > 0.0 {
+                canvas.rounded_polygon(
+                    &trapezoid(outer, shoulder),
+                    radius,
+                    &Fill::Solid(theme.rim),
+                );
+            }
+            shade(&mut canvas, panel, shoulder, radius, &theme.field);
             hexes(&mut canvas, panel, shoulder, theme.mesh);
             canvas.clip_to(&trapezoid(panel, shoulder));
-            let (stroke, step, opacity) = art::SCANLINE;
-            let mut y = panel[1];
-            while y < panel[1] + panel[3] {
-                canvas.rect(
-                    (panel[0], y, panel[2], stroke),
-                    0.0,
-                    &Fill::Solid(theme.accent.faded(opacity)),
-                );
-                y += step;
+            if theme.scanlines {
+                let (stroke, step, opacity) = art::SCANLINE;
+                let mut y = panel[1];
+                while y < panel[1] + panel[3] {
+                    canvas.rect(
+                        (panel[0], y, panel[2], stroke),
+                        0.0,
+                        &Fill::Solid(theme.accent.faded(opacity)),
+                    );
+                    y += step;
+                }
             }
             let (stroke, blur, opacity) = art::VIGNETTE;
             let mut vignette = Canvas::new(WIDTH, HEIGHT, scale)?;
@@ -363,7 +378,9 @@ fn background(finish: Finish, theme: &Theme, scale: f32, hangs: [f32; 3]) -> Opt
             vignette.blur(blur);
             canvas.draw(&vignette, (0.0, 0.0), 1.0);
             canvas.clip(None);
-            accents(&mut canvas, scale, theme, hangs)?;
+            if theme.corners {
+                accents(&mut canvas, scale, theme, hangs)?;
+            }
         }
     }
     Some(canvas)
@@ -425,14 +442,16 @@ fn accents(
 }
 
 /// Holo's sheen crossing the panel once every few seconds.
-fn shine(canvas: &mut Canvas, clock: f64) {
+fn shine(canvas: &mut Canvas, theme: &Theme, clock: f64) {
     let at = clock % art::SHINE_CYCLE;
     if at < art::SHINE_FROM {
         return;
     }
     #[expect(clippy::cast_possible_truncation, reason = "a share of one cycle")]
     let travel = ((at - art::SHINE_FROM) / (art::SHINE_CYCLE - art::SHINE_FROM)) as f32;
-    let panel = panel(MODULE);
+    let Some(panel) = panel(theme.measures.border, MODULE) else {
+        return;
+    };
     let (offscreen, distance, width) = art::SHINE_RANGE;
     let x = panel[0] - offscreen + distance * travel;
     let stops = [
@@ -453,10 +472,12 @@ fn shine(canvas: &mut Canvas, clock: f64) {
     canvas.clip(None);
 }
 
-/// What the frame's edge leaves of the module at `[x, width, height]`, which hangs from the top.
-fn panel([x, across, down]: [f32; 3]) -> [f32; 4] {
-    let edge = art::FRAME_EDGE;
-    [x + edge, 0.0, across - 2.0 * edge, down - edge]
+fn panel(border: f32, [x, across, down]: [f32; 3]) -> Option<[f32; 4]> {
+    let height = down - border;
+    // The mesh and scanline loops walk the panel, so it must be a height the frame holds.
+    (0.0..=down)
+        .contains(&height)
+        .then_some([x + border, 0.0, across - 2.0 * border, height])
 }
 
 /// The corners of a trapezoid `[x, y, width, height]` whose bottom edge is `inset` in from each side.
@@ -474,9 +495,10 @@ fn closed(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
 }
 
 /// Fills a trapezoid with a vertical gradient through `stops`.
-fn shade(canvas: &mut Canvas, rect: [f32; 4], inset: f32, stops: &[(f32, Rgba)]) {
-    canvas.polygon(
+fn shade(canvas: &mut Canvas, rect: [f32; 4], inset: f32, radius: f32, stops: &[(f32, Rgba)]) {
+    canvas.rounded_polygon(
         &trapezoid(rect, inset),
+        radius,
         &Fill::Linear {
             from: (0.0, rect[1]),
             to: (0.0, rect[1] + rect[3]),
@@ -834,6 +856,13 @@ mod tests {
         Theme::resolve(&Style::of(look))
     }
 
+    /// The holo look with `width`'s border, as Settings' border control sets it.
+    fn holo_with_border(width: u8) -> Theme {
+        let mut style = Style::of(Look::Holo);
+        style.dark.border_width = width;
+        Theme::resolve(&style)
+    }
+
     fn ticker(canvas: &mut Canvas, text: &mut Text, line: &Line, blink_on: bool) {
         super::ticker(
             canvas,
@@ -1066,7 +1095,11 @@ mod tests {
     }
 
     fn drawn(finish: Finish, view: &View) -> Vec<[u8; 4]> {
-        let mut module = Module::new(finish, built_in(finish), 1.0).expect("a module to draw");
+        drawn_with(finish, built_in(finish), view)
+    }
+
+    fn drawn_with(finish: Finish, theme: Theme, view: &View) -> Vec<[u8; 4]> {
+        let mut module = Module::new(finish, theme, 1.0).expect("a module to draw");
         painted(|canvas, text| {
             module.draw(canvas, text, view, view.clock);
         })
@@ -1105,6 +1138,20 @@ mod tests {
             view.clock = 5.5;
             assert_eq!(drawn(finish, &view) != still, shines, "{finish:?}");
         }
+    }
+
+    #[test]
+    fn a_holo_module_with_no_border_keeps_its_panel_to_the_module_edges() {
+        let view = shown(capturing(), false, 0.0, 0.0);
+        let bare = drawn_with(Finish::Holo, holo_with_border(0), &view);
+        let rimmed = drawn_with(Finish::Holo, holo_with_border(1), &view);
+        let (_, rows) = changed(&bare, &rimmed);
+        assert_eq!(rows, (0, 83), "no border reaches the module's last row");
+        let (bare, rimmed) = (bare[45], rimmed[45]);
+        assert!(
+            bare[3] > 200 && bare != rimmed,
+            "the panel sits where the rim was: {bare:?} against {rimmed:?}"
+        );
     }
 
     #[test]

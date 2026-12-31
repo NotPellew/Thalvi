@@ -161,6 +161,9 @@ pub struct Module {
     pub button_outline: Rgba,
     pub button_glyph: Rgba,
     pub mesh: f32,
+    pub scanlines: bool,
+    pub corners: bool,
+    pub shine: bool,
 }
 
 impl Module {
@@ -202,6 +205,9 @@ impl Module {
                 Rgba::rgb(0xe1, 0xe4, 0xe7)
             },
             mesh: if holo { 0.042 } else { scheme.mesh },
+            scanlines: scheme.scanlines,
+            corners: scheme.corners,
+            shine: scheme.shine,
         }
     }
 }

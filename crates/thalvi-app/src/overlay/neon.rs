@@ -22,6 +22,7 @@ use crate::status::{PickRow, Status};
 pub(super) struct Neon {
     theme: Theme,
     pub(super) cancel: Option<(f32, f32, f32, f32)>,
+    built_in_cancel: Option<CancelAnchor>,
 }
 
 impl Neon {
@@ -29,6 +30,7 @@ impl Neon {
         Self {
             theme,
             cancel: None,
+            built_in_cancel: None,
         }
     }
 
@@ -91,6 +93,10 @@ impl Neon {
         let (label_style, label_color) = pill_label(theme, tone);
         let target_style = style.text(TARGET);
         let cancellable = view.cancellable();
+        let custom_geometry = label_style != LABEL && !ends
+            || target_style != TARGET
+            || style.spacing.to_bits() != 1.0f32.to_bits()
+            || text.has_custom_families();
         let [left_inset, right_inset] =
             [art::PILL_INSETS.0, art::PILL_INSETS.1].map(|inset| inset * style.spacing);
         let gap = art::PART_GAP * style.spacing;
@@ -112,7 +118,12 @@ impl Neon {
             parts += 1.0;
         }
         let gaps = gap * parts;
-        let room = WIDTH - 2.0 * art::SIDE;
+        let original_cancel = (cancellable && custom_geometry).then(|| {
+            CancelAnchor::resolve(&mut self.built_in_cancel, text, label, target, parts, scale)
+        });
+        let cancel_right = art::CANCEL_SIZE + right_inset + art::BASE_EDGE;
+        let right = original_cancel.map_or(WIDTH - art::SIDE, |x| x + cancel_right);
+        let room = right - art::SIDE;
         let available = (room - fixed - gaps).max(art::MIN_LABEL_ROOM);
         let label_layout = if ends {
             Layout::Wrapped { width: available }
@@ -136,7 +147,7 @@ impl Neon {
         let vertical = art::PILL_VERTICAL * if cancellable { 1.0 } else { style.spacing };
         let height = inner + 2.0 * vertical + 2.0 * art::BASE_EDGE;
         let width = (fixed + gaps + label.width + target_width).min(room);
-        let left = (WIDTH - width) / 2.0;
+        let left = original_cancel.map_or((WIDTH - width) / 2.0, |_| right - width);
         let top = art::TOP;
         let rect = (left, top, width, height);
         pill_surface(canvas, theme, tone, rect);
@@ -161,6 +172,7 @@ impl Neon {
             x += target.width + gap;
         }
         canvas.set_text_bounds(None);
+        let x = original_cancel.unwrap_or(x);
         self.cancel = cancellable.then_some((
             x,
             middle - art::CANCEL_SIZE / 2.0,
@@ -306,6 +318,55 @@ impl<'a> PillText<'a> {
     }
 }
 
+struct CancelAnchor {
+    label: String,
+    target: Option<String>,
+    x: f32,
+}
+
+impl CancelAnchor {
+    fn resolve(
+        held: &mut Option<Self>,
+        text: &mut Text,
+        label: (&str, Rgba),
+        target: Option<(&str, Rgba)>,
+        parts: f32,
+        scale: f32,
+    ) -> f32 {
+        let name = target.map(|(name, _)| name);
+        if let Some(held) = held
+            .as_ref()
+            .filter(|held| held.label == label.0 && held.target.as_deref() == name)
+        {
+            return held.x;
+        }
+        let room = WIDTH - 2.0 * art::SIDE;
+        let target_width = target.map_or(0.0, |span| text.built_in_width(&[span], TARGET, scale));
+        let label_width = text.built_in_width(&[label], LABEL, scale);
+        let fixed = art::PILL_INSETS.0
+            + art::PILL_INSETS.1
+            + 2.0 * art::BASE_EDGE
+            + (art::DOT + art::STRIP)
+            + art::CANCEL_SIZE;
+        let gaps = art::PART_GAP * parts;
+        let label_width =
+            label_width.min((room - fixed - gaps - target_width).max(art::MIN_LABEL_ROOM));
+        let width = (fixed + gaps + label_width + target_width).min(room);
+        let mut x = (WIDTH - width) / 2.0 + art::BASE_EDGE + art::PILL_INSETS.0;
+        x += art::DOT + art::PART_GAP + art::STRIP + art::PART_GAP;
+        x += label_width + art::PART_GAP;
+        if name.is_some() {
+            x += target_width + art::PART_GAP;
+        }
+        *held = Some(Self {
+            label: label.0.to_owned(),
+            target: name.map(str::to_owned),
+            x,
+        });
+        x
+    }
+}
+
 fn text_width(canvas: &mut Canvas, left: f32, width: f32) {
     canvas.set_text_bounds(Some(TextBounds {
         left,
@@ -344,15 +405,27 @@ fn cancel_mark(canvas: &mut Canvas, text: &mut Text, theme: &Theme, (x, middle):
 
 /// The pill's tone, its words and the target it names.
 fn pill_words(view: &View) -> (Tone, String, Option<&str>) {
-    let words = match &view.status {
-        Status::Starting { loading: false, .. } | Status::Capturing { .. } => {
-            "LISTENING".to_owned()
+    let words = |text: &str| text.to_owned();
+    match &view.status {
+        Status::Starting {
+            target,
+            loading: true,
+        } => (Tone::Working, words("LOADING"), target.as_deref()),
+        Status::RecordingAudio { .. } => (
+            Tone::Recording,
+            view.label.clone().unwrap_or_default(),
+            None,
+        ),
+        Status::Starting { target, .. } | Status::Capturing { target, .. } => {
+            (Tone::Live, words("LISTENING"), target.as_deref())
         }
         Status::Pending {
+            target,
             waiting_for_quiet: true,
             ..
-        } => "QUIET".to_owned(),
+        } => (Tone::Quiet, words("QUIET"), target.as_deref()),
         Status::Pending {
+            target,
             route,
             copies,
             pause_ms,
@@ -362,32 +435,46 @@ fn pill_words(view: &View) -> (Tone, String, Option<&str>) {
                 .countdown
                 .as_ref()
                 .map_or(*pause_ms, |running| view.left_ms(running));
-            countdown(*route, *copies, left)
+            (
+                Tone::Pending,
+                countdown(*route, *copies, left),
+                target.as_deref(),
+            )
         }
+        Status::Writing { target, .. } => (Tone::Working, words("WRITING…"), target.as_deref()),
+        Status::Thinking { target } => (Tone::Working, words("THINKING…"), target.as_deref()),
+        Status::StartingChat { target, again } => (
+            Tone::Working,
+            words(if *again {
+                "RESTARTING MODEL…"
+            } else {
+                "STARTING MODEL…"
+            }),
+            target.as_deref(),
+        ),
+        Status::Transcribing { target, .. } => {
+            (Tone::Working, words("TRANSCRIBING…"), target.as_deref())
+        }
+        Status::Finishing { target, .. } => (Tone::Working, words("FINISHING…"), target.as_deref()),
+        Status::CleaningUp { target } => (Tone::Working, words("CLEANING UP…"), target.as_deref()),
+        Status::Working { target, .. } => (Tone::Working, words("WORKING"), target.as_deref()),
         Status::Done {
             target,
             route,
             notice,
             ..
-        } => done_message(*route, target.as_deref(), notice),
-        Status::Failed { headline, .. } => headline.clone(),
-        Status::Loading { notice, .. } => notice.clone(),
-        _ => view.label.clone().unwrap_or_default(),
-    };
-    let target = match &view.status {
-        Status::Starting { target, .. }
-        | Status::Capturing { target, .. }
-        | Status::Pending { target, .. }
-        | Status::Writing { target, .. }
-        | Status::Thinking { target }
-        | Status::StartingChat { target, .. }
-        | Status::Transcribing { target, .. }
-        | Status::Finishing { target, .. }
-        | Status::CleaningUp { target }
-        | Status::Working { target, .. } => target.as_deref(),
-        _ => None,
-    };
-    (view.tone, words, target)
+        } => (
+            Tone::Done,
+            done_message(*route, target.as_deref(), notice),
+            None,
+        ),
+        Status::Failed { headline, .. } => (Tone::Failed, words(headline), None),
+        Status::Loading { notice, .. } => (Tone::Working, notice.clone(), None),
+        // The list takes the pill's place.
+        Status::Picking { .. } | Status::Paused | Status::Listening | Status::KeyboardOnly => {
+            (Tone::Live, String::new(), None)
+        }
+    }
 }
 
 /// The pill's countdown: the action and whole seconds left, rounded down but at least one.

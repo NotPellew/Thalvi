@@ -182,6 +182,40 @@ impl Canvas {
         );
     }
 
+    pub fn rounded_polygon(&mut self, points: &[(f32, f32); 4], radius: f32, fill: &Fill) {
+        if radius == 0.0 {
+            self.polygon(points, fill);
+            return;
+        }
+        let mut path = PathBuilder::new();
+        for (index, &(x, y)) in points.iter().enumerate() {
+            let towards = |(px, py): (f32, f32)| {
+                let (dx, dy) = (px - x, py - y);
+                let distance = dx.hypot(dy);
+                let share = (radius / distance).min(0.5);
+                (x + dx * share, y + dy * share)
+            };
+            let (left, top) = towards(points[(index + 3) % 4]);
+            let (right, bottom) = towards(points[(index + 1) % 4]);
+            if index == 0 {
+                path.move_to(left, top);
+            } else {
+                path.line_to(left, top);
+            }
+            path.quad_to(x, y, right, bottom);
+        }
+        path.close();
+        if let Some(path) = path.finish() {
+            self.pixmap.fill_path(
+                &path,
+                &fill.paint(),
+                FillRule::Winding,
+                self.transform(),
+                self.clip.as_ref(),
+            );
+        }
+    }
+
     /// An open line through `points`, `width` points wide with square-cut ends.
     pub fn stroke(&mut self, points: &[(f32, f32)], width: f32, fill: &Fill) {
         let Some(path) = polyline(points, false) else {
@@ -520,6 +554,7 @@ pub struct Text {
     fonts: FontSystem,
     glyphs: SwashCache,
     shaped: HashMap<String, Buffer>,
+    families: (Option<String>, Option<String>),
 }
 
 impl Text {
@@ -563,7 +598,28 @@ impl Text {
             fonts,
             glyphs: SwashCache::new(),
             shaped: HashMap::new(),
+            families: (None, None),
         }
+    }
+
+    pub fn set_families(&mut self, sans: &str, mono: &str) {
+        let installed = |name: &str| {
+            self.fonts
+                .db()
+                .faces()
+                .flat_map(|face| &face.families)
+                .find(|(family, _)| family.eq_ignore_ascii_case(name))
+                .map(|(family, _)| family.clone())
+        };
+        let families = (installed(sans), installed(mono));
+        if self.families != families {
+            self.families = families;
+            self.shaped.clear();
+        }
+    }
+
+    pub fn has_custom_families(&self) -> bool {
+        self.families.0.is_some() || self.families.1.is_some()
     }
 
     fn shape(
@@ -572,16 +628,21 @@ impl Text {
         style: Style,
         layout: Layout,
         scale: f32,
+        built_in: bool,
     ) -> &Buffer {
-        let key = format!("{spans:?}{style:?}{layout:?}{scale}");
+        let key = format!("{spans:?}{style:?}{layout:?}{scale}{built_in}");
         if !self.shaped.contains_key(&key) {
             if self.shaped.len() >= SHAPED_KEPT {
                 self.shaped.clear();
             }
-            let family = if style.mono {
-                Family::Monospace
+            let (chosen, fallback) = if style.mono {
+                (self.families.1.as_deref(), Family::Monospace)
             } else {
-                Family::SansSerif
+                (self.families.0.as_deref(), Family::SansSerif)
+            };
+            let family = match (built_in, chosen) {
+                (false, Some(name)) => Family::Name(name),
+                _ => fallback,
             };
             let metrics = Metrics::new(style.size * scale, style.line_height * scale);
             let mut buffer = Buffer::new(&mut self.fonts, metrics);
@@ -645,7 +706,7 @@ impl Text {
         layout: Layout,
         scale: f32,
     ) -> Vec<f32> {
-        self.shape(spans, style, layout, scale)
+        self.shape(spans, style, layout, scale, false)
             .layout_runs()
             .map(|run| run.line_w / scale)
             .collect()
@@ -659,7 +720,22 @@ impl Text {
         layout: Layout,
         scale: f32,
     ) -> (f32, f32) {
-        let buffer = self.shape(spans, style, layout, scale);
+        self.measure_as(spans, style, layout, scale, false)
+    }
+
+    pub fn built_in_width(&mut self, spans: &[(&str, Rgba)], style: Style, scale: f32) -> f32 {
+        self.measure_as(spans, style, Layout::Line, scale, true).0
+    }
+
+    fn measure_as(
+        &mut self,
+        spans: &[(&str, Rgba)],
+        style: Style,
+        layout: Layout,
+        scale: f32,
+        built_in: bool,
+    ) -> (f32, f32) {
+        let buffer = self.shape(spans, style, layout, scale, built_in);
         let (width, lines) = buffer
             .layout_runs()
             .fold((0.0f32, 0usize), |(width, lines), run| {
@@ -685,8 +761,8 @@ impl Text {
         let scale = canvas.scale;
         let origin = (at.0 * scale, at.1 * scale);
         // Kept apart from the cache, so both can be borrowed at once.
-        let key = format!("{spans:?}{style:?}{layout:?}{scale}");
-        self.shape(spans, style, layout, scale);
+        let key = format!("{spans:?}{style:?}{layout:?}{scale}false");
+        self.shape(spans, style, layout, scale, false);
         let Some(buffer) = self.shaped.remove(&key) else {
             return;
         };
@@ -751,7 +827,7 @@ mod tests {
                 tracking: 0.0,
             };
             let spans = [("Pasted into the editor. Delivered.", Rgba::rgb(0, 0, 0))];
-            let buffer = text.shape(&spans, style, Layout::Line, 1.0);
+            let buffer = text.shape(&spans, style, Layout::Line, 1.0, false);
             let fonts: std::collections::BTreeSet<_> = buffer
                 .layout_runs()
                 .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.font_id))
