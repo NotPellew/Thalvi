@@ -202,6 +202,28 @@ static void note_enter(void) {
     ReleaseSRWLockExclusive(&lock);
 }
 
+// Whether the keyboard is on the desktop of the lock screen or of an administrator prompt, which this program may not open.
+static bool on_secure_desktop(void) {
+    HDESK desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (!desktop) return GetLastError() == ERROR_ACCESS_DENIED;
+    CloseDesktop(desktop);
+    return false;
+}
+
+// Takes every key as up once the user's desktop is back: the hook hears no key that came up on the other one.
+static void CALLBACK on_desktop_switch(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
+    if (on_secure_desktop()) return;
+    AcquireSRWLockExclusive(&lock);
+    for (uint32_t i = 0; i < keys.count; i++) {
+        row_t *row = &keys.rows[i];
+        if (row->holding) report(i, false);
+        *row = (row_t){.modifiers = row->modifiers, .scan = row->scan, .hold = row->hold};
+    }
+    keys.left_ctrl = USERS;
+    keys.left_ctrl_was_down = keys.previous_down = false;
+    ReleaseSRWLockExclusive(&lock);
+}
+
 static LRESULT CALLBACK hook(int code, WPARAM message, LPARAM at) {
     const KBDLLHOOKSTRUCT *event = (const KBDLLHOOKSTRUCT *)at;
     bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
@@ -237,8 +259,10 @@ static DWORD WINAPI watch(void *) {
     PeekMessageW(&message, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
     SetEvent(keys.ready);
     if (!installed) return 0;
-    // Windows calls the hook from inside this wait.
+    HWINEVENTHOOK switches = SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH, nullptr, on_desktop_switch, 0, 0, WINEVENT_OUTOFCONTEXT);
+    // Windows calls both from inside this wait.
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {}
+    if (switches) UnhookWinEvent(switches);
     UnhookWindowsHookEx(installed);
     return 0;
 }

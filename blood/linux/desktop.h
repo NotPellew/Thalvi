@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 // Everything about the desktop that the program calls, as CALL(result, name, parameters, arguments). `host_linux.c` provides each
-// one as `thalvi_<name>` and passes it to the desktop that runs. `dictate.blood`, `keys.blood`, `overlay.blood`, `field.blood` and
+// one as `thalvi_<name>` and passes it to the desktop that runs. `dictate.blood`, `keys.blood`, `overlay.blood`, `screen.blood`, `field.blood` and
 // `tasks.blood` say what they do.
 #define DESKTOP_CALLS(CALL) \
     CALL(uint64_t, window_front, (void), ()) \
@@ -28,6 +28,7 @@
     CALL(uint32_t, overlay_place, (void), ()) \
     CALL(int32_t, overlay_show, (uint32_t w, uint32_t h, const uint8_t *rgba, size_t length), (w, h, rgba, length)) \
     CALL(void, overlay_hide, (void), ()) \
+    CALL(void, screen_watch, (void), ()) \
     CALL(void, field_listen, (int32_t on), (on)) \
     CALL(void, field_arm, (uint64_t window), (window)) \
     CALL(void, field_ask, (int32_t find), (find)) \

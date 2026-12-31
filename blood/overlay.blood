@@ -79,7 +79,9 @@ pub struct Overlay {
     /// Whether the system uses dark colours; until someone says, it does.
     priv system_dark: bool
     priv endings: Option<Endings>
-    priv stage: Stage
+    pub stage: Stage
+    /// What the user is to see once the screen is unlocked.
+    pub later: Option<Stage>
     priv visible: bool
     /// Whether showing it failed the last time.
     priv failed: bool
@@ -108,6 +110,7 @@ pub fn Overlay.new() -> Overlay needs { std.sys.Fs } {
         system_dark: true
         endings: .None
         stage: .Done("")
+        later: .None
         visible: false
         failed: false
         tray: Tray {}

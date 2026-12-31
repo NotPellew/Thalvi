@@ -100,14 +100,15 @@ pub service Pasting {
     fn enter(window: u64) -> i32;
 }
 
-pub layer Pasting.Live: Pasting needs { DesktopSys, Recording, std.sys.Clock } {
+pub layer Pasting.Live: Pasting needs { DesktopSys, ScreenSys, Recording, std.sys.Clock } {
     fn paste(window: u64, text: str) -> i32 {
         let begun = std.sys.Clock.now()
-        let result = DesktopSys.window_paste(window, text)
+        // Behind the lock screen, no window is in front.
+        let result: i32 = if window != 0 && is_locked() { 1 } else { DesktopSys.window_paste(window, text) }
         host_call(if window == 0 { "copy" } else { "deliver" }, all_or_nothing(result == 0 || (window == 0 && result > 0)), begun)
         result
     }
-    fn enter(window: u64) -> i32 { DesktopSys.window_enter(window) }
+    fn enter(window: u64) -> i32 { if is_locked() { 1 } else { DesktopSys.window_enter(window) } }
 }
 
 /// What came of asking the app to link a pull request.
