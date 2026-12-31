@@ -883,6 +883,13 @@ pub struct KeyEvent {
     pub time: u32,
 }
 
+impl KeyEvent {
+    /// Whether `previous`, the event before this one, is the press of `vk` in the same keystroke.
+    fn follows_press(self, previous: Option<Self>, vk: u16) -> bool {
+        previous.is_some_and(|before| before.down && before.vk == vk && before.time == self.time)
+    }
+}
+
 /// What the hook does with an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -972,12 +979,21 @@ pub struct HoldHook {
     holding: bool,
     /// Where `AltGr` is, for a key that is `AltGr` alone.
     altgr: AltGrPhase,
-    /// The left Ctrl down now is the one Windows adds to `AltGr`, not the user's.
-    altgr_ctrl: bool,
+    left_ctrl: LeftCtrl,
     /// The event before this one.
     previous: Option<KeyEvent>,
     /// Another hold key is `AltGr` alone, so right Alt is its key, never this key's `Alt`.
     without_right_alt: bool,
+}
+
+/// Whose the left Ctrl is while it is down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeftCtrl {
+    Users,
+    /// It just went down: Windows' if the right Alt follows in the same keystroke.
+    Fresh,
+    /// Windows added it to `AltGr`.
+    Added,
 }
 
 /// Where an `AltGr` hold key is, as the hook sees it.
@@ -1003,7 +1019,7 @@ impl HoldHook {
             masks: Vec::new(),
             holding: false,
             altgr: AltGrPhase::Up,
-            altgr_ctrl: false,
+            left_ctrl: LeftCtrl::Users,
             previous: None,
             without_right_alt: false,
         }
@@ -1028,21 +1044,21 @@ impl HoldHook {
         physically_down: &impl Fn(u16) -> bool,
     ) -> Decision {
         let previous = self.previous.replace(event);
-        let follows = |vk: fn(u16) -> bool, down: bool| {
-            previous.is_some_and(|before| {
-                before.down == down && vk(before.vk) && before.time == event.time
-            })
-        };
+        let follows = |vk| event.follows_press(previous, vk);
         let is_ctrl = |vk: u16| vk == Self::LEFT_CTRL;
         let is_altgr = |vk: u16| vk == Self::RIGHT_ALT_KEY;
         let mut decision = Decision::PASS;
         if is_altgr(event.vk) {
             match (event.down, self.altgr) {
                 (true, AltGrPhase::Up) => {
-                    self.altgr_ctrl = follows(|vk| vk == Self::LEFT_CTRL, true);
+                    self.left_ctrl = if follows(Self::LEFT_CTRL) {
+                        LeftCtrl::Added
+                    } else {
+                        LeftCtrl::Users
+                    };
                     let others = Self::SIDES.iter().any(|(vk, _, _)| {
                         *vk != Self::RIGHT_ALT_KEY
-                            && !(self.altgr_ctrl && is_ctrl(*vk))
+                            && !(self.left_ctrl == LeftCtrl::Added && is_ctrl(*vk))
                             && physically_down(*vk)
                     });
                     if others {
@@ -1055,7 +1071,7 @@ impl HoldHook {
                 (true, _) => {}
                 (false, phase) => {
                     self.altgr = AltGrPhase::Up;
-                    self.altgr_ctrl = false;
+                    self.left_ctrl = LeftCtrl::Users;
                     if let AltGrPhase::Alone { chorded } = phase {
                         decision.change = Some(false);
                         // A lone Alt press and release opens the app's menu bar; a chord does not.
@@ -1069,15 +1085,49 @@ impl HoldHook {
             && let AltGrPhase::Alone { chorded: false } = self.altgr
         {
             let added = is_ctrl(event.vk)
-                && (self.altgr_ctrl || follows(|vk| vk == Self::RIGHT_ALT_KEY, true));
+                && (self.left_ctrl == LeftCtrl::Added || follows(Self::RIGHT_ALT_KEY));
             if added {
-                self.altgr_ctrl = true;
+                self.left_ctrl = LeftCtrl::Added;
             } else {
                 self.altgr = AltGrPhase::Alone { chorded: true };
                 decision.alone = Some(Alone::Chord);
             }
         }
         decision
+    }
+
+    /// Tells the left Ctrl that Windows adds to `AltGr` from the user's, for a key beside an `AltGr`
+    /// key. Windows sends it with the right Alt, also when the user holds the left Ctrl already.
+    fn track_altgr_ctrl(&mut self, event: KeyEvent, physically_down: &impl Fn(u16) -> bool) {
+        let previous = self.previous.replace(event);
+        let down = physically_down(Self::LEFT_CTRL);
+        if self.left_ctrl == LeftCtrl::Added && !down {
+            self.left_ctrl = LeftCtrl::Users;
+        }
+        if !event.down {
+            return;
+        }
+        if event.vk == Self::LEFT_CTRL {
+            self.left_ctrl = if down && self.down[Modifier::Ctrl as usize] & 1 != 0 {
+                LeftCtrl::Users
+            } else if event.follows_press(previous, Self::RIGHT_ALT_KEY) {
+                LeftCtrl::Added
+            } else {
+                LeftCtrl::Fresh
+            };
+        } else if event.vk == Self::RIGHT_ALT_KEY
+            && self.left_ctrl == LeftCtrl::Fresh
+            && event.follows_press(previous, Self::LEFT_CTRL)
+        {
+            self.left_ctrl = LeftCtrl::Added;
+        }
+    }
+
+    /// Whether `vk` is down for an `AltGr` hold key, so it is no modifier of this key.
+    fn is_altgrs(&self, vk: u16) -> bool {
+        self.without_right_alt
+            && (vk == Self::RIGHT_ALT_KEY
+                || (self.left_ctrl == LeftCtrl::Added && vk == Self::LEFT_CTRL))
     }
 
     /// Ends the hold if nothing of it is down any more; true when it ended.
@@ -1112,7 +1162,7 @@ impl HoldHook {
     fn reconcile(&mut self, physically_down: &impl Fn(u16) -> bool) {
         self.down = [0; 4];
         for (vk, modifier, side) in Self::SIDES {
-            if self.without_right_alt && vk == Self::RIGHT_ALT_KEY {
+            if self.is_altgrs(vk) {
                 continue;
             }
             if physically_down(vk) {
@@ -1138,6 +1188,10 @@ impl HoldHook {
 
     /// Whether exactly the key's modifiers are down: Alt+Shift+Z is another chord than Alt+Z.
     fn chord_down(&self) -> bool {
+        // `AltGr` with a key types, unless the user holds a Ctrl of their own.
+        if self.left_ctrl == LeftCtrl::Added && self.down[Modifier::Ctrl as usize] == 0 {
+            return false;
+        }
         [
             Modifier::Ctrl,
             Modifier::Shift,
@@ -1161,11 +1215,13 @@ impl HoldHook {
         if self.key.is_altgr() {
             return self.on_altgr_key(event, &physically_down);
         }
+        if self.without_right_alt {
+            self.track_altgr_ctrl(event, &physically_down);
+        }
         self.reconcile(&physically_down);
         // A release the hook never saw may have been the last thing the hold waited for.
         let lost = self.end_if_clear().then_some(false);
-        let modifier = Self::modifier(event.vk)
-            .filter(|_| !(self.without_right_alt && event.vk == Self::RIGHT_ALT_KEY));
+        let modifier = Self::modifier(event.vk).filter(|_| !self.is_altgrs(event.vk));
         let mut decision = if let Some((modifier, side)) = modifier {
             self.on_modifier(modifier, side, event)
         } else if event.scan_code != self.key.scan_code() || event.extended {
@@ -1392,6 +1448,7 @@ mod tests {
             Z => 0x2C,
             X => 0x2D,
             F9 => 0x43,
+            Q => 0x10,
             _ => 0x38,
         }
     }
@@ -2224,10 +2281,11 @@ mod tests {
     const Q: u16 = 0x51;
 
     /// What the hooks for `keys` make of each event, `(key, down, time)`, with a keyboard that holds
-    /// down what the events pressed.
+    /// down what the events pressed, the current one included unless `windows_lags`.
     fn run_altgr(
         keys: &[(Action, KeyMode, &str)],
         events: &[(u16, bool, u32)],
+        windows_lags: bool,
     ) -> Vec<(Verdict, Vec<(usize, HoldChange)>)> {
         let binds: Vec<KeyBind> = keys
             .iter()
@@ -2238,6 +2296,7 @@ mod tests {
         events
             .iter()
             .map(|&(vk, down, time)| {
+                let before = keyboard.clone();
                 if down {
                     keyboard.insert(vk);
                 } else {
@@ -2248,7 +2307,8 @@ mod tests {
                     time,
                     ..event(vk, down)
                 };
-                hooks.on_event(event, |vk| keyboard.contains(&vk))
+                let seen = if windows_lags { &before } else { &keyboard };
+                hooks.on_event(event, |vk| seen.contains(&vk))
             })
             .collect()
     }
@@ -2283,8 +2343,17 @@ mod tests {
             (Dictate, KeyMode::Hold, "Alt+KeyZ"),
             (Write, KeyMode::Hold, "AltRight"),
         ];
+        let with_ctrl: &[(Action, KeyMode, &str)] = &[
+            (Dictate, KeyMode::Hold, "AltRight"),
+            (Write, KeyMode::Hold, "Ctrl+KeyQ"),
+        ];
+        let with_shift: &[(Action, KeyMode, &str)] = &[
+            (Dictate, KeyMode::Hold, "AltRight"),
+            (Write, KeyMode::Hold, "Shift+KeyQ"),
+        ];
+        let write_down: Said = (Verdict::Swallow, vec![(1, HoldChange::Down)]);
         // (what happens, the keys set, events as (key, down, time), what each gets)
-        let cases: [AltGrCase; 15] = [
+        let cases: [AltGrCase; 21] = [
             (
                 "US layout: right Alt alone",
                 altgr,
@@ -2454,11 +2523,120 @@ mod tests {
                     (RIGHT_ALT, true, 100),
                     (X, true, 160),
                 ],
-                vec![nothing, maybe(0), chord(0)],
+                vec![nothing.clone(), maybe(0), chord(0)],
+            ),
+            (
+                "German layout: AltGr+Q types @ beside a Ctrl+Q key, also when it repeats, and Ctrl+Q alone starts that key",
+                with_ctrl,
+                &[
+                    (LEFT_CTRL, true, 100),
+                    (RIGHT_ALT, true, 100),
+                    (LEFT_CTRL, true, 700),
+                    (RIGHT_ALT, true, 700),
+                    (Q, true, 760),
+                    (Q, false, 800),
+                    (LEFT_CTRL, false, 900),
+                    (RIGHT_ALT, false, 900),
+                    (LEFT_CTRL, true, 1000),
+                    (Q, true, 1100),
+                ],
+                vec![
+                    nothing.clone(),
+                    maybe(0),
+                    nothing.clone(),
+                    nothing.clone(),
+                    chord(0),
+                    nothing.clone(),
+                    nothing.clone(),
+                    chord_release(0),
+                    nothing.clone(),
+                    write_down.clone(),
+                ],
+            ),
+            (
+                "German layout, the Ctrl after the right Alt: AltGr+Q types @ beside a Ctrl+Q key",
+                with_ctrl,
+                &[
+                    (RIGHT_ALT, true, 100),
+                    (LEFT_CTRL, true, 100),
+                    (Q, true, 160),
+                ],
+                vec![maybe(0), nothing.clone(), chord(0)],
+            ),
+            (
+                "German layout: AltGr+Shift+Q types beside a Shift+Q key",
+                with_shift,
+                &[
+                    (LEFT_CTRL, true, 100),
+                    (RIGHT_ALT, true, 100),
+                    (SHIFT, true, 130),
+                    (Q, true, 160),
+                ],
+                vec![nothing.clone(), maybe(0), chord(0), nothing.clone()],
+            ),
+            (
+                "German layout: a right Ctrl held with AltGr is the user's",
+                with_ctrl,
+                &[
+                    (RIGHT_CTRL, true, 50),
+                    (LEFT_CTRL, true, 100),
+                    (RIGHT_ALT, true, 100),
+                    (Q, true, 160),
+                ],
+                vec![
+                    nothing.clone(),
+                    nothing.clone(),
+                    nothing.clone(),
+                    write_down,
+                ],
+            ),
+            (
+                "German layout: a left Ctrl held before AltGr stays the user's",
+                with_ctrl,
+                &[
+                    (LEFT_CTRL, true, 50),
+                    (LEFT_CTRL, true, 100),
+                    (RIGHT_ALT, true, 100),
+                    (Q, true, 160),
+                ],
+                vec![
+                    nothing.clone(),
+                    nothing.clone(),
+                    maybe(0),
+                    (
+                        Verdict::Swallow,
+                        vec![(0, HoldChange::Chord), (1, HoldChange::Down)],
+                    ),
+                ],
+            ),
+            (
+                "German layout: a left Ctrl pressed after AltGr is the user's",
+                with_ctrl,
+                &[
+                    (LEFT_CTRL, true, 100),
+                    (RIGHT_ALT, true, 100),
+                    (LEFT_CTRL, true, 160),
+                    (Q, true, 220),
+                ],
+                vec![
+                    nothing.clone(),
+                    maybe(0),
+                    nothing,
+                    (
+                        Verdict::Swallow,
+                        vec![(0, HoldChange::Chord), (1, HoldChange::Down)],
+                    ),
+                ],
             ),
         ];
         for (name, keys, events, expected) in cases {
-            assert_eq!(run_altgr(keys, events), expected, "{name}");
+            for windows_lags in [false, true] {
+                assert_eq!(
+                    run_altgr(keys, events, windows_lags),
+                    expected,
+                    "{name}, Windows lags: {windows_lags}"
+                );
+            }
         }
     }
 
