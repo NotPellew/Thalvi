@@ -21,7 +21,6 @@ concurrency:
 
 jobs:
   gate:
-    name: gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -144,7 +143,6 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: publish
     needs: [gate, package]
     runs-on: ubuntu-latest
     timeout-minutes: 10

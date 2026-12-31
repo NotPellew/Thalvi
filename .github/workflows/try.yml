@@ -29,7 +29,6 @@ cache-mode: read
 
 jobs:
   try:
-    name: try
     runs-on: ${{ inputs.os == 'windows' && 'windows-2025-vs2026' || 'ubuntu-latest' }}
     timeout-minutes: 45
     defaults:
