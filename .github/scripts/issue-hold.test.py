@@ -24,10 +24,10 @@ def plan(output: str) -> list[tuple[str, str, str]]:
     return [tuple(line.split("\t")) for line in output.splitlines() if line]
 
 
-def event_payload(action, number, login, labels, label=None, pull_request=False, title="Issue report"):
+def event_payload(action, number, login, labels, label=None, pull_request=False):
     issue = {
         "number": number,
-        "title": title,
+        "title": "$(touch title-not-run)",
         "body": "Report body <!-- $(touch body-not-run) -->",
         "state": "open",
         "user": {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"},
@@ -45,29 +45,29 @@ def event_payload(action, number, login, labels, label=None, pull_request=False,
 class EventCheck(unittest.TestCase):
     def test_events(self) -> None:
         cases = (
-            ("owner opened", "opened", 301, "NotPellew", (), None, False, "$(touch title-not-run)", []),
-            ("owner reopened ready", "reopened", 302, "NotPellew", ("ready",), None, False, "", []),
-            ("owner labeled ready", "labeled", 303, "NotPellew", ("ready",), "ready", False, "", []),
-            ("actions bot opened", "opened", 306, "github-actions[bot]", (), None, False, "", []),
-            ("actions bot labeled ready", "labeled", 307, "github-actions[bot]", ("ready",), "ready", False, "", []),
-            ("outside contributor opened", "opened", 401, "outside-contributor", (), None, False, "", [("401", "add", "needs-decision")]),
-            ("outside first-time reopened", "reopened", 402, "outside-newcomer", (), None, False, "", [("402", "add", "needs-decision")]),
-            ("outside none labeled ready", "labeled", 403, "outside-user", ("ready",), "ready", False, "", [("403", "remove", "ready")]),
+            ("owner opened", "opened", 301, "NotPellew", (), None, False, []),
+            ("owner reopened ready", "reopened", 302, "NotPellew", ("ready",), None, False, []),
+            ("owner labeled ready", "labeled", 303, "NotPellew", ("ready",), "ready", False, []),
+            ("actions bot opened", "opened", 306, "github-actions[bot]", (), None, False, []),
+            ("actions bot labeled ready", "labeled", 307, "github-actions[bot]", ("ready",), "ready", False, []),
+            ("outside contributor opened", "opened", 401, "outside-contributor", (), None, False, [("401", "add", "needs-decision")]),
+            ("outside first-time reopened", "reopened", 402, "outside-newcomer", (), None, False, [("402", "add", "needs-decision")]),
+            ("outside none labeled ready", "labeled", 403, "outside-user", ("ready",), "ready", False, [("403", "remove", "ready")]),
             # The event label names ready although the issue payload's labels do not.
-            ("outside labeled ready label only", "labeled", 407, "outside-user", (), "ready", False, "", [("407", "remove", "ready")]),
-            ("outside none opened ready", "opened", 404, "outside-user", ("ready",), None, False, "", [("404", "add", "needs-decision"), ("404", "remove", "ready")]),
-            ("outside labeled other", "labeled", 405, "outside-user", ("area:desktop",), "area:desktop", False, "", []),
-            ("outside unlabeled", "unlabeled", 408, "outside-user", ("ready",), "needs-decision", False, "", []),
-            ("legacy ghost reopened ready", "reopened", 652, "ghost", ("ready",), None, False, "", []),
-            ("new ghost opened ready", "opened", 1196, "ghost", ("ready",), None, False, "", [("1196", "add", "needs-decision"), ("1196", "remove", "ready")]),
-            ("pull request labeled ready", "labeled", 406, "outside-user", ("ready",), "ready", True, "", []),
+            ("outside labeled ready label only", "labeled", 407, "outside-user", (), "ready", False, [("407", "remove", "ready")]),
+            ("outside none opened ready", "opened", 404, "outside-user", ("ready",), None, False, [("404", "add", "needs-decision"), ("404", "remove", "ready")]),
+            ("outside labeled other", "labeled", 405, "outside-user", ("area:desktop",), "area:desktop", False, []),
+            ("outside unlabeled", "unlabeled", 408, "outside-user", ("ready",), "needs-decision", False, []),
+            ("legacy ghost reopened ready", "reopened", 652, "ghost", ("ready",), None, False, []),
+            ("new ghost opened ready", "opened", 1196, "ghost", ("ready",), None, False, [("1196", "add", "needs-decision"), ("1196", "remove", "ready")]),
+            ("pull request labeled ready", "labeled", 406, "outside-user", ("ready",), "ready", True, []),
         )
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "event.json"
-            for name, action, number, login, labels, label, pull_request, title, want in cases:
+            for name, action, number, login, labels, label, pull_request, want in cases:
                 with self.subTest(case=name):
                     path.write_text(
-                        json.dumps(event_payload(action, number, login, labels, label, pull_request, title)),
+                        json.dumps(event_payload(action, number, login, labels, label, pull_request)),
                         encoding="utf-8",
                     )
                     result = run("event", str(path))

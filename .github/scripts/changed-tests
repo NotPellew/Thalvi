@@ -64,17 +64,16 @@ def code_lines(text: str) -> list[bool]:
     starts_in_code = [True]
     index = 0
     while index < len(text):
-        if text.startswith(("//", "/*"), index):
-            end = LEX.skip_one_comment(text, index)
-            if text.startswith("//", index):
-                if text[end - 1] == "\n":
-                    starts_in_code.append(True)
-            else:
-                starts_in_code.extend([False] * text.count("\n", index, end))
-            index = end
+        if text.startswith("//", index):
+            newline = text.find("\n", index)
+            index = len(text) if newline < 0 else newline
             continue
-        end = LEX.try_skip_literal(text, index) if not text[index].isdigit() else None
-        if end is not None and end > index:
+        end = (
+            LEX.skip_block_comment(text, index)
+            if text.startswith("/*", index)
+            else LEX.try_skip_literal(text, index)
+        )
+        if end is not None:
             starts_in_code.extend([False] * text.count("\n", index, end))
             index = end
             continue

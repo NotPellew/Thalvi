@@ -167,9 +167,7 @@ plan "PLAN gates docs PLAN TESTS='-p thalvi-desktop -p thalvi-app' gates $deskto
 # windows-lint: with cargo-xwin on PATH, a desktop change plans the windows-lint row (Linux only).
 if [[ $(uname -s) == Linux ]]; then
   windows_changed() {
-    local path=$PATH
-    [[ -z $1 ]] || path="$1:$PATH"
-    PATH=$path GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1
+    PATH=${1:+$1:}$PATH GATES_DRY_RUN=1 .github/scripts/gates changed HEAD~1 HEAD 2>&1
   }
   expect_windows() {
     local out=$1 present=$2 absent=$3 label=$4
