@@ -13,7 +13,7 @@ priv fn shell(s: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, SystemSys, Desktop.System, Helper.Thalvi, WordFolder.Background, ui.WindowHost } {
+    provide { std.sys.Host, SystemSys, Desktop.System, Helper.Thalvi, WordFolder.Background, SecretSys, Secrets.System, ui.WindowHost } {
         let args = std.os.args()
         if args.len() == 5 && args[0] == "--words-sync" { return sync_worker(args[1], args[2], args[3], args[4]) }
         if Question.from_args(args, Desktop.dark()) is .Some(question) { return question.clone().run() }

@@ -376,7 +376,7 @@ priv fn providers(s: App) -> Vec<Group> {
     let url = text_at(used, at("writing.url"), "")
     let model = text_at(used, at("writing.model"), "")
     let where_ = if url.is_empty() || model.is_empty() { "$url$model" } else { "$url · $model" }
-    let key = !text_at(used, at("writing.api_key"), "").is_empty()
+    let key = has_key(lookup(used, ["writing"]) ?? .Null)
     let writing: Vec<Item> = [item("writing.source", "Local or server", ["Run writing on this computer", "or a hosted service."], .Choice {
         path: [], options: [("manual", "On a server"), ("local", "On this computer")], picked: if local { "local" } else { "manual" }
     })]
@@ -390,7 +390,7 @@ priv fn providers(s: App) -> Vec<Group> {
             rows: [
                 Row { id: "writing.url", title: "Writing endpoint address", hints: ["Send writing requests to this server address."], control: .Text { field: field_at("writing.url", .Writing), saved: url, hint: "http://127.0.0.1:8000/v1" }, stacks: true },
                 Row { id: "writing.model", title: "Model on this server", hints: ["Choose which writing model the server uses."], control: .Text { field: field_at("writing.model", .Writing), saved: model, hint: "" }, stacks: true },
-                Row { id: "writing.api_key", title: "Writing API key", hints: ["The API key the writing server requires.", "Blank keeps the saved key."], control: .WritingKey, stacks: true },
+                Row { id: "writing.api_key", title: "Writing API key", hints: ["The API key the writing server requires.", "Kept in the ${keyring_name()}. Blank keeps the saved key."], control: .WritingKey, stacks: true, warning: key_warning(lookup(used, ["writing"]) ?? .Null) },
             ]
         })
     }

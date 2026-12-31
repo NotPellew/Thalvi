@@ -159,7 +159,7 @@ pub enum Msg {
     Answer { agreed: bool }
 }
 
-pub fn App.open(path: str, data: str) -> App needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } {
+pub fn App.open(path: str, data: str) -> App needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder, Secrets } {
     let s = App { store: Store.open(path), data: data.clone() }
     s.system_dark = Desktop.dark()
     s.see_scheme()
@@ -176,7 +176,7 @@ priv fn App.refresh_words(mut s: App) {
 }
 
 /// Reads the local word list, moving the old lists out of `desktop.json` on the first start.
-priv fn App.open_words(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder } {
+priv fn App.open_words(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder, Secrets } {
     let path = words_path_for(s.store.path)
     s.words = WordsState { path: path.clone(), folder: text_at(s.store.used, at("stt.words_folder"), "").trim().clone() }
     if !s.store.problem.is_empty() { s.words.book_ok = false; return }
@@ -255,7 +255,7 @@ priv fn App.words_changed_elsewhere(mut s: App) needs { std.sys.Fs } {
 }
 
 /// Writes the local `words.json` and asks the sync folder worker to follow it.
-priv fn App.save_words(mut s: App, next: Book, id: str) -> bool needs { std.sys.Fs, WordFolder } {
+priv fn App.save_words(mut s: App, next: Book, id: str) -> bool needs { std.sys.Fs, WordFolder, Secrets } {
     if !s.words.book_ok {
         let reason = if s.words.problem.is_empty() { "The word list cannot be read." } else { s.words.problem.clone() }
         s.say(id, false, reason)
@@ -274,7 +274,7 @@ priv fn App.save_words(mut s: App, next: Book, id: str) -> bool needs { std.sys.
     true
 }
 
-priv fn App.request_folder_sync(mut s: App) needs { std.sys.Fs, WordFolder } {
+priv fn App.request_folder_sync(mut s: App) needs { std.sys.Fs, WordFolder, Secrets } {
     let folder = text_at(s.store.used, at("stt.words_folder"), "").trim().clone()
     let moved = folder != s.words.folder
     s.words.folder = folder
@@ -304,7 +304,7 @@ priv fn App.request_folder_sync(mut s: App) needs { std.sys.Fs, WordFolder } {
     s.poll_folder()
 }
 
-priv fn App.poll_folder(mut s: App) needs { std.sys.Fs, WordFolder } {
+priv fn App.poll_folder(mut s: App) needs { std.sys.Fs, WordFolder, Secrets } {
     let done = WordFolder.news()
     let reload = false
     for (generation, report) in move done {
@@ -322,7 +322,7 @@ priv fn App.poll_folder(mut s: App) needs { std.sys.Fs, WordFolder } {
 }
 
 /// Adds the local names of one app to the records and removes only the local names it dropped.
-priv fn App.update_app_names(mut s: App, app: str, id: str, old_classes: [str], old_executables: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder } {
+priv fn App.update_app_names(mut s: App, app: str, id: str, old_classes: [str], old_executables: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder, Secrets } {
     if !s.words.book_ok { return }
     let local = lookup(s.store.used, at_in("apps", app.clone())) ?? .Null
     let classes = texts_at(local, ["classes"])
@@ -371,7 +371,7 @@ priv fn App.unfold(mut s: App, id: str) { let _ = s.open.insert(id.clone()) }
 priv fn App.fold(mut s: App, id: str) { let _ = s.open.remove(id) }
 
 /// Saves `edits` and says next to the control `id` how that went.
-pub fn App.save(mut s: App, id: str, edits: Vec<Edit>) -> bool needs { std.sys.Fs } {
+pub fn App.save(mut s: App, id: str, edits: Vec<Edit>) -> bool needs { std.sys.Fs, Secrets } {
     let before = s.store.used.clone()
     let saved = try { s.store.apply(edits)?; s.say(id, true, "Applied."); true } catch { Refused { reason } => { s.say(id, false, reason); false } }
     // A refused change may have read a file that another program changed.
@@ -381,7 +381,7 @@ pub fn App.save(mut s: App, id: str, edits: Vec<Edit>) -> bool needs { std.sys.F
 }
 
 /// Saves the field that was typed in, if any.
-pub fn App.settle(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder } {
+pub fn App.settle(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder, Secrets } {
     let .Some(field) = s.typing.take() else { return }
     let .Some(text) = s.drafts.lookup(field.id) else { return }
     if field.taking is .Draft { return }
@@ -447,7 +447,7 @@ priv fn need_model(folder: str) needs { std.sys.Fs } fails { Refused } {
     }
 }
 
-pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } {
+pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder, Secrets } {
     let stays = match msg {
         .TypedIn { field, .. } | .Area { field, .. } => match s.typing { .Some(typing) => typing.id == field.id, .None => true }
         .Secret { .. } | .Tick | .NewsTick | .Pasted { .. } | .Login { .. } | .Revert { .. } => true
@@ -577,7 +577,7 @@ priv fn App.go(mut s: App, page: str) needs { std.sys.Clock, std.sys.Fs, Desktop
 }
 
 /// Uses the wake word file the user picked.
-priv fn App.hear_picked(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, WordFolder } {
+priv fn App.hear_picked(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, WordFolder, Secrets } {
     let picked = Desktop.picked()
     if picked is .Open { return }
     s.picking = false
@@ -589,7 +589,7 @@ priv fn App.hear_picked(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.R
 }
 
 /// Uses the folder the user picked as the sync folder.
-pub fn App.hear_folder_picked(mut s: App) needs { std.sys.Fs, Desktop, WordFolder } {
+pub fn App.hear_folder_picked(mut s: App) needs { std.sys.Fs, Desktop, WordFolder, Secrets } {
     let picked = Desktop.picked()
     if picked is .Open { return }
     s.picking_folder = false
@@ -615,7 +615,7 @@ priv fn App.stop_recording(mut s: App) needs { Desktop } {
 }
 
 /// Uses the key that was pressed for the row that asked for one; Escape keeps the old one.
-priv fn App.record(mut s: App, key: str) needs { std.sys.Fs, Desktop } {
+priv fn App.record(mut s: App, key: str) needs { std.sys.Fs, Desktop, Secrets } {
     let id = s.recording.clone()
     s.stop_recording()
     if id.is_empty() || key.ends_with("Escape") { return }
@@ -645,7 +645,7 @@ priv fn App.drop_draft(mut s: App) needs { Helper } {
 }
 
 /// Adds `item` to the list at `path`, or says what is wrong; the drafts in `from` go once it is saved.
-priv fn App.add(mut s: App, path: str, move item: std.json.Value, from: str) -> bool needs { std.sys.Fs } {
+priv fn App.add(mut s: App, path: str, move item: std.json.Value, from: str) -> bool needs { std.sys.Fs, Secrets } {
     let n = items_at(s.store.used, at(path)).len()
     let edit = if n == 0 {
         let items = std.buf.new<std.json.Value>()
@@ -659,7 +659,7 @@ priv fn App.add(mut s: App, path: str, move item: std.json.Value, from: str) -> 
 }
 
 /// Removes an item of the list at `path`, and the list with its last item where `whole` says so.
-priv fn App.remove_item(mut s: App, path: str, i: u64, whole: bool) needs { std.sys.Fs } {
+priv fn App.remove_item(mut s: App, path: str, i: u64, whole: bool) needs { std.sys.Fs, Secrets } {
     let last = items_at(s.store.used, at(path)).len() == 1
     if s.save(path, [removal(if last && whole { at(path) } else { at("$path.$i") })]) { s.unsay(path) }
     s.forget_drafts("$path.")
@@ -680,7 +680,7 @@ priv fn pair(a: str, x: str, b: str, y: str) -> std.json.ObjectBuilder {
     o
 }
 
-priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } {
+priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder, Secrets } {
     let used = s.store.used.clone()
     match act {
         .RemoveEnding { phrase } => if s.save("endings", [removal(at_in("endings", phrase))]) { s.unsay("endings") }
@@ -832,7 +832,7 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
         .RestoreKeys => if s.save("keys.new", [set_to(["keys"], default_keys())]) { s.forget_drafts("keys.") }
         .ClearWritingKey => {
             s.writing_key = Secret {}
-            let _ = s.save("writing.api_key", [removal(at("writing.api_key"))])
+            let _ = s.save("writing.api_key", [removal(at("writing.api_key")), removal(at("writing.key"))])
         }
         .RestorePrompt => {
             s.area = .None
@@ -949,7 +949,7 @@ pub fn App.close_server(mut s: App) {
     s.unsay("servers")
 }
 
-priv fn App.save_server(mut s: App) needs { std.sys.Clock, std.sys.Fs } {
+priv fn App.save_server(mut s: App) needs { std.sys.Clock, std.sys.Fs, Secrets } {
     let .Some(form) = s.server else { return }
     let entries = items_at(s.store.used, at("stt.entries"))
     let place = form.at ?? entries.len()
@@ -969,7 +969,7 @@ priv fn App.save_server(mut s: App) needs { std.sys.Clock, std.sys.Fs } {
     if form.kind != "on_device" {
         for part in ["address", "model"] { entry = edited(entry, set_to([part.clone()], text_value(s.draft("server.$part", "").trim()))) }
         if !form.key.value().is_empty() { entry = edited(entry, set_to(["api_key"], text_value(form.key.value()))) }
-        else if form.clear { entry = edited(entry, removal(["api_key"])) }
+        else if form.clear { entry = edited(edited(entry, removal(["api_key"])), removal(["key"])) }
     }
     if form.kind == "open_ai" {
         entry = edited(entry, set_to(["request"], text_value(s.draft("server.request", "transcriptions"))))

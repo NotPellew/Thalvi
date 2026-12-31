@@ -290,7 +290,7 @@ priv fn draw_control(s: App, mut v: ui.View<Msg>, f: Frame, row: Row, w: f32, ri
         .Recognizer => recognizers(s, mut v, f, w)
         .Servers => servers(s, mut v, f, w)
         .WritingKey => {
-            let saved = !text_at(used, at(id), "").is_empty()
+            let saved = has_key(lookup(used, ["writing"]) ?? .Null)
             secret_field(mut v, f, id, row.title, s.writing_key, if saved { "A key is saved" } else { "" }, .Fixed { pt: std.num.min(w, 336.0) })
             if saved { button(mut v, f, "clear", "Clear saved writing key", .Danger, true, .Act { act: .ClearWritingKey }) }
             note(s, mut v, f, id, right)

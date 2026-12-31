@@ -6,7 +6,7 @@ priv const FILE: str = r#"{"future": {"b": [1.50, "x"]}, "cues": {"wake": false}
     "history": {"limit": 20}, "history_note": "mine"}"#
 
 priv fn saved(before: str, edits: Vec<Edit>) -> str fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let (answer, after) = provide { std.sys.MemFs } {
+    let (answer, after) = provide { std.sys.MemFs, Secrets.Test } {
         std.sys.Fs.make_dir_all("/c")?
         if !before.is_empty() { std.sys.Fs.write("/c/desktop.json", std.bytes.of_str(before))? }
         let s = Store.open("/c/desktop.json")
@@ -97,7 +97,7 @@ test "a setting Thalvi ignores does not stop changes to others" {
 }
 
 test "a file changed elsewhere is read again before anything is written" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, Secrets.Test } {
         std.sys.Fs.make_dir_all("/c")?
         std.sys.Fs.write("/c/desktop.json", std.bytes.of_str("{}"))?
         let s = Store.open("/c/desktop.json")

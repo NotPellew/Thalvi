@@ -193,11 +193,13 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
 /// the user quits. Changed settings count from the next dictation on. Hears `clip` instead of the microphone when there is one.
 /// Writes the recordings that wait in `notes`.
 pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>, notes: std.sync.Channel<Note>)
-    needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, TapeSys, Network, ChatRuntime, OnnxSys, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, ChatRuntime, OnnxSys, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let initial = std.sys.Fs.read_text(file.path)?
     let loaded = ensure_words(file.path, initial)
     if !loaded.problem.is_empty() { std.sys.Stdio.eprintln(loaded.problem) }
+    let moved = move_keys(file.path, std.sys.Fs.read_text(file.path)?)
+    if !moved.note.is_empty() { std.sys.Stdio.eprintln(moved.note) }
     let wanted: std.sync.Channel<WakeSettings> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move wanted)
     let news: std.sync.Channel<Supply> = std.sync.Channel.new(0)
@@ -252,7 +254,7 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>, notes: std.sync.
 }
 
 priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpeech, chat: LocalChat, updates: Updates, was_paused: bool, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>)
-    needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, TapeSys, Network, Installer, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, Installer, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let uses_mic = clip is .None
     let source = if clip is .Some(c) { Source.recording(c.clone()) } else { Source.closed() }
@@ -268,7 +270,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let loaded = ensure_words(file.path, desktop)
     if !loaded.problem.is_empty() { std.sys.Stdio.eprintln(loaded.problem) }
     let json = effective(desktop, loaded.text)
-    let settings = Settings.parse(json, file.data)?
+    let keyed = with_keys(json)
+    let settings = Settings.parse(keyed.text, file.data)?
     Recording.choose(settings.recordings)
     chat.follow(settings.writer)
     DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
@@ -280,6 +283,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let overlay = Overlay.new()
     overlay.follow_system()
     overlay.apply(desktop)?
+    if keyed.unread { overlay.show(.Failed(unread_key()), Transcript {}) }
     let detector = load_wake(settings.wake, file.data, wanted)
     let stats = WakeStats {}
     listen_afresh(mut detector, mut stats)
@@ -398,9 +402,10 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 try {
                     let desktop = std.sys.Fs.read_text(file.path)?
                     let loaded = ensure_words(file.path, desktop)
-                    let text = effective(desktop, loaded.text)
-                    let next = Settings.parse(text, file.data)?
+                    let keyed = with_keys(effective(desktop, loaded.text))
+                    let next = Settings.parse(keyed.text, file.data)?
                     overlay.apply(desktop)?
+                    if keyed.unread { overlay.show(.Failed(unread_key()), Transcript {}) }
                     if next.wake != settings.wake { detector = load_wake(next.wake, file.data, wanted) }
                     if next.keys != settings.keys {
                         Keys.close(move keys)
@@ -566,6 +571,9 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         listen_afresh(mut detector, mut stats)
     }
 }
+
+/// What the user is told when a server's key does not come out of the store.
+priv fn unread_key() -> str { "An API key could not be read from the ${keyring_name()}. Enter it again in the settings, or restart Thalvi." }
 
 /// What a press of the key that pastes again asked for.
 priv enum Picked {

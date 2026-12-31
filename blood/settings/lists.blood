@@ -542,11 +542,13 @@ priv fn servers(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
         if kind == "on_device" { continue }
         let parts: Vec<str> = [host_of(text_at(e, ["address"], "")), text_at(e, ["model"], "")]
         if kind == "open_ai" { parts.push("after you stop") }
-        if !text_at(e, ["api_key"], "").is_empty() { parts.push("key saved") }
+        if has_key(e) { parts.push("key saved") }
         v.row_ix(i, ui.Box { h: .Hug, gap: 16.0, align: .Center }) { mut v =>
             v.col("server", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
                 paragraph(mut v, "name", text_at(e, ["name"], ""), f.p.text, font(14.0, ui.FACE_SEMIBOLD))
                 paragraph(mut v, "where", std.text.join(parts, " · "), f.p.muted, font(f.small, ui.FACE_REGULAR))
+                let warning = key_warning(e)
+                if !warning.is_empty() { banner(mut v, f, "key warning", warning, .Warning) }
             }
             button(mut v, f, "edit", "Edit", .Soft, true, .Act { act: .EditServer { at: .Some(i), kind: kind.clone() } })
         }
@@ -599,10 +601,11 @@ priv fn server_form(s: App, mut v: ui.View<Msg>, f: Frame, form: ServerForm, w: 
         server_field(s, mut v, f, "server.name", "Name", "How it is listed here and when something fails.", "", inner)
         if form.kind != "on_device" {
             let realtime = form.kind == "realtime"
+            let store = keyring_name()
             v.row("where", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
                 if realtime { server_field(s, mut v, f, "server.address", "Address", "The server's ws:// or wss:// address. Thalvi's own recognizer uses port 8012.", "ws://127.0.0.1:8012", two) }
                 else { server_field(s, mut v, f, "server.address", "Address", "Where each capture is sent for transcription.", "http://127.0.0.1:9000/v1", two) }
-                server_key(mut v, f, form, saved, if realtime { "Only if the server needs one. Saved, never shown." } else { "Saved in the config. Never shown again." }, two)
+                server_key(mut v, f, form, saved, if realtime { "Only if the server needs one. Kept in the $store, never shown." } else { "Kept in the $store. Never shown again." }, two)
             }
             v.row("model", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
                 if realtime { server_field(s, mut v, f, "server.model", "Model", "The model the server should use. Thalvi's own recognizer accepts any name.", "", two) } else {
@@ -617,7 +620,7 @@ priv fn server_form(s: App, mut v: ui.View<Msg>, f: Frame, form: ServerForm, w: 
         if s.notes.contains("server.form") { note(s, mut v, f, "server.form", false) }
         v.row("actions", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             let used = flag_at(saved, ["active"], false)
-            let keyed = !text_at(saved, ["api_key"], "").is_empty()
+            let keyed = has_key(saved)
             if form.at is .Some(_) {
                 if used { button(mut v, f, "remove", "Remove", .Danger, false, .Done) }
                 else if keyed { confirmed(s, mut v, f, "server.remove", "Remove", "Remove $name and its saved key?", "Yes, remove", "Keep", .RemoveServer) }
@@ -631,7 +634,7 @@ priv fn server_form(s: App, mut v: ui.View<Msg>, f: Frame, form: ServerForm, w: 
 }
 
 priv fn server_key(mut v: ui.View<Msg>, f: Frame, form: ServerForm, saved: std.json.Value, about: str, w: f32) {
-    let has = !text_at(saved, ["api_key"], "").is_empty()
+    let has = has_key(saved)
     form_part(mut v, f, "server.api_key", "API key", about, w) { mut v =>
         secret_field(mut v, f, "server.api_key", "API key", form.key, if has && !form.clear { "Saved — leave blank to keep it" } else { "" }, .Fill)
         if has && form.clear { paragraph(mut v, "cleared", "The saved key is cleared when you save.", f.p.muted, font(13.0, ui.FACE_REGULAR)) }

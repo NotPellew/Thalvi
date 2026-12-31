@@ -130,7 +130,7 @@ pub struct Writer {
     priv cleaning: bool
 }
 
-priv const WRITING_KEYS: [str; 13] = ["url", "model", "api_key", "local", "chat_build", "prompt", "openings", "apps", "clean_dictation",
+priv const WRITING_KEYS: [str; 14] = ["url", "model", "api_key", "key", "local", "chat_build", "prompt", "openings", "apps", "clean_dictation",
     "style", "numbers_as_digits", "spoken_formatting", "spoken_symbols"]
 
 /// The chat model in Thalvi's `desktop.json`, or `.None` when it has none.

@@ -142,7 +142,7 @@ pub fn App.forget_dismissed(mut s: App) needs { std.sys.Fs } {
 pub fn App.watch(mut s: App) needs { Helper } { if !s.live.helped { s.live.helped = Helper.start("watch", ["watch"]) } }
 
 /// Takes in what the helper's jobs have said since the last time.
-pub fn App.hear(mut s: App) needs { std.sys.Clock, std.sys.Fs, Helper } {
+pub fn App.hear(mut s: App) needs { std.sys.Clock, std.sys.Fs, Helper, Secrets } {
     for (job, line) in Helper.news() {
         if job == "watch" { s.hear_watch(line) }
         else if job.starts_with("remove ") { s.hear_removal(job["remove ".len()..job.len()].clone(), line) }
@@ -201,7 +201,7 @@ priv fn App.stop_switching(mut s: App, what: str) -> Vec<str> {
     paths
 }
 
-priv fn App.hear_download(mut s: App, what: str, line: str) needs { std.sys.Fs, Helper } {
+priv fn App.hear_download(mut s: App, what: str, line: str) needs { std.sys.Fs, Helper, Secrets } {
     let .Some(d) = s.live.downloads.lookup(what) else { return }
     if line.starts_with("percent ") {
         s.live.downloads.insert(what.clone(), Download { percent: std.num.parse_u64(line[8..line.len()]) ?? d.percent, ..d })
@@ -240,7 +240,7 @@ priv fn App.hear_removal(mut s: App, what: str, line: str) needs { Helper } {
 }
 
 /// Uses another model for a recognizer on this computer, once it is downloaded; the one it has stays until then.
-pub fn App.switch_model(mut s: App, path: str, model: str) needs { std.sys.Fs, Helper } {
+pub fn App.switch_model(mut s: App, path: str, model: str) needs { std.sys.Fs, Helper, Secrets } {
     if s.live.switching.remove(path) is .Some(was) { if was != model { s.cancel_fetch("speech $was") } }
     let what = "speech $model"
     if model == text_at(s.store.used, at(path), "nemotron_160ms") { s.unsay(what); return }
