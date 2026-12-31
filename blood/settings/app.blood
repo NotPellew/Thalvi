@@ -113,6 +113,8 @@ pub enum Act {
     SkipCurrentApp
     StyleCurrentApp
     ResetDraft
+    /// Puts the words before the cleanup into the draft's field.
+    UseRaw
     DiscardDraft
 }
 
@@ -630,6 +632,15 @@ priv fn App.record(mut s: App, key: str) needs { std.sys.Fs, Desktop } {
     }
 }
 
+/// Forgets the last dictation, here and in the running program, and shows a newer one that waits.
+priv fn App.drop_draft(mut s: App) needs { Helper } {
+    s.area = .None
+    s.forget(DRAFT_TEXT)
+    s.unsay(DRAFT_TEXT)
+    s.live.draft = s.live.newer.take()
+    if s.live.draft is .None { Helper.send("watch", "forget") }
+}
+
 /// Adds `item` to the list at `path`, or says what is wrong; the drafts in `from` go once it is saved.
 priv fn App.add(mut s: App, path: str, move item: std.json.Value, from: str) -> bool needs { std.sys.Fs } {
     let n = items_at(s.store.used, at(path)).len()
@@ -841,11 +852,20 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
             c.focus(s.field_place(0, "servers", "form,where,part server.api_key", "server.api_key"))
         }
         .DeleteEntry { id } => {
-            try { delete_entry(s.data, id)?; s.load_history() } catch { Refused { reason } => s.history_problem = reason }
+            try {
+                let dictation = delete_entry(s.data, id)?
+                if !dictation.is_empty() && s.live.draft is .Some(d) && d.dictation == dictation { s.drop_draft() }
+                s.load_history()
+            } catch { Refused { reason } => s.say("history.entry.$id", false, reason) }
             s.forget_drafts("history.entry.")
         }
         .ClearHistory => {
-            try { clear_history(s.data)?; s.forget_dismissed(); s.load_history() } catch { Refused { reason } => s.history_problem = reason }
+            try {
+                let deleted = clear_history(s.data)?
+                if s.live.draft is .Some(d) && deleted.contains(d.dictation) { s.drop_draft() }
+                s.forget_dismissed()
+                s.load_history()
+            } catch { Refused { reason } => s.history_problem = reason }
         }
         .MoreHistory => s.history_shown += HISTORY_STEP
         .Fetch { what } => s.fetch(what)
@@ -873,12 +893,15 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
         }
         .DismissName { word } => { s.unsay("suggested"); s.dismiss(word) }
         .ResetDraft => { s.area = .None; s.forget(DRAFT_TEXT) }
-        .DiscardDraft => {
+        .UseRaw => if s.live.draft is .Some(d) {
             s.area = .None
-            s.forget(DRAFT_TEXT)
-            s.unsay(DRAFT_TEXT)
-            s.live.draft = s.live.newer.take()
-            if s.live.draft is .None { Helper.send("watch", "forget") }
+            s.drafts.insert(DRAFT_TEXT.clone(), d.raw.clone())
+        }
+        .DiscardDraft => {
+            let dictation = if s.live.draft is .Some(d) { d.dictation.clone() } else { "" }
+            try { if !dictation.is_empty() { delete_dictation(s.data, dictation)?; s.load_history() } }
+            catch { Refused { reason } => { s.say(DRAFT_TEXT, false, reason); return } }
+            s.drop_draft()
         }
         .OpenRecordings => {
             let folder = std.path.join(s.data, "recordings")

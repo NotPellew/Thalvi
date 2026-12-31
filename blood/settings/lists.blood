@@ -673,6 +673,6 @@ priv fn saved_dictations(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
 priv fn entry_actions(s: App, mut v: ui.View<Msg>, f: Frame, e: Entry, id: str) {
     v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .End }) { mut v =>
         button(mut v, f, "copy", "Copy", .Soft, true, .Copy { id: id.clone(), text: e.text.clone() })
-        confirmed(s, mut v, f, id, "Delete", "Delete this entry? This cannot be undone.", "Yes, delete", "Keep", .DeleteEntry { id: e.id.clone() })
+        confirmed(s, mut v, f, id, "Delete", DELETE_QUESTION, "Yes, delete", "Keep", .DeleteEntry { id: e.id.clone() })
     }
 }

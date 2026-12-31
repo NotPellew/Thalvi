@@ -65,6 +65,10 @@ pub struct LastDictation {
     target: str = ""
     /// As in the history: `accepted`, `cancelled` or `failed`.
     outcome: str = "accepted"
+    /// The words before the chat model cleaned them up, when it changed them; empty otherwise.
+    raw: str = ""
+    /// What names it in the history and its recordings; empty after a correction, which has nothing new.
+    dictation: str = ""
 }
 
 /// More than an hour of speech.

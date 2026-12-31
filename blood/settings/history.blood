@@ -55,19 +55,73 @@ priv fn local_time(ms: str) -> str needs { std.sys.Clock } {
     } catch { _ => "—" }
 }
 
-/// Deletes one entry from the file as it is now, since Thalvi may have added to it.
-pub fn delete_entry(folder: str, id: str) needs { std.sys.Fs } fails { Refused } {
+/// Whether `name` is `<date>/<time>` in digits and dashes. Anything else, joined to the folder of recordings, could leave it.
+priv fn is_dictation(name: str) -> bool {
+    let parts = name.split("/")
+    if parts.len() != 2 { return false }
+    for part in parts {
+        if part.is_empty() || part.byte(0) < '0' || part.byte(0) > '9' { return false }
+        for c in part.chars() { if c != '-' && (c < '0' || c > '9') { return false } }
+    }
+    true
+}
+
+/// Deletes what was recorded of a dictation, if anything was, and the folder of its day once that is empty.
+priv fn delete_recording(folder: str, dictation: str) needs { std.sys.Fs } fails { Refused } {
+    if !is_dictation(dictation) { return }
+    let path = std.path.join(std.path.join(folder, "recordings"), dictation)
+    try {
+        if !std.sys.Fs.exists(path)? { return }
+        std.sys.Fs.remove_tree(path)?
+        let day = std.path.parent(path) ?? path
+        if std.sys.Fs.list(day)?.is_empty() { std.sys.Fs.remove_tree(day)? }
+    } catch { std.sys.IoError { kind, .. } => fail Refused { reason: "The recording in $path could not be deleted ($kind)." } }
+}
+
+/// Deletes the entries that `goes` names from the file as it is now, since Thalvi may have added to it. Their recordings go
+/// first, so that a failure leaves the entry for another try.
+priv fn delete_where(folder: str, goes: |std.json.Value| -> bool) needs { std.sys.Fs } fails { Refused } {
     let kept = std.buf.new<std.json.Value>()
-    for e in history_items(folder)? { if number_at(e, ["id"], "") != id { kept.push(e.clone()) } }
+    let all: u64 = 0
+    for e in history_items(folder)? {
+        all += 1
+        if goes(e) { delete_recording(folder, text_at(e, ["dictation"], ""))? } else { kept.push(e.clone()) }
+    }
+    if kept.len() == all { return }
     let path = std.path.join(folder, "history.json")
     let text = std.json.Value.List { items: move kept }.encode()
     try { std.sys.Fs.write(path, std.bytes.of_str(text))? }
     catch { std.sys.IoError { kind, .. } => fail Refused { reason: "The history file $path could not be saved ($kind)." } }
 }
 
-/// Removes the history file, a damaged one too.
-pub fn clear_history(folder: str) needs { std.sys.Fs } fails { Refused } {
+/// Deletes one entry with its recordings, and returns which dictation it was; empty when it does not say.
+pub fn delete_entry(folder: str, id: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let dictation = ""
+    delete_where(folder) { e =>
+        let found = number_at(e, ["id"], "") == id
+        if found { dictation = text_at(e, ["dictation"], "") }
+        found
+    }?
+    dictation
+}
+
+/// Deletes a dictation's recordings and its entry, if it has any.
+pub fn delete_dictation(folder: str, dictation: str) needs { std.sys.Fs } fails { Refused } {
+    delete_recording(folder, dictation)?
+    delete_where(folder) { e => text_at(e, ["dictation"], "") == dictation }?
+}
+
+/// Removes the history file with the recordings of its entries, and returns those dictations. A damaged file goes too, but no
+/// longer says which recordings were its own, so they stay.
+pub fn clear_history(folder: str) -> Set<str> needs { std.sys.Fs } fails { Refused } {
+    let deleted: Set<str> = Set.new()
+    for e in history_items(folder) ?? [] {
+        let dictation = text_at(e, ["dictation"], "")
+        delete_recording(folder, dictation)?
+        if !dictation.is_empty() { let _ = deleted.insert(dictation) }
+    }
     let path = std.path.join(folder, "history.json")
     try { std.sys.Fs.remove(path)? }
     catch { std.sys.IoError { kind, .. } => if !(kind is .NotFound) { fail Refused { reason: "The history file $path could not be removed ($kind)." } } }
+    deleted
 }

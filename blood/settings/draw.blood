@@ -305,7 +305,7 @@ priv fn draw_control(s: App, mut v: ui.View<Msg>, f: Frame, row: Row, w: f32, ri
         .Openings => openings(s, mut v, f, w)
         .Styles => styles(s, mut v, f, w)
         .History => saved_dictations(s, mut v, f, w)
-        .ClearHistory => confirmed(s, mut v, f, id, "Clear history", "Delete every entry? This cannot be undone.", "Yes, clear history", "Keep history", .ClearHistory)
+        .ClearHistory => confirmed(s, mut v, f, id, "Clear history", "Delete every entry and its recording? This cannot be undone.", "Yes, clear history", "Keep history", .ClearHistory)
         .Recordings => { button(mut v, f, "open", "Open folder", .Soft, true, .Act { act: .OpenRecordings }); note(s, mut v, f, id, true) }
         .Version => label(mut v, "version", text_at(s.live.news, ["version"], "Unknown"), f.p.text, font(14.0, ui.FACE_MEDIUM))
     }

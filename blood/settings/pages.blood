@@ -449,7 +449,7 @@ priv fn history(s: App) -> Vec<Group> {
         ] },
         Group { title: "Saved dictations", items: [
             wide("history.entries", "Recent dictations", "Newest first. Deleting takes effect at once.", "", .History),
-            item("history.clear", "Clear history", ["Deletes every saved entry and a damaged file."], .ClearHistory),
+            item("history.clear", "Clear history", ["Deletes entries, recordings and a damaged file."], .ClearHistory),
         ] },
         Group { title: "Diagnostic recordings", items: [
             flag_item(s, "recordings.metrics", false, "Metrics recording", ["Stats on when and how you dictate; kept locally."]),

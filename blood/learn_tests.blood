@@ -278,14 +278,14 @@ test "a correction goes beside its dictation in the history" {
         defer std.r#test.TempDir.close(move dir)?
         let folder = dir.path().clone()
         let on = History.from_settings("{}", folder)?
-        on.add("cyber x2", "", .Accepted)?
-        on.add("cyber x2", "", .Accepted)?
-        on.add("something newer", "", .Accepted)?
+        on.add("cyber x2", "", .Accepted, "2026-12-31/10-00-00")?
+        on.add("cyber x2", "", .Accepted, "2026-12-31/10-00-00")?
+        on.add("something newer", "", .Accepted, "2026-12-31/10-00-00")?
         on.correct("cyber x2", "Cybrex2")?
         History.from_settings(r#"{"history": {"enabled": false}}"#, folder)?.correct("cyber x2", "Something else")?
         on.correct("no such dictation", "Nothing")?
         let entries = std.json.decode<Vec<Entry>>(std.sys.Fs.read_text(std.path.join(folder, "history.json"))?)?
         assert entries.map({ e => e.corrected.clone() }) == [.None, .Some("Cybrex2"), .None]
-        assert entries[1].text == "cyber x2"
+        assert entries[1].text == "cyber x2" && entries[1].dictation == .Some("2026-12-31/10-00-00")
     }
 }

@@ -8,6 +8,10 @@ pub struct Draft {
     heard: str
     target: str
     outcome: str
+    /// The words before the cleanup, when it changed them; empty otherwise.
+    raw: str = ""
+    /// What names it in the history and its recordings.
+    dictation: str = ""
 }
 
 /// What was pasted: it tells one dictation from the next.
@@ -90,7 +94,12 @@ priv fn Live.take_last(mut l: Live, last: Option<Draft>, edited: bool) {
     if now.said() == next.said() {
         l.newer = .None
         // A correction comes without what was known before.
-        l.draft = .Some(Draft { target: if next.target.is_empty() { now.target.clone() } else { next.target.clone() }, ..next.clone() })
+        l.draft = .Some(Draft {
+            target: if next.target.is_empty() { now.target.clone() } else { next.target.clone() }
+            raw: if next.raw.is_empty() { now.raw.clone() } else { next.raw.clone() }
+            dictation: if next.dictation.is_empty() { now.dictation.clone() } else { next.dictation.clone() }
+            ..next.clone()
+        })
     } else if edited { l.newer = .Some(next.clone()) } else { l.draft = .Some(next.clone()) }
 }
 
@@ -160,6 +169,7 @@ priv fn App.hear_watch(mut s: App, line: str) needs { std.sys.Clock, std.sys.Fs 
     let last: Option<Draft> = if text_at(news, at("last.text"), "").is_empty() { .None } else { .Some(Draft {
         text: text_at(news, at("last.text"), ""), heard: text_at(news, at("last.heard"), "")
         target: text_at(news, at("last.target"), ""), outcome: text_at(news, at("last.outcome"), "")
+        raw: text_at(news, at("last.raw"), ""), dictation: text_at(news, at("last.dictation"), "")
     }) }
     s.live.take_last(last, s.drafts.contains(DRAFT_TEXT))
     if s.page == "history" && lookup(news, ["last"]) != before { s.load_history() }

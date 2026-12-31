@@ -319,7 +319,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 match wish {
                     .Pause => pause = true
                     .Listen => pause = false
-                    .Forget => forget_last()
+                    .Forget => { forget_last(); last = "" }
                     .Wake => if detector is .None { detector = load_wake(settings.wake, file.data, wanted) }
                     // The server ends; the next text that needs it starts another.
                     .FreeChat => { chat.follow(.None); chat.follow(settings.writer) }
@@ -556,7 +556,7 @@ priv fn withhold(settings: Settings, start: Start, text: str, mut last: str, mut
     let note = if text.is_empty() { LOCKED_NOTE } else { LOCKED_KEPT }
     capture.fail_as("screen_locked", note)
     if !text.is_empty() { last = text.clone() }
-    keep(settings.history, text, start.name, .Failed)
+    keep(settings.history, capture, text, start.name, .Failed)
     overlay.clear()
     std.sys.Stdio.eprintln(note)
     overlay.later = .Some(.Failed(note))
@@ -576,7 +576,7 @@ priv fn rescue(settings: Settings, start: Start, what: str, why: str, kind: str,
     // The model on this computer says it in `what` already.
     let known = std.text.lower(what).contains(std.text.lower(why))
     std.sys.Stdio.eprintln(if known { note.clone() } else { "$note Reason: $why." })
-    keep(settings.history, text, start.name, .Failed)
+    keep(settings.history, capture, text, start.name, .Failed)
 }
 
 /// Records the microphone while `key` is down, then pastes the recording as a file. Returns it when the screen was locked meanwhile.
@@ -679,9 +679,9 @@ priv fn title_of(window: u64) -> str needs { DesktopSys } {
 }
 
 /// Notes a dictation in the history. Failing to do so must not cost the user the dictation.
-priv fn keep(history: History, text: str, target: str, outcome: Outcome) needs { LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
-    LastDictation { text: text.clone(), target: target.clone(), outcome: outcome.name() }.tell()
-    try { history.add(text, target, outcome)? } catch { _ => std.sys.Stdio.eprintln("The history could not be written.") }
+priv fn keep(history: History, capture: Capture, text: str, target: str, outcome: Outcome, raw: str = "") needs { LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
+    LastDictation { text: text.clone(), target: target.clone(), outcome: outcome.name(), raw: raw.clone(), dictation: capture.folder.clone() }.tell()
+    try { history.add(text, target, outcome, capture.folder)? } catch { _ => std.sys.Stdio.eprintln("The history could not be written.") }
 }
 
 /// Whether the wake word ends in `samples`.
@@ -961,7 +961,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
                 let kind = if since_ms(last_words) < endings.idle_ms { "too_long" } else if called || words.is_empty() { "no_ending" } else { "held_silence" }
                 capture.fail_as(kind, "Stopped after $limit.")
                 stop_forgotten(limit, endings, transcript, mut overlay)?
-                keep(settings.history, endings.corrected(transcript.text()), start.name, .Cancelled)
+                keep(settings.history, capture, endings.corrected(transcript.text()), start.name, .Cancelled)
                 return .Nowhere
             }
         }
@@ -1012,6 +1012,8 @@ priv struct Prepared {
     text: str
     /// Why it was not cleaned up, if it should have been.
     note: str
+    /// The words before the cleanup, if it changed them.
+    before: str
 }
 
 /// What "submit" at the end of `text` sends.
@@ -1026,7 +1028,7 @@ priv fn Settings.cleans(s: Settings, text: str) -> bool { if s.writer is .Some(w
 priv fn prepare(settings: Settings, chat: LocalChat, app: str, raw: str, ended: u64, keys: Keys, transcript: Transcript, mut overlay: Overlay) -> Option<Prepared>
     needs { Network, ScreenSys, KeySys, OverlaySys, TraySys, Recording, std.sys.Fs } {
     let text = formatted(settings, app, raw)
-    let note = ""
+    let (note, before) = ("", "")
     if settings.cleans(text) && settings.writer is .Some(writer) {
         let ready = writer.ready(chat, text, .Some(ended)) { again => starting(again, keys, transcript, mut overlay) }
         let .Some(there) = ready else { return .None }
@@ -1036,12 +1038,12 @@ priv fn prepare(settings: Settings, chat: LocalChat, app: str, raw: str, ended: 
             !pressed_again(keys) && !is_locked()
         }
         match cleaned {
-            .Text(t) => text = t.clone()
+            .Text(t) => { if t != text { before = text.clone() }; text = t.clone() }
             .AsSaid { text: t, note: why } => { text = t.clone(); note = why.clone() }
             .Cancelled => return .None
         }
     }
-    .Some(Prepared { raw: raw.clone(), text: settings.rules.shape(text), note })
+    .Some(Prepared { raw: raw.clone(), text: settings.rules.shape(text), note, before })
 }
 
 /// Applies the text rules for a text meant for `app`.
@@ -1074,7 +1076,7 @@ priv fn dropped(settings: Settings, start: Start, text: str, transcript: Transcr
     capture.cancel()
     overlay.show(.Done("Dropped"), transcript)
     std.sys.Stdio.write_out("Dropped.\n")?
-    keep(settings.history, text, start.name, .Cancelled)
+    keep(settings.history, capture, text, start.name, .Cancelled)
     .Nowhere
 }
 
@@ -1146,7 +1148,7 @@ priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hand
         if !worked { let _ = copy_text(text) }
         overlay.show(if worked { .Done(note.clone()) } else { .Failed(note.clone()) }, transcript)
         std.sys.Stdio.write_out("$note.\n")?
-        keep(settings.history, text, start.name, if worked { .Accepted } else { .Failed })
+        keep(settings.history, capture, text, start.name, if worked { .Accepted } else { .Failed })
         return .Nowhere
     }
     if text.is_empty() && !enter {
@@ -1156,7 +1158,7 @@ priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hand
         std.sys.Stdio.write_out("No speech was heard.\n")?
         return .Nowhere
     }
-    let note = ""
+    let (note, unclean) = ("", "")
     if write {
         let words = formatted(settings, start.name, text)
         match compose(settings, chat, start, words, keys, transcript, mut overlay) {
@@ -1169,7 +1171,7 @@ priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hand
                 settings.cues.play(.Error)
                 overlay.show(.Failed(why.clone()), transcript)
                 std.sys.Stdio.write_out("$why\n  $words\n")?
-                keep(settings.history, words, start.name, .Failed)
+                keep(settings.history, capture, words, start.name, .Failed)
                 return .Nowhere
             }
         }
@@ -1179,6 +1181,7 @@ priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hand
         let .Some(p) = waiting else { return dropped(settings, start, text, transcript, mut capture, mut overlay)? }
         text = p.text.clone()
         note = p.note.clone()
+        unclean = p.before.clone()
     }
     if screen.over() {
         withhold(settings, start, text, mut last, mut capture, mut overlay)
@@ -1199,7 +1202,7 @@ priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hand
     settings.cues.play(if worked { .Accepted } else { .Error })
     overlay.show(if worked || note.starts_with("Copied") { .Done(note.clone()) } else { .Failed(note.clone()) }, transcript)
     std.sys.Stdio.write_out("$note ${since_ms(ended)} ms after the end $timing\n  $text\n")?
-    keep(settings.history, text, start.name, if worked { .Accepted } else { .Failed })
+    keep(settings.history, capture, text, start.name, if worked { .Accepted } else { .Failed }, unclean)
     landed
 }
 

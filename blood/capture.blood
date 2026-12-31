@@ -3,7 +3,7 @@
 namespace thalvi
 
 pub struct Capture {
-    /// The folder of its recordings.
+    /// The folder of its recordings, whether there are any or not. It also names the dictation in the history.
     pub folder: str
     /// What was to be recorded when it began. Later changes count from the next one on.
     priv kinds: RecordKinds
@@ -53,7 +53,7 @@ pub fn refused_key(reason: str, mode: Option<KeyMode>) needs { Recording, std.sy
 pub fn Capture.start(key: Option<KeyEvent>, source: str, entry: str, rate: u32) -> Capture needs { Recording, std.sys.Clock } {
     let kinds = Recording.kinds()
     let c = Capture {
-        folder: if kinds.any() { Recording.begin() } else { "" }
+        folder: Recording.begin()
         kinds, started: std.sys.Clock.now(), source: source.clone(), entry: entry.clone()
         held: if key is .Some(k) { .Some(HeldKey { action: k.action, mode: k.mode, at: k.at }) } else { .None }
         framer: Framer.new(rate, SAMPLE_RATE), voice: Voice.eager()

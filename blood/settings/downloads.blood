@@ -102,6 +102,8 @@ pub fn suggested(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
     note_beside(s, mut v, f, "suggested")
 }
 
+pub const DELETE_QUESTION: str = "Delete this dictation and its recording? This cannot be undone."
+
 /// The last dictation, to edit and copy. Editing sends and copies nothing.
 pub fn last_dictation(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
     let quiet = font(f.small, ui.FACE_REGULAR)
@@ -113,14 +115,16 @@ pub fn last_dictation(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
         return
     }
     let now = s.draft(DRAFT_TEXT, d.text)
-    if s.live.newer is .Some(_) { banner(mut v, f, "newer", "A newer dictation is waiting. Discard this one to see it.", .Warning) }
+    if s.live.newer is .Some(_) { banner(mut v, f, "newer", "A newer dictation is waiting. Delete this one to see it.", .Warning) }
     paragraph(mut v, "outcome", d.about(), f.p.muted, quiet)
     area(s, mut v, f, "Last dictation text", field_at(DRAFT_TEXT, .Draft), d.text, w, 4)
     if !d.heard.is_empty() { paragraph(mut v, "heard", "Heard: ${d.heard}", f.p.muted, quiet) }
+    if !d.raw.is_empty() { paragraph(mut v, "raw", "Before cleanup: ${d.raw}", f.p.muted, quiet) }
     v.row("actions", ui.Box { h: .Hug, gap: 8.0, align: .End }) { mut v =>
         button(mut v, f, "copy", "Copy text", .Soft, !blank(now), .Copy { id: DRAFT_TEXT, text: now.clone() })
         button(mut v, f, "reset", "Reset to original", .Soft, now != d.text, .Act { act: .ResetDraft })
-        confirmed(s, mut v, f, "last.discard", "Discard", "Discard the last dictation? This cannot be undone.", "Yes, discard", "Keep", .DiscardDraft)
+        if !d.raw.is_empty() { button(mut v, f, "raw", "Use before cleanup", .Soft, now != d.raw, .Act { act: .UseRaw }) }
+        confirmed(s, mut v, f, "last.discard", "Delete", DELETE_QUESTION, "Yes, delete", "Keep", .DiscardDraft)
     }
     note(s, mut v, f, DRAFT_TEXT, false)
 }
