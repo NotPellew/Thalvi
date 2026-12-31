@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use super::{
     App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, HoldReport, HoldSource, Host,
-    HostError, Linking, MAYBE_PASTED, PasteText, Reference, RequestServer, Restored, ShellCheck,
-    WebUrl, WindowApp,
+    HostError, KeyReport, KeyRequest, Linking, MAYBE_PASTED, PasteText, Reference, RequestServer,
+    Restored, ShellCheck, WebUrl, WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -381,10 +381,11 @@ impl Windows {
     /// [`HostError::Unsupported`] when Windows refuses the keyboard hook.
     pub fn watch_hold_keys(
         keys: &[KeyBind],
+        _request: KeyRequest,
         on_change: impl Fn(usize, HoldChange) + Send + 'static,
         on_list_key: impl Fn(ListKey) + Send + 'static,
         on_enter: impl Fn() + Send + 'static,
-        _on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
+        _on_report: impl Fn(KeyReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         win32::watch_hold_keys(
             keys.to_vec(),

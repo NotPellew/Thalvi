@@ -80,3 +80,32 @@ export const PasteKeysState = [
     "problem": "text"
   }
 ] satisfies Contract.PasteKeysState[];
+
+export const KeyGrant = [
+  {
+    "kind": "not_set_up"
+  },
+  {
+    "kind": "asking"
+  },
+  {
+    "kind": "granted",
+    "triggers": []
+  },
+  {
+    "kind": "granted",
+    "triggers": [
+      null,
+      "",
+      "text"
+    ]
+  },
+  {
+    "kind": "failed",
+    "reason": ""
+  },
+  {
+    "kind": "failed",
+    "reason": "text"
+  }
+] satisfies Contract.KeyGrant[];
