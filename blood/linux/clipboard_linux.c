@@ -231,12 +231,13 @@ static void offer(contents_t *contents) {
     sync_events();
 }
 
-// Takes ownership of `text`.
+// Takes ownership of `text`. Clipboard histories leave out what carries KDE's hint for passwords.
 static bool take(char *text, size_t length) {
     sync_events();
     // The dictation before this one may still be there, waiting for what it replaced.
     if (!pending || !source) remember();
-    contents_t dictation = {.clips = {{strdup("text/plain;charset=utf-8"), text, length}}, .count = 1};
+    contents_t dictation = {.clips = {{strdup("text/plain;charset=utf-8"), text, length},
+        {strdup("x-kde-passwordManagerHint"), strdup("secret"), strlen("secret")}}, .count = 2};
     offer(&dictation);
     pending = true;
     taken_at = now_ms();

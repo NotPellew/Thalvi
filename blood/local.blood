@@ -12,6 +12,10 @@ priv const LOCAL_FRAME: u64 = 1_280
 priv const MAX_BATCH: u64 = 16
 /// How far behind the microphone the model may fall before the dictation stops.
 priv const KEEP_UP_MS: u64 = 3_000
+/// Quiet after a word by which it is in the text: Nemotron held a lone "oh" back for up to 1.76 s of it.
+priv const SETTLES_MS: u64 = 2_000
+/// The length of one frame.
+priv const LOCAL_FRAME_MS: u64 = 80
 /// How the reason begins when it did.
 pub const TOO_SLOW: str = "this computer can't keep up with"
 
@@ -349,6 +353,13 @@ priv fn LocalSession.lag(s: LocalSession) -> Option<u64> needs { std.sys.Clock }
         if now > since + KEEP_UP_MS * 1_000_000 { return .Some(now - since) }
     }
     .None
+}
+
+/// Whether the model may still bring words from before the last `quiet_ms`, of which it needs up to `settles_ms` for them.
+pub fn LocalSession.owes(s: LocalSession, quiet_ms: u64, settles_ms: u64) -> bool needs { std.sys.Clock } {
+    let .Some(oldest) = s.sent.front() else { return false }
+    let since: u64 = oldest
+    since + (quiet_ms + LOCAL_FRAME_MS) * 1_000_000 <= std.sys.Clock.now() + std.num.min(settles_ms, SETTLES_MS) * 1_000_000
 }
 
 priv fn LocalSession.frame(mut s: LocalSession, move pcm: Vec<i16>) needs { std.sys.Clock } {

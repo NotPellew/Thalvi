@@ -58,7 +58,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - **Pull requests:** in an app set up with `references: t3-pull-request`, each "PR #12" is picked from the app's menu
   (`references.blood`).
 - Half a second after a paste, the clipboard gets back everything it held, unless something newer was copied. Text that was not
-  pasted stays on it.
+  pasted stays on it. Clipboard histories leave dictations out: Windows' own, and on Hyprland those that heed KDE's hint for
+  passwords, such as cliphist with wl-clipboard 2.3 or later.
 - **Overlay:** Thalvi's four looks, Plain and Neon also in light colours, with the words as they are heard. Blood draws them, text
   included (`overlay.blood`, `looks.blood`); C only opens the window. Chinese, Japanese and Korean use Windows' own fonts or Noto Sans
   CJK, read once such text comes up (`lettering.blood`, `cff.blood`).
@@ -162,7 +163,7 @@ to an `extern service` changes both C files, and a change that was tried on only
   there. On Fedora the package `google-noto-sans-cjk-fonts` brings the kind that works.
 - In the overlay: kerning, scripts that need shaping, and coloured emoji.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
-- On Linux: other desktops than Hyprland and GNOME, and keeping dictations out of a clipboard history, as Windows does.
+- On Linux: other desktops than Hyprland and GNOME, and keeping dictations out of a clipboard history on GNOME.
 
 - In the settings window: updates, and the app menu switch.
 - In the settings window on Linux: a file dialog without `zenity` or `kdialog`, and on GNOME the app in front, which GNOME does

@@ -66,6 +66,12 @@ priv fn Rig.input(mut r: Rig, input: ui.Input) needs { std.sys.Clock, std.sys.Cl
     r.step()
 }
 
+/// What a control tells the window.
+priv fn Rig.send(mut r: Rig, move msg: Msg) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } {
+    let _ = on(mut r.s, move msg, ui.Cmds.new<Msg>())
+    r.step()
+}
+
 priv fn Rig.write(mut r: Rig, text: str) needs { std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } { r.input(.Commit { text: text.clone() }) }
 priv fn Rig.press(mut r: Rig, key: ui.KeyIn) needs { std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } { r.input(.Key { key }) }
 /// Presses the middle of a node, as a mouse would.
@@ -641,4 +647,30 @@ test "a failed first words write leaves desktop.json unchanged" {
     }
     assert !problem.is_empty() && problem.contains("could not be saved")
     assert after == desktop && !words_there
+}
+
+priv fn writes(place: str) -> Msg { .Choose { id: "writing.source", path: [], value: place.clone() } }
+
+test "writing moves to a server only once that is known, and keeps its rules" {
+    let local = r#"{"writing":{"local":true,"prompt":"Be brief.","openings":[{"phrase":"email me","prompt":"An email."}],"clean_dictation":true}}"#
+    let (chosen, half, moved, back) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
+        let r = Rig.open(local, "providers")?
+        r.send(writes("manual"))
+        let chosen = file()?
+        r.send(.TypedIn { field: field_at("writing.url", .Writing), text: "http://gpu.lan/v1" })
+        r.s.settle()
+        let half = file()?
+        r.send(writes("local"))
+        r.send(writes("manual"))
+        r.send(.TypedIn { field: field_at("writing.url", .Writing), text: "http://gpu.lan/v1" })
+        r.send(.TypedIn { field: field_at("writing.model", .Writing), text: "qwen" })
+        r.s.settle()
+        let moved = file()?
+        r.send(writes("local"))
+        (chosen, half, moved, file()?)
+    }
+    assert chosen == local && half == local
+    for kept in ["Be brief.", "email me", "\"clean_dictation\":true"] { assert moved.contains(kept) && back.contains(kept) }
+    assert moved.contains("\"local\":false") && moved.contains("http://gpu.lan/v1") && moved.contains("qwen")
+    assert back.contains("\"local\":true") && back.contains("http://gpu.lan/v1")
 }

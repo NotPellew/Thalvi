@@ -5,7 +5,7 @@ namespace thalvi
 pub enum Tongue { English, German, Other }
 
 /// The tongue of a known language, or English for plain ASCII in an unknown one.
-priv fn Tongue.of(language: Option<str>, ascii: bool) -> Tongue {
+pub fn Tongue.of(language: Option<str>, ascii: bool) -> Tongue {
     match language {
         .Some(code) => if code == "en" { .English } else if code == "de" { .German } else { .Other }
         .None => if ascii { .English } else { .Other }
@@ -182,7 +182,7 @@ pub fn Rules.format_counting(r: Rules, text: str, app: str) -> (str, u64) {
 }
 
 /// Shapes formatted text in the chosen dictation style: the last step before a paste.
-pub fn Rules.shape(r: Rules, text: str) -> str { styled(text, r.style, Tongue.of(r.language, text.is_ascii())) }
+pub fn Rules.shape(r: Rules, text: str) -> str { styled(text, r.style, r.language) }
 
 pub fn fold_case(text: str) -> str {
     let out = ""

@@ -40,7 +40,14 @@ priv fn german_word(word: str) -> Option<u64> {
     .Some(value)
 }
 
-priv fn german_unit(word: str) -> Option<u64> { if german_word(word) is .Some(value) && value < 10 { .Some(value) } else { .None } }
+/// A digit. An article is none: "vier sieben eins eine Frage" is 471 and a question.
+priv fn german_unit(word: str) -> Option<u64> {
+    if word != "eins" && is_german_article(word) { return .None }
+    if german_word(word) is .Some(value) && value < 10 { .Some(value) } else { .None }
+}
+
+/// A scale word that stands as a word of its own after a number, unlike "hundert" and "tausend".
+priv fn german_scale(word: str) -> Option<u64> { if german_word(word) is .Some(value) && value >= 1_000_000 { .Some(value) } else { .None } }
 
 /// The words "ein" to "eins" on their own are articles and pronouns, and stay.
 priv fn is_german_article(word: str) -> bool { german_word(word) == Option.Some(1u64) }
@@ -49,9 +56,9 @@ priv fn german_below_100(word: str) -> Option<u64> {
     if german_word(word) is .Some(value) { return .Some(value) }
     if !word.contains("und") { return .None }
     let at = word.find("und") ?? 0
-    let .Some(unit) = german_unit(word[0..at]) else { return .None }
+    let .Some(unit) = german_word(word[0..at]) else { return .None }
     let .Some(ten) = german_word(word[at + 3..word.len()]) else { return .None }
-    if ten >= 20 && ten <= 90 { .Some(unit + ten) } else { .None }
+    if unit < 10 && ten >= 20 && ten <= 90 { .Some(unit + ten) } else { .None }
 }
 
 priv fn german_below_1000(word: str) -> Option<u64> {
@@ -96,7 +103,7 @@ pub fn german_continues(word: str) -> bool {
 }
 
 /// One number of a clock time or version: digits, a number word or "eins", but no article.
-priv fn german_part(word: str) -> Option<u64> {
+pub fn german_part(word: str) -> Option<u64> {
     if word == "eins" { return .Some(1) }
     if is_german_article(word) { return .None }
     if german_value(word) is .Some(value) { .Some(value) } else { german_digits(word) }
@@ -107,6 +114,9 @@ priv fn german_minute(word: str) -> Option<u64> { if german_part(word) is .Some(
 /// How many of `words` make a number, and its digits.
 pub fn german_number(words: [str]) -> Option<(u64, str)> {
     let first = words[0]
+    // A scale word with no whole number before it stays a word: "Millionen von Menschen", and after a decimal or digits that
+    // the recognizer wrote ("1,5 Millionen", "2 Millionen").
+    if german_scale(first).is_some() { return .None }
     if german_hyphen_digits(first) is .Some(digits) { return .Some((1, digits.clone())) }
     // Two digits are two numbers ("zwei drei Tage"); a longer run is one ("vier sieben eins").
     let digits = digit_run(words, { word => german_unit(word) })
@@ -115,23 +125,72 @@ pub fn german_number(words: [str]) -> Option<(u64, str)> {
     let third = phrase_word(words, 2)
     if second == "uhr" {
         // DIN 5008: "14:30 Uhr". "ein Uhr" is the hour; "eine Uhr" is a clock. Digits alone were written by the
-        // recognizer and stay; a number before "Prozent" is a percentage.
+        // recognizer and stay; a number before "Prozent" is a percentage, and one before a scale word an amount.
         let hour: Option<u64> = if first == "ein" { .Some(1) } else if first == "eins" { .None } else { german_part(first) }
         let written = german_digits(first).is_some() && german_digits(third).is_some()
-        if hour is .Some(h) && h <= 23 && !written && german_minute(third) is .Some(minute) && phrase_word(words, 3) != "prozent" {
+        if hour is .Some(h) && h <= 23 && !written && german_minute(third) is .Some(minute) && phrase_word(words, 3) != "prozent" && german_scale(phrase_word(words, 3)).is_none() {
             return .Some((3, if minute < 10 { "$h:0$minute Uhr" } else { "$h:$minute Uhr" }))
         }
         if first == "ein" { return .Some((1, "1")) }
     }
     if german_version(words) is .Some((used, version)) { return .Some((used, version.clone())) }
-    if is_german_article(first) { return .None }
     let .Some(value) = german_value(first) else { return .None }
-    if german_percentage(words) is .Some((used, digits)) { return .Some((used, digits.clone())) }
+    // A decimal is one number and keeps a scale word after it as a word: "eins Komma fünf Millionen" is "1,5 Millionen". An
+    // article is about the mark ("Füge ein Komma ein"), except "ein" with a scale word after the decimal.
     if second == "komma" {
-        let fraction = digit_run(words[2..words.len()], { word => german_unit(word) })
-        return if fraction.is_empty() { .None } else { .Some((2 + fraction.len(), "${grouped(value, ".")},$fraction")) }
+        let .Some((fraction, taken)) = german_fraction(words[2..words.len()]) else { return .None }
+        if first != "eins" && is_german_article(first) && !(first == "ein" && german_scale(phrase_word(words, 2 + taken)).is_some()) { return .None }
+        return .Some((2 + taken, "${grouped(value, ".")},$fraction"))
     }
+    if german_scaled(words) is .Some((used, digits)) { return .Some((used, digits.clone())) }
+    if is_german_article(first) { return .None }
+    if german_percentage(words) is .Some((used, digits)) { return .Some((used, digits.clone())) }
     .Some((1, grouped(value, ".")))
+}
+
+/// The digits after "Komma", and how many words they take. A run keeps its leading zeros, and one number below a hundred gives
+/// its digits.
+pub fn german_fraction(words: [str]) -> Option<(str, u64)> {
+    let digits = digit_run(words, { word => german_unit(word) })
+    if !digits.is_empty() { return .Some((digits.clone(), digits.len())) }
+    let first = phrase_word(words, 0)
+    if german_value(first) is .Some(value) && value >= 100 { return .None }
+    if german_version_part(first) is .Some(part) { .Some((part.clone(), 1)) } else { .None }
+}
+
+/// The largest number before a scale word, so that no amount grows out of its 64 bits.
+priv const MOST_SCALED: u64 = 999_999
+
+/// A whole number before a scale word, with the smaller parts after it: "zwei Millionen dreihunderttausend" is 2.300.000 and
+/// "drei Milliarden zwei Millionen" is 3.002.000.000. "tausend" after a part below 1000 counts as well when the recognizer
+/// split a compound. An article after the scale word starts a new phrase ("für zwei Millionen ein Haus") unless a scale word
+/// follows it, and so does a part below 1000 that is a percentage, a time, a decimal or a version.
+priv fn german_scaled(words: [str]) -> Option<(u64, str)> {
+    let .Some(number) = german_value(words[0]) else { return .None }
+    let .Some(scale) = german_scale(phrase_word(words, 1)) else { return .None }
+    if number > MOST_SCALED { return .None }
+    let total = number * scale
+    let last_scale = scale
+    let used: u64 = 2
+    while german_value(phrase_word(words, used)) is .Some(value) {
+        if value == 0 || (value < 1_000 && starts_phrase(words[used..words.len()])) { break }
+        let next = phrase_word(words, used + 1)
+        let times: u64 = if next == "tausend" { 1_000 } else { german_scale(next) ?? 1 }
+        if times == 1 && words[used] != "eins" && is_german_article(words[used]) { break }
+        if (times > 1 && value > 999) || value * times >= last_scale { break }
+        total += value * times
+        last_scale = times
+        used += if times > 1 { 2 } else { 1 }
+    }
+    .Some((used, grouped(total, ".")))
+}
+
+/// Whether the number that starts `words` is a percentage, time, decimal or version of its own and not the end of the amount
+/// before it. A "Komma" with no number after it is only a mark.
+priv fn starts_phrase(words: [str]) -> bool {
+    let next = phrase_word(words, 1)
+    if next == "prozent" || next == "uhr" { return true }
+    if next == "komma" { german_version_part(phrase_word(words, 2)).is_some() } else { german_version(words).is_some() }
 }
 
 priv fn german_percentage(words: [str]) -> Option<(u64, str)> {
@@ -195,13 +254,16 @@ priv fn german_version_part(word: str) -> Option<str> {
     .Some(if german_digits(word).is_some() { word.clone() } else { "$value" })
 }
 
+/// What may follow an estimate: "zwei, drei Prozent", "zwei oder drei Millionen".
+priv fn is_suffix(word: str) -> bool { word == "prozent" || german_scale(word).is_some() }
+
 /// An hour, or "halb", that a phrase like "fünf vor drei" counts towards.
 priv fn is_clock_word(word: str) -> bool { word == "halb" || (german_value(word) is .Some(value) && value >= 1 && value <= 12) }
 
 /// Whether the number from `at` to `last` stays words: an estimate ("zwei, drei Tage") or a relative time ("halb drei",
 /// "fünf vor drei").
 pub fn german_stays(text: str, words: [NumberWord], at: u64, last: u64, listed: Set<str>) -> bool {
-    if (at == last || (last == at + 1 && words[last].lower == "prozent")) && is_estimate(text, words, at, listed) { return true }
+    if (at == last || (last == at + 1 && is_suffix(words[last].lower))) && is_estimate(text, words, at, listed) { return true }
     if at + 2 < words.len() && is_clock_word(words[at + 2].lower) && (words[at + 1].lower == "vor" || words[at + 1].lower == "nach") {
         return true
     }
@@ -260,7 +322,7 @@ priv fn is_estimate_pair(text: str, words: [NumberWord], first: u64, second: u64
         || are_linked(text, words, first - 1, first, listed, true)) { return false }
     if first > 1 && are_linked(text, words, first - 2, first, listed, true) { return false }
     let after = second + 1
-    if after < words.len() && words[after].lower != "prozent" && german_continues(words[after].lower)
+    if after < words.len() && !is_suffix(words[after].lower) && german_continues(words[after].lower)
         && is_spaced(text, words, second, after) { return false }
     !are_linked(text, words, second, second + 1, listed, true) && !are_linked(text, words, second, second + 2, listed, true)
 }

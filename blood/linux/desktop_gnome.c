@@ -34,6 +34,7 @@ enum { DEVICE_KEYBOARD = 1, UNTIL_REVOKED = 2, OLDEST_VERSION = 2 };
 #define PORTAL "org.freedesktop.portal.Desktop"
 #define PORTAL_PATH "/org/freedesktop/portal/desktop"
 #define REMOTE_DESKTOP "org.freedesktop.portal.RemoteDesktop"
+#define NOT_READY "The desktop's remote-control portal was not ready, so Thalvi could not press keys through it. The next paste tries again."
 #define MISSING "The desktop's remote-control portal is missing or too old, so Thalvi cannot press keys through it."
 
 typedef enum { CLOSED, VERSION, CREATE, SELECT, START, OPEN } step_t;
@@ -74,8 +75,8 @@ static void give_up(const char *why, bool sure) {
 
 // What an error of the portal means, in plain words. `buffer` has room for one that means nothing special.
 static const char *meaning(const sd_bus_error *error, int err, char buffer[200]) {
-    static const char *const NONE[] = {"org.freedesktop.DBus.Error.ServiceUnknown", "org.freedesktop.DBus.Error.UnknownInterface",
-        "org.freedesktop.DBus.Error.UnknownMethod", "org.freedesktop.DBus.Error.UnknownProperty", "org.freedesktop.DBus.Error.InvalidArgs"};
+    static const char *const NONE[] = {"org.freedesktop.DBus.Error.UnknownInterface", "org.freedesktop.DBus.Error.UnknownProperty",
+        "org.freedesktop.DBus.Error.InvalidArgs"};
     // The portal's answer to a key for a session that the user ended.
     if (sd_bus_error_has_name(error, "org.freedesktop.DBus.Error.AccessDenied")) return "GNOME ended Thalvi's remote-control session.";
     for (size_t i = 0; portal.step == VERSION && i < sizeof NONE / sizeof *NONE; i++) {
@@ -84,6 +85,8 @@ static const char *meaning(const sd_bus_error *error, int err, char buffer[200])
             return MISSING;
         }
     }
+    // Right after a login it may not be there yet, or not have put its object on the bus.
+    if (portal.step == VERSION) return NOT_READY;
     snprintf(buffer, 200, "The desktop portal failed: %s.", error && error->name ? error->name : strerror(-err));
     return buffer;
 }
@@ -219,8 +222,7 @@ static void begin(void) {
     if (err >= 0) err = sd_bus_call_method_async(portal.bus, nullptr, PORTAL, PORTAL_PATH, "org.freedesktop.DBus.Properties", "Get",
         on_version, nullptr, "ss", REMOTE_DESKTOP, "version");
     if (err >= 0) return;
-    portal.refused = true;
-    give_up(MISSING, true);
+    give_up(NOT_READY, true);
 }
 
 // --- Keys.

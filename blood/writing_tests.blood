@@ -109,6 +109,8 @@ test "a writing call gives the whole text or says why there is none" {
         ("redirect", [(0, "HTTP/1.1 307 Moved\r\nLocation: /v2\r\nContent-Length: 0\r\n\r\n")], .Stay, .Err(.Status(307)), 0),
         ("broken JSON", [(0, "$STREAM_HEAD${says("Hi")}data: {\"choices\":[\n\n")], .Stay, .Err(.BadResponse), 0),
         ("an error in the stream", [(0, "${STREAM_HEAD}data: {\"error\":{\"message\":\"overloaded\"}}\n\n")], .Stay, .Err(.BadResponse), 0),
+        ("cut off", [(0, "$STREAM_HEAD${says("Hi")}data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n$END_MARK")], .Stay, .Err(.CutOff), 0),
+        ("finished", [(0, "$STREAM_HEAD${says("Hi")}data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n$END_MARK")], .Stay, .Ok("Hi"), 0),
         ("nothing", [(0, "$STREAM_HEAD$END_MARK")], .Stay, .Err(.Empty), 0),
         ("only blanks", [(0, "$STREAM_HEAD${says(" \\n")}$END_MARK")], .Stay, .Err(.Empty), 0),
         ("not HTTP", [(0, "nonsense\r\n\r\n")], .HangUp, .Err(.Unreachable), 0),

@@ -48,6 +48,8 @@ test "a piece's text is read from every form of answer, and a failure is tried o
         ("segments", upload.clone(), answers(events, "data: {\"text\":\"One.\"}\n\ndata: {\"text\":\"Two.\"}\n\n")?, "One. Two.", 1),
         ("chat", chat, answers("application/json", r#"{"choices": [{"message": {"content": "Hi."}}]}"#)?, "Hi.", 1),
         ("the word list", upload.clone(), answers("application/json", r#"{"text": "Cybrex2, Thalvi"}"#)?, "", 1),
+        ("an error after some words", upload.clone(), answers(events, "data: {\"type\":\"transcript.text.delta\",\"delta\":\"Hel\"}\n\ndata: {\"error\":{\"message\":\"overloaded\"}}\n\ndata: [DONE]\n\n")?, "The transcription server returned an unexpected answer.", 2),
+        ("an error of its own type", upload.clone(), answers(events, "data: {\"text\":\"One.\"}\n\ndata: {\"type\":\"error\",\"message\":\"overloaded\"}\n\n")?, "The transcription server returned an unexpected answer.", 2),
         ("garbage", upload.clone(), answers("application/json", "nope")?, "The transcription server returned an unexpected answer.", 2),
         ("refused", upload.clone(), .Ok { status: 503 }, "The transcription server failed with status 503.", 2),
         ("slow", upload.clone(), .Err { kind: .Timeout { phase: .Header } }, "The transcription took too long.", 2),

@@ -140,7 +140,8 @@ priv fn chat_answer(json: str) -> str fails { std.json.Bad } {
     first.field("message")?.field("content")?.as_str()?
 }
 
-/// The text of a transcription that came as events: the final one, or else all the parts.
+/// The text of a transcription that came as events: the final one, or else all the parts. A server that fails halfway says so
+/// in an event, and what came before it is not the whole text.
 priv fn streamed_answer(body: str) -> str fails { std.json.Bad } {
     let out = ""
     for line in body.lines() {
@@ -150,6 +151,7 @@ priv fn streamed_answer(body: str) -> str fails { std.json.Bad } {
         if data == "[DONE]" { break }
         let event = std.json.Cursor.new(data)
         let kind = event.str_or("type", "")?
+        if kind == "error" || event.opt_field("error")? is .Some(_) { fail std.json.Bad { at: 0, field: .Some("error"), expected: "text", found: .Open } }
         if kind == "transcript.text.delta" { out.push(event.str_or("delta", "")?) }
         if kind == "transcript.text.done" { if event.opt_str("text")? is .Some(text) { return text } }
         if !kind.is_empty() { continue }

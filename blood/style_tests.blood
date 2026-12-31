@@ -1,7 +1,7 @@
 namespace thalvi
 
-/// What was said and its language, then the same polished, casual and as notes.
-priv const STYLES: [(str, str, str, str, str); 19] = [
+/// What was said and its language, empty when the recognizer names none, then the same polished, casual and as notes.
+priv const STYLES: [(str, str, str, str, str); 28] = [
     ("yeah so i'm gonna send it tomorrow", "en", "Yeah so I'm going to send it tomorrow.", "yeah so i'm gonna send it tomorrow", "I'm gonna send it tomorrow"),
     ("äh, ich bin heute müde", "de", "Ich bin heute müde.", "ich bin heute müde", "Ich bin heute müde"),
     ("he said \"i'm gonna do it\" and left", "en", "He said \"i'm gonna do it\" and left.", "he said \"i'm gonna do it\" and left", "He said \"i'm gonna do it\" and left"),
@@ -20,14 +20,23 @@ priv const STYLES: [(str, str, str, str, str); 19] = [
     ("  please\t wait .  ", "en", "Please wait .", "please wait", "Please wait"),
     ("he said „gonna“ then «kinda» and i wanna go", "en", "He said „gonna“ then «kinda» and I want to go.", "he said „gonna“ then «kinda» and i wanna go", "He said „gonna“ then «kinda» and i wanna go"),
     ("write to Gonna@Example.test.", "en", "Write to Gonna@Example.test.", "write to Gonna@Example.test.", "Write to Gonna@Example.test."),
-    ("first new\nline second", "en", "First new.\nLine second.", "first new\nline second", "First new\nLine second")
+    ("first new\nline second", "en", "First new.\nLine second.", "first new\nline second", "First new\nLine second"),
+    ("Wir treffen uns um 8 im Park.", "", "Wir treffen uns um 8 im Park.", "wir treffen uns um 8 im Park", "Wir treffen uns um 8 im Park"),
+    ("i will uh send it", "", "I will send it.", "i will send it", "I will send it"),
+    ("wir treffen uns am 3. Oktober", "de", "Wir treffen uns am 3. Oktober.", "wir treffen uns am 3. Oktober", "Wir treffen uns am 3. Oktober"),
+    ("Am 3.10. geht es los.", "", "Am 3.10. geht es los.", "am 3.10. geht es los", "Am 3.10. geht es los"),
+    ("nimm z. B. Obst, d.h. Äpfel usw. Und „bzw. Birnen“", "de", "Nimm z. B. Obst, d.h. Äpfel usw. Und „bzw. Birnen“.", "nimm z. B. Obst, d.h. Äpfel usw. Und „bzw. Birnen“", "Nimm z. B. Obst, d.h. Äpfel usw. Und „bzw. Birnen“"),
+    ("we need e.g. apples from Dr. Smith", "en", "We need e.g. apples from Dr. Smith.", "we need e.g. apples from Dr. Smith", "We need e.g. apples from Dr. Smith"),
+    ("do you need milk, eggs, etc.? let me know.", "en", "Do you need milk, eggs, etc.? Let me know.", "do you need milk, eggs, etc.? let me know.", "- Do you need milk, eggs, etc.?\n- Let me know"),
+    ("I have 3. That is enough.", "en", "I have 3. That is enough.", "i have 3. that is enough.", "- I have 3\n- That is enough"),
+    ("nimm Nr. 3.\ndann Obst usw.\ndanke", "de", "Nimm Nr. 3.\nDann Obst usw.\nDanke.", "nimm Nr. 3.\ndann Obst usw.\ndanke", "Nimm Nr. 3\nDann Obst usw\nDanke")
 ]
 
 test "each style shapes the same dictation" {
     let wrong: Vec<str> = []
     for (said, language, polished, casual, notes) in STYLES {
         for (style, expected) in [(Style.AsSaid, said.clone()), (Style.Polished, polished.clone()), (Style.Casual, casual.clone()), (Style.Notes, notes.clone())] {
-            let rules = Rules { words: Set.new(), style, language: .Some(language.clone()) }
+            let rules = Rules { words: Set.new(), style, language: if language.is_empty() { .None } else { .Some(language.clone()) } }
             let written = rules.shape(said)
             if written != expected { wrong.push("$said => $written") }
         }

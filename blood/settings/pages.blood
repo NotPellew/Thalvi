@@ -364,7 +364,7 @@ priv fn providers(s: App) -> Vec<Group> {
     }
     speech.push(.Row { row: Row { id: "servers", title: "", hints: [], control: .Servers, wide: true, words: "add a speech server add a recognizer speech servers" } })
     speech.push(.Note { id: "servers" })
-    let local = flag_at(used, at("writing.local"), false)
+    let local = flag_at(used, at("writing.local"), false) && !s.writing_moves
     let url = text_at(used, at("writing.url"), "")
     let model = text_at(used, at("writing.model"), "")
     let where_ = if url.is_empty() || model.is_empty() { "$url$model" } else { "$url · $model" }

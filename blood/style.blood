@@ -4,13 +4,19 @@ namespace thalvi
 @derive(Copy, Eq)
 pub enum Style { AsSaid, Polished, Casual, Notes }
 
-priv fn is_filler(word: str, tongue: Tongue) -> bool {
+/// `reported` is whether the recognizer named the language.
+priv fn is_filler(word: str, tongue: Tongue, reported: bool) -> bool {
     match (tongue, word) {
-        (.English, "um" | "umm" | "uh" | "uhh" | "uhm" | "erm" | "hmm") => true
+        // Without a name, plain ASCII may be German, where "um" is an ordinary word.
+        (.English, "um") => reported
+        (.English, "umm" | "uh" | "uhh" | "uhm" | "erm" | "hmm") => true
         (.German, "äh" | "ähm" | "öh" | "hm") => true
         _ => false
     }
 }
+
+/// In lower case. One with a space spans two chunks.
+priv const ABBREVIATIONS: [str; 14] = ["e.g.", "i.e.", "etc.", "dr.", "mr.", "mrs.", "z. b.", "z.b.", "d. h.", "d.h.", "usw.", "bzw.", "ca.", "nr."]
 
 priv const EXPANSIONS: [(str, str); 5] = [("gonna", "going to"), ("wanna", "want to"), ("gotta", "got to"), ("kinda", "kind of"), ("lemme", "let me")]
 
@@ -20,21 +26,24 @@ priv const NOTE_BREAKS: [(str, str); 5] = [("new line", ""), ("neue zeile", ""),
 priv const ENGLISH_CONNECTIVES: [str; 6] = ["and then", "okay so", "so", "yeah", "well", "and"]
 priv const GERMAN_CONNECTIVES: [str; 5] = ["und dann", "na ja", "also", "ja", "und"]
 
-/// `text` in `style`, with the rules of `tongue`.
-pub fn styled(text: str, style: Style, tongue: Tongue) -> str {
+/// `text` in `style`, with the rules of `language`, if the recognizer named one.
+pub fn styled(text: str, style: Style, language: Option<str>) -> str {
     if style == Style.AsSaid { return text.clone() }
+    let tongue = Tongue.of(language, text.is_ascii())
+    // German writes ordinals and dates as "3.", and an unnamed language may be German.
+    let ordinals = match language { .Some(code) => code == "de", .None => true }
     let quotes = Quotes {}
     let lines: Vec<str> = []
     for line in text.split("\n") {
-        let shaped = without_fillers(single_spaced(line), tongue)
+        let shaped = without_fillers(single_spaced(line), tongue, language is .Some(_))
         if style == Style.Notes && tongue != Tongue.Other {
-            for part in note_breaks(shaped, mut quotes).split("\n") { lines.push(note_items(part, tongue)) }
+            for part in note_breaks(shaped, mut quotes).split("\n") { lines.push(note_items(part, tongue, ordinals)) }
             continue
         }
-        if tongue != Tongue.Other && style != Style.Notes { shaped = sentence_case(shaped, style == Style.Polished, tongue, mut quotes) }
+        if tongue != Tongue.Other && style != Style.Notes { shaped = sentence_case(shaped, style == Style.Polished, tongue, ordinals, mut quotes) }
         if style == Style.Polished {
             if !shaped.is_empty() && !ends_in_mark(shaped) { shaped.push(".") }
-        } else if style == Style.Notes || (!text.contains("\n") && sentence_ends(shaped, true).len() < 2) { shaped = without_period(shaped) }
+        } else if style == Style.Notes || (!text.contains("\n") && sentence_ends(shaped, true, ordinals).len() < 2) { shaped = without_period(shaped) }
         lines.push(move shaped)
     }
     let out = std.text.join(lines, "\n")
@@ -86,11 +95,11 @@ priv fn pieces(line: str) -> Vec<Piece> {
     out
 }
 
-priv fn without_fillers(line: str, tongue: Tongue) -> str {
+priv fn without_fillers(line: str, tongue: Tongue, reported: bool) -> str {
     let out = ""
     let cursor: u64 = 0
     for word in pieces(line) {
-        if word.link || !is_filler(lower_case(line[word.start..word.end]), tongue) { continue }
+        if word.link || !is_filler(lower_case(line[word.start..word.end]), tongue, reported) { continue }
         let before = line[cursor..word.start]
         let next = skip_forward(line, word.end, line.len(), "")
         if line.matches_at(next, ",") {
@@ -143,15 +152,57 @@ priv fn ends_in_mark(line: str) -> bool {
     end.ends_with(".") || end.ends_with("!") || end.ends_with("?") || end.ends_with("…") || end.ends_with(":") || end.ends_with(";")
 }
 
-/// Where the sentences of `line` end. An ellipsis can count as an end too.
-priv fn sentence_ends(line: str, ellipsis: bool) -> Vec<u64> {
+/// Where the sentences of `line` end. An ellipsis can count as an end too. The period of an abbreviation ends none while more
+/// follows, and with `ordinals` neither does that of a number.
+priv fn sentence_ends(line: str, ellipsis: bool, ordinals: bool) -> Vec<u64> {
     let out: Vec<u64> = []
-    for (from, to) in chunks(line) {
+    let parts = chunks(line)
+    for i in 0..parts.len() {
+        let (from, to) = parts[i]
         if is_link(line[from..to]) { continue }
         let end = before_quotes(line[from..to])
+        if end.ends_with(".") && i + 1 < parts.len() && (ordinals && is_ordinal(end) || is_abbreviation(line, parts, i)) { continue }
         if end.ends_with(".") || end.ends_with("!") || end.ends_with("?") || (ellipsis && end.ends_with("…")) { out.push(to) }
     }
     out
+}
+
+/// `chunk` without the punctuation before its first letter or digit.
+priv fn after_opening(chunk: str) -> str {
+    for (at, c) in chunk.char_indices() { if std.text.is_alphanumeric(std.text.Char(c)) { return chunk[at..chunk.len()].clone() } }
+    ""
+}
+
+/// Whether `chunk` is a number with a period after it, such as "3." or "3.10.".
+priv fn is_ordinal(chunk: str) -> bool {
+    let number = after_opening(chunk)
+    if number.len() < 2 || number.byte(number.len() - 2) == 0x2e { return false }
+    for c in number.chars() { if c != 0x2e && (c < 0x30 || c > 0x39) { return false } }
+    number.ends_with(".")
+}
+
+/// Chunk `at` as abbreviations are listed, or nothing when there is none.
+priv fn as_listed(line: str, parts: [(u64, u64)], at: u64) -> str {
+    if at >= parts.len() { return "" }
+    let (from, to) = parts[at]
+    let chunk = after_opening(line[from..to])
+    let end = chunk.len()
+    while end > 0 {
+        let before = chunk.char_start_before(end)
+        let c = chunk.decode_char(before).c
+        if c == '.' || std.text.is_alphanumeric(c) { break }
+        end = before
+    }
+    lower_case(chunk[0..end])
+}
+
+/// Whether chunk `at` is an abbreviation or half of one.
+priv fn is_abbreviation(line: str, parts: [(u64, u64)], at: u64) -> bool {
+    let this = as_listed(line, parts, at)
+    let before = if at > 0 { "${as_listed(line, parts, at - 1)} $this" } else { "" }
+    let after = "$this ${as_listed(line, parts, at + 1)}"
+    for short in ABBREVIATIONS { if short == this || short == before || short == after { return true } }
+    false
 }
 
 /// `line` without its last period, unless that belongs to an ellipsis or a link.
@@ -180,8 +231,8 @@ priv fn has_letter(word: str) -> bool {
 }
 
 /// Starts sentences in upper case or, if not `upper`, in lower case.
-priv fn sentence_case(line: str, upper: bool, tongue: Tongue, mut quotes: Quotes) -> str {
-    let ends = sentence_ends(line, false)
+priv fn sentence_case(line: str, upper: bool, tongue: Tongue, ordinals: bool, mut quotes: Quotes) -> str {
+    let ends = sentence_ends(line, false, ordinals)
     let passed: u64 = 0
     let out = ""
     let cursor: u64 = 0
@@ -271,11 +322,11 @@ priv fn note_breaks(line: str, mut quotes: Quotes) -> str {
 }
 
 /// The sentences of `line`, as a list if there are several or it is one already.
-priv fn note_items(line: str, tongue: Tongue) -> str {
+priv fn note_items(line: str, tongue: Tongue, ordinals: bool) -> str {
     let last_word: u64 = 0
     for (at, c) in line.char_indices() { if std.text.is_alphanumeric(std.text.Char(c)) { last_word = at } }
     let ends: Vec<u64> = []
-    for end in sentence_ends(line, true) { if end <= last_word { ends.push(end) } }
+    for end in sentence_ends(line, true, ordinals) { if end <= last_word { ends.push(end) } }
     let list = ends.len() > 0 || line.starts_with("- ")
     ends.push(line.len())
     let start: u64 = 0

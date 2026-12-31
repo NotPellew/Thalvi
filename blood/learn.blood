@@ -157,39 +157,76 @@ priv struct Rewording {
     wrote_end: u64
 }
 
-/// The runs that turn `heard` into `wrote`. Where two ways are equally short, it takes the one Thalvi takes.
-priv fn edits_of(heard: Vec<u32>, wrote: Vec<u32>) -> Vec<Rewording> {
-    let (n, m) = (heard.len(), wrote.len())
+/// How the last word of one text becomes the last one of the other. Of ways that are as good, the first one counts.
+@derive(Copy, Eq)
+priv enum Change { Same, Replaced, Dropped, Added }
+
+/// The best way from the first words of one text to the first words of the other.
+@derive(Copy)
+priv struct Way {
+    shared: u32
+    steps: u32
+    /// Replacements that change the first letter. A corrected name is usually a respelling.
+    unlike: u32
+    last: Change
+}
+
+priv fn Way.better(w: Way, than: Way) -> bool {
+    if w.shared != than.shared { return w.shared > than.shared }
+    if w.steps != than.steps { return w.steps < than.steps }
+    w.unlike < than.unlike
+}
+
+/// In lower case; 0 when there is none.
+priv fn first_letter(word: str) -> u32 {
+    for c in lower_case(bare(word)).chars() { return c }
+    0
+}
+
+/// The runs that turn `heard` into `wrote`, as Thalvi finds them: with the most shared words, then in the fewest steps.
+priv fn edits_of(heard: [str], wrote: [str]) -> Vec<Rewording> {
+    let numbers: Map<str, u32> = Map.new()
+    let (old, new) = (numbered(heard.to_vec(), mut numbers), numbered(wrote.to_vec(), mut numbers))
+    let (old_letters, new_letters) = (heard.to_vec().map { w => first_letter(w) }, wrote.to_vec().map { w => first_letter(w) })
+    let (n, m) = (old.len(), new.len())
     let row = m + 1
-    // The most words that stay the same from each pair of places on.
-    let same: Vec<u16> = Vec.filled((n + 1) * row, 0u16)
-    for a in 0..n {
-        let i = n - 1 - a
-        for b in 0..m {
-            let j = m - 1 - b
-            same[i * row + j] = if heard[i] == wrote[j] { same[(i + 1) * row + j + 1] + 1 } else { std.num.max(same[(i + 1) * row + j], same[i * row + j + 1]) }
+    let ways: Vec<Way> = Vec.filled((n + 1) * row, Way { shared: 0, steps: 0, unlike: 0, last: .Added })
+    for i in 1..n + 1 { ways[i * row] = Way { shared: 0, steps: i.to_u32(), unlike: 0, last: .Dropped } }
+    for j in 1..m + 1 { ways[j] = Way { shared: 0, steps: j.to_u32(), unlike: 0, last: .Added } }
+    for i in 1..n + 1 {
+        for j in 1..m + 1 {
+            let best = ways[(i - 1) * row + j - 1]
+            if old[i - 1] == new[j - 1] {
+                best.shared += 1
+                best.last = .Same
+            } else {
+                best.steps += 1
+                if old_letters[i - 1] != new_letters[j - 1] { best.unlike += 1 }
+                best.last = .Replaced
+            }
+            let up = ways[(i - 1) * row + j]
+            up.steps += 1
+            up.last = .Dropped
+            if up.better(best) { best = up }
+            let left = ways[i * row + j - 1]
+            left.steps += 1
+            left.last = .Added
+            if left.better(best) { best = left }
+            ways[i * row + j] = best
         }
     }
     let back: Vec<Rewording> = []
     let (i, j) = (n, m)
     let (end_i, end_j) = (n, m)
     while i > 0 || j > 0 {
-        if i > 0 && j > 0 && heard[i - 1] == wrote[j - 1] {
-            if end_i > i || end_j > j { back.push(Rewording { heard: i, heard_end: end_i, wrote: j, wrote_end: end_j }) }
-            i -= 1
-            j -= 1
+        let step = ways[i * row + j].last
+        if step == Change.Same && (end_i > i || end_j > j) { back.push(Rewording { heard: i, heard_end: end_i, wrote: j, wrote_end: end_j }) }
+        if step != Change.Added { i -= 1 }
+        if step != Change.Dropped { j -= 1 }
+        if step == Change.Same {
             end_i = i
             end_j = j
-            continue
         }
-        let drops = j == 0
-        if i > 0 && j > 0 {
-            let (above, left) = (same[(i - 1) * row + j], same[i * row + j - 1])
-            let later = false
-            for k in 0..j { if wrote[k] == heard[i - 1] { later = true } }
-            drops = above > left || (above == left && !later)
-        }
-        if drops { i -= 1 } else { j -= 1 }
     }
     if end_i > 0 || end_j > 0 { back.push(Rewording { heard: 0, heard_end: end_i, wrote: 0, wrote_end: end_j }) }
     let out: Vec<Rewording> = []
@@ -219,9 +256,7 @@ priv fn name_like(word: str, previous: Option<str>) -> bool {
 /// The names the user corrected in `pasted`, without those in `known`. None when the text was rewritten.
 pub fn suggestions(pasted: str, cleaned: str, known: Vec<str>) -> Vec<Suggestion> {
     let (heard, wrote) = (words_of(pasted), words_of(cleaned))
-    let numbers: Map<str, u32> = Map.new()
-    let before = numbered(heard, mut numbers)
-    let edits = edits_of(before, numbered(wrote, mut numbers))
+    let edits = edits_of(heard, wrote)
     let found: Vec<Suggestion> = []
     let (inserted, changed) = (0u64, 0u64)
     for e in edits {

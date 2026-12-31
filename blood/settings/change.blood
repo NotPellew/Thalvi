@@ -76,9 +76,7 @@ pub fn choice_edits(root: std.json.Value, id: str, path: Vec<str>, value: str) -
     if id == "writing.style" && value == "as_said" { return [removal(path.clone())] }
     if id == "microphone" && value.is_empty() { return [removal(path.clone())] }
     if id == "writing.source" {
-        if value == "local" { return [set_to(at("writing.local"), flag_value(true))] }
-        let manual = !blank(text_at(root, at("writing.url"), "")) && !blank(text_at(root, at("writing.model"), ""))
-        return [if manual { set_to(at("writing.local"), flag_value(false)) } else { local_formatting(root) }]
+        return [set_to(at("writing.local"), flag_value(value == "local"))]
     }
     if id == "server" { return use_server(root, value) }
     if path.len() == 3 && path[0] == "keys" && path[2] == "action" {
@@ -104,7 +102,17 @@ priv fn use_server(root: std.json.Value, id: str) -> Vec<Edit> {
 }
 
 /// What the user has typed for the writing model; what is saved where nothing was typed.
-pub struct WritingForm { url: str, model: str, prompt: str, key: Option<str> }
+pub struct WritingForm {
+    url: str
+    model: str
+    prompt: str
+    key: Option<str>
+    /// "On a server" is chosen, although the model on this computer is used until the server is known.
+    moving: bool = false
+}
+
+/// Whether the settings know a writing server.
+pub fn has_writing_server(root: std.json.Value) -> bool { !blank(text_at(root, at("writing.url"), "")) && !blank(text_at(root, at("writing.model"), "")) }
 
 pub fn writing_edits(root: std.json.Value, form: WritingForm) -> Vec<Edit> fails { Refused } {
     let custom = form.prompt.trim() != DEFAULT_PROMPT
@@ -115,8 +123,10 @@ pub fn writing_edits(root: std.json.Value, form: WritingForm) -> Vec<Edit> fails
         if custom || rules || !(form.key ?? "").is_empty() { fail Refused { reason: "Set the address and the model of the writing endpoint first." } }
         return [local_formatting(root)]
     }
-    if !local && (no_url || no_model) { fail Refused { reason: "The address and the model of the writing endpoint go together: fill in both." } }
+    if (!local || form.moving) && no_url != no_model { fail Refused { reason: "The address and the model of the writing endpoint go together: fill in both." } }
+    if form.moving && no_url && form.key is .Some(_) { fail Refused { reason: "Set the address and the model of the writing endpoint first." } }
     let edits: Vec<Edit> = []
+    if form.moving && !no_url { edits.push(set_to(at("writing.local"), flag_value(false))) }
     if !no_url || !no_model {
         edits.push(set_to(at("writing.url"), text_value(form.url)))
         edits.push(set_to(at("writing.model"), text_value(form.model)))

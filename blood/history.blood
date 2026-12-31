@@ -18,6 +18,8 @@ priv struct Entry {
     outcome: str
     @std.Json(omit_empty: true) cleanup: Option<str> = .None
     @std.Json(omit_empty: true) corrected: Option<str> = .None
+    /// What names its recordings. Thalvi writes it and deletes them with the entry.
+    @std.Json(omit_empty: true) dictation: Option<str> = .None
 }
 
 /// Where dictations are kept, and how many. Nothing is kept when it is off.
