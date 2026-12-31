@@ -549,17 +549,15 @@ impl SpeechModel for Transducer {
         let phrases = Arc::clone(&self.phrases);
         let (decoder, lookahead) = match &self.layout {
             Layout::Tdt => {
+                let backend = OnnxBackend {
+                    sessions,
+                    shape,
+                    phrases,
+                    window: 0,
+                    prompt: 0,
+                };
                 return Recognition::Revising(Revising::new(
-                    Replayed::new(
-                        OnnxBackend {
-                            sessions,
-                            shape,
-                            phrases,
-                            window: 0,
-                            prompt: 0,
-                        },
-                        Arc::clone(&self.tokens),
-                    ),
+                    Replayed::new(backend, Arc::clone(&self.tokens)),
                     Arc::clone(&self.tokens),
                 ));
             }
@@ -605,17 +603,10 @@ pub enum Recognition {
 }
 
 impl SpeechStream for Recognition {
-    fn accept(&mut self, frame: &Frame) -> Result<Vec<RecognizerEvent>, RecognizerError> {
+    fn accept(&mut self, frames: &[Frame]) -> Result<Vec<RecognizerEvent>, RecognizerError> {
         match self {
-            Self::Frames(stream) => stream.accept(frame),
-            Self::Revising(stream) => stream.accept(frame),
-        }
-    }
-
-    fn accept_batch(&mut self, frames: &[Frame]) -> Result<Vec<RecognizerEvent>, RecognizerError> {
-        match self {
-            Self::Frames(stream) => stream.accept_batch(frames),
-            Self::Revising(stream) => stream.accept_batch(frames),
+            Self::Frames(stream) => stream.accept(frames),
+            Self::Revising(stream) => stream.accept(frames),
         }
     }
 

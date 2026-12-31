@@ -283,7 +283,7 @@ mod tests {
     impl crate::local::SpeechStream for Stream {
         fn accept(
             &mut self,
-            _frame: &crate::frame::Frame,
+            _frames: &[crate::frame::Frame],
         ) -> Result<Vec<crate::recognizer::RecognizerEvent>, crate::recognizer::RecognizerError>
         {
             Ok(Vec::new())

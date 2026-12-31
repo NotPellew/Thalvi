@@ -67,7 +67,10 @@ fn recognize(model: &Transducer, frames: &[Frame]) -> (Vec<String>, usize) {
         .iter()
         .chain(std::iter::repeat_n(&[0; FRAME_SAMPLES], 40))
     {
-        for event in stream.accept(frame).expect("frame recognized") {
+        for event in stream
+            .accept(std::slice::from_ref(frame))
+            .expect("frame recognized")
+        {
             match event {
                 RecognizerEvent::Final(text) if !text.is_empty() => finals.push(words(&text)),
                 RecognizerEvent::Partial(text) if !text.is_empty() => partials += 1,
@@ -131,7 +134,7 @@ fn the_tentative_text_of_a_twelve_second_dictation_holds_all_three_sentences() {
     let mut stream = model().stream();
     let mut last = String::new();
     for frame in wav_frames(&wavs.join("dict12.wav")) {
-        for event in stream.accept(&frame).expect("frame recognized") {
+        for event in stream.accept(&[frame]).expect("frame recognized") {
             match event {
                 RecognizerEvent::Partial(text) if !text.is_empty() => last = words(&text),
                 RecognizerEvent::Final(text) => panic!("ended early with {text:?}"),
@@ -150,7 +153,7 @@ fn the_tentative_text_of_a_twelve_second_dictation_holds_all_three_sentences() {
     let mut finals = Vec::new();
     for _ in 0..40 {
         for event in stream
-            .accept(&[0; FRAME_SAMPLES])
+            .accept(&[[0; FRAME_SAMPLES]])
             .expect("frame recognized")
         {
             if let RecognizerEvent::Final(text) = event {

@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -10,7 +11,7 @@ use serde_json::json;
 use tokio::sync::{mpsc as events, watch};
 use tokio::task::JoinSet;
 
-use crate::chosen::Unloaded;
+use crate::chosen::{Preload, Unloaded};
 use crate::device::{Device, Placement, Step};
 use crate::frame::{FRAME_TIME, Frame};
 use crate::host::{memory_held, return_freed_memory};
@@ -157,34 +158,23 @@ pub trait SpeechModel: Send + Sync + 'static {
 /// One recognition in progress. The worker builds it and owns it for the whole capture, so it
 /// may hold handles, like the voice detector's, that cannot cross threads.
 pub trait SpeechStream: 'static {
-    /// Takes the next 80 ms frame and returns the text it produced, if any. A `Partial` replaces
-    /// the previous one; a `Final` ends a stretch of speech and the next text starts afresh.
+    /// Takes one or more consecutive 80 ms frames in order and returns the text they produced, if any.
+    /// A `Partial` replaces the previous one; a `Final` ends a stretch of speech and the next text
+    /// starts afresh. Only streams whose [`batches_frames`](Self::batches_frames) is true receive more
+    /// than one frame at once.
     ///
     /// # Errors
     /// Fails when the model cannot continue; the stream is then abandoned.
-    fn accept(&mut self, frame: &Frame) -> Result<Vec<RecognizerEvent>, RecognizerError>;
+    fn accept(&mut self, frames: &[Frame]) -> Result<Vec<RecognizerEvent>, RecognizerError>;
 
-    /// Takes one or more consecutive 80 ms frames in order. Only streams whose
-    /// [`batches_frames`](Self::batches_frames) is true receive more than one frame at once.
-    ///
-    /// # Errors
-    /// Fails when the model cannot continue; the stream is then abandoned.
-    fn accept_batch(&mut self, frames: &[Frame]) -> Result<Vec<RecognizerEvent>, RecognizerError> {
-        let mut events = Vec::new();
-        for frame in frames {
-            events.extend(self.accept(frame)?);
-        }
-        Ok(events)
-    }
-
-    /// Whether queued frames can be handed to [`accept_batch`](Self::accept_batch) together so a
+    /// Whether queued frames can be handed to [`accept`](Self::accept) together so a
     /// sliding-window encoder catches up in one pass instead of one per step.
     fn batches_frames(&self) -> bool {
         false
     }
 
     /// Processes the final queued frames together with end-of-input flush in one pass when the
-    /// stream supports it; `None` falls back to [`accept_batch`](Self::accept_batch) followed by
+    /// stream supports it; `None` falls back to [`accept`](Self::accept) followed by
     /// [`end_input`](Self::end_input).
     fn finish_batch(
         &mut self,
@@ -282,65 +272,6 @@ impl<S: ModelSource> LocalRecognizer<S> {
         &self.shared.source
     }
 
-    /// The name that labels the model in metrics.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.shared.name
-    }
-
-    /// What the load in progress is doing; [`Step::Reading`] while none runs.
-    #[must_use]
-    pub fn steps(&self) -> watch::Receiver<Step> {
-        self.shared.steps.subscribe()
-    }
-
-    /// Where the model runs now, or `None` when it is not loaded: not yet, failed to load, lost to an error, or
-    /// unloaded to free memory.
-    #[must_use]
-    pub fn device(&self) -> Option<Device> {
-        self.shared.loaded().map(|model| model.device())
-    }
-
-    /// That the model was unloaded to free memory, until it loads again.
-    #[must_use]
-    pub fn unloaded(&self) -> Option<Unloaded> {
-        match &*self.shared.held() {
-            Held::Unloaded(unloaded) => Some(*unloaded),
-            Held::Nothing | Held::Loaded { .. } => None,
-        }
-    }
-
-    /// Drops a loaded model, whose memory is free once no recognition uses it; the next one loads it again. Says
-    /// whether there was one.
-    pub fn unload(&self) -> bool {
-        let started = Instant::now();
-        let before = memory_held(std::process::id());
-        let unloaded = {
-            let mut held = self.shared.held();
-            let Held::Loaded { read_in, .. } = *held else {
-                return false;
-            };
-            std::mem::replace(&mut *held, Held::Unloaded(Unloaded { reload: read_in }))
-        };
-        drop(unloaded);
-        return_freed_memory();
-        self.shared.metrics.unloaded(
-            &self.shared.name,
-            started.elapsed(),
-            before,
-            memory_held(std::process::id()),
-        );
-        true
-    }
-
-    /// Fetches and loads the model now instead of at the first dictation; later calls are free.
-    ///
-    /// # Errors
-    /// Fails in plain words when the model cannot be fetched or loaded; the next call tries again.
-    pub async fn load(&self) -> Result<(), RecognizerError> {
-        self.model().await.map(|_| ())
-    }
-
     /// The load in progress, started now unless one is: a task of its own, which goes on when nobody waits for it.
     fn begin(&self) -> watch::Receiver<Outcome<S::Model>> {
         let mut running = self
@@ -385,6 +316,52 @@ impl<S: ModelSource> LocalRecognizer<S> {
                 "Loading the speech model stopped unexpectedly.",
             ))
         })
+    }
+}
+
+impl<S: ModelSource> Preload for LocalRecognizer<S> {
+    fn name(&self) -> &str {
+        &self.shared.name
+    }
+
+    fn steps(&self) -> watch::Receiver<Step> {
+        self.shared.steps.subscribe()
+    }
+
+    fn device(&self) -> Option<Device> {
+        self.shared.loaded().map(|model| model.device())
+    }
+
+    fn load(&self) -> Pin<Box<dyn Future<Output = Result<(), RecognizerError>> + Send + '_>> {
+        Box::pin(async { self.model().await.map(|_| ()) })
+    }
+
+    fn unloaded(&self) -> Option<Unloaded> {
+        match &*self.shared.held() {
+            Held::Unloaded(unloaded) => Some(*unloaded),
+            Held::Nothing | Held::Loaded { .. } => None,
+        }
+    }
+
+    fn unload(&self) -> bool {
+        let started = Instant::now();
+        let before = memory_held(std::process::id());
+        let unloaded = {
+            let mut held = self.shared.held();
+            let Held::Loaded { read_in, .. } = *held else {
+                return false;
+            };
+            std::mem::replace(&mut *held, Held::Unloaded(Unloaded { reload: read_in }))
+        };
+        drop(unloaded);
+        return_freed_memory();
+        self.shared.metrics.unloaded(
+            &self.shared.name,
+            started.elapsed(),
+            before,
+            memory_held(std::process::id()),
+        );
+        true
     }
 }
 
@@ -523,7 +500,7 @@ impl<S: ModelSource> Recognizer for LocalRecognizer<S> {
     }
 
     fn unload(&self) -> bool {
-        Self::unload(self)
+        Preload::unload(self)
     }
 }
 
@@ -741,14 +718,7 @@ impl<M: SpeechModel> Work<M> {
             let (result, ended_here) = match saw_end.then(|| stream.finish_batch(&batch)).flatten()
             {
                 Some(result) => (result, true),
-                None => (
-                    if let [only] = batch.as_slice() {
-                        stream.accept(only)
-                    } else {
-                        stream.accept_batch(&batch)
-                    },
-                    false,
-                ),
+                None => (stream.accept(&batch), false),
             };
             let took = started.elapsed();
             let count = batch.len();

@@ -11,7 +11,7 @@ use serde_json::json;
 use super::{Delivery, Lock, call_host};
 use crate::engine::{AudioClip, Screen};
 use crate::host::{AudioDelivery, CopyKind, Host, HostError, Restored};
-use crate::metrics::{Event, Metrics, Recorder, wav};
+use crate::metrics::{Event, Metrics, RECORDING_RATE, Recorder, wav};
 use crate::private;
 use tokio::sync::watch;
 
@@ -142,7 +142,7 @@ impl AudioFile {
         remove_expired(&dir);
         let id = getrandom::u64().map_err(io::Error::other)?;
         let path = dir.join(format!("Thalvi-{id:016x}.wav"));
-        private::write_atomically(&path, &wav(clip.samples()))?;
+        private::write_atomically(&path, &wav(RECORDING_RATE, clip.samples()))?;
         Ok(Self(path))
     }
 

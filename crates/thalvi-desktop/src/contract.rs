@@ -853,30 +853,14 @@ async fn chosen_answers_as_the_session_it_wraps<A: Wrap>(adapter: &Chosen<A>) ->
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Applies {
-    Every,
-    Streaming,
-    Buffered,
-}
-
 /// The failures of one adapter's rows.
 struct Report {
     adapter: String,
-    buffered: bool,
     failures: Vec<String>,
 }
 
 impl Report {
-    async fn row(&mut self, applies: Applies, name: &str, check: impl Future<Output = Check>) {
-        let applicable = match applies {
-            Applies::Every => true,
-            Applies::Streaming => !self.buffered,
-            Applies::Buffered => self.buffered,
-        };
-        if !applicable {
-            return;
-        }
+    async fn row(&mut self, name: &str, check: impl Future<Output = Check>) {
         if let Err(why) = check.await {
             self.failures
                 .push(format!("contract: {name} [{}]\n  {why}", self.adapter));
@@ -887,72 +871,53 @@ impl Report {
 async fn rows<A: Adapter>(adapter: &A) -> Report {
     let mut report = Report {
         adapter: adapter.name(),
-        buffered: A::BUFFERED,
         failures: Vec::new(),
     };
     report
         .row(
-            Applies::Every,
             "a dropped wait loses nothing",
             a_dropped_wait_loses_nothing(adapter),
         )
         .await;
     report
-        .row(
-            Applies::Every,
-            "the kind is fixed",
-            the_kind_is_fixed(adapter),
-        )
+        .row("the kind is fixed", the_kind_is_fixed(adapter))
+        .await;
+    report
+        .row("a failure is an error", a_failure_is_an_error(adapter))
+        .await;
+    report
+        .row("a cancel lets go", a_cancel_lets_go(adapter))
         .await;
     report
         .row(
-            Applies::Every,
-            "a failure is an error",
-            a_failure_is_an_error(adapter),
-        )
-        .await;
-    report
-        .row(
-            Applies::Every,
-            "a cancel lets go",
-            a_cancel_lets_go(adapter),
-        )
-        .await;
-    report
-        .row(
-            Applies::Every,
             "the session reports the detected language",
             the_session_reports_the_detected_language(adapter),
         )
         .await;
-    report
-        .row(
-            Applies::Streaming,
-            "words keep their order",
-            words_keep_their_order(adapter),
-        )
-        .await;
-    report
-        .row(
-            Applies::Streaming,
-            "a release finishes what was said",
-            a_release_finishes_what_was_said(adapter),
-        )
-        .await;
-    report
-        .row(
-            Applies::Buffered,
-            "nothing is final before the end",
-            nothing_is_final_before_the_end(adapter),
-        )
-        .await;
-    report
-        .row(
-            Applies::Buffered,
-            "one answer after the end",
-            one_answer_after_the_end(adapter),
-        )
-        .await;
+    if A::BUFFERED {
+        report
+            .row(
+                "nothing is final before the end",
+                nothing_is_final_before_the_end(adapter),
+            )
+            .await;
+        report
+            .row(
+                "one answer after the end",
+                one_answer_after_the_end(adapter),
+            )
+            .await;
+    } else {
+        report
+            .row("words keep their order", words_keep_their_order(adapter))
+            .await;
+        report
+            .row(
+                "a release finishes what was said",
+                a_release_finishes_what_was_said(adapter),
+            )
+            .await;
+    }
     report
 }
 
@@ -962,7 +927,6 @@ async fn kind<A: Wrap>(adapter: A, failures: &mut Vec<String>) {
     let mut report = rows(&chosen).await;
     report
         .row(
-            Applies::Every,
             "ChosenSession answers as the session it wraps",
             chosen_answers_as_the_session_it_wraps(&chosen),
         )
