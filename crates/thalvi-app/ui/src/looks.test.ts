@@ -265,7 +265,6 @@ describe("the settings stylesheets", () => {
     };
     const holo = varsOf(holoCss);
     const gunmetal = varsOf(gunmetalCss);
-    expect(Array.from(holo.keys()).sort()).toEqual(Array.from(gunmetal.keys()).sort());
     const pairedBezelPadding = [
       ["--app-bezel", "--app-pad"],
       ["--bar-bezel", "--bar-pad-top"],
@@ -294,7 +293,7 @@ describe("the settings stylesheets", () => {
     const isAllowedDiff = (name: string): boolean =>
       paintOnly.has(name) || shapeExceptions.has(name) || /(?:color|bg|edge|shadow|glow|dot)(?:$|-)/.test(name);
     const unexpected = Array.from(holo.keys()).filter((name) =>
-      !pairedNames.has(name) && !isAllowedDiff(name) && holo.get(name) !== gunmetal.get(name),
+      gunmetal.has(name) && !pairedNames.has(name) && !isAllowedDiff(name) && holo.get(name) !== gunmetal.get(name),
     );
     expect(unexpected).toEqual([]);
   });

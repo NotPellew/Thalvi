@@ -2,7 +2,6 @@
   --amber: var(--palette-gunmetal-pending);
   --app-bezel: 5px;
   --app-bg: linear-gradient(180deg, #0f1012, rgb(10, 11, 12)) padding-box, var(--edge);
-  --app-edge: transparent;
   --app-pad: 0px;
   --app-shadow: 0 0 0 1px #000000, inset 0 0 0 1px #000000;
   --applied: #8ea7b5;
@@ -50,7 +49,6 @@
   --check-edge: #1a1d20;
   --check-edge-bottom: #666666;
   --check-edge-left: #4a4d52;
-  --check-edge-on: transparent;
   --check-edge-right-on: color-mix(in srgb, rgb(43, 255, 136) 75%, transparent);
   --check-indicator-glow: 0 0 5px color-mix(in srgb, rgb(43, 255, 136) 100%, transparent);
   --check-knob: linear-gradient(180deg, #9a9a9a, #555555);
@@ -69,8 +67,6 @@
   --code-bg: #05080b;
   --code-edge: #2a2b2e;
   --control-text-max: 22em;
-  --corner-display: none;
-  --corner-glow: color-mix(in srgb, rgb(107, 248, 255) 80%, transparent);
   --deep: var(--palette-gunmetal-raised);
   --edge: var(--hex) border-box, linear-gradient(180deg, var(--gm-metal-1), var(--gm-metal-2) 45%, var(--gm-metal-3) 70%, var(--gm-metal-4)) border-box;
   --editor-bg: #101418;
@@ -124,7 +120,6 @@
   --nav-bg: linear-gradient(180deg, rgb(18, 19, 21), rgb(13, 14, 16)) padding-box, var(--edge);
   --nav-button-pad-x: 12px;
   --nav-current-bg: #070b0f;
-  --nav-current-glow: transparent;
   --nav-current-shadow: inset 0 2px 6px #000000, inset 0 0 0 1px #2a2a2d;
   --nav-current-text: #effeff;
   --nav-divider: light-dark(#b9cbdd, #12315e);
@@ -158,9 +153,7 @@
   --radius-nav-button: 0px;
   --radius-thumb: 2px;
   --range-base: #05090d;
-  --range-rule: transparent;
   --range-thumb-h: 16px;
-  --range-thumb-margin: 0px;
   --range-thumb-w: 9px;
   --row-pad-y: 8px;
   --rowline: rgba(255, 255, 255, 0.06);
@@ -172,7 +165,6 @@
   --selection: Highlight;
   --surf: var(--palette-gunmetal-surface);
   --textarea-pad-y: 6px;
-  --thumb: var(--neon);
   --thumb-1: #b5b5b5;
   --thumb-2: #5a5a5a;
   --thumb-shadow: 0 1px 3px #000000;
