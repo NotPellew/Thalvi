@@ -3,7 +3,6 @@
 mod pick_row;
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use serde::Serialize;
 use thalvi_desktop::capture::{CaptureRoute, EndingPauses};
@@ -465,14 +464,15 @@ impl View {
                 text,
                 waiting_for_quiet,
                 preview,
-            } => self.pending_status(
+            } => Status::Pending {
                 target,
-                *route,
-                text,
-                *waiting_for_quiet,
-                None,
-                preview.as_ref(),
-            ),
+                route: *route,
+                text: text.clone(),
+                waiting_for_quiet: *waiting_for_quiet,
+                pause_ms: u64::try_from(self.pauses.get(*route).as_millis()).unwrap_or(u64::MAX),
+                copies: self.copies,
+                final_confirmation: preview.clone(),
+            },
             EngineState::TranscribingLive { route } => Status::Transcribing {
                 target,
                 route: *route,
@@ -491,27 +491,6 @@ impl View {
                 target,
                 again: *again,
             },
-        }
-    }
-
-    fn pending_status(
-        &self,
-        target: Option<String>,
-        route: CaptureRoute,
-        text: &str,
-        waiting_for_quiet: bool,
-        pause_override: Option<Duration>,
-        preview: Option<&SubmitPreview>,
-    ) -> Status {
-        let pause = pause_override.unwrap_or_else(|| self.pauses.get(route));
-        Status::Pending {
-            target,
-            route,
-            text: text.to_owned(),
-            waiting_for_quiet,
-            pause_ms: u64::try_from(pause.as_millis()).unwrap_or(u64::MAX),
-            copies: self.copies,
-            final_confirmation: preview.cloned(),
         }
     }
 }
