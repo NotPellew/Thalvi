@@ -277,18 +277,15 @@ describe("the settings stylesheets", () => {
     }
     const pairedNames = new Set<string>(pairedBezelPadding.flat());
     const paintOnly = new Set([
-      "--amber", "--applied", "--arrow", "--bg", "--blue", "--button-1", "--button-2", "--button-hover-1",
-      "--button-hover-2", "--button-quiet", "--button-text", "--check-knob", "--check-knob-on", "--corner-display",
-      "--deep", "--edge", "--fg", "--gm-metal-1", "--gm-metal-2", "--gm-metal-3", "--gm-metal-4", "--group-clip",
-      "--h3-rule", "--line", "--lk-text", "--mut", "--nav-current-text", "--nav-text", "--nav-text-hover", "--neon",
-      "--ok-solid", "--on-accent", "--range-base", "--range-rule", "--rowline", "--search-text", "--surf", "--thumb",
-      "--thumb-1", "--thumb-2", "--thumb-stripe", "--warn",
+      "--amber", "--bg", "--blue", "--button-quiet", "--button-text", "--check-knob", "--check-knob-on", "--deep",
+      "--fg", "--group-clip", "--h3-rule", "--line", "--lk-text", "--mut", "--nav-text", "--nav-text-hover", "--neon",
+      "--on-accent", "--range-base", "--rowline", "--surf", "--warn",
     ]);
     // Visual trim differences in holo (chamfered fields, angular corners/knobs, thinner range thumb); mid-size holo
     // normal layout passes still sweep rendered boxes across every breakpoint band.
     const shapeExceptions = new Set([
       "--chamfer", "--check-knob-radius", "--radius-badge", "--radius-button", "--radius-check", "--radius-input",
-      "--radius-thumb", "--range-thumb-h", "--range-thumb-margin", "--range-thumb-w",
+      "--range-thumb-h", "--range-thumb-w",
     ]);
     const isAllowedDiff = (name: string): boolean =>
       paintOnly.has(name) || shapeExceptions.has(name) || /(?:color|bg|edge|shadow|glow|dot)(?:$|-)/.test(name);
@@ -309,7 +306,7 @@ describe("the settings stylesheets", () => {
       style.remove();
     }
     for (const [look, css] of [["gunmetal", gunmetalCss], ["holo", holoCss]] as const) {
-      const editorBg = /^\s*--editor-bg:\s*(#[0-9a-fA-F]{6});$/m.exec(css)?.[1];
+      const editorBg = /^\s*--editor-bg:\s*(#[0-9a-fA-F]{6});$/m.exec(settingsLooksCss + css)?.[1];
       if (editorBg === undefined) throw new Error(`${look} --editor-bg is not a hex colour`);
       expect(luminance(editorBg), `${look} --editor-bg`).toBeLessThan(0.05);
     }
