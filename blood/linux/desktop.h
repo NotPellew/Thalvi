@@ -23,6 +23,7 @@
     CALL(int32_t, key_refused, (uint32_t row), (row)) \
     CALL(int32_t, key_next, (void), ()) \
     CALL(int32_t, key_age, (void), ()) \
+    CALL(int32_t, key_list, (int32_t on), (on)) \
     CALL(int32_t, key_entered, (uint64_t window), (window)) \
     CALL(void, key_stop, (void), ()) \
     CALL(uint32_t, overlay_place, (void), ()) \

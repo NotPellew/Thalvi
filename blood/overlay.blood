@@ -34,6 +34,8 @@ pub enum Stage {
     Pending(str)
     Done(str)
     Failed(str)
+    /// The list of recent dictations, with the place of the one to paste.
+    Picking { rows: Vec<RecentText>, selected: u64 }
 }
 
 /// Whether the dictation still goes on.
@@ -47,6 +49,7 @@ pub fn Stage.tone(s: Stage) -> Tone {
         .Pending(_) => .Pending
         .Done(_) => .Done
         .Failed(_) => .Failed
+        .Picking { .. } => .Live
     }
 }
 
@@ -57,6 +60,7 @@ pub fn Stage.label(s: Stage) -> str {
         .Recording => "RECORDING AUDIO"
         .Finishing => "FINISHING…"
         .Done(text) => "✓ $text"
+        .Picking { .. } => ""
         .Working(text) | .Pending(text) | .Failed(text) => text.clone()
     }
 }
@@ -75,6 +79,8 @@ pub struct Overlay {
     priv paint: Option<Paint>
     /// The still parts of the look, when it has any.
     priv panel: Option<Panel>
+    /// What is behind the list, in such a look.
+    priv sheet: Option<Sheet>
     priv skin: Skin
     /// Whether the system uses dark colours; until someone says, it does.
     priv system_dark: bool
@@ -106,6 +112,7 @@ pub fn Overlay.new() -> Overlay needs { std.sys.Fs } {
         ripple: Ripple {}
         paint: .None
         panel: .None
+        sheet: .None
         skin: Skin {}
         system_dark: true
         endings: .None
@@ -129,7 +136,7 @@ pub fn Overlay.new() -> Overlay needs { std.sys.Fs } {
 pub fn Overlay.apply(mut o: Overlay, json: str) needs { OverlaySys, TraySys } fails { std.json.Bad } {
     read_settings(mut o, json)?
     // The still parts take longer to draw than a frame may, so they are ready before the first one.
-    if !o.used { o.hide() } else if !o.visible { o.place() }
+    if !o.used { o.hide() } else if !o.visible { o.place(true) }
 }
 
 priv fn read_settings(mut o: Overlay, json: str) fails { std.json.Bad } {
@@ -147,9 +154,9 @@ priv fn read_settings(mut o: Overlay, json: str) fails { std.json.Bad } {
 /// Follows the system's colours, dark or light, where the settings leave the choice to it.
 pub fn Overlay.follow_system(mut o: Overlay) needs { OverlaySys } { o.system_dark = OverlaySys.overlay_dark() != 0 }
 
-/// Gets ready to draw on the monitor in use.
-priv fn Overlay.place(mut o: Overlay) needs { OverlaySys } {
-    let percent = if o.used { OverlaySys.overlay_place() } else { 0 }
+/// Gets ready to draw on the monitor in use, when something is to be shown there.
+priv fn Overlay.place(mut o: Overlay, wanted: bool) needs { OverlaySys } {
+    let percent = if wanted { OverlaySys.overlay_place() } else { 0 }
     let fits = o.paint is .Some(p) && p.scale == percent.to_f64() / 100.0
     if percent == 0 { o.paint = .None } else if !fits {
         o.paint = try { .Some(Paint.new(percent)?) } catch { _ => .None }
@@ -172,7 +179,7 @@ pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) n
     let hidden = !o.visible
     if stage is .Listening { o.ripple = Ripple {} }
     // A key's answer can be the first thing shown, on another monitor than the last dictation.
-    if stage is .Listening || !o.visible { o.place() }
+    if stage is .Listening || !o.visible { o.place(o.used || stage is .Picking { .. }) }
     if stage is .Pending(_) && !(o.stage is .Pending(_)) { o.counting = std.sys.Clock.now() }
     o.stage = move stage
     o.tray.show(o.stage.mood(o.rest), o.can_copy, o.calls)
@@ -213,7 +220,7 @@ priv fn Stage.mood(s: Stage, rest: Mood) -> Mood {
         .Listening | .HandsFree | .Recording => .Capturing
         .Finishing | .Working(_) => .Working
         .Pending(_) => .Pending
-        .Done(_) => rest
+        .Done(_) | .Picking { .. } => rest
         .Failed(_) => if rest == .Paused { rest } else { .Error }
     }
 }
@@ -260,13 +267,17 @@ priv fn share_left(text: str, passed: u64, pause: u64) -> f64 {
 }
 
 priv fn Overlay.draw_look(o: Overlay, mut p: Paint, view: View) {
-    if o.panel is .Some(panel) {
+    if view.stage is .Picking { rows, selected } {
+        if o.sheet is .Some(sheet) { draw_module_list(mut p, o.fonts, rows, selected, sheet) }
+            else { draw_pill_list(mut p, o.fonts, rows, selected, PillColors.of(o.skin.look, o.is_dark())) }
+    } else if o.panel is .Some(panel) {
         draw_module(mut p, o.fonts, view, o.words, panel)
     } else {
-        let dark = match o.skin.scheme { .System => o.system_dark, .Light => false, .Dark => true }
-        draw_pill(mut p, o.fonts, view, o.words, PillColors.of(o.skin.look, dark))
+        draw_pill(mut p, o.fonts, view, o.words, PillColors.of(o.skin.look, o.is_dark()))
     }
 }
+
+priv fn Overlay.is_dark(o: Overlay) -> bool { match o.skin.scheme { .System => o.system_dark, .Light => false, .Dark => true } }
 
 priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys, TraySys, std.sys.Fs, std.sys.Clock } {
     draw_picture(mut o, transcript)
@@ -279,6 +290,11 @@ priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys,
 priv fn draw_picture(mut o: Overlay, transcript: Transcript) needs { std.sys.Fs, std.sys.Clock } {
     o.dress()
     let .Some(p) = o.paint.take() else { return }
+    if o.stage is .Picking { rows, .. } {
+        for row in rows { o.fonts.fetch(row.text) }
+        let fits = o.sheet is .Some(sheet) && sheet.look == o.skin.look && sheet.scale == p.scale && sheet.rows == rows.len()
+        if !o.skin.is_module() { o.sheet = .None } else if !fits { o.sheet = .Some(Sheet.draw(o.skin.look, rows.len(), mut p)) }
+    }
     svg.canvas_clear(mut p.canvas, 0)
     let listens = o.stage is .Listening || o.stage is .HandsFree
     let text = if o.stage.is_live() && !(o.stage is .Recording) { transcript.text() } else { "" }

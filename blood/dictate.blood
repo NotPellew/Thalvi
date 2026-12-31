@@ -478,10 +478,10 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         if pressed is .Some(event) {
             let (refusal, why) = match event.action {
                 .Dictate => if event.mode == .Stop { ("Nothing to stop", "nothing_to_stop") } else { ("", "") }
-                .PasteLast => if last.is_empty() { ("No dictation to paste yet", "nothing_to_paste") } else { ("", "") }
+                .PasteLast => ("", "")
                 .Write => if event.mode == .Stop { ("Nothing to stop", "nothing_to_stop") } else if settings.writer is .None { ("No writing model is set up", "") } else { ("", "") }
                 .Audio => ("", "")
-                .Cancel => continue
+                .Cancel | .List(_) => continue
             }
             if event.action != .PasteLast {
                 if paused { refusal = "Paused — key ignored"; why = "paused" }
@@ -500,7 +500,18 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         host_call("capture_target", if window == 0 { "unsupported" } else { "ok" }, bound)
         if pressed is .Some(event) {
             if event.action == .PasteLast {
-                let (landed, note) = deliver(start, last, false, settings, false, false, mut learning) { _ => }
+                let picked = pick(settings, event, window, keys, last, mut source, mut packet, mut overlay)
+                // What was said meanwhile was for nobody.
+                source.forget()
+                framer = Framer.new(source.rate(), SAMPLE_RATE)
+                listen_afresh(mut detector, mut stats)
+                let again = match picked { .Newest => last.clone(), .Listed(text) => text.clone(), .Nothing => continue }
+                if again.is_empty() {
+                    refused_key("nothing_to_paste", .Some(event.mode))
+                    overlay.show(.Failed("No dictation to paste yet"), Transcript {})
+                    continue
+                }
+                let (landed, note) = deliver(start, again, false, settings, false, false, mut learning) { _ => }
                 settings.cues.play(if landed is .Nowhere { .Error } else { .Accepted })
                 overlay.show(if landed is .Nowhere { .Failed(note) } else { .Done(note) }, Transcript {})
                 if !(landed is .Nowhere | .Copied) { pasted = .Some(std.sys.Clock.now()) }
@@ -554,6 +565,64 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         framer = Framer.new(source.rate(), SAMPLE_RATE)
         listen_afresh(mut detector, mut stats)
     }
+}
+
+/// What a press of the key that pastes again asked for.
+priv enum Picked {
+    /// A tap, or there is no list to show.
+    Newest
+    Listed(str)
+    Nothing
+}
+
+/// How long that key is held before the list opens, how long the list waits for a key in case the release never comes, and how
+/// often it looks which window is in front.
+priv const LIST_OPENS_MS: u64 = 200
+priv const LIST_CLOSES_MS: u64 = 10_000
+priv const LIST_LOOKS_MS: u64 = 250
+
+/// Follows the key that pastes again from its press to its release. Held, it lists the recent dictations, and the user picks one.
+priv fn pick(settings: Settings, pressed: KeyEvent, window: u64, keys: Keys, last: str, mut source: Source, mut packet: Vec<f32>, mut overlay: Overlay) -> Picked
+    needs { MicSys, DesktopSys, KeySys, OverlaySys, TraySys, Recording, ScreenSys, std.sys.Fs, std.sys.Clock } {
+    let screen = Unlocked.now()
+    let rows: Vec<RecentText> = []
+    let (asked, open) = (false, false)
+    let selected: u64 = 0
+    let (touched, looked) = (std.sys.Clock.now(), std.sys.Clock.now())
+    let picked: Option<Picked> = .None
+    while picked is .None {
+        while picked is .None {
+            let .Some(event) = keys.next() else { break }
+            touched = std.sys.Clock.now()
+            let enters = event.action is .List(key) && key == .Enter || event.row == pressed.row && !event.down
+            if enters { picked = .Some(if open { .Listed(rows[selected].text.clone()) } else { .Newest }) }
+                else if event.action == .Cancel || event.action == .List(.Escape) { picked = .Some(.Nothing) }
+                else if event.action == .List(.Up) { selected -= std.num.min(selected, 1) }
+                else if event.action == .List(.Down) { selected = std.num.min(selected + 1, rows.len() - 1) }
+                else if event.down && event.row != pressed.row { refused_key("capturing", .None) }
+            if open && event.action is .List(_) && picked is .None { overlay.show(.Picking { rows: rows.clone(), selected }, Transcript {}) }
+        }
+        if picked is .Some(_) { break }
+        if !asked && since_ms(pressed.at) >= LIST_OPENS_MS {
+            asked = true
+            rows = settings.history.recent(last)
+            open = rows.len() > 1 && keys.list(true)
+            if open { overlay.show(.Picking { rows: rows.clone(), selected }, Transcript {}) }
+        }
+        if screen.over() || since_ms(touched) >= LIST_CLOSES_MS { picked = .Some(.Nothing) }
+        if open && since_ms(looked) >= LIST_LOOKS_MS {
+            looked = std.sys.Clock.now()
+            if DesktopSys.window_front() != window { picked = .Some(.Nothing) }
+        }
+        let failed = try { let _ = source.read(mut packet)?; false } catch { _ => true }
+        // The main loop tells the user about the microphone.
+        if failed { std.sys.Clock.sleep(std.time.millis(10)) }
+    }
+    if open {
+        let _ = keys.list(false)
+        overlay.clear()
+    }
+    picked.take() ?? .Nothing
 }
 
 /// Has the wake word start from silence.

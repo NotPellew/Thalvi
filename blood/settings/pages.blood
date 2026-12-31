@@ -263,7 +263,7 @@ priv fn listening(s: App, gnome: bool) -> Vec<Group> {
 pub fn key_hint(action: str, mode: str) -> str {
     match (action, mode) {
         ("audio", _) => "Hold to record. Let go to paste the WAV."
-        ("paste_last", _) => "Press to paste the last dictation where you are typing."
+        ("paste_last", _) => "Tap to paste the last one. Hold to pick."
         ("write", "hold") => "Hold to speak. Release to write and paste."
         ("write", "toggle") => "Press to speak, again to write and paste."
         ("write", "start") => "Press to start a writing instruction."

@@ -6,6 +6,9 @@
 enum { ROWS = 32, EVENTS = 64, ENTERED = 16 };
 enum { CTRL = 1, SHIFT = 2, ALT = 4, LOGO = 8 };
 enum { ALT_RIGHT = 0x38 };
+// What `thalvi_key_next` counts the keys of the open list from, above every row.
+enum { LIST_KEYS = 100 };
+static const DWORD LISTED[] = {VK_UP, VK_DOWN, VK_RETURN, VK_ESCAPE};
 // How long AltGr must be down alone to count: it also types characters such as `@` together with another key.
 enum { ALONE_MS = 200 };
 // A key that no keyboard has. Tapped before the release of an Alt or Win key whose other key was kept
@@ -39,6 +42,8 @@ static struct {
     bool left_ctrl_was_down;
     KBDLLHOOKSTRUCT previous;
     bool previous_down;
+    bool list_open;                // The keys of `LISTED` go to the list and not to the app.
+    bool kept[ARRAYSIZE(LISTED)];  // Whose press the list got, so their release is not the app's either.
     int32_t events[EVENTS];  // A row's number from 1 on when it went down, and minus that when it came up.
     ULONGLONG times[EVENTS];
     uint32_t first, length;
@@ -219,18 +224,46 @@ static void CALLBACK on_desktop_switch(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, D
         if (row->holding) report(i, false);
         *row = (row_t){.modifiers = row->modifiers, .scan = row->scan, .hold = row->hold};
     }
+    ZeroMemory(keys.kept, sizeof keys.kept);
     keys.left_ctrl = USERS;
     keys.left_ctrl_was_down = keys.previous_down = false;
     ReleaseSRWLockExclusive(&lock);
 }
 
+// Whether the open list, or one that was open, takes the key. One that is down already or comes with a modifier stays the app's.
+static bool on_list(const KBDLLHOOKSTRUCT *event, bool down) {
+    static const int MODIFIERS[] = {VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN};
+    for (uint32_t i = 0; i < ARRAYSIZE(LISTED); i++) {
+        if (event->vkCode != LISTED[i]) continue;
+        if (keys.kept[i]) {
+            keys.kept[i] = down;
+            return true;
+        }
+        if (!keys.list_open || !down || is_down((int)LISTED[i])) return false;
+        for (size_t m = 0; m < ARRAYSIZE(MODIFIERS); m++) {
+            if (is_down(MODIFIERS[m])) return false;
+        }
+        keys.kept[i] = true;
+        report(LIST_KEYS + i, true);
+        return true;
+    }
+    return false;
+}
+
 static LRESULT CALLBACK hook(int code, WPARAM message, LPARAM at) {
     const KBDLLHOOKSTRUCT *event = (const KBDLLHOOKSTRUCT *)at;
     bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+    bool sent = event->flags & LLKHF_INJECTED;
+    if (code == HC_ACTION && !sent) {
+        AcquireSRWLockExclusive(&lock);
+        bool listed = on_list(event, down);
+        ReleaseSRWLockExclusive(&lock);
+        if (listed) return 1;
+    }
     // One that a program sends, such as the on-screen keyboard, starts a line as well.
     if (code == HC_ACTION && down && event->vkCode == VK_RETURN) note_enter();
     // What programs send, this one's pasting included, is no key press.
-    if (code != HC_ACTION || (event->flags & LLKHF_INJECTED)) return CallNextHookEx(nullptr, code, message, at);
+    if (code != HC_ACTION || sent) return CallNextHookEx(nullptr, code, message, at);
     verdict_t verdict = PASS;
     AcquireSRWLockExclusive(&lock);
     if (keys.has_altgr) track_left_ctrl(event, down);
@@ -293,8 +326,16 @@ int32_t thalvi_key_refused(uint32_t) {
     return 0;
 }
 
+// Has Up, Down, Enter and Escape work the list of recent dictations and not the app, or no longer. Nonzero when that cannot be.
+int32_t thalvi_key_list(int32_t on) {
+    AcquireSRWLockExclusive(&lock);
+    keys.list_open = on != 0;
+    ReleaseSRWLockExclusive(&lock);
+    return 0;
+}
+
 // What happened next: a row's number from 1 on when its key went down, minus that when it came up, and
-// 0 for nothing.
+// 0 for nothing. The keys of the open list are 101 to 104.
 int32_t thalvi_key_next(void) {
     int32_t event = 0;
     AcquireSRWLockExclusive(&lock);

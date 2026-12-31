@@ -9,7 +9,10 @@ pub extern service KeySys {
     /// Why a row does not work: 1 when another program has the key, 2 when this desktop cannot give it out.
     fn key_refused(row: u32) -> i32 = "thalvi_key_refused"
     /// What happened next: a row's number from 1 on when its key went down, minus that when it came up, 0 for nothing.
+    /// The keys of the open list are 101 to 104.
     fn key_next() -> i32 = "thalvi_key_next"
+    /// Has Up, Down, Enter and Escape work the open list and not the app, or no longer. Nonzero when this desktop cannot do that.
+    fn key_list(on: i32) -> i32 = "thalvi_key_list"
     /// How many milliseconds ago the last event happened; negative when nobody knows.
     fn key_age() -> i32 = "thalvi_key_age"
     /// How many milliseconds ago Enter was last pressed in `window`, with or without Shift; negative when nobody saw it.
@@ -17,14 +20,22 @@ pub extern service KeySys {
     fn key_stop() = "thalvi_key_stop"
 }
 
+/// A key of the open list of recent dictations.
+@derive(Copy, Eq, Show)
+pub enum ListKey { Up, Down, Enter, Escape }
+
+priv const LIST_KEYS: [ListKey; 4] = [.Up, .Down, .Enter, .Escape]
+
 /// What a key does.
 @derive(Copy, Eq, Show)
 pub enum Action {
     Dictate
     Write
     Audio
-    /// Pastes the last dictation again.
+    /// Pastes the last dictation again; held, it lists the recent ones.
     PasteLast
+    /// Only while that list is open.
+    List(ListKey)
     /// From the tray's menu; no key does it.
     Cancel
 }
@@ -180,7 +191,7 @@ pub fn Keys.open(wanted: [KeyBind]) -> Keys needs { KeySys, DesktopSys, std.sys.
 }
 
 priv fn Keys.start(k: Keys) -> bool needs { KeySys } {
-    for b in k.binds { KeySys.key_add(b.modifiers, b.scan, if b.mode == .Hold { 1 } else { 0 }) }
+    for b in k.binds { KeySys.key_add(b.modifiers, b.scan, if b.action == .PasteLast { 2 } else if b.mode == .Hold { 1 } else { 0 }) }
     KeySys.key_start() == 0
 }
 
@@ -213,11 +224,17 @@ pub fn Keys.next(k: Keys) -> Option<KeyEvent> needs { KeySys, TraySys, std.sys.C
     let event = KeySys.key_next()
     if event == 0 { return .None }
     let row = event.abs().to_u64() - 1
-    if row >= k.binds.len() { return .None }
     let age = KeySys.key_age()
     let at = std.sys.Clock.now() - std.num.max(age, 0).to_u64() * 1_000_000
+    if row >= 100 && row < 100 + LIST_KEYS.len() {
+        return .Some(KeyEvent { row, down: true, action: .List(LIST_KEYS[row - 100]), mode: .Start, at, exact: age >= 0 })
+    }
+    if row >= k.binds.len() { return .None }
     .Some(KeyEvent { row, down: event > 0, action: k.binds[row].action, mode: k.binds[row].mode, at, exact: age >= 0 })
 }
+
+/// Has the list's keys work the list, or gives them back to the app; false when this desktop cannot do that.
+pub fn Keys.list(k: Keys, on: bool) -> bool needs { KeySys } { KeySys.key_list(if on { 1 } else { 0 }) == 0 }
 
 /// How to dictate, for the console.
 pub fn Keys.hint(k: Keys) -> str needs { KeySys } {

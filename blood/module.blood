@@ -10,8 +10,11 @@ priv const SHOULDER: f64 = 16.0
 priv const SLANT: f64 = 13.0
 /// Where the wave and the text are.
 priv const SLOT: Area = Area { x: MODULE_LEFT + 14.0, y: 2.0, w: MODULE_WIDTH - 28.0, h: MODULE_HEIGHT - 6.0 }
-/// How far down the panel's shadow reaches.
-priv const MODULE_ROWS: f64 = 110.0
+
+/// The same for a panel of any size.
+priv fn slot_of(outer: Area) -> Area { Area { x: outer.x + 14.0, y: 2.0, w: outer.w - 28.0, h: outer.h - 6.0 } }
+/// How much further down than the panel its shadow reaches.
+priv const SHADOW_ROWS: f64 = 26.0
 
 priv const SWING_WIDTH: f64 = 332.0
 priv const SWING_HEIGHT: f64 = 44.0
@@ -58,19 +61,47 @@ priv fn Paint.shade(mut p: Paint, a: Area, inset: f64, stops: [(f64, u32)]) {
 
 /// Draws the parts that stay as they are. The surface is left empty.
 pub fn Panel.draw(look: Look, mut p: Paint) -> Panel {
+    let still = p.frame(look, Area { x: MODULE_LEFT, y: 0.0, w: MODULE_WIDTH, h: MODULE_HEIGHT })
+    let halos = p.halos()
     svg.canvas_clear(mut p.canvas, 0)
-    let outer = Area { x: MODULE_LEFT, y: 0.0, w: MODULE_WIDTH, h: MODULE_HEIGHT }
+    Panel { look, scale: p.scale, still, halos }
+}
+
+/// Draws the frame `outer` with its shadow on a surface that it empties, and gives that as far down as they reach.
+priv fn Paint.frame(mut p: Paint, look: Look, outer: Area) -> svg.Canvas {
+    svg.canvas_clear(mut p.canvas, 0)
     let panel = Area { x: outer.x + 1.0, y: 0.0, w: outer.w - 2.0, h: outer.h - 1.0 }
     polygon(mut p.path, trapezoid(Area { y: 6.0, ..outer }, SHOULDER))
-    let shadow = p.mask(MODULE_ROWS)
+    let shadow = p.mask(outer.h + SHADOW_ROWS)
     shadow.blur(6.0 * p.scale)
     p.lay(shadow.tinted(rgb(0), 0.6), 1.0)
     if look is .Holo { p.holo(outer, panel) } else { p.gunmetal(outer, panel) }
     let pixels = p.canvas.pixels.slice(0, shadow.cover.len() * 4)
-    let still = svg.Canvas { width: shadow.width, height: shadow.height, pixels }
-    let halos = p.halos()
-    svg.canvas_clear(mut p.canvas, 0)
-    Panel { look, scale: p.scale, still, halos }
+    svg.Canvas { width: shadow.width, height: shadow.height, pixels }
+}
+
+/// What is behind a list of so many dictations, drawn once for each look and scale.
+pub struct Sheet {
+    look: Look
+    scale: f64
+    rows: u64
+    still: svg.Canvas
+}
+
+/// The panel behind the list.
+priv fn sheet_area(rows: u64) -> Area { Area { x: 12.0, y: 0.0, w: WIDTH - 24.0, h: list_height(rows) } }
+
+pub fn Sheet.draw(look: Look, rows: u64, mut p: Paint) -> Sheet {
+    let still = p.frame(look, sheet_area(rows))
+    Sheet { look, scale: p.scale, rows, still }
+}
+
+pub fn draw_module_list(mut p: Paint, fonts: Fonts, rows: [RecentText], selected: u64, sheet: Sheet) {
+    p.lay(sheet.still, 1.0)
+    let panel = sheet_area(rows.len())
+    // The panel narrows towards its foot.
+    let inset = SHOULDER + 14.0
+    draw_list(mut p, fonts, rows, selected, Area { x: panel.x + inset, w: panel.w - 2.0 * inset, ..panel }, rgb(MODULE_TEXT), rgb(MODULE_MUTED), rgb(MODULE_LIT))
 }
 
 /// A metal frame around dark glass.
@@ -78,10 +109,11 @@ priv fn Paint.gunmetal(mut p: Paint, outer: Area, panel: Area) {
     p.shade(outer, SHOULDER, [(0.0, 0x3A3A3A), (0.8, 0x5A5A5A), (1.0, 0x9A9A9A)])
     p.shade(panel, SHOULDER, [(0.0, 0x1C1C1C), (0.6, 0x2C2C2C), (1.0, 0x3C3C3C)])
     p.mesh(panel, 0.06)
-    p.shade(Area { x: SLOT.x - 1.0, y: SLOT.y, w: SLOT.w + 2.0, h: SLOT.h + 1.0 }, SLANT, [(0.0, 0x555555), (1.0, 0x888888)])
-    p.shade(SLOT, SLANT, [(0.0, 0x03080D), (1.0, 0x0A1820)])
-    round_box(mut p.path, Area { h: 14.0, ..SLOT }, 0.0)
-    p.fill_light(pt(0.0, SLOT.y), pt(0.0, SLOT.y + 14.0), [
+    let slot = slot_of(outer)
+    p.shade(Area { x: slot.x - 1.0, y: slot.y, w: slot.w + 2.0, h: slot.h + 1.0 }, SLANT, [(0.0, 0x555555), (1.0, 0x888888)])
+    p.shade(slot, SLANT, [(0.0, 0x03080D), (1.0, 0x0A1820)])
+    round_box(mut p.path, Area { h: 14.0, ..slot }, 0.0)
+    p.fill_light(pt(0.0, slot.y), pt(0.0, slot.y + 14.0), [
         Stop { at: 0.0, color: rgb(0), opacity: 0.85 }, Stop { at: 1.0, color: rgb(0), opacity: 0.0 }
     ])
 }
@@ -105,35 +137,35 @@ priv fn Paint.holo(mut p: Paint, outer: Area, panel: Area) {
     p.fill(lit, 0.045)
     // A soft light inside the frame: a blurred line along the panel's edge, cut off outside.
     polygon(mut p.path, trapezoid(panel, SHOULDER))
-    let inside = p.mask(MODULE_ROWS)
+    let inside = p.mask(outer.h + SHADOW_ROWS)
     let corners = trapezoid(panel, SHOULDER)
     p.line([corners[0], corners[1], corners[2], corners[3], corners[0]], 18.0)
-    let light = p.mask(MODULE_ROWS)
+    let light = p.mask(outer.h + SHADOW_ROWS)
     light.blur(9.0 * p.scale)
     light.keep(inside)
     p.lay(light.tinted(rim, 0.3), 1.0)
-    p.brackets()
-    let glow = p.mask(MODULE_ROWS)
+    p.brackets(outer)
+    let glow = p.mask(outer.h + SHADOW_ROWS)
     glow.blur(3.0 * p.scale)
     p.lay(glow.tinted(lit, 0.9), 1.0)
-    p.brackets()
+    p.brackets(outer)
     p.fill(lit, 1.0)
 }
 
 /// Adds Holo's corner pieces and the caps on its sides to the path.
-priv fn Paint.brackets(mut p: Paint) {
+priv fn Paint.brackets(mut p: Paint, outer: Area) {
     let reach = 20.0
-    let side = (SHOULDER * SHOULDER + MODULE_HEIGHT * MODULE_HEIGHT).sqrt()
-    let (dx, dy) = (SHOULDER / side * reach, MODULE_HEIGHT / side * reach)
+    let side = (SHOULDER * SHOULDER + outer.h * outer.h).sqrt()
+    let (dx, dy) = (SHOULDER / side * reach, outer.h / side * reach)
     for right in [false, true] {
-        let edge = if right { MODULE_LEFT + MODULE_WIDTH } else { MODULE_LEFT }
+        let edge = if right { outer.x + outer.w } else { outer.x }
         let inwards = if right { 0.0 - 1.0 } else { 1.0 }
         p.line([
-            pt(edge + inwards * (SHOULDER + dx), MODULE_HEIGHT - dy), pt(edge + inwards * SHOULDER, MODULE_HEIGHT)
-            pt(edge + inwards * (SHOULDER + reach), MODULE_HEIGHT)
+            pt(edge + inwards * (SHOULDER + dx), outer.h - dy), pt(edge + inwards * SHOULDER, outer.h)
+            pt(edge + inwards * (SHOULDER + reach), outer.h)
         ], 2.0)
         p.line([
-            pt(edge + inwards * (SHOULDER * 0.35 + 9.0), MODULE_HEIGHT * 0.3), pt(edge + inwards * (SHOULDER * 0.65 + 9.0), MODULE_HEIGHT * 0.7)
+            pt(edge + inwards * (SHOULDER * 0.35 + 9.0), outer.h * 0.3), pt(edge + inwards * (SHOULDER * 0.65 + 9.0), outer.h * 0.7)
         ], 2.0)
     }
 }

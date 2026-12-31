@@ -41,7 +41,7 @@ priv struct HeldKey {
 }
 
 /// As the metrics name it.
-pub fn Action.name(a: Action) -> str { match a { .Dictate => "dictate", .Write => "write", .Audio => "audio", .PasteLast => "paste_last", .Cancel => "cancel" } }
+pub fn Action.name(a: Action) -> str { match a { .Dictate => "dictate", .Write => "write", .Audio => "audio", .PasteLast => "paste_last", .Cancel => "cancel", .List(_) => "list" } }
 pub fn KeyMode.name(m: KeyMode) -> str { match m { .Hold => "hold", .Toggle => "toggle", .Start => "start", .Stop => "stop" } }
 
 /// Tells that pressing a key started nothing.
