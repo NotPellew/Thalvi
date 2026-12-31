@@ -722,3 +722,30 @@ test "the words before the cleanup are shown and can be put into the last dictat
     std.test.assert_eq("used", now, "um send it")
     assert without
 }
+
+test "typed text stays with its script when another program changes the list" {
+    let (moved, saved, dropped, told, kept) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now } {
+        let a = r#"{"phrase":"alpha","action":"open_url","destination":"https://a"}"#
+        let b = r#"{"phrase":"beta","action":"open_url","destination":"https://b"}"#
+        let c = r#"{"phrase":"gamma","action":"open_url","destination":"https://c"}"#
+        let r = Rig.open("{\"scripts\":[$a,$b]}", "commands")?
+        r.send(.TypedIn { field: r.s.entry_field("scripts", 1, "destination", .Text), text: "https://typed" })
+        // The first script goes and another comes before the one that is typed in.
+        std.sys.Fs.write("/c/desktop.json", std.bytes.of_str("{\"scripts\":[$c,$a,$b]}"))?
+        r.send(.Tick)
+        let moved = r.s.draft(r.s.entry_field("scripts", 2, "destination", .Text).id, "")
+        r.send(.Done)
+        let saved = file()?
+        r.send(.TypedIn { field: r.s.entry_field("scripts", 0, "phrase", .Text), text: "lost" })
+        std.sys.Fs.write("/c/desktop.json", std.bytes.of_str("{\"scripts\":[$a,$b]}"))?
+        r.send(.Tick)
+        let dropped = r.s.typing is .None && r.s.drafts.is_empty()
+        let told = if r.s.notes.lookup("scripts") is .Some(n) { n.text.clone() } else { "" }
+        r.send(.Done)
+        (moved, saved, dropped, told, file()?)
+    }
+    assert moved == "https://typed"
+    assert saved == r#"{"scripts":[{"phrase":"gamma","action":"open_url","destination":"https://c"},{"phrase":"alpha","action":"open_url","destination":"https://a"},{"phrase":"beta","action":"open_url","destination":"https://typed"}]}"#
+    assert dropped && told == DROPPED_TEXT
+    assert kept == r#"{"scripts":[{"phrase":"alpha","action":"open_url","destination":"https://a"},{"phrase":"beta","action":"open_url","destination":"https://b"}]}"#
+}

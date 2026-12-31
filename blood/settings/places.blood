@@ -1,0 +1,83 @@
+namespace thalvi_settings
+
+pub const DROPPED_TEXT: str = "This entry changed elsewhere, so the typed text was dropped."
+
+/// The lists whose entries hold text fields and have no name of their own.
+priv const PLACED: [str; 3] = ["scripts", "writing.openings", "writing.apps"]
+
+/// What names the entry at place `i` of `list` in drafts, notes, folds and the page. It stays with the entry when another program
+/// moves that to another place.
+pub fn App.entry_name(s: App, list: str, i: u64) -> str {
+    let names = s.names.get(list) ?? []
+    "$list.${if i < names.len() { names[i] } else { i }}"
+}
+
+/// A text field of the entry at place `i` of `list`.
+pub fn App.entry_field(s: App, list: str, i: u64, part: str, move taking: Taking) -> Field {
+    Field { id: "${s.entry_name(list, i)}.$part", path: at("$list.$i.$part"), taking: move taking }
+}
+
+/// Whether both are the same entry of `list`, whatever its prompt says now.
+priv fn same_entry(list: str, a: std.json.Value, b: std.json.Value) -> bool {
+    let parts = match list { "scripts" => "phrase action destination label", "writing.openings" => "phrase", _ => "app title" }
+    for part in parts.split(" ") { if text_at(a, [part.clone()], "") != text_at(b, [part.clone()], "") { return false } }
+    true
+}
+
+/// Where the entry at place `i` of `old` is in `new`; `.None` when that is not certain.
+priv fn new_place(list: str, old: Vec<std.json.Value>, i: u64, new: Vec<std.json.Value>) -> Option<u64> {
+    if new.len() == old.len() {
+        let others = true
+        for k in 0..old.len() { if k != i && !same_entry(list, old[k], new[k]) { others = false } }
+        if others && (list != "writing.apps" || text_at(old[i], ["app"], "") == text_at(new[i], ["app"], "")) { return .Some(i) }
+    }
+    let twins: u64 = 0
+    for e in old { if same_entry(list, e, old[i]) { twins += 1 } }
+    let found: Vec<u64> = []
+    for k in 0..new.len() { if same_entry(list, new[k], old[i]) { found.push(k) } }
+    if twins == 1 && found.len() == 1 { .Some(found[0]) } else { .None }
+}
+
+/// After the settings became others than `before`: what was typed stays with its entry, or goes if that is no longer to be found.
+pub fn App.follow_entries(mut s: App, before: std.json.Value) {
+    for list in PLACED {
+        let (old, new) = (items_at(before, at(list)), items_at(s.store.used, at(list)))
+        let names: Vec<u64> = []
+        for i in 0..old.len() { names.push((s.names.get(list) ?? []).get(i) ?? i) }
+        let fresh: u64 = 0
+        for name in names { fresh = std.num.max(fresh, name + 1) }
+        let now: Vec<Option<u64>> = []
+        for _ in 0..new.len() { now.push(.None) }
+        for i in 0..old.len() {
+            let name = "$list.${names[i]}."
+            let place = new_place(list, old, i, new)
+            if place is .Some(k) { now[k] = .Some(names[i]) }
+            if s.typing.clone() is .Some(field) && field.id.starts_with(name) {
+                s.typing = if place is .Some(k) { .Some(Field { path: at("$list.$k.${field.path[field.path.len() - 1]}"), ..field.clone() }) } else { .None }
+            }
+            if place is .None {
+                let typed = false
+                for id in s.drafts.keys_view() { if id.starts_with(name) { typed = true } }
+                s.forget_drafts(name)
+                if typed { s.say(list, false, DROPPED_TEXT) }
+            }
+        }
+        let settled: Vec<u64> = []
+        for name in now { settled.push(name ?? fresh); if name is .None { fresh += 1 } }
+        s.names.insert(list.clone(), move settled)
+    }
+    s.follow_server(before)
+}
+
+/// The same for the server whose form is open.
+priv fn App.follow_server(mut s: App, before: std.json.Value) {
+    let .Some(form) = s.server.clone() else { return }
+    let .Some(i) = form.at else { return }
+    let id = text_at(before, at("stt.entries.$i.id"), "")
+    let entries = items_at(s.store.used, at("stt.entries"))
+    for k in 0..entries.len() {
+        if text_at(entries[k], ["id"], "") == id { s.server = .Some(ServerForm { at: .Some(k), ..form.clone() }); return }
+    }
+    s.close_server()
+    s.say("servers", false, DROPPED_TEXT)
+}

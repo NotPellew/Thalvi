@@ -26,6 +26,8 @@ pub struct App {
     /// The field whose draft is saved as soon as anything else happens.
     typing: Option<Field> = .None
     notes: Map<str, Note> = Map.new()
+    /// The numbers that name the entries of some lists, see `entry_name`.
+    names: Map<str, Vec<u64>> = Map.new()
     /// Folds and forms the user has opened.
     open: Set<str> = Set.new()
     /// The choice whose menu is open, and the button that waits for a yes.
@@ -370,12 +372,12 @@ priv fn App.fold(mut s: App, id: str) { let _ = s.open.remove(id) }
 
 /// Saves `edits` and says next to the control `id` how that went.
 pub fn App.save(mut s: App, id: str, edits: Vec<Edit>) -> bool needs { std.sys.Fs } {
-    try {
-        s.store.apply(edits)?
-        s.say(id, true, "Applied.")
-        s.see_scheme()
-        true
-    } catch { Refused { reason } => { s.say(id, false, reason); s.see_scheme(); false } }
+    let before = s.store.used.clone()
+    let saved = try { s.store.apply(edits)?; s.say(id, true, "Applied."); true } catch { Refused { reason } => { s.say(id, false, reason); false } }
+    // A refused change may have read a file that another program changed.
+    s.follow_entries(before)
+    s.see_scheme()
+    saved
 }
 
 /// Saves the field that was typed in, if any.
@@ -550,7 +552,8 @@ pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
         .Tick => {
             s.watch()
             s.system_dark = Desktop.dark()
-            let _ = s.store.reload()
+            let before = s.store.used.clone()
+            if s.store.reload() { s.follow_entries(before) }
             s.see_scheme()
             s.poll_folder()
             s.words_changed_elsewhere()
@@ -663,7 +666,7 @@ priv fn App.remove_item(mut s: App, path: str, i: u64, whole: bool) needs { std.
 }
 
 /// Drops drafts and notes that name places in a list that has moved.
-priv fn App.forget_drafts(mut s: App, prefix: str) {
+pub fn App.forget_drafts(mut s: App, prefix: str) {
     let ids: Vec<str> = []
     for id in s.drafts.keys_view() { if id.starts_with(prefix) { ids.push(id.clone()) } }
     for id in s.notes.keys_view() { if id.starts_with(prefix) { ids.push(id.clone()) } }
@@ -940,7 +943,7 @@ priv fn App.edit_server(mut s: App, i: Option<u64>, kind: str) {
     s.server = .Some(ServerForm { at: .None, kind: kind.clone() })
 }
 
-priv fn App.close_server(mut s: App) {
+pub fn App.close_server(mut s: App) {
     s.server = .None
     s.forget_drafts("server.")
     s.unsay("servers")

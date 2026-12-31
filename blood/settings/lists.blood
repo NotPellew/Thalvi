@@ -184,17 +184,17 @@ priv fn scripts(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
     let inner = w - 22.0
     for i in 0..list.len() {
         let (n, script) = (i + 1, list[i].clone())
-        let base = "scripts.$i"
+        let base = s.entry_name("scripts", i)
         v.col(base, card(mut v, f)) { mut v =>
-            script_field(s, mut v, f, "$base.phrase", "Phrase", "Phrase of script $n", text_at(script, ["phrase"], ""), inner, false)
+            script_field(s, mut v, f, s.entry_field("scripts", i, "phrase", .Text), "Phrase", "Phrase of script $n", text_at(script, ["phrase"], ""), inner)
             mini(mut v, f, "action", "Action", inner) { mut v =>
-                choice(s, mut v, f, "$base.action", "Action of script $n", script_actions(), text_at(script, ["action"], ""), true, inner) { value => .Choose { id: "$base.action", path: at("$base.action"), value: value.clone() } }
+                choice(s, mut v, f, "$base.action", "Action of script $n", script_actions(), text_at(script, ["action"], ""), true, inner) { value => .Choose { id: "$base.action", path: at("scripts.$i.action"), value: value.clone() } }
                 note(s, mut v, f, "$base.action", false)
             }
-            script_field(s, mut v, f, "$base.destination", "Destination", "Destination of script $n", text_at(script, ["destination"], ""), inner, false)
+            script_field(s, mut v, f, s.entry_field("scripts", i, "destination", .Text), "Destination", "Destination of script $n", text_at(script, ["destination"], ""), inner)
             let title = text_at(script, ["label"], "")
             fold(mut v, f, base, if title.is_empty() { "Details" } else { "Details · $title" }, s.is_open(base), false, false)
-            if s.is_open(base) { script_field(s, mut v, f, "$base.label", "Label", "Label of script $n", title, inner, true) }
+            if s.is_open(base) { script_field(s, mut v, f, s.entry_field("scripts", i, "label", .Optional), "Label", "Label of script $n", title, inner) }
             v.row("end", ui.Box { h: .Hug }) { mut v => v.space(); button(mut v, f, "remove", "Remove", .Danger, true, .Act { act: .RemoveScript { at: i } }) }
         }
     }
@@ -211,10 +211,10 @@ priv fn scripts(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
     note(s, mut v, f, "scripts", false)
 }
 
-priv fn script_field(s: App, mut v: ui.View<Msg>, f: Frame, id: str, title: str, words: str, saved: str, w: f32, optional: bool) {
-    mini(mut v, f, id, title, w) { mut v =>
-        saved_field(s, mut v, f, words, field_at(id, if optional { .Optional } else { .Text }), saved, "", w)
-        note(s, mut v, f, id, false)
+priv fn script_field(s: App, mut v: ui.View<Msg>, f: Frame, field: Field, title: str, words: str, saved: str, w: f32) {
+    mini(mut v, f, field.id, title, w) { mut v =>
+        saved_field(s, mut v, f, words, field, saved, "", w)
+        note(s, mut v, f, field.id, false)
     }
 }
 
@@ -222,14 +222,14 @@ priv fn openings(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
     let list = items_at(s.store.used, at("writing.openings"))
     for i in 0..list.len() {
         let phrase = text_at(list[i], ["phrase"], "")
-        let id = "writing.openings.$i.prompt"
-        v.col_ix(i, ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+        let field = s.entry_field("writing.openings", i, "prompt", .Text)
+        v.col(s.entry_name("writing.openings", i), ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
             v.row("head", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 paragraph(mut v, "phrase", "“$phrase”", f.p.text, mono(13.0))
                 button(mut v, f, "remove", "Remove", .Danger, true, .Act { act: .RemoveOpening { at: i } })
             }
-            area(s, mut v, f, "Prompt for “$phrase”", field_at(id, .Text), text_at(list[i], ["prompt"], ""), w, 5)
-            note(s, mut v, f, id, false)
+            area(s, mut v, f, "Prompt for “$phrase”", field, text_at(list[i], ["prompt"], ""), w, 5)
+            note(s, mut v, f, field.id, false)
         }
     }
     v.row("add", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
@@ -244,17 +244,17 @@ priv fn styles(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
     let half = (w - 8.0 - 85.0) / 2.0
     for i in 0..list.len() {
         let app = text_at(list[i], ["app"], "")
-        let base = "writing.apps.$i"
-        v.col_ix(i, ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+        let base = s.entry_name("writing.apps", i)
+        v.col(base, ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
             v.row("head", ui.Box { h: .Hug, gap: 8.0, align: .End }) { mut v =>
-                mini(mut v, f, "app", "App", half) { mut v => saved_field(s, mut v, f, "App for “$app”", field_at("$base.app", .Trimmed), app, "", half) }
-                mini(mut v, f, "title", "Title contains (optional)", half) { mut v => saved_field(s, mut v, f, "Title contains for “$app”", field_at("$base.title", .Optional), text_at(list[i], ["title"], ""), "—", half) }
+                mini(mut v, f, "app", "App", half) { mut v => saved_field(s, mut v, f, "App for “$app”", s.entry_field("writing.apps", i, "app", .Trimmed), app, "", half) }
+                mini(mut v, f, "title", "Title contains (optional)", half) { mut v => saved_field(s, mut v, f, "Title contains for “$app”", s.entry_field("writing.apps", i, "title", .Optional), text_at(list[i], ["title"], ""), "—", half) }
                 button(mut v, f, "remove", "Remove", .Danger, true, .Act { act: .RemoveStyle { at: i } })
             }
             note(s, mut v, f, "$base.app", false)
             v.col("title note", ui.Box { h: .Hug }) { mut v => note(s, mut v, f, "$base.title", false) }
             mini(mut v, f, "prompt", "Prompt", w) { mut v =>
-                area(s, mut v, f, "Prompt for app “$app”", field_at("$base.prompt", .Text), text_at(list[i], ["prompt"], ""), w, 4)
+                area(s, mut v, f, "Prompt for app “$app”", s.entry_field("writing.apps", i, "prompt", .Text), text_at(list[i], ["prompt"], ""), w, 4)
                 note(s, mut v, f, "$base.prompt", false)
             }
         }
