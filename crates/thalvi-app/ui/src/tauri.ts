@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { DownloadFailure, errorText } from "./contract.ts";
-import type { AudioStatus, Backend, BuildInfo, ChatModelInfo, CurrentApp, Draft, HistoryEntry, KeyDefaults, KeyGrant, Learning, Level, OverlayPreviewState, PasteKeysState, PendingModel, SwitchState, Settings, SpeechModelInfo, SpeechModelProgress, Status, UpdateState, WakeModelInfo } from "./contract.ts";
+import type { AudioStatus, Backend, BuildInfo, ChatModelInfo, CurrentApp, Draft, HistoryEntry, KeyDefaults, KeyGrant, Learning, Level, PasteKeysState, PendingModel, SwitchState, Settings, SpeechModelInfo, SpeechModelProgress, Status, UpdateState, WakeModelInfo } from "./contract.ts";
 
 /** The rejection of `download_speech_model`, which carries `{ message, causes }`, as a typed error. */
 function downloadFailure(rejection: unknown): DownloadFailure {
@@ -15,38 +15,33 @@ function downloadFailure(rejection: unknown): DownloadFailure {
   return new DownloadFailure(errorText(rejection), []);
 }
 
+type Subscribe<T> = (listener: (payload: T) => void) => void;
+
+/** Subscribes listeners to the payloads of one of the app's events. */
+function events<T>(name: string): Subscribe<T> {
+  return (listener) => {
+    void listen<T>(name, (event) => {
+      listener(event.payload);
+    });
+  };
+}
+
 export function tauriBackend(): Backend {
   const scheme = window.matchMedia("(prefers-color-scheme: dark)");
   return {
     getStatus: () => invoke<Status>("get_status"),
-    onStatus: (listener) => {
-      void listen<Status>("thalvi://status", (event) => {
-        listener(event.payload);
-      });
-    },
+    onStatus: events<Status>("thalvi://status"),
     onLevel: (listener) => {
       void listen<Level>("thalvi://level", (event) => {
         listener(event.payload.level);
       });
     },
     getAudio: () => invoke<AudioStatus>("get_audio"),
-    onAudio: (listener) => {
-      void listen<AudioStatus>("thalvi://audio", (event) => {
-        listener(event.payload);
-      });
-    },
+    onAudio: events<AudioStatus>("thalvi://audio"),
     getRebuilding: () => invoke<boolean>("get_rebuilding"),
-    onRebuilding: (listener) => {
-      void listen<boolean>("thalvi://rebuilding", (event) => {
-        listener(event.payload);
-      });
-    },
+    onRebuilding: events<boolean>("thalvi://rebuilding"),
     getUnloaded: () => invoke<string | null>("get_unloaded"),
-    onUnloaded: (listener) => {
-      void listen<string | null>("thalvi://unloaded", (event) => {
-        listener(event.payload);
-      });
-    },
+    onUnloaded: events<string | null>("thalvi://unloaded"),
     onSettingsChangedElsewhere: (listener) => {
       void listen("thalvi://settings-elsewhere", () => {
         listener();
@@ -58,7 +53,6 @@ export function tauriBackend(): Backend {
       listener(scheme.matches);
       scheme.addEventListener("change", () => { listener(scheme.matches); });
     },
-    previewOverlay: (state: OverlayPreviewState, scale: number) => invoke<ArrayBuffer>("preview_overlay", { state, scale }),
     settingsReady: () => invoke<undefined>("settings_ready"),
     saveSettings: (patch) => invoke<undefined>("save_settings", { patch }),
     setListening: (on) => invoke<undefined>("set_listening", { on }),
@@ -73,25 +67,13 @@ export function tauriBackend(): Backend {
     getLearning: () => invoke<Learning>("get_learning"),
     acceptSuggestion: (word) => invoke<undefined>("accept_suggestion", { word }),
     dismissSuggestion: (word) => invoke<undefined>("dismiss_suggestion", { word }),
-    onLearningChanged: (listener) => {
-      void listen<Learning>("thalvi://learning-changed", (event) => {
-        listener(event.payload);
-      });
-    },
+    onLearningChanged: events<Learning>("thalvi://learning-changed"),
     editDraft: (text) => invoke<undefined>("edit_draft", { text }),
     copyText: (text) => invoke<undefined>("copy_text", { text }),
     deleteDraft: (id) => invoke<undefined>("delete_draft", { id }),
-    onOpenPage: (listener) => {
-      void listen<string>("thalvi://open-page", (event) => {
-        listener(event.payload);
-      });
-    },
+    onOpenPage: events<string>("thalvi://open-page"),
     getKeyGrant: () => invoke<KeyGrant | null>("get_key_grant"),
-    onKeyGrant: (listener) => {
-      void listen<KeyGrant>("thalvi://key-grant", (event) => {
-        listener(event.payload);
-      });
-    },
+    onKeyGrant: events<KeyGrant>("thalvi://key-grant"),
     setUpKeys: () => invoke<undefined>("set_up_keys"),
     changeKeys: () => invoke<boolean>("change_keys"),
     getAppStylesUnavailable: () => invoke<string | null>("get_app_styles_unavailable"),
@@ -118,7 +100,7 @@ export function tauriBackend(): Backend {
     getChatModel: (build) => invoke<ChatModelInfo>("get_chat_model", { build }),
     downloadChatModel: (build) => invoke<undefined>("download_chat_model", { build }).catch((rejection: unknown) => { throw downloadFailure(rejection); }),
     removeChatModel: () => invoke<undefined>("remove_chat_model"),
-    onChatModelProgress: (listener) => { void listen<SpeechModelProgress>("thalvi://chat-model-progress", (event) => { listener(event.payload); }); },
+    onChatModelProgress: events<SpeechModelProgress>("thalvi://chat-model-progress"),
     listSpeechModels: () => invoke<SpeechModelInfo[]>("list_speech_models"),
     downloadSpeechModel: (name) =>
       invoke<undefined>("download_speech_model", { name }).catch((rejection: unknown) => {
@@ -134,11 +116,7 @@ export function tauriBackend(): Backend {
       }),
     pendingSpeechModel: () => invoke<PendingModel | null>("pending_speech_model"),
     cancelSpeechDownload: (name) => invoke<undefined>("cancel_speech_download", { name }),
-    onSpeechModelProgress: (listener) => {
-      void listen<SpeechModelProgress>("thalvi://speech-model-progress", (event) => {
-        listener(event.payload);
-      });
-    },
+    onSpeechModelProgress: events<SpeechModelProgress>("thalvi://speech-model-progress"),
     speechDevice: (name) => invoke<string>("speech_device", { name }),
     openSpeechModelSource: (name) => invoke<undefined>("open_speech_model_source", { name }),
     checkSpeechEntry: (entry) => invoke<undefined>("check_speech_entry", { entry }),
@@ -146,11 +124,7 @@ export function tauriBackend(): Backend {
     appVersion: getVersion,
     buildInfo: () => invoke<BuildInfo>("build_info"),
     getUpdateState: () => invoke<UpdateState>("get_update_state"),
-    onUpdate: (listener) => {
-      void listen<UpdateState>("thalvi://update", (event) => {
-        listener(event.payload);
-      });
-    },
+    onUpdate: events<UpdateState>("thalvi://update"),
     checkForUpdates: () => invoke<undefined>("check_for_updates"),
     openReleaseNotes: () => invoke<undefined>("open_release_notes"),
     openBuildPullRequest: () => invoke<undefined>("open_build_pull_request"),
