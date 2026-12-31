@@ -1,6 +1,7 @@
 //! The hold-to-dictate key: its name in the config and the signal that it is down.
 
 mod action;
+mod altgr;
 mod list;
 mod lock;
 mod refusal;
@@ -19,6 +20,7 @@ use tokio::{sync::watch, time::Instant};
 
 use crate::frame::Order;
 use crate::host::Modifier;
+use altgr::{AltGrPhase, LeftCtrl};
 
 /// The keys a hold key may be, as W3C `KeyboardEvent.code` names with their Windows scan codes.
 const CODES: [(&str, u16); 50] = [
@@ -972,24 +974,11 @@ pub struct HoldHook {
     holding: bool,
     /// Where `AltGr` is, for a key that is `AltGr` alone.
     altgr: AltGrPhase,
-    /// The left Ctrl down now is the one Windows adds to `AltGr`, not the user's.
-    altgr_ctrl: bool,
+    left_ctrl: LeftCtrl,
     /// The event before this one.
     previous: Option<KeyEvent>,
     /// Another hold key is `AltGr` alone, so right Alt is its key, never this key's `Alt`.
     without_right_alt: bool,
-}
-
-/// Where an `AltGr` hold key is, as the hook sees it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AltGrPhase {
-    Up,
-    /// Down with no other key down: a hold unless another key joins; whether one did.
-    Alone {
-        chorded: bool,
-    },
-    /// Down with another key already down: a chord from the start.
-    Chord,
 }
 
 impl HoldHook {
@@ -1003,7 +992,7 @@ impl HoldHook {
             masks: Vec::new(),
             holding: false,
             altgr: AltGrPhase::Up,
-            altgr_ctrl: false,
+            left_ctrl: LeftCtrl::Users,
             previous: None,
             without_right_alt: false,
         }
@@ -1014,70 +1003,6 @@ impl HoldHook {
     fn without_right_alt(mut self) -> Self {
         self.without_right_alt = true;
         self
-    }
-
-    const LEFT_CTRL: u16 = 0xA2;
-    const RIGHT_ALT_KEY: u16 = 0xA5;
-
-    /// A key that is `AltGr` alone: unlike every other hold key it is down while the user may still
-    /// be typing a chord with it, so it passes every event, tells the app apart from a chord by
-    /// the next key, and ignores the left Ctrl that Windows adds to `AltGr`.
-    fn on_altgr_key(
-        &mut self,
-        event: KeyEvent,
-        physically_down: &impl Fn(u16) -> bool,
-    ) -> Decision {
-        let previous = self.previous.replace(event);
-        let follows = |vk: fn(u16) -> bool, down: bool| {
-            previous.is_some_and(|before| {
-                before.down == down && vk(before.vk) && before.time == event.time
-            })
-        };
-        let is_ctrl = |vk: u16| vk == Self::LEFT_CTRL;
-        let is_altgr = |vk: u16| vk == Self::RIGHT_ALT_KEY;
-        let mut decision = Decision::PASS;
-        if is_altgr(event.vk) {
-            match (event.down, self.altgr) {
-                (true, AltGrPhase::Up) => {
-                    self.altgr_ctrl = follows(|vk| vk == Self::LEFT_CTRL, true);
-                    let others = Self::SIDES.iter().any(|(vk, _, _)| {
-                        *vk != Self::RIGHT_ALT_KEY
-                            && !(self.altgr_ctrl && is_ctrl(*vk))
-                            && physically_down(*vk)
-                    });
-                    if others {
-                        self.altgr = AltGrPhase::Chord;
-                    } else {
-                        self.altgr = AltGrPhase::Alone { chorded: false };
-                        decision.alone = Some(Alone::Maybe);
-                    }
-                }
-                (true, _) => {}
-                (false, phase) => {
-                    self.altgr = AltGrPhase::Up;
-                    self.altgr_ctrl = false;
-                    if let AltGrPhase::Alone { chorded } = phase {
-                        decision.change = Some(false);
-                        // A lone Alt press and release opens the app's menu bar; a chord does not.
-                        if !chorded {
-                            decision.verdict = Verdict::Mask;
-                        }
-                    }
-                }
-            }
-        } else if event.down
-            && let AltGrPhase::Alone { chorded: false } = self.altgr
-        {
-            let added = is_ctrl(event.vk)
-                && (self.altgr_ctrl || follows(|vk| vk == Self::RIGHT_ALT_KEY, true));
-            if added {
-                self.altgr_ctrl = true;
-            } else {
-                self.altgr = AltGrPhase::Alone { chorded: true };
-                decision.alone = Some(Alone::Chord);
-            }
-        }
-        decision
     }
 
     /// Ends the hold if nothing of it is down any more; true when it ended.
@@ -1112,7 +1037,7 @@ impl HoldHook {
     fn reconcile(&mut self, physically_down: &impl Fn(u16) -> bool) {
         self.down = [0; 4];
         for (vk, modifier, side) in Self::SIDES {
-            if self.without_right_alt && vk == Self::RIGHT_ALT_KEY {
+            if self.is_altgrs(vk) {
                 continue;
             }
             if physically_down(vk) {
@@ -1138,6 +1063,10 @@ impl HoldHook {
 
     /// Whether exactly the key's modifiers are down: Alt+Shift+Z is another chord than Alt+Z.
     fn chord_down(&self) -> bool {
+        // `AltGr` with a key types, unless the user holds a Ctrl of their own.
+        if self.left_ctrl == LeftCtrl::Added && self.down[Modifier::Ctrl as usize] == 0 {
+            return false;
+        }
         [
             Modifier::Ctrl,
             Modifier::Shift,
@@ -1161,11 +1090,13 @@ impl HoldHook {
         if self.key.is_altgr() {
             return self.on_altgr_key(event, &physically_down);
         }
+        if self.without_right_alt {
+            self.track_altgr_ctrl(event, &physically_down);
+        }
         self.reconcile(&physically_down);
         // A release the hook never saw may have been the last thing the hold waited for.
         let lost = self.end_if_clear().then_some(false);
-        let modifier = Self::modifier(event.vk)
-            .filter(|_| !(self.without_right_alt && event.vk == Self::RIGHT_ALT_KEY));
+        let modifier = Self::modifier(event.vk).filter(|_| !self.is_altgrs(event.vk));
         let mut decision = if let Some((modifier, side)) = modifier {
             self.on_modifier(modifier, side, event)
         } else if event.scan_code != self.key.scan_code() || event.extended {
@@ -2217,248 +2148,6 @@ mod tests {
                 }
             }
             proptest::prop_assert!(!holding, "every key is up, so the hold is over");
-        }
-    }
-
-    const LEFT_CTRL: u16 = 0xA2;
-    const Q: u16 = 0x51;
-
-    /// What the hooks for `keys` make of each event, `(key, down, time)`, with a keyboard that holds
-    /// down what the events pressed.
-    fn run_altgr(
-        keys: &[(Action, KeyMode, &str)],
-        events: &[(u16, bool, u32)],
-    ) -> Vec<(Verdict, Vec<(usize, HoldChange)>)> {
-        let binds: Vec<KeyBind> = keys
-            .iter()
-            .map(|(action, mode, key)| KeyBind::new(*action, *mode, KeyName::parse(key).unwrap()))
-            .collect();
-        let mut hooks = HoldHooks::new(&binds);
-        let mut keyboard = std::collections::HashSet::new();
-        events
-            .iter()
-            .map(|&(vk, down, time)| {
-                if down {
-                    keyboard.insert(vk);
-                } else {
-                    keyboard.remove(&vk);
-                }
-                let event = KeyEvent {
-                    extended: matches!(vk, RIGHT_ALT | RIGHT_CTRL),
-                    time,
-                    ..event(vk, down)
-                };
-                hooks.on_event(event, |vk| keyboard.contains(&vk))
-            })
-            .collect()
-    }
-
-    type Said = (Verdict, Vec<(usize, HoldChange)>);
-    type AltGrCase<'a> = (
-        &'a str,
-        &'a [(Action, KeyMode, &'a str)],
-        &'a [(u16, bool, u32)],
-        Vec<Said>,
-    );
-
-    #[test]
-    #[expect(clippy::too_many_lines, reason = "one row per case")]
-    fn altgr_alone_starts_a_wait_and_a_key_joining_it_makes_a_chord_that_types() {
-        use Action::{Dictate, Write};
-        let nothing: Said = (Verdict::Pass, vec![]);
-        let said = |kind: usize, change| (Verdict::Pass, vec![(kind, change)]);
-        // The hook never swallows an event, so the chord still types: only the release of a lone
-        // press is masked, and every release of a press that waited tells the input.
-        let lone_release = |kind: usize| (Verdict::Mask, vec![(kind, HoldChange::Up)]);
-        let chord_release = |kind| said(kind, HoldChange::Up);
-        let maybe = |kind| said(kind, HoldChange::Maybe);
-        let chord = |kind| said(kind, HoldChange::Chord);
-        let altgr: &[(Action, KeyMode, &str)] = &[(Dictate, KeyMode::Hold, "AltRight")];
-        // AltGr and the other key, each as the dictate key or the write key.
-        let with_write: &[(Action, KeyMode, &str)] = &[
-            (Dictate, KeyMode::Hold, "AltRight"),
-            (Write, KeyMode::Hold, "Alt+KeyX"),
-        ];
-        let with_dictate: &[(Action, KeyMode, &str)] = &[
-            (Dictate, KeyMode::Hold, "Alt+KeyZ"),
-            (Write, KeyMode::Hold, "AltRight"),
-        ];
-        // (what happens, the keys set, events as (key, down, time), what each gets)
-        let cases: [AltGrCase; 15] = [
-            (
-                "US layout: right Alt alone",
-                altgr,
-                &[(RIGHT_ALT, true, 100), (RIGHT_ALT, false, 900)],
-                vec![maybe(0), lone_release(0)],
-            ),
-            (
-                "German layout: the Ctrl Windows adds is not a modifier, and its repeats are not keys",
-                altgr,
-                &[
-                    (LEFT_CTRL, true, 100),
-                    (RIGHT_ALT, true, 100),
-                    (LEFT_CTRL, true, 700),
-                    (RIGHT_ALT, true, 700),
-                    (LEFT_CTRL, false, 900),
-                    (RIGHT_ALT, false, 900),
-                ],
-                vec![
-                    nothing.clone(),
-                    maybe(0),
-                    nothing.clone(),
-                    nothing.clone(),
-                    nothing.clone(),
-                    lone_release(0),
-                ],
-            ),
-            (
-                "AltGr+Q types @",
-                altgr,
-                &[
-                    (LEFT_CTRL, true, 100),
-                    (RIGHT_ALT, true, 100),
-                    (Q, true, 160),
-                    (Q, false, 220),
-                    (RIGHT_ALT, false, 300),
-                ],
-                vec![
-                    nothing.clone(),
-                    maybe(0),
-                    chord(0),
-                    nothing.clone(),
-                    chord_release(0),
-                ],
-            ),
-            (
-                "another key before AltGr is a chord from the start",
-                altgr,
-                &[
-                    (SHIFT, true, 50),
-                    (RIGHT_ALT, true, 100),
-                    (RIGHT_ALT, false, 300),
-                ],
-                vec![nothing.clone(), nothing.clone(), nothing.clone()],
-            ),
-            (
-                "a real Ctrl held before AltGr is not the Ctrl Windows adds",
-                altgr,
-                &[
-                    (LEFT_CTRL, true, 50),
-                    (RIGHT_ALT, true, 100),
-                    (RIGHT_ALT, false, 300),
-                ],
-                vec![nothing.clone(), nothing.clone(), nothing.clone()],
-            ),
-            (
-                "left Alt with right Alt is a chord from the start",
-                altgr,
-                &[
-                    (ALT, true, 50),
-                    (RIGHT_ALT, true, 100),
-                    (RIGHT_ALT, false, 300),
-                ],
-                vec![nothing.clone(), nothing.clone(), nothing.clone()],
-            ),
-            (
-                "a modifier pressed after AltGr joins it",
-                altgr,
-                &[
-                    (RIGHT_ALT, true, 100),
-                    (RIGHT_SHIFT, true, 160),
-                    (RIGHT_ALT, false, 300),
-                ],
-                vec![maybe(0), chord(0), chord_release(0)],
-            ),
-            (
-                "the key before the Ctrl and the right Alt does not pair them",
-                altgr,
-                &[
-                    (Z, true, 90),
-                    (LEFT_CTRL, true, 100),
-                    (RIGHT_ALT, true, 150),
-                ],
-                vec![nothing.clone(), nothing.clone(), nothing.clone()],
-            ),
-            (
-                "AltGr+X types, and the default write key does not start",
-                with_write,
-                &[
-                    (RIGHT_ALT, true, 100),
-                    (X, true, 160),
-                    (X, false, 220),
-                    (RIGHT_ALT, false, 300),
-                ],
-                vec![maybe(0), chord(0), nothing.clone(), chord_release(0)],
-            ),
-            (
-                "AltGr+Z types, and a write key of AltGr leaves the dictate key's Alt alone",
-                with_dictate,
-                &[
-                    (RIGHT_ALT, true, 100),
-                    (Z, true, 160),
-                    (Z, false, 220),
-                    (RIGHT_ALT, false, 300),
-                ],
-                vec![maybe(1), chord(1), nothing.clone(), chord_release(1)],
-            ),
-            (
-                "left Alt still starts the other key beside an AltGr key",
-                with_dictate,
-                &[(ALT, true, 100), (Z, true, 160)],
-                vec![
-                    nothing.clone(),
-                    (Verdict::Swallow, vec![(0, HoldChange::Down)]),
-                ],
-            ),
-            (
-                "German layout, the Ctrl in the same millisecond as the right Alt, after it, is the one Windows adds",
-                altgr,
-                &[
-                    (RIGHT_ALT, true, 100),
-                    (LEFT_CTRL, true, 100),
-                    (RIGHT_ALT, false, 300),
-                ],
-                vec![maybe(0), nothing.clone(), lone_release(0)],
-            ),
-            (
-                "a Ctrl that comes after the right Alt in another millisecond is a chord",
-                altgr,
-                &[
-                    (RIGHT_ALT, true, 100),
-                    (LEFT_CTRL, true, 160),
-                    (RIGHT_ALT, false, 300),
-                ],
-                vec![maybe(0), chord(0), chord_release(0)],
-            ),
-            (
-                "the release of the left Alt ends the other key's hold and is masked beside an AltGr key",
-                with_dictate,
-                &[
-                    (ALT, true, 100),
-                    (Z, true, 160),
-                    (Z, false, 220),
-                    (ALT, false, 300),
-                ],
-                vec![
-                    nothing.clone(),
-                    (Verdict::Swallow, vec![(0, HoldChange::Down)]),
-                    (Verdict::Swallow, vec![]),
-                    (Verdict::Mask, vec![(0, HoldChange::Up)]),
-                ],
-            ),
-            (
-                "German layout: AltGr+X types, and the default write key does not start",
-                with_write,
-                &[
-                    (LEFT_CTRL, true, 100),
-                    (RIGHT_ALT, true, 100),
-                    (X, true, 160),
-                ],
-                vec![nothing, maybe(0), chord(0)],
-            ),
-        ];
-        for (name, keys, events, expected) in cases {
-            assert_eq!(run_altgr(keys, events), expected, "{name}");
         }
     }
 
