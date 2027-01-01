@@ -16,10 +16,7 @@ const RECORDING: &str = "Your recording stopped because you locked your screen. 
 
 async fn listening() -> FedRun {
     let script = FedRun::start(false, false);
-    yield_until("listening never started", || {
-        matches!(&*script.status.borrow(), Status::Listening)
-    })
-    .await;
+    script.listening().await;
     script
 }
 
@@ -208,10 +205,7 @@ async fn a_lock_between_two_pieces_stops_the_paste_and_tells_how_it_ended_after_
                     ..FedOptions::default()
                 };
                 let mut script = FedRun::configured(false, false, options);
-                yield_until("listening never started", || {
-                    matches!(&*script.status.borrow(), Status::Listening)
-                })
-                .await;
+                script.listening().await;
                 let lock = script.link.screen_lock();
                 *script.while_linking.lock().unwrap() = Some(Box::new(move || {
                     lock(true);

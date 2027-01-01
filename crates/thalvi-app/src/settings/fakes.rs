@@ -9,6 +9,7 @@ use thalvi_desktop::keyring::{ApiKey, Items, Keyring, KeyringError};
 use thalvi_desktop::sync::locked;
 
 use super::Store;
+use crate::test_scratch::Scratch;
 
 /// What the store does wrong.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -91,9 +92,8 @@ pub(crate) fn store_at(path: PathBuf) -> Store {
 }
 
 /// A store with `keyring` in a new folder for the test `name`, and the folder.
-pub(super) fn store_with(name: &str, keyring: &FakeKeyring) -> (Store, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("thalvi-app-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+pub(super) fn store_with(name: &str, keyring: &FakeKeyring) -> (Store, Scratch) {
+    let dir = Scratch::new(name);
     let path = dir.join("nested").join("desktop.json");
     (Store::new(Some(path), keyring.keyring()).unwrap(), dir)
 }

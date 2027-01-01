@@ -80,8 +80,7 @@ fn overlapping_saves_leave_the_file_and_the_running_config_agreeing() {
 }
 
 fn check_overlapping_saves(switch_last: bool) {
-    let dir = std::env::temp_dir().join(format!("thalvi-app-race-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::test_scratch::Scratch::new("race");
     let store = crate::settings::fakes::store_at(dir.join("desktop.json"));
     let start = DesktopConfig::from_json_str(r#"{"start_at_login":false}"#).unwrap();
     store.save_switches(&start).unwrap();
@@ -152,7 +151,6 @@ fn check_overlapping_saves(switch_last: bool) {
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(file, running, "the running config matches the file");
     assert_eq!(
         last.sent, last.expected,
@@ -204,8 +202,7 @@ fn only_a_download_of_the_saved_wake_head_reapplies_the_saved_config_under_the_s
         ),
     ];
     for (at, (case, json, downloaded, reapplied)) in cases.into_iter().enumerate() {
-        let dir = std::env::temp_dir().join(format!("thalvi-app-wake-{}-{at}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_scratch::Scratch::new(&format!("wake-{at}"));
         std::fs::create_dir_all(&dir).unwrap();
         let saved = DesktopConfig::from_json_str(json).unwrap();
         let synced = SyncedConfig::new(
@@ -222,7 +219,6 @@ fn only_a_download_of_the_saved_wake_head_reapplies_the_saved_config_under_the_s
             locked(&applied).push(config.clone());
         });
         let applied = applied.into_inner().unwrap_or_else(PoisonError::into_inner);
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(
             applied,
@@ -277,9 +273,7 @@ fn a_settings_patch_is_merged_over_the_config_read_under_the_lock() {
         ),
     ];
     for (at, (name, agent, patch, holds)) in cases.into_iter().enumerate() {
-        let dir =
-            std::env::temp_dir().join(format!("thalvi-app-patch-{}-{at}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_scratch::Scratch::new(&format!("patch-{at}"));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("desktop.json");
         let start = DesktopConfig::from_json_str(r#"{"microphone": "Old Mic"}"#).unwrap();
@@ -292,7 +286,6 @@ fn a_settings_patch_is_merged_over_the_config_read_under_the_lock() {
         save_over(&saves, crate::commands::settings_patch(&patch)).unwrap();
 
         let file = DesktopConfig::load(&path).unwrap().config;
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(
             holds(&saves.config()),
             "{name}: the running config keeps both"
@@ -311,8 +304,7 @@ fn a_settings_patch_that_makes_the_config_invalid_is_refused_and_changes_nothing
         ),
         (json!([1, 2]), "The settings change must be a JSON object."),
     ] {
-        let dir = std::env::temp_dir().join(format!("thalvi-app-bad-patch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_scratch::Scratch::new("bad-patch");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("desktop.json");
         let start = DesktopConfig::from_json_str("{}").unwrap();
@@ -323,7 +315,6 @@ fn a_settings_patch_that_makes_the_config_invalid_is_refused_and_changes_nothing
 
         let refused = save_over(&saves, crate::commands::settings_patch(&patch)).unwrap_err();
         let written = path.exists();
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert!(refused.contains(error), "{refused}");
         assert!(!written, "nothing is written");
@@ -333,8 +324,7 @@ fn a_settings_patch_that_makes_the_config_invalid_is_refused_and_changes_nothing
 
 #[test]
 fn a_save_the_file_system_refuses_is_reported_and_changes_nothing() {
-    let dir = std::env::temp_dir().join(format!("thalvi-app-refused-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::test_scratch::Scratch::new("refused");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("block"), b"not a directory").unwrap();
     let store = crate::settings::fakes::store_at(dir.join("block").join("desktop.json"));
@@ -361,7 +351,6 @@ fn a_save_the_file_system_refuses_is_reported_and_changes_nothing() {
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    let _ = std::fs::remove_dir_all(&dir);
 
     for error in [form, switch] {
         assert!(
@@ -376,8 +365,7 @@ fn a_save_the_file_system_refuses_is_reported_and_changes_nothing() {
 
 #[test]
 fn a_change_refused_before_writing_leaves_the_file_and_the_running_config() {
-    let dir = std::env::temp_dir().join(format!("thalvi-app-keys-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::test_scratch::Scratch::new("keys");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("desktop.json");
     let start = DesktopConfig::from_json_str("{}").unwrap();
@@ -397,7 +385,6 @@ fn a_change_refused_before_writing_leaves_the_file_and_the_running_config() {
         )
         .unwrap_err();
     let written = path.exists();
-    let _ = std::fs::remove_dir_all(&dir);
 
     assert_eq!(error, "F7 is already bound in Hyprland.");
     assert!(!written, "nothing is written");

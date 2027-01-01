@@ -38,7 +38,7 @@ export function applyPatch<T extends object>(target: T, patch: SettingsPatch): T
   return Object.fromEntries(merged) as T;
 }
 
-const UNIFIED_LANGUAGES = [
+export const UNIFIED_LANGUAGES = [
   "Bulgarian",
   "Croatian",
   "Czech",

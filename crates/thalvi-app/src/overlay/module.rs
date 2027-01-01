@@ -813,6 +813,7 @@ mod tests {
     use thalvi_desktop::host::OverlayFrame;
 
     use super::*;
+    use crate::overlay::capturing;
     use crate::overlay::pixels::{pixel, point};
     use thalvi_desktop::{config::Look, theme::Style};
 
@@ -872,42 +873,37 @@ mod tests {
         }
     }
 
+    fn measure(text: &mut Text, line: &str) -> f32 {
+        text.measure(
+            &[(line, built_in(Finish::Gunmetal).text)],
+            TICKER,
+            Layout::Line,
+            1.0,
+        )
+        .0
+    }
+
+    fn grown(mut line: String, add: &str, limit: f32) -> String {
+        with_text(|text| {
+            while measure(text, &line) < limit {
+                line.push_str(add);
+            }
+            line
+        })
+    }
+
     #[test]
     fn the_ticker_starts_a_short_line_at_the_left_and_keeps_a_long_lines_newest_words_in_view() {
         let (left, right) = edges();
         let short = ink(&words("hello", false), true);
         let (first, last) = inked(&short);
-        let used = with_text(|text| {
-            text.measure(
-                &[("hello", built_in(Finish::Gunmetal).text)],
-                TICKER,
-                Layout::Line,
-                1.0,
-            )
-        })
-        .0;
-        let used = pixel(used.ceil());
+        let used = pixel(with_text(|text| measure(text, "hello")).ceil());
         assert!(
             (left..=left + 5).contains(&first) && last <= left + used + 1,
             "{first}..{last} for {used}"
         );
         // A line well over a third of the width that still fits, whatever the font.
-        let medium = with_text(|text| {
-            let mut medium = "hello".to_owned();
-            while text
-                .measure(
-                    &[(medium.as_str(), built_in(Finish::Gunmetal).text)],
-                    TICKER,
-                    Layout::Line,
-                    1.0,
-                )
-                .0
-                < (SLOT_W - 48.0) / 2.0
-            {
-                medium.push_str(" and");
-            }
-            medium
-        });
+        let medium = grown("hello".to_owned(), " and", (SLOT_W - 48.0) / 2.0);
         let medium = ink(&words(&medium, false), true);
         let (first, _) = inked(&medium);
         let (short_first, _) = inked(&short);
@@ -975,22 +971,7 @@ mod tests {
             shown > 200 && end < shown / 2,
             "a long notice shows and fades at its end: {shown} {end}"
         );
-        let fits = with_text(|text| {
-            let mut fits = "a".to_owned();
-            while text
-                .measure(
-                    &[(fits.as_str(), built_in(Finish::Gunmetal).text)],
-                    TICKER,
-                    Layout::Line,
-                    1.0,
-                )
-                .0
-                < SLOT_W - 48.0 - 20.0
-            {
-                fits.push_str(" a");
-            }
-            fits
-        });
+        let fits = grown("a".to_owned(), " a", SLOT_W - 48.0 - 20.0);
         let fitting = ink(&Line::Notice(fits), true);
         let (_, end) = inked(&fitting);
         assert!(
@@ -1047,15 +1028,6 @@ mod tests {
         view
     }
 
-    fn capturing() -> Status {
-        Status::Capturing {
-            target: None,
-            committed: "hello".to_owned(),
-            partial: None,
-            notice: None,
-        }
-    }
-
     #[test]
     fn only_holo_shines_as_time_passes() {
         let done = Status::Done {
@@ -1089,7 +1061,10 @@ mod tests {
             let silent = drawn(Finish::Gunmetal, &shown(status.clone(), draft, 1.0, 0.0));
             changed(&loud, &silent).0
         };
-        let (bare, worded) = (centre(&capturing(), false), centre(&capturing(), true));
+        let (bare, worded) = (
+            centre(&capturing("hello"), false),
+            centre(&capturing("hello"), true),
+        );
         assert!(
             (bare.0 - (SLOT.0 + 5.0 + WAVE_W / 2.0)).abs() <= 2.0,
             "{bare:?}"
@@ -1107,9 +1082,9 @@ mod tests {
                 .count()
         };
         assert!(
-            cyan(&capturing()) > 50 && cyan(&quiet) == 0,
+            cyan(&capturing("hello")) > 50 && cyan(&quiet) == 0,
             "{} {}",
-            cyan(&capturing()),
+            cyan(&capturing("hello")),
             cyan(&quiet)
         );
     }
@@ -1117,7 +1092,7 @@ mod tests {
     #[test]
     fn the_caret_blinks_once_a_second() {
         let ticker = |clock: f64| {
-            let mut view = shown(capturing(), true, 0.0, 0.0);
+            let mut view = shown(capturing("hello"), true, 0.0, 0.0);
             view.clock = clock;
             let rows = pixel(SLOT.1 + 52.0) * COLUMNS..pixel(SLOT.1 + 74.0) * COLUMNS;
             drawn(Finish::Gunmetal, &view)[rows].to_vec()
@@ -1135,15 +1110,7 @@ mod tests {
 
     #[test]
     fn the_caret_sits_just_after_the_last_word() {
-        let used = with_text(|text| {
-            text.measure(
-                &[("hello", built_in(Finish::Gunmetal).text)],
-                TICKER,
-                Layout::Line,
-                1.0,
-            )
-        })
-        .0;
+        let used = with_text(|text| measure(text, "hello"));
         let on = painted(|canvas, text| ticker(canvas, text, &words("hello", true), true));
         let off = painted(|canvas, text| ticker(canvas, text, &words("hello", true), false));
         let ((x, _), (top, _)) = changed(&on, &off);

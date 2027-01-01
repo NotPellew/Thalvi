@@ -1089,8 +1089,7 @@ mod tests {
 
     #[test]
     fn accepting_a_suggestion_saves_the_word_through_the_settings_form() {
-        let dir = std::env::temp_dir().join(format!("thalvi-accept-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_scratch::Scratch::new("accept");
         let store = crate::settings::fakes::store_at(dir.join("desktop.json"));
         let config = DesktopConfig::from_json_str("{}").unwrap();
         let form = add_to_word_list(&config, "Cybrex2").unwrap();
@@ -1100,7 +1099,6 @@ mod tests {
             .save(add_to_word_list(&saved, "Cybrex2").unwrap(), &saved)
             .unwrap();
         assert_eq!(again.stt.phrases.phrases(), ["Cybrex2"], "no duplicate");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1147,8 +1145,7 @@ mod tests {
     #[tokio::test]
     async fn a_download_that_fails_tells_the_ui_how_far_it_got_and_why_and_records_the_kind_of_failure()
      {
-        let dir = std::env::temp_dir().join(format!("thalvi-download-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_scratch::Scratch::new("download");
         // A port nothing listens on, so the download fails at once without a network.
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
@@ -1221,7 +1218,6 @@ mod tests {
                 &json!("m")
             )
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

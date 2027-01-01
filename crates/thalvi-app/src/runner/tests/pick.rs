@@ -1,7 +1,6 @@
 //! Tests of the paste-last key: a tap, and the list that holding it opens.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use thalvi_desktop::config::DesktopConfig;
@@ -72,13 +71,7 @@ async fn dictated(texts: &[&str], dir: &std::path::Path) -> (Arc<History>, Arc<D
 /// What was pasted after `steps`, how often the list took its keys and gave them back, and how many
 /// frames the wake model scored.
 async fn played(name: &str, texts: &[&str], history: bool, steps: &[Step]) -> Played {
-    static RUNS: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "thalvi-pick-{}-{}",
-        std::process::id(),
-        RUNS.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::test_scratch::Scratch::new("pick");
     let (store, drafts) = dictated(texts, &dir).await;
     let config = format!(r#"{{"history": {{"enabled": {history}}}}}"#);
     let mut script = FedRun::configured(
@@ -148,7 +141,6 @@ async fn played(name: &str, texts: &[&str], history: bool, steps: &[Step]) -> Pl
         scored: script.wake.scored(),
     };
     script.stop().await;
-    let _ = std::fs::remove_dir_all(&dir);
     played
 }
 

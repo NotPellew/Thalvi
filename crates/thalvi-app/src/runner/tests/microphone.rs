@@ -100,64 +100,49 @@ async fn a_level_forwarding_follows_the_open_microphone() {
         audio,
     ));
 
-    engine_level_tx.send_replace(0.8);
-    tokio::time::timeout(Duration::from_secs(5), level.changed())
-        .await
-        .expect("the level was not forwarded")
-        .unwrap();
-    assert_eq!(
-        *level.borrow(),
-        0.8,
-        "an open microphone forwards its level"
-    );
-
-    // What closing and pausing publish, before any pending engine level arrives.
-    audio_tx.send_replace(AudioStatus {
-        selected: None,
-        active: None,
-        paused: true,
-        problem: None,
-    });
-    engine_level_tx.send_replace(0.9);
-    tokio::time::timeout(Duration::from_secs(5), level.changed())
-        .await
-        .expect("the level was not forwarded")
-        .unwrap();
-    assert_eq!(
-        *level.borrow(),
-        0.0,
-        "a pending level must not restore a paused meter"
-    );
-
-    audio_tx.send_replace(AudioStatus {
-        selected: None,
-        active: None,
-        paused: false,
-        problem: None,
-    });
-    engine_level_tx.send_replace(0.7);
-    tokio::time::timeout(Duration::from_secs(5), level.changed())
-        .await
-        .expect("the level was not forwarded")
-        .unwrap();
-    assert_eq!(
-        *level.borrow(),
-        0.0,
-        "a pending level must not restore a closed meter"
-    );
-
-    audio_tx.send_replace(AudioStatus {
-        selected: None,
-        active: Some("USB Mic".to_owned()),
-        paused: false,
-        problem: None,
-    });
-    engine_level_tx.send_replace(0.6);
-    tokio::time::timeout(Duration::from_secs(5), level.changed())
-        .await
-        .expect("the level was not forwarded")
-        .unwrap();
-    assert_eq!(*level.borrow(), 0.6, "a reopened microphone forwards again");
+    for (case, active, paused, sent, expected) in [
+        (
+            "an open microphone forwards its level",
+            Some("USB Mic"),
+            false,
+            0.8,
+            0.8,
+        ),
+        (
+            "a pending level must not restore a paused meter",
+            None,
+            true,
+            0.9,
+            0.0,
+        ),
+        (
+            "a pending level must not restore a closed meter",
+            None,
+            false,
+            0.7,
+            0.0,
+        ),
+        (
+            "a reopened microphone forwards again",
+            Some("USB Mic"),
+            false,
+            0.6,
+            0.6,
+        ),
+    ] {
+        audio_tx.send_replace(AudioStatus {
+            selected: None,
+            active: active.map(str::to_owned),
+            paused,
+            problem: None,
+        });
+        engine_level_tx.send_replace(sent);
+        tokio::time::timeout(Duration::from_secs(5), level.changed())
+            .await
+            .unwrap_or_else(|_| panic!("{case}: the level was not forwarded"))
+            .unwrap();
+        assert_eq!(*level.borrow(), expected, "{case}");
+    }
 
     drop(state_tx);
     drop(engine_level_tx);
@@ -282,11 +267,10 @@ fn recorded_run(
     paused: bool,
     mut config: DesktopConfig,
     cancel_on_audio_error: bool,
-) -> (PathBuf, FedRun) {
-    let dir = std::env::temp_dir().join(format!("thalvi-runner-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+) -> (crate::test_scratch::Scratch, FedRun) {
+    let dir = crate::test_scratch::Scratch::new(name);
     config.recordings.metrics = true;
-    let recorder = Recorder::in_dir(config.recordings, &dir).unwrap();
+    let recorder = Recorder::in_dir(config.recordings, dir.path()).unwrap();
     let script = FedRun::configured(
         false,
         paused,
@@ -305,10 +289,7 @@ async fn an_idle_tap_is_not_reported_again_when_the_microphone_is_lost() {
     LocalSet::new()
         .run_until(async {
             let (dir, mut script) = recorded_run("idle-tap-mic-lost", false, feed_config(), false);
-            yield_until("listening never started", || {
-                matches!(&*script.status.borrow(), Status::Listening)
-            })
-            .await;
+            script.listening().await;
             let key = script.link.hold_input();
             key.set(true);
             key.set(false);
@@ -363,10 +344,7 @@ async fn a_tap_during_delivery_is_not_refused_again_when_the_microphone_is_lost_
         .run_until(async {
             let (dir, mut script) =
                 recorded_run("delivering-lock-mic-lost", false, feed_config(), false);
-            yield_until("listening never started", || {
-                matches!(&*script.status.borrow(), Status::Listening)
-            })
-            .await;
+            script.listening().await;
             let key = script.link.hold_input();
             let screen = script.link.screen_lock();
             script.server.ready();
@@ -452,10 +430,7 @@ async fn changed_settings_publish_the_selected_microphone() {
         .run_until(async {
             let script = FedRun::start(false, false);
             script.link.send(Control::Apply(Box::new(feed_config())));
-            yield_until("listening did not start", || {
-                matches!(&*script.status.borrow(), Status::Listening)
-            })
-            .await;
+            script.listening().await;
             assert_eq!(
                 script.audio.borrow().active.as_deref(),
                 Some("Test microphone")
@@ -492,10 +467,7 @@ async fn a_microphone_that_stops_while_listening_is_closed_and_reported_not_take
     LocalSet::new()
         .run_until(async {
             let mut script = FedRun::start(false, false);
-            yield_until("listening never started", || {
-                matches!(&*script.status.borrow(), Status::Listening)
-            })
-            .await;
+            script.listening().await;
             assert_eq!(
                 script.audio.borrow().active.as_deref(),
                 Some("Test microphone")
@@ -652,10 +624,7 @@ async fn a_stream_that_goes_silent_while_listening_is_replaced_without_a_failure
     LocalSet::new()
         .run_until(async {
             let mut script = FedRun::start(false, false);
-            yield_until("listening never started", || {
-                matches!(&*script.status.borrow(), Status::Listening)
-            })
-            .await;
+            script.listening().await;
             let mut seen = script.status.clone();
             seen.mark_unchanged();
             let failed = tokio::task::spawn_local(async move {
@@ -682,10 +651,7 @@ async fn a_stream_that_goes_silent_while_listening_is_replaced_without_a_failure
             script.stop().await;
 
             let script = FedRun::start(false, false);
-            yield_until("listening never started", || {
-                matches!(&*script.status.borrow(), Status::Listening)
-            })
-            .await;
+            script.listening().await;
             script.missing.set(true);
             script.fail_microphone(AudioError::Stalled);
             pump_until(
@@ -712,10 +678,7 @@ async fn a_replacement_that_hangs_is_reported_refuses_the_press_and_is_retried()
     LocalSet::new()
         .run_until(async {
             let (dir, mut script) = recorded_run("hung-replacement", false, feed_config(), false);
-            yield_until("listening never started", || {
-                matches!(&*script.status.borrow(), Status::Listening)
-            })
-            .await;
+            script.listening().await;
             let (_never_opens, held) = oneshot::channel();
             *script.held_open.borrow_mut() = Some(held);
             script.fail_microphone(AudioError::Stalled);
@@ -766,10 +729,7 @@ async fn a_switch_that_crashes_shows_the_failure_and_reopens_the_microphone_on_s
     LocalSet::new()
         .run_until(async {
             let mut script = FedRun::start(false, false);
-            yield_until("listening never started", || {
-                matches!(&*script.status.borrow(), Status::Listening)
-            })
-            .await;
+            script.listening().await;
             let (crash, held) = oneshot::channel();
             *script.held_open.borrow_mut() = Some(held);
             script.link.send(Control::Apply(Box::new(DesktopConfig {
@@ -820,10 +780,7 @@ async fn a_microphone_that_goes_silent_in_a_capture_is_reopened_and_works_again(
         .run_until(async {
             for dictation in [true, false] {
                 let mut script = FedRun::start(false, false);
-                yield_until("listening never started", || {
-                    matches!(&*script.status.borrow(), Status::Listening)
-                })
-                .await;
+                script.listening().await;
                 assert_eq!(script.opens.get(), 1);
                 if dictation {
                     script.server.ready();
@@ -1032,9 +989,7 @@ async fn turning_the_overlay_and_draft_on_warms_a_preview_and_turning_them_off_d
         .run_until(async {
             use thalvi_desktop::models::{CatalogSpeech, ModelFiles, ModelStore};
 
-            let dir =
-                std::env::temp_dir().join(format!("thalvi-preview-retune-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = crate::test_scratch::Scratch::new("preview-retune");
             let models = dir.join("models");
             std::fs::create_dir_all(&models).unwrap();
             let model = CatalogSpeech::ParakeetTdtV3;
@@ -1076,14 +1031,7 @@ async fn turning_the_overlay_and_draft_on_warms_a_preview_and_turning_them_off_d
                 held_open: Rc::new(RefCell::new(None)),
             };
             let (link, ends, _) = EngineLink::wire(&config, false);
-            let running = tokio::task::spawn_local(ends.run(
-                config.clone(),
-                false,
-                lab,
-                Arc::new(Delivery::new(TestHost::default())),
-                Arc::new(History::at(dir.join("history.json"))),
-                Arc::new(Drafts::default()),
-            ));
+            let running = spawn_runner(ends, config.clone(), false, lab, dir.join("history.json"));
             let mut status = link.status_updates();
             status_until(&mut status, "listening did not start", |shown| {
                 matches!(shown, Status::Listening)
@@ -1121,7 +1069,6 @@ async fn turning_the_overlay_and_draft_on_warms_a_preview_and_turning_them_off_d
                 .await
                 .expect("the runner did not stop after quit")
                 .unwrap();
-            let _ = std::fs::remove_dir_all(&dir);
         })
         .await;
 }

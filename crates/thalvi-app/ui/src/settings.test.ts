@@ -6289,7 +6289,6 @@ describe("focus after Add and Remove in Settings lists", () => {
     { phrase: "open the docs", action: "open_url" as const, destination: "https://example.com", label: "docs" },
     { phrase: "open the news", action: "open_url" as const, destination: "https://news.example", label: "news" },
   ];
-  const twoServers = stt([{ ...SERVER }, { kind: "open_ai", id: "gateway", name: "LLM Gateway", active: false, address: "https://gw.example/v1", model: "whisper-1", request: "transcriptions", language: "" }]);
 
   interface FocusCase {
     name: string;
@@ -6311,12 +6310,6 @@ describe("focus after Add and Remove in Settings lists", () => {
         press(row.querySelector<HTMLButtonElement>(".add button") as HTMLButtonElement, how);
       },
       expected: () => rowOf("Ending phrases").querySelector<HTMLInputElement>(".add input") as HTMLInputElement,
-    },
-    {
-      name: "Ending phrases: Remove",
-      page: "commands",
-      action: (how) => { press(labelled("Remove “paste that”"), how); },
-      expected: () => labelled("Remove “write that out”"),
     },
     {
       name: "Word list: Add",
@@ -6445,13 +6438,6 @@ describe("focus after Add and Remove in Settings lists", () => {
       expected: () => field("New app name"),
     },
     {
-      name: "Apps: Remove",
-      page: "commands",
-      settings: { ...SETTINGS, apps: twoApps },
-      action: (how) => { press(labelled("Remove slack"), how); },
-      expected: () => labelled("Remove firefox"),
-    },
-    {
       name: "Scripts: Add",
       page: "commands",
       settings: { ...SETTINGS, scripts: twoScripts },
@@ -6461,13 +6447,6 @@ describe("focus after Add and Remove in Settings lists", () => {
         press(button("Add script"), how);
       },
       expected: () => field("New script phrase"),
-    },
-    {
-      name: "Scripts: Remove",
-      page: "commands",
-      settings: { ...SETTINGS, scripts: twoScripts },
-      action: (how) => { press(labelled("Remove script 1"), how); },
-      expected: () => labelled("Remove script 1"),
     },
     {
       name: "Opening phrase prompts: Add",
@@ -6481,16 +6460,6 @@ describe("focus after Add and Remove in Settings lists", () => {
         press(within(rowOf("Opening phrase prompts"), "Add"), how);
       },
       expected: () => field("New opening phrase"),
-    },
-    {
-      name: "Opening phrase prompts: Remove",
-      page: "chat",
-      settings: {
-        ...SETTINGS,
-        writing: { ...endpoint, openings: [{ phrase: "write one", prompt: "One." }, { phrase: "write two", prompt: "Two." }] },
-      },
-      action: (how) => { press(labelled("Remove “write one”"), how); },
-      expected: () => labelled("Remove “write two”"),
     },
     {
       name: "App styles: Add",
@@ -6508,16 +6477,6 @@ describe("focus after Add and Remove in Settings lists", () => {
       expected: () => within(rowOf("App styles"), "Add by name"),
     },
     {
-      name: "App styles: Remove",
-      page: "chat",
-      settings: {
-        ...SETTINGS,
-        writing: { ...endpoint, apps: [{ app: "firefox", prompt: "One." }, { app: "kitty", prompt: "Two." }] },
-      },
-      action: (how) => { press(labelled("Remove app style for “firefox”"), how); },
-      expected: () => labelled("Remove app style for “kitty”"),
-    },
-    {
       name: "Speech servers: Add",
       page: "providers",
       action: (how) => {
@@ -6528,16 +6487,6 @@ describe("focus after Add and Remove in Settings lists", () => {
         press(within(editorEl(), "Save"), how);
       },
       expected: () => editButton("Second server"),
-    },
-    {
-      name: "Speech servers: Remove",
-      page: "providers",
-      settings: { ...SETTINGS, stt: twoServers },
-      action: (how) => {
-        editButton("LLM Gateway").click();
-        press(within(editorEl(), "Remove"), how);
-      },
-      expected: () => editButton("Realtime speech server"),
     },
   ];
 

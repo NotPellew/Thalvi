@@ -309,13 +309,12 @@ fn assert_unload_and_reload(metrics: &str) {
 async fn an_idle_model_is_unloaded_after_the_chosen_time_and_the_next_hold_keeps_its_first_words() {
     LocalSet::new()
         .run_until(async {
-            let dir = std::env::temp_dir().join(format!("thalvi-idle-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = crate::test_scratch::Scratch::new("idle");
             let kinds = RecordKinds {
                 metrics: true,
                 ..RecordKinds::default()
             };
-            let mut idle = Idle::start(Recorder::in_dir(kinds, &dir).unwrap());
+            let mut idle = Idle::start(Recorder::in_dir(kinds, dir.path()).unwrap());
             let mut unloaded = idle.link.unloaded_updates();
             idle.shows("listening never started", |shown| {
                 matches!(shown, Status::Listening)
@@ -377,7 +376,6 @@ async fn an_idle_model_is_unloaded_after_the_chosen_time_and_the_next_hold_keeps
 
             idle.quit().await;
             let metrics = std::fs::read_to_string(dir.join("metrics.jsonl")).unwrap();
-            std::fs::remove_dir_all(dir).unwrap();
             assert_unload_and_reload(&metrics);
         })
         .await;

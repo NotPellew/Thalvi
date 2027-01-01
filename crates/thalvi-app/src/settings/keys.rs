@@ -360,7 +360,7 @@ mod tests {
     #[test]
     fn keys_never_reach_the_form_and_stay_unless_replaced_or_cleared() {
         let keyring = FakeKeyring::default();
-        let (store, dir) = store_with("keys", &keyring);
+        let (store, _dir) = store_with("keys", &keyring);
         let file = || std::fs::read_to_string(&store.path).unwrap();
         let entry = |id: &str, kind: &str, address: &str, key: Option<&str>| {
             let mut entry = json!({"kind": kind, "id": id, "name": id, "active": id == "live",
@@ -433,7 +433,6 @@ mod tests {
             items(&[("live", "replaced")]),
             "a deleted entry's key leaves the keyring"
         );
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(
             keys(&after_untouched),
@@ -494,7 +493,7 @@ mod tests {
         ];
         for (fault, change, reason) in cases {
             let keyring = FakeKeyring::default();
-            let (store, dir) = store_with("key-fails", &keyring);
+            let (store, _dir) = store_with("key-fails", &keyring);
             write_file(
                 &store,
                 &keyed_file(&typed("old"), &json!({}), &typed("w")).to_string(),
@@ -527,14 +526,13 @@ mod tests {
                 items(&[("home", "old"), ("writing", "w")]),
                 "{fault:?}"
             );
-            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
     #[test]
     fn without_a_keyring_a_key_stays_in_the_file_with_a_warning_until_a_start_finds_one() {
         let keyring = FakeKeyring::default();
-        let (store, dir) = store_with("no-keyring", &keyring);
+        let (store, _dir) = store_with("no-keyring", &keyring);
         keyring.fail(Fault::Unavailable);
         let typed = json!({"api_key": "secret"});
         let change = keyed_file(&typed, &json!({}), &typed);
@@ -571,7 +569,6 @@ mod tests {
         assert_eq!(shown["writing"]["has_key"], true);
         assert!(!shown.to_string().contains("key_warning"), "{shown}");
         assert_eq!(store.start().unwrap().keys, [], "told once");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A start on a file with plaintext keys, with the key of `home` stored as `old` before.
@@ -676,7 +673,7 @@ mod tests {
         } in moves()
         {
             let keyring = FakeKeyring::default();
-            let (store, dir) = store_with("moves", &keyring);
+            let (store, _dir) = store_with("moves", &keyring);
             keyring.set("home", "old").unwrap();
             keyring.fail(fault);
             write_file(&store, &original);
@@ -689,7 +686,6 @@ mod tests {
             let backup = started
                 .ignored
                 .map(|ignored| std::fs::read_to_string(ignored.backup).unwrap());
-            let _ = std::fs::remove_dir_all(&dir);
 
             assert_eq!(keyring.items(), items(stored), "{case}");
             assert_eq!(kept, original, "{case}: an older copy is not rewritten");
@@ -750,7 +746,7 @@ mod tests {
             (Fault::None, "it has no key for “home”"),
         ] {
             let keyring = FakeKeyring::default();
-            let (store, dir) = store_with("unread", &keyring);
+            let (store, _dir) = store_with("unread", &keyring);
             write_file(&store, &original);
             keyring.fail(fault);
             let started = store.start().unwrap();
@@ -771,7 +767,6 @@ mod tests {
             keyring.set("home", "h").unwrap();
             keyring.set("writing", "w").unwrap();
             let again = store.start().unwrap();
-            let _ = std::fs::remove_dir_all(&dir);
             assert_eq!(again.keys, []);
             assert_eq!(
                 (

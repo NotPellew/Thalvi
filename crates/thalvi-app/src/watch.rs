@@ -537,18 +537,11 @@ mod tests {
         };
         let mut out = Vec::new();
         let mut watch = Watch::new(terminal, json);
-        for _ in 0..source.replies.len() {
-            watch
-                .step(source.poll(watch.since_metrics >= METRICS_EVERY), &mut out)
-                .unwrap();
-            if !watch
-                .shown
-                .as_ref()
-                .is_some_and(|shown| shown.state.is_null())
-            {
-                watch.since_metrics = watch.since_metrics.saturating_add(STATE_EVERY);
-            }
-        }
+        let mut clock = Steps {
+            left: source.replies.len(),
+            waited: Duration::ZERO,
+        };
+        follow_with(&mut watch, &mut source, &mut out, &mut clock).unwrap();
         (String::from_utf8(out).unwrap(), source.asked_metrics)
     }
 

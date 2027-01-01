@@ -3,7 +3,6 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use proptest::prelude::*;
@@ -755,12 +754,7 @@ impl Case {
 }
 
 fn run(actions: &[Action]) {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "t525-impl-b-case-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    let path = crate::test_scratch::Scratch::new("controls");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
@@ -768,7 +762,7 @@ fn run(actions: &[Action]) {
         .build()
         .unwrap();
     LocalSet::new().block_on(&runtime, async {
-        let mut case = Case::start(path.clone()).await;
+        let mut case = Case::start(path.path().to_path_buf()).await;
         for &action in actions {
             if !case.action(action).await {
                 return;
@@ -778,9 +772,6 @@ fn run(actions: &[Action]) {
         case.action(Action::Quit).await;
     });
     drop(runtime);
-    if path.exists() {
-        std::fs::remove_dir_all(path).unwrap();
-    }
 }
 
 proptest! {

@@ -126,10 +126,8 @@ fn exec_argument(path: &str) -> String {
 mod tests {
     use super::*;
 
-    fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("thalvi-menu-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    fn temp(name: &str) -> crate::test_scratch::Scratch {
+        crate::test_scratch::Scratch::new(name)
     }
 
     #[test]
@@ -137,7 +135,7 @@ mod tests {
         let dir = temp("write");
         let system = System {
             appimage: Some("/home/me/My Apps/Thalvi.AppImage".into()),
-            data_home: Some(dir.clone()),
+            data_home: Some(dir.path().to_path_buf()),
         };
         let before = system.is_shown();
         system.show().unwrap();
@@ -150,7 +148,6 @@ mod tests {
             System::icon_file(&dir).exists(),
             system.hide(),
         );
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!((before, after_show), (Ok(false), Ok(true)));
         assert!(desktop.contains("Exec=\"/home/me/My Apps/Thalvi.AppImage\"\n"));
@@ -163,7 +160,7 @@ mod tests {
     fn only_an_appimage_gets_an_entry_and_a_packaged_install_says_who_adds_it() {
         let packaged = System {
             appimage: None,
-            data_home: Some(temp("packaged")),
+            data_home: Some(temp("packaged").path().to_path_buf()),
         };
         assert_eq!(
             packaged.unavailable().map(|unavailable| unavailable.reason),
