@@ -25,7 +25,7 @@ fn message(event: RecognizerEvent) -> Option<Message> {
         RecognizerEvent::Final(text) => ("speechComplete", text),
         RecognizerEvent::Ended => return None,
     };
-    let body = json!({"type": kind, "turnId": "turn-0", "transcript": text});
+    let body = json!({"type": kind, "turnId": "turn-0", "transcript": text, "lengthStop": true});
     Some(Message::Text(body.to_string().into()))
 }
 
@@ -87,6 +87,10 @@ impl Adapter for Realtime {
 
     fn name(&self) -> String {
         "RealtimeSession".to_owned()
+    }
+
+    fn detected_length_stop() -> bool {
+        true
     }
 
     async fn open(&self, plan: Plan) -> Opened<RealtimeSession> {

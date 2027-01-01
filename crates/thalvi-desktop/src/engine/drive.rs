@@ -261,9 +261,7 @@ where
                 None
             }
             Ok(RecognizerEvent::Final(text)) => {
-                if let Some(language) = live.session.language() {
-                    self.language = Some(language);
-                }
+                self.note_final_details(&live.session);
                 if has_words(&text) {
                     live.last_words = Instant::now();
                     self.lag(Event::FinalLag, live.heard.last.take());

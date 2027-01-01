@@ -261,6 +261,8 @@ export interface HistoryEntry {
   cleanup?: string;
   /** The user's cleanup of the pasted span; absent when none was kept. */
   corrected?: string;
+  /** Whether the speech server cut the transcript short at its length limit. */
+  length_stop?: boolean;
   /** The capture it came from, which names its recordings; absent in older entries. */
   dictation?: string;
 }

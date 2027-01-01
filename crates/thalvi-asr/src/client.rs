@@ -27,6 +27,8 @@ pub enum Event {
     SpeechComplete {
         /// The completed transcript text.
         text: String,
+        /// Whether the server cut the transcript short at its length limit.
+        length_stop: bool,
     },
     /// A recognizer-side failure; the connection stays usable.
     Error {
@@ -250,7 +252,10 @@ pub fn parse_event(text: &str) -> Option<Result<Event, Error>> {
         Some("speechStart") => Some(Ok(Event::SpeechStart)),
         Some("speechEnd") => Some(Ok(Event::SpeechEnd)),
         Some("transcript") => Some(Ok(Event::Partial { text: transcript() })),
-        Some("speechComplete") => Some(Ok(Event::SpeechComplete { text: transcript() })),
+        Some("speechComplete") => Some(Ok(Event::SpeechComplete {
+            text: transcript(),
+            length_stop: length_stop(&value),
+        })),
         Some("error") => Some(Ok(Event::Error {
             message: value
                 .get("message")
@@ -259,6 +264,18 @@ pub fn parse_event(text: &str) -> Option<Result<Event, Error>> {
                 .to_string(),
         })),
         _ => None,
+    }
+}
+
+/// Reads the optional `lengthStop` flag; a field of another type is ignored and said once.
+fn length_stop(value: &Value) -> bool {
+    match value.get("lengthStop") {
+        None => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => {
+            tracing::warn!("ignored a lengthStop field that was not a boolean");
+            false
+        }
     }
 }
 
@@ -288,6 +305,27 @@ mod tests {
                         .as_str()
                         .unwrap()
                         .into(),
+                    length_stop: false,
+                },
+            ),
+            (
+                "speechCompleteLengthStop",
+                Event::SpeechComplete {
+                    text: server["speechCompleteLengthStop"]["transcript"]
+                        .as_str()
+                        .unwrap()
+                        .into(),
+                    length_stop: true,
+                },
+            ),
+            (
+                "speechCompleteWrongType",
+                Event::SpeechComplete {
+                    text: server["speechCompleteWrongType"]["transcript"]
+                        .as_str()
+                        .unwrap()
+                        .into(),
+                    length_stop: false,
                 },
             ),
             (

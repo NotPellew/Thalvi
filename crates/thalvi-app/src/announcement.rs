@@ -321,6 +321,10 @@ pub(crate) mod tests {
             working(),
             done(Some("kitty"), "Delivered."),
             done(Some("kitty"), "Delivered."),
+            done(
+                Some("kitty"),
+                "Delivered. Cut short: the recognizer repeated itself.",
+            ),
             Status::Paused,
             loading(),
             Status::Listening,
@@ -389,6 +393,7 @@ pub(crate) mod tests {
                 "Finishing",
                 "Writing",
                 "Sent to kitty",
+                "Sent to kitty. Cut short: the recognizer repeated itself.",
                 "Paused",
                 "Resumed",
                 "Finishing",

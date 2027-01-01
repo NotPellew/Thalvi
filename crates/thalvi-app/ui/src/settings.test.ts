@@ -5575,6 +5575,16 @@ describe("history", () => {
     expect(cards().every((card) => (card.querySelector("time")?.textContent ?? "") !== "")).toBe(true);
   });
 
+  it("shows a Cut short badge only on entries the speech server cut short", async () => {
+    await openHistory([
+      { ...ENTRIES[0] as HistoryEntry, length_stop: true },
+      { ...ENTRIES[1] as HistoryEntry, length_stop: false },
+      ENTRIES[2] as HistoryEntry,
+    ]);
+    const badges = cards().map((card) => card.querySelector(".cut-short")?.textContent ?? null);
+    expect(badges).toEqual(["Cut short", null, null]);
+  });
+
   it("shows the fix as an entry's text with one Heard line, and nothing extra without a fix", async () => {
     const heard = "send the cyber x2 build log to the team";
     const fixed = "Send the Cybrex2 build log to the team.";

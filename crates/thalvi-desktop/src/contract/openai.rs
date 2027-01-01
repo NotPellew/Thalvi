@@ -60,7 +60,12 @@ async fn answer(State(server): State<Arc<Server>>, request: Request) -> Response
     }
     let done = format!(
         "data: {}\n\n",
-        json!({"type": "transcript.text.done", "text": "one two three", "language": "german"})
+        json!({
+            "type": "transcript.text.done",
+            "text": "one two three",
+            "language": "german",
+            "lengthStop": true
+        })
     );
     Response::builder()
         .header(header::CONTENT_TYPE, "text/event-stream")
@@ -85,6 +90,10 @@ impl Adapter for OpenAi {
 
     fn detected_language() -> Option<&'static str> {
         Some("de")
+    }
+
+    fn detected_length_stop() -> bool {
+        true
     }
 
     async fn open(&self, plan: Plan) -> Opened<OpenAiSession> {

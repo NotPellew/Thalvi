@@ -39,6 +39,7 @@ pub struct RealtimeSession {
     connection: Connection,
     upsampler: Upsampler,
     speech: SpeechSource,
+    length_stop: bool,
 }
 
 fn failure(speech: &SpeechSource, error: Error) -> RecognizerError {
@@ -79,6 +80,7 @@ impl Recognizer for RealtimeRecognizer {
             connection,
             upsampler: Upsampler::default(),
             speech: self.speech.clone(),
+            length_stop: false,
         })
     }
 }
@@ -106,7 +108,8 @@ impl RecognizerSession for RealtimeSession {
         loop {
             match self.connection.next_event().await {
                 Some(Ok(Event::Partial { text })) => return Ok(RecognizerEvent::Partial(text)),
-                Some(Ok(Event::SpeechComplete { text, .. })) => {
+                Some(Ok(Event::SpeechComplete { text, length_stop })) => {
+                    self.length_stop = length_stop;
                     return Ok(RecognizerEvent::Final(text));
                 }
                 Some(Ok(Event::SpeechStart | Event::SpeechEnd)) => {}
@@ -124,6 +127,10 @@ impl RecognizerSession for RealtimeSession {
                 }
             }
         }
+    }
+
+    fn length_stop(&self) -> bool {
+        self.length_stop
     }
 
     async fn cancel(self) {
