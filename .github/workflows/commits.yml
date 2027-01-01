@@ -9,7 +9,6 @@ permissions:
 
 jobs:
   semantic-title:
-    name: semantic-title
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -22,7 +21,6 @@ jobs:
           .githooks/commit-msg "$RUNNER_TEMP/title"
 
   commit-messages:
-    name: commit-messages
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -45,7 +43,6 @@ jobs:
           exit "$status"
 
   tests-explained:
-    name: tests-explained
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -63,7 +60,6 @@ jobs:
           python3 .github/scripts/changed-tests --body "$RUNNER_TEMP/body" "$BASE_SHA" "$HEAD_SHA"
 
   guards-explained:
-    name: guards-explained
     if: ${{ github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -85,7 +81,6 @@ jobs:
   # a job it waits for failed or was cancelled, and passes only when each of them passed
   # or was skipped by its own condition. A new job goes in `needs`, not in the protection.
   commits-ok:
-    name: commits-ok
     needs: [semantic-title, commit-messages, tests-explained, guards-explained]
     if: ${{ always() }}
     runs-on: ubuntu-latest

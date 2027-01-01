@@ -55,36 +55,24 @@ tests() {
 }
 
 stage_windows_webgpu() {
-  local target_dir=${CARGO_TARGET_DIR:-$PWD/target}
-  local out=crates/thalvi-app/helpers/webgpu
   # ort-sys copies its runtime into the target folder; the package build needs it there first, and builds the app.
   step cargo build --release --locked -p ort-sys
-  mkdir -p "$out"
-  for dll in webgpu_dawn.dll dxcompiler.dll; do
-    local src="$target_dir/release/$dll"
-    if [[ ! -f $src && -n ${LOCALAPPDATA:-} ]]; then
-      src=$(find "$LOCALAPPDATA/ort.pyke.io" -name "$dll" -type f 2>/dev/null | head -n 1 || true)
-    fi
-    if [[ ! -f $src ]]; then
-      echo "gates: missing Windows WebGPU runtime $dll in $target_dir/release" >&2
-      exit 1
-    fi
-    cp "$src" "$out/$dll"
-  done
+  .github/scripts/stage-windows-webgpu
 }
 
 bundle() {
-  local extra=()
+  local extra=() version=${THALVI_VERSION:-}
   if [[ $1 == nsis ]]; then
     stage_windows_webgpu
     extra=(--config tauri.webgpu.windows.json)
   fi
   if [[ -n ${THALVI_PR_NUMBER:-} ]]; then
-    local version
     version=$(cargo metadata --no-deps --format-version 1 --locked |
       jq -er '.packages[] | select(.name == "thalvi-app") | .version')
     version="$version-pr.$THALVI_PR_NUMBER.$GITHUB_RUN_NUMBER"
     local -x THALVI_BUILD="pr:$THALVI_PR_NUMBER:${THALVI_PR_HEAD:0:7}"
+  fi
+  if [[ -n $version ]]; then
     extra+=(--config "{\"version\":\"$version\"}")
   fi
   step .github/scripts/whisper-helper crates/thalvi-app/helpers/whisper

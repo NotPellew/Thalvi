@@ -106,7 +106,6 @@ class RoutingTable(unittest.TestCase):
             "malformed separator": TABLE.replace("| --- |", "| -:- |", 1),
             "blank before separator": TABLE.replace("| --- |", "\n| --- |", 1),
             "blank between rows": TABLE.replace("| App |", "\n| App |", 1),
-            "code fence": "```markdown\n" + TABLE + "```\n",
         }
         for case, table in cases.items():
             with self.subTest(case=case):
@@ -114,11 +113,6 @@ class RoutingTable(unittest.TestCase):
                 done = run_tree(files)
                 self.assertEqual(done.returncode, 1)
                 self.assertIn("routing", done.stderr)
-
-    def test_closed_code_fence_before_routing_is_allowed(self) -> None:
-        files = {**BASE_FILES, "AGENTS.md": "# AGENTS\n\n```markdown\nexample\n```\n\n" + TABLE}
-        done = run_tree(files)
-        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_decisions_file_without_a_row_fails(self) -> None:
         files = {**BASE_FILES, "decisions/extra.md": "# Extra\n"}

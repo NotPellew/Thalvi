@@ -21,7 +21,6 @@ concurrency:
 
 jobs:
   gate:
-    name: gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -88,9 +87,11 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
+            gate: package-linux
             bundle: appimage
             files: target/release/bundle/appimage/*.AppImage
           - os: windows-2025-vs2026
+            gate: package-windows
             bundle: nsis
             files: target/release/bundle/nsis/*-setup.exe
     steps:
@@ -109,34 +110,10 @@ jobs:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: crates/thalvi-app/ui/package-lock.json
-      - run: npm ci --prefix crates/thalvi-app/ui
-      - run: npm run build --prefix crates/thalvi-app/ui
-      - run: .github/scripts/whisper-helper crates/thalvi-app/helpers/whisper
-        shell: bash
-      - if: matrix.os == 'windows-2025-vs2026'
-        run: |
-          cargo build --release --locked -p thalvi-app
-          mkdir -p crates/thalvi-app/helpers/webgpu
-          for dll in webgpu_dawn.dll dxcompiler.dll; do
-            src="target/release/$dll"
-            if [[ ! -f $src && -n ${LOCALAPPDATA:-} ]]; then
-              src=$(find "$LOCALAPPDATA/ort.pyke.io" -name "$dll" -type f 2>/dev/null | head -n 1 || true)
-            fi
-            cp "$src" "crates/thalvi-app/helpers/webgpu/$dll"
-          done
-        shell: bash
-      - run: |
-          extra=()
-          if [[ "${{ matrix.bundle }}" == nsis ]]; then extra=(--config tauri.webgpu.windows.json); fi
-          npm exec --prefix ui -- tauri build --bundles ${{ matrix.bundle }} --config tauri.whisper.json "${extra[@]}" --config "{\"version\":\"$VERSION\"}" -- --locked
-        working-directory: crates/thalvi-app
+      - run: .github/scripts/gates ${{ matrix.gate }}
         shell: bash
         env:
-          VERSION: ${{ needs.gate.outputs.version }}
-          # linuxdeploy looks for libwebgpu_dawn.so, which the build links into the target folder, on this path.
-          LD_LIBRARY_PATH: ${{ github.workspace }}/target/release
-          # The Vulkan loader stays the system's, which comes with the driver; Dawn would load a bundled one.
-          LINUXDEPLOY_EXCLUDED_LIBRARIES: libvulkan.so*
+          THALVI_VERSION: ${{ needs.gate.outputs.version }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.bundle }}
@@ -144,7 +121,6 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: publish
     needs: [gate, package]
     runs-on: ubuntu-latest
     timeout-minutes: 10
