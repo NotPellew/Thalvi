@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use std::collections::VecDeque;
@@ -13,6 +13,7 @@ use crate::host::{
     PasteKeys, PasteText, Reference, Restored, WebUrl, WindowApp,
 };
 use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
+use crate::sync::locked;
 
 /// The window the fake host binds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,20 +34,12 @@ pub struct FakeFieldSource(Arc<Mutex<(FakeReads, usize)>>);
 impl FakeFieldSource {
     /// Queues one read of `text`.
     pub fn text(&self, text: impl Into<String>) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .0
-            .push_back(Ok(text.into()));
+        locked(&self.0).0.push_back(Ok(text.into()));
     }
 
     /// Queues one read that ends the field visit.
     pub fn end(&self, end: FieldEnd) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .0
-            .push_back(Err(end));
+        locked(&self.0).0.push_back(Err(end));
     }
 
     /// A field that reads this source.
@@ -59,7 +52,7 @@ impl FakeFieldSource {
     /// How many reads of the field have happened.
     #[must_use]
     pub fn reads(&self) -> usize {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).1
+        locked(&self.0).1
     }
 }
 
@@ -69,7 +62,7 @@ struct FakeField {
 
 impl Field for FakeField {
     fn text(&mut self) -> Result<String, FieldEnd> {
-        let mut source = self.source.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut source = locked(&self.source.0);
         source.1 += 1;
         source.0.pop_front().unwrap_or_else(|| Ok(String::new()))
     }
@@ -189,17 +182,14 @@ impl FakeHost {
     /// Arms `probe` for the next paste.
     #[must_use]
     pub fn watching(self, probe: FakeProbe) -> Self {
-        *self.probe.lock().unwrap_or_else(PoisonError::into_inner) = Some(probe);
+        *locked(&self.probe) = Some(probe);
         self
     }
 
     /// Arms a custom probe for the next paste.
     #[must_use]
     pub fn watching_boxed(self, probe: Box<dyn FieldProbe>) -> Self {
-        *self
-            .boxed_probe
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(probe);
+        *locked(&self.boxed_probe) = Some(probe);
         self
     }
 
@@ -261,18 +251,10 @@ impl Host for FakeHost {
     fn watch_field(&self, _target: &FakeWindow) -> Result<Box<dyn FieldProbe>, FieldLimit> {
         self.record("watch_field", "watch_field".to_owned())
             .map_err(|_| FieldLimit::Desktop("The fake host refused the field probe."))?;
-        if let Some(probe) = self
-            .boxed_probe
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+        if let Some(probe) = locked(&self.boxed_probe).take() {
             return Ok(probe);
         }
-        let probe = self
-            .probe
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let probe = locked(&self.probe)
             .clone()
             .unwrap_or_else(|| FakeProbe::new(FakeFieldSource::default()));
         match probe.limit() {
@@ -312,14 +294,11 @@ impl Host for FakeHost {
             format!("deliver:{}:{:?}:enter={enter}", target.0, text.as_str()),
         );
         if let (Some(latency), true) = (self.portal_latency, result.is_ok()) {
-            self.input_calls
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(InputCall {
-                    name: "portal_keys",
-                    outcome: "ok",
-                    latency,
-                });
+            locked(&self.input_calls).push(InputCall {
+                name: "portal_keys",
+                outcome: "ok",
+                latency,
+            });
         }
         result.map(|()| {
             if self.shell_copied {
@@ -390,12 +369,7 @@ impl Host for FakeHost {
     }
 
     fn take_input_calls(&self) -> Vec<InputCall> {
-        std::mem::take(
-            &mut *self
-                .input_calls
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        )
+        std::mem::take(&mut *locked(&self.input_calls))
     }
 
     fn restore_clipboard(&self) -> Result<Restored, HostError> {
