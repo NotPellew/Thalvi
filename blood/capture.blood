@@ -3,7 +3,7 @@
 namespace thalvi
 
 pub struct Capture {
-    /// The folder of its recordings.
+    /// The folder of its recordings, whether there are any or not. It also names the dictation in the history.
     pub folder: str
     /// What was to be recorded when it began. Later changes count from the next one on.
     priv kinds: RecordKinds
@@ -22,6 +22,8 @@ pub struct Capture {
     priv spoke: bool = false
     priv answered: bool = false
     priv connected: bool = false
+    /// Whether the model on this computer has to be loaded again, because its memory was freed.
+    pub reloads: bool = false
     /// Whether an ending waits, and whether its quiet goes on.
     priv armed: bool = false
     priv counting: bool = false
@@ -39,7 +41,7 @@ priv struct HeldKey {
 }
 
 /// As the metrics name it.
-pub fn Action.name(a: Action) -> str { match a { .Dictate => "dictate", .Write => "write", .Audio => "audio", .PasteLast => "paste_last", .Cancel => "cancel" } }
+pub fn Action.name(a: Action) -> str { match a { .Dictate => "dictate", .Write => "write", .Audio => "audio", .PasteLast => "paste_last", .Cancel => "cancel", .List(_) => "list" } }
 pub fn KeyMode.name(m: KeyMode) -> str { match m { .Hold => "hold", .Toggle => "toggle", .Start => "start", .Stop => "stop" } }
 
 /// Tells that pressing a key started nothing.
@@ -53,7 +55,7 @@ pub fn refused_key(reason: str, mode: Option<KeyMode>) needs { Recording, std.sy
 pub fn Capture.start(key: Option<KeyEvent>, source: str, entry: str, rate: u32) -> Capture needs { Recording, std.sys.Clock } {
     let kinds = Recording.kinds()
     let c = Capture {
-        folder: if kinds.any() { Recording.begin() } else { "" }
+        folder: Recording.begin()
         kinds, started: std.sys.Clock.now(), source: source.clone(), entry: entry.clone()
         held: if key is .Some(k) { .Some(HeldKey { action: k.action, mode: k.mode, at: k.at }) } else { .None }
         framer: Framer.new(rate, SAMPLE_RATE), voice: Voice.eager()
@@ -105,6 +107,7 @@ priv fn Capture.connection(mut c: Capture, outcome: str) needs { Recording, std.
     if c.connected { return }
     c.connected = true
     metric(.TranscriptionReady, outcome, .Some(std.sys.Clock.now() - c.started), [("entry", .Word(c.entry.clone()))])
+    if c.reloads { metric(.ReloadWait, outcome, .Some(std.sys.Clock.now() - c.started), []) }
 }
 
 /// Takes in what the recognizer brought since the last call.

@@ -104,9 +104,11 @@ priv fn with_defaults(root: std.json.Value, what: str) -> std.json.Value {
     }
 }
 
+priv const CHANGED_OUTSIDE: str = "The settings changed outside this window and were read again. Make the change again."
+
 /// Changes the file: all of `edits` or, when Thalvi would refuse the result, none, with the reason.
-pub fn Store.apply(mut s: Store, edits: Vec<Edit>) needs { std.sys.Fs } fails { Refused } {
-    if s.reload() { fail Refused { reason: "The settings changed outside this window and were read again. Make the change again." } }
+pub fn Store.apply(mut s: Store, edits: Vec<Edit>) needs { std.sys.Fs, Secrets } fails { Refused } {
+    if s.reload() { fail Refused { reason: CHANGED_OUTSIDE } }
     if !s.problem.is_empty() { fail Refused { reason: s.problem.clone() } }
     let root = s.root.clone()
     for e in edits {
@@ -123,13 +125,25 @@ pub fn Store.apply(mut s: Store, edits: Vec<Edit>) needs { std.sys.Fs } fails { 
         for i in s.ignored { if i.key == found.key { known = true } }
         if !known { fail Refused { reason: found.reason.clone() } }
     }
+    if root.encode() == s.root.encode() { return }
+    let (kept, undo) = stored_keys(root, s.root)?
+    root = move kept
     let text = std.json.format_pretty(root.encode()) ?? ""
-    if text.is_empty() || root.encode() == s.root.encode() { return }
+    if text.is_empty() { take_back(undo); return }
     text.push("\n")
+    // Unlocking the store can take the user a minute.
+    if s.reload() { take_back(undo); fail Refused { reason: CHANGED_OUTSIDE } }
     try {
         std.sys.Fs.make_dir_all(std.path.parent(s.path) ?? "")?
         std.sys.Fs.write(s.path, std.bytes.of_str(text))?
-    } catch { std.sys.IoError { kind, .. } => fail Refused { reason: "The settings could not be saved to ${s.path} ($kind)." } }
+    } catch { std.sys.IoError { kind, .. } => {
+        take_back(undo)
+        fail Refused { reason: "The settings could not be saved to ${s.path} ($kind)." }
+    } }
+    if !drop_keys(root, s.root) {
+        if s.read() == .Ok(text) { std.sys.Fs.write(s.path, std.bytes.of_str(s.text)) ?? () }
+        fail Refused { reason: "The API key could not be deleted from the ${keyring_name()}." }
+    }
     s.root = move root
     s.text = move text
     s.settle()

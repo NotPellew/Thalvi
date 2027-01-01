@@ -359,12 +359,13 @@ static bool start_helper(void) {
         // The app takes these as a wish to quit (`tray_linux.c`).
         signal(SIGINT, SIG_DFL);
         signal(SIGTERM, SIG_DFL);
-        prctl(PR_SET_NAME, "blood-clipboard");
+        prctl(PR_SET_NAME, CLIPBOARD_NAME);
         dup2(ends[1], STDIN_FILENO);
         close_range(STDOUT_FILENO, ~0U, 0);
         open("/dev/null", O_RDWR);
         dup(STDOUT_FILENO);
         if (chdir("/") != 0) _exit(1);
+        helper_begin(CLIPBOARD_NAME);
         desktop()->clipboard_serve();
     }
     close(ends[1]);

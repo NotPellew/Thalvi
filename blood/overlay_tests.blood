@@ -200,3 +200,27 @@ test "the countdown's bar follows the seconds it names" {
     ]
     for (text, passed, pause, percent) in cases { std.test.assert_eq("$text after $passed", (share_left(text, passed, pause) * 100.0 + 0.5).to_u64(), percent) }
 }
+
+test "the list of dictations shows each one and which is selected in every look" {
+    provide { std.sys.Host } {
+        let o = Overlay.new()
+        o.paint = .Some(Paint.new(100)?)
+        for look in ["plain", "neon", "holo", "gunmetal"] {
+            read_settings(mut o, "{\"look\": \"$look\"}")?
+            let seen: Set<str> = Set.new()
+            let drawn: u64 = 0
+            // Each picture differs in one line or in which is selected.
+            for changed in 0..9u64 {
+                let rows: Vec<RecentText> = []
+                for i in 0..8u64 { rows.push(RecentText { text: if i == changed { "another   much longer\ndictation that does not fit on its line at all" } else { "number $i" }, age: "14m" }) }
+                for selected in [0u64, 7] {
+                    o.stage = .Picking { rows: rows.clone(), selected }
+                    draw_picture(mut o, Transcript {})
+                    if o.paint is .Some(p) { let _ = seen.insert(std.enc.hex_str(p.canvas.pixels)) }
+                    drawn += 1
+                }
+            }
+            std.test.assert_eq(look, seen.len(), drawn)
+        }
+    }
+}

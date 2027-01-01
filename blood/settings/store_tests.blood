@@ -6,7 +6,7 @@ priv const FILE: str = r#"{"future": {"b": [1.50, "x"]}, "cues": {"wake": false}
     "history": {"limit": 20}, "history_note": "mine"}"#
 
 priv fn saved(before: str, edits: Vec<Edit>) -> str fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let (answer, after) = provide { std.sys.MemFs } {
+    let (answer, after) = provide { std.sys.MemFs, Secrets.Test } {
         std.sys.Fs.make_dir_all("/c")?
         if !before.is_empty() { std.sys.Fs.write("/c/desktop.json", std.bytes.of_str(before))? }
         let s = Store.open("/c/desktop.json")
@@ -63,6 +63,9 @@ test "a list Thalvi keeps by default is written out when a part of it changes" {
     assert threshold == r#"{"wake":{"capture":{"model":"hey_thalvi","threshold":0.6}}}"#
     assert saved("{}", [set_to(at("keys.0.key"), text_value("F9"))])?.contains(r#""action":"audio""#)
     assert saved("{}", [set_to(at("stt.learn_from_corrections"), flag_value(true))])? == r#"{"stt":{"learn_from_corrections":true}}"#
+    let idle = "stt.unload_after_minutes"
+    assert saved("{}", choice_edits(.Null, idle, at(idle), "15"))? == r#"{"stt":{"unload_after_minutes":15}}"#
+    assert saved(r#"{"stt":{"unload_after_minutes":15}}"#, choice_edits(.Null, idle, at(idle), "off"))? == r#"{"stt":{}}"#
 }
 
 test "nothing is written when Thalvi would refuse the result or the file is damaged" {
@@ -70,6 +73,7 @@ test "nothing is written when Thalvi would refuse the result or the file is dama
     let cases: Vec<(str, Edit, str)> = [
         (FILE, set_to(at("history.limit"), std.json.Value.parse("0")?), "The history limit must be a whole number"),
         (FILE, set_to(at("stt.entries.0.address"), text_value("http://x")), "the address must be a ws or wss URL"),
+        (FILE, set_to(at("stt.unload_after_minutes"), known_json("7")), "must be 5, 15, 30 or 60"),
         (FILE, removal(at("stt.entries.0")), "Exactly one live speech server must be active"),
         ("{\"cues\": {\"wake\": 3}}", wake.clone(), "Thalvi ignores “cues” in the settings file"),
         ("{\"cues\": {}, \"cues\": {}}", wake.clone(), "duplicate field `cues`"),
@@ -93,7 +97,7 @@ test "a setting Thalvi ignores does not stop changes to others" {
 }
 
 test "a file changed elsewhere is read again before anything is written" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, Secrets.Test } {
         std.sys.Fs.make_dir_all("/c")?
         std.sys.Fs.write("/c/desktop.json", std.bytes.of_str("{}"))?
         let s = Store.open("/c/desktop.json")

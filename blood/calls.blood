@@ -22,7 +22,7 @@ priv fn shown(path: str) -> str { if std.os.target() is .Windows { path.replace(
 /// Where the commands find things: Thalvi's settings file and data folder, and the user's documents.
 pub struct CallPlaces { settings: str, data: str, documents: str }
 
-pub bundle CallTools = { TapeSys, TraySys, LiveSys, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process }
+pub bundle CallTools = { Secrets, TapeSys, TraySys, LiveSys, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process }
 
 /// Runs the command in `args` and returns the exit status.
 pub fn transcript_command(args: [str], places: CallPlaces) -> u8 needs { CallTools } {
@@ -53,8 +53,8 @@ priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\
 
 priv fn CallPlaces.store(p: CallPlaces) -> CallStore needs { std.sys.Fs } fails { TranscriptFailed } { CallStore.open(p.data, p.documents)? }
 
-priv fn CallPlaces.uploads(p: CallPlaces) -> Uploads needs { std.sys.Fs } fails { TranscriptFailed } {
-    try { Uploads.from_settings(effective_at(p.settings))? } catch {
+priv fn CallPlaces.uploads(p: CallPlaces) -> Uploads needs { Secrets, std.sys.Fs } fails { TranscriptFailed } {
+    try { Uploads.from_settings(with_keys(effective_at(p.settings)).text)? } catch {
         std.json.Bad { .. } => fail TranscriptFailed { reason: "Thalvi's settings could not be read." }
         TranscriptFailed { reason } => fail TranscriptFailed { reason }
     }

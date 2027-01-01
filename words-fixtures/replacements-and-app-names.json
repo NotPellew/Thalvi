@@ -1,5 +1,5 @@
 {
-  "name": "replacements keep their app, duplicate heard phrases collapse, and app names stay",
+  "name": "replacements keep their app, both spellings of a heard phrase survive, and app names stay",
   "inputs": [
     {
       "version": 1,
@@ -97,8 +97,8 @@
       {
         "id": "00000000000000000000000000000002",
         "created": 100,
-        "changed": 101,
-        "deleted": true,
+        "changed": 100,
+        "deleted": false,
         "kind": "replacement",
         "heard": "Terra",
         "written": "B"

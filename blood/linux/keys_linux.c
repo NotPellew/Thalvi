@@ -1,5 +1,6 @@
 // The user's keys, as Hyprland binds that announce a press and a release on its event socket. Every call
 // comes from the same thread.
+#include "clipboard_linux.h"
 #include "desktop.h"
 #include "hyprland.h"
 #include "overlay_linux.h"
@@ -19,7 +20,15 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { ROWS = 32, EVENTS = 64, ENTERS = 2, ENTERED = 16 };
+enum { ROWS = 32, EVENTS = 64, ENTERS = 2, ENTERED = 16, ARROWS = 3 };
+// What `hyprland_key_next` counts the keys of the open list from, above every row.
+enum { LIST_KEYS = 100 };
+// How long the guard tries to give the keys back.
+enum { GUARD_MS = 10000 };
+// The submap whose binds take the keys of the open list, and what they announce, in the order of those numbers.
+#define LIST_MAP "thalvi-blood"
+static const char *const LISTED[] = {"up", "down", "enter", "escape"};
+enum { LIST_ESCAPE = 3 };
 enum { WORKS = 0, IN_USE = 1, IMPOSSIBLE = 2 };
 enum { SCAN_F1 = 0x3B, SCAN_F10 = 0x44, SCAN_F11 = 0x57, SCAN_F12 = 0x58 };
 
@@ -27,6 +36,7 @@ typedef struct {
     uint32_t keycode;
     char name[12]; // As Hyprland names the key.
     bool hold;     // Its release matters too.
+    bool lists;    // Held, it opens the list.
     int32_t refused;
     bool down;     // Its release was not reported yet.
 } row_t;
@@ -35,6 +45,8 @@ static struct {
     row_t rows[ROWS];
     uint32_t count;
     row_t enters[ENTERS];  // Both Enter keys, which the app in front gets too.
+    row_t arrows[ARROWS];  // The list's keys besides Enter.
+    bool lists, list_open; // Whether a key can open the list, and whether the list's keys are taken from the app.
     uint64_t front;        // The window in front when the event being handled came.
     struct {
         int32_t event;  // A row's number from 1 on when it went down, and minus that when it came up.
@@ -111,7 +123,7 @@ static bool find_owners(const row_t *row, owners_t *out) {
     const char *binds = hyprland_ask("binds");
     if (!binds) return false;
     *out = (owners_t){};
-    bool plain = false;
+    bool plain = false, in_list = false;
     int as = SPELLINGS;  // How this bind spells the key, or none of the ways.
     char name[2][16];
     spelling(row, UPPER, name[0]);
@@ -122,6 +134,8 @@ static bool find_owners(const row_t *row, owners_t *out) {
         if (starts_with(line, "\tmodmask: ")) {
             plain = strtoul(line + strlen("\tmodmask: "), nullptr, 10) == 0;
             as = SPELLINGS;
+        } else if (starts_with(line, "\tsubmap: ")) {
+            in_list = starts_with(line, "\tsubmap: " LIST_MAP "\n");
         } else if (plain && starts_with(line, "\tkey: ")) {
             const char *key = line + strlen("\tkey: ");
             if ((size_t)(end - key) == name_length && strncmp(key, name[0], name_length) == 0) as = UPPER;
@@ -130,7 +144,8 @@ static bool find_owners(const row_t *row, owners_t *out) {
             if (strtoul(line + strlen("\tkeycode: "), nullptr, 10) == row->keycode) as = CODE;
         } else if (as != SPELLINGS && starts_with(line, "\targ: ")) {
             const char *arg = line + strlen("\targ: ");
-            if (is_ours(arg)) out->ours[as] = true;
+            // The bind that leaves the list's submap names no process. Another Blood that runs has others on the same key.
+            if (is_ours(arg) || (in_list && starts_with(arg, "reset"))) out->ours[as] = true;
             else {
                 out->others[as] = true;
                 out->thalvi |= is_thalvis(arg);
@@ -153,9 +168,29 @@ static bool unbind(const row_t *row, const owners_t *owners) {
     return done;
 }
 
-static void give_back(const row_t *row) {
+// Whether no bind of ours was left on the key that could go.
+static bool give_back(const row_t *row) {
     owners_t owners;
-    if (row->refused == WORKS && find_owners(row, &owners)) unbind(row, &owners);
+    bool clean = true;
+    if (row->refused != WORKS) return true;
+    if (!find_owners(row, &owners)) return false;
+    for (int as = 0; as < SPELLINGS; as++) clean = clean && (!owners.ours[as] || owners.others[as]);
+    unbind(row, &owners);
+    return clean;
+}
+
+// Adds the binds of `then`, which end with a semicolon, to the list's submap. In one request: other programs bind keys too.
+static bool bind_in_list(const char *then) {
+    char request[384];
+    snprintf(request, sizeof request, "[[BATCH]]keyword submap " LIST_MAP ";%skeyword submap reset", then);
+    const char *answer = hyprland_ask(request);
+    size_t done = 0;
+    for (; answer && *answer; answer += strspn(answer, " \n")) {
+        if (!starts_with(answer, "ok")) return false;
+        answer += 2;
+        done++;
+    }
+    return done >= 3;
 }
 
 static int32_t bind_row(uint32_t at) {
@@ -172,7 +207,14 @@ static int32_t bind_row(uint32_t at) {
     snprintf(press, sizeof press, "keyword bind , %s, event, %s%u-down", key, keys.prefix, at);
     // A plain release bind is lost while another key is held: `t` and `i` keep it.
     snprintf(release, sizeof release, "keyword bindrti , %s, event, %s%u-up", key, keys.prefix, at);
-    if (hyprland_command(press) && (!row->hold || hyprland_command(release))) return WORKS;
+    if (hyprland_command(press) && (!row->hold || hyprland_command(release))) {
+        char listed[256];
+        // While the list is open, Hyprland runs no bind of another submap. The second one leaves the submap at once, also when
+        // this program is gone, so it comes last.
+        snprintf(listed, sizeof listed, "keyword bindrti , %s, event, %s%u-out;keyword bindrti , %s, submap, reset;", key, keys.prefix, at, key);
+        if (row->lists && bind_in_list(listed)) keys.lists = true;
+        return WORKS;
+    }
     give_back(row);
     return IMPOSSIBLE;
 }
@@ -189,9 +231,44 @@ static void bind_enter(row_t *row) {
         if (as < SPELLINGS) {
             snprintf(request, sizeof request, "keyword bindni , %s, event, %senter", spelling(row, as, key), keys.prefix);
             if (hyprland_command(request)) row->refused = WORKS;
+            snprintf(request, sizeof request, "keyword bind , %s, event, %slist-enter;", key, keys.prefix);
+            if (row->refused == WORKS && keys.lists) bind_in_list(request);
         }
     }
     if (row->refused != WORKS) fprintf(stderr, "Hyprland does not report %s, so a dictation after it may start with a space.\n", row->name);
+}
+
+// Binds the list's keys besides Enter, in its submap only.
+static void bind_arrows(void) {
+    static const char *const WHAT[ARROWS] = {"up", "down", "escape"};
+    for (uint32_t i = 0; keys.lists && i < ARROWS; i++) {
+        row_t *row = &keys.arrows[i];
+        owners_t owners;
+        char binds[96], key[16];
+        int as = 0;
+        if (!find_owners(row, &owners)) continue;
+        unbind(row, &owners);
+        while (as < SPELLINGS && owners.others[as]) as++;
+        if (as == SPELLINGS) continue;
+        snprintf(binds, sizeof binds, "keyword bind , %s, event, %slist-%s;", spelling(row, as, key), keys.prefix, WHAT[i]);
+        bind_in_list(binds);
+    }
+}
+
+// Gives the keys of the list back to the app, and whether they were its already. The user's own submaps stay.
+static bool leave_list(void) {
+    const char *now = hyprland_ask("submap");
+    bool open = now && starts_with(now, LIST_MAP);
+    if (open) hyprland_command("dispatch submap reset");
+    return now && !open;
+}
+
+static bool give_all_back(void) {
+    bool clean = leave_list();
+    for (uint32_t i = 0; i < keys.count; i++) clean = give_back(&keys.rows[i]) && clean;
+    for (uint32_t i = 0; i < ARROWS; i++) clean = give_back(&keys.arrows[i]) && clean;
+    for (uint32_t i = 0; i < ENTERS; i++) clean = give_back(&keys.enters[i]) && clean;
+    return clean;
 }
 
 // Notes that Enter was pressed in the window in front, in place of the oldest press.
@@ -208,6 +285,22 @@ static void note_enter(void) {
     entered[at].time = keys.now;
 }
 
+void hyprland_key_guard(void) {
+    // What `start_guard` sends first. Without it the app died before it bound a key.
+    if (!clipboard_receive(STDIN_FILENO, &keys, sizeof keys)) _exit(1);
+    char byte;
+    while (read(STDIN_FILENO, &byte, 1) < 0 && errno == EINTR) {}
+    // Hyprland can be busy for seconds, such as after a window was killed, so this goes on until nothing is left. When Hyprland has
+    // ended, there is nobody to ask.
+    for (int64_t begun = now_ms(); !give_all_back() && now_ms() - begun < GUARD_MS;) {
+        int alive = hyprland_connect(".socket.sock");
+        if (alive < 0) break;
+        close(alive);
+        usleep(10000);
+    }
+    _exit(0);
+}
+
 // Hyprland keeps a bind after its program ends, however that happens, so a process that outlives this
 // one removes them: it waits until this process closes the pipe or dies.
 static bool start_guard(void) {
@@ -217,21 +310,21 @@ static bool start_guard(void) {
     if (keys.guard_pid == 0) {
         setsid();
         // So that `pkill thalvi` leaves it alive to clean up.
-        prctl(PR_SET_NAME, "blood-key-guard");
+        prctl(PR_SET_NAME, KEY_GUARD_NAME);
         signal(SIGHUP, SIG_IGN);
         signal(SIGINT, SIG_IGN);
         signal(SIGTERM, SIG_IGN);
         dup2(ends[0], STDIN_FILENO);
         close_range(STDOUT_FILENO, ~0U, 0);
-        char byte;
-        while (read(STDIN_FILENO, &byte, 1) < 0 && errno == EINTR) {}
-        for (uint32_t i = 0; i < keys.count; i++) give_back(&keys.rows[i]);
-        for (uint32_t i = 0; i < ENTERS; i++) give_back(&keys.enters[i]);
-        _exit(0);
+        open("/dev/null", O_RDWR);
+        dup(STDOUT_FILENO);
+        helper_begin(KEY_GUARD_NAME);
+        hyprland_key_guard();
     }
     close(ends[0]);
     keys.guard = ends[1];
-    if (keys.guard_pid > 0) return true;
+    // The pipe has room for all of it.
+    if (keys.guard_pid > 0 && write(keys.guard, &keys, sizeof keys) == (ssize_t)sizeof keys) return true;
     close(keys.guard);
     keys.guard = -1;
     return false;
@@ -261,6 +354,8 @@ static const char FRONT[] = "activewindowv2>>";
 
 static void handle(const char *event) {
     if (strcmp(event, "configreloaded>>") == 0) {
+        // The release that comes now is not the user's choice from the open list.
+        if (keys.list_open) report(LIST_KEYS + LIST_ESCAPE, true);
         release_all();
         // A key refused before stays so: the program that had it is binding it again right now.
         for (uint32_t i = 0; i < keys.count; i++) {
@@ -270,6 +365,7 @@ static void handle(const char *event) {
             if (row->refused != WORKS) fprintf(stderr, "%s stopped working when Hyprland reloaded its config.\n", row->name);
         }
         for (uint32_t i = 0; i < ENTERS; i++) bind_enter(&keys.enters[i]);
+        bind_arrows();
         return;
     }
     if (starts_with(event, FRONT)) {
@@ -283,10 +379,19 @@ static void handle(const char *event) {
         note_enter();
         return;
     }
+    if (starts_with(event + 8 + strlen(keys.prefix), "list-")) {
+        const char *key = event + 8 + strlen(keys.prefix) + strlen("list-");
+        for (uint32_t i = 0; keys.list_open && i < sizeof LISTED / sizeof *LISTED; i++) {
+            if (strcmp(key, LISTED[i]) == 0) report(LIST_KEYS + i, true);
+        }
+        return;
+    }
     if (sscanf(event + 8 + strlen(keys.prefix), "%u-%7s", &at, what) != 2 || at >= keys.count) return;
     row_t *row = &keys.rows[at];
     if (strcmp(what, "down") == 0) {
-        if (!row->down) report(at, true);
+        // Hyprland keeps back a release while the screen is locked, so the key may still count as down.
+        if (row->down) report(at, false);
+        report(at, true);
         row->down = row->hold;
     } else if (row->down) {
         report(at, false);
@@ -377,12 +482,12 @@ static void take_events(void) {
 }
 
 // Adds a key before `hyprland_key_start`: its place on the keyboard as a scan code, the modifiers it needs,
-// and whether its release matters. The first key added is row 0.
+// and whether its release matters (1) and, held, it opens the list (2). The first key added is row 0.
 void hyprland_key_add(uint32_t modifiers, uint32_t scan, uint32_t hold) {
     if (keys.count == ROWS) return;
     // Nothing works before the start.
     row_t *row = &keys.rows[keys.count++];
-    *row = (row_t){.hold = hold != 0, .refused = IMPOSSIBLE};
+    *row = (row_t){.hold = hold != 0, .lists = hold == 2, .refused = IMPOSSIBLE};
     uint32_t number = scan >= SCAN_F1 && scan <= SCAN_F10 ? scan - SCAN_F1 + 1 : scan == SCAN_F11 ? 11 : scan == SCAN_F12 ? 12 : 0;
     // A modifier that is still held would join the paste.
     if (modifiers != 0 || number == 0) return;
@@ -398,6 +503,9 @@ int32_t hyprland_key_start(void) {
     if (keys.socket < 0) return 1;
     keys.enters[0] = (row_t){.keycode = 36, .name = "Return"};
     keys.enters[1] = (row_t){.keycode = 104, .name = "KP_Enter"};
+    keys.arrows[0] = (row_t){.keycode = 111, .name = "Up"};
+    keys.arrows[1] = (row_t){.keycode = 116, .name = "Down"};
+    keys.arrows[2] = (row_t){.keycode = 9, .name = "Escape"};
     // Changes from here on arrive as events.
     keys.front = hyprland_window_front();
     // The guard starts before the binds, so it must try every key that may get one.
@@ -418,6 +526,7 @@ int32_t hyprland_key_start(void) {
         if (row->refused == WORKS) row->refused = bind_row(i);
     }
     for (uint32_t i = 0; i < ENTERS; i++) bind_enter(&keys.enters[i]);
+    bind_arrows();
     return 0;
 }
 
@@ -428,7 +537,7 @@ int32_t hyprland_key_refused(uint32_t row) {
 }
 
 // What happened next: a row's number from 1 on when its key went down, minus that when it came up, and
-// 0 for nothing. The app asks all the time, which is also when the overlay's last picture may still wait.
+// 0 for nothing. The keys of the open list are 101 to 104. The app asks all the time, which is also when the overlay's last picture may still wait.
 int32_t hyprland_key_next(void) {
     overlay_catch_up();
     take_events();
@@ -438,6 +547,18 @@ int32_t hyprland_key_next(void) {
     keys.first = (keys.first + 1) % EVENTS;
     keys.length--;
     return event;
+}
+
+// Has Up, Down, Enter and Escape work the list of recent dictations and not the app, or no longer. Nonzero when that cannot be.
+int32_t hyprland_key_list(int32_t on) {
+    if (on && !keys.lists) return 1;
+    // The key's release has left the submap already, unless it came before the list opened.
+    if (on) keys.list_open = hyprland_command("dispatch submap " LIST_MAP);
+    else {
+        leave_list();
+        keys.list_open = false;
+    }
+    return on && !keys.list_open;
 }
 
 // How many milliseconds ago the last event of `hyprland_key_next` happened.

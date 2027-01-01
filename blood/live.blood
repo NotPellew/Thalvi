@@ -54,6 +54,8 @@ pub struct LiveStatus {
     /// Names the user corrected since the program started, and why the last field could not be watched.
     names: Vec<LiveName> = []
     limit: str = ""
+    /// Whether the speech model's memory was freed and nothing has loaded it again.
+    unloaded: bool = false
 }
 
 /// The last dictation, also one that failed or was cancelled.
@@ -65,6 +67,10 @@ pub struct LastDictation {
     target: str = ""
     /// As in the history: `accepted`, `cancelled` or `failed`.
     outcome: str = "accepted"
+    /// The words before the chat model cleaned them up, when it changed them; empty otherwise.
+    raw: str = ""
+    /// What names it in the history and its recordings.
+    dictation: str = ""
 }
 
 /// More than an hour of speech.
@@ -78,6 +84,13 @@ pub fn LastDictation.tell(d: LastDictation) needs { LiveSys } {
     if d.text.is_empty() { return }
     let short = LastDictation { text: d.text[0..d.text.floor_char_boundary(std.num.min(d.text.len(), LAST_BYTES))].clone(), ..d.clone() }
     let _ = LiveSys.live_tell(LAST_SLOT, std.json.encode(short))
+}
+
+/// Tells that the user made `text` of `said`. What else is known of that dictation stays, if it still is the last one.
+pub fn tell_corrected(folder: str, said: str, text: str) needs { LiveSys } {
+    let now = if Running.look(folder) is .Some(r) { r.last.clone() } else { Option<LastDictation>.None }
+    let same = if now is .Some(l) && (l.text == said || l.heard == said) { l.clone() } else { LastDictation { text: "" } }
+    LastDictation { text: text.clone(), heard: said.clone(), ..same }.tell()
 }
 
 /// Tells whether the user speaks to Thalvi now, so that a recording of a call can leave that out.

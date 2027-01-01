@@ -278,14 +278,30 @@ test "a correction goes beside its dictation in the history" {
         defer std.r#test.TempDir.close(move dir)?
         let folder = dir.path().clone()
         let on = History.from_settings("{}", folder)?
-        on.add("cyber x2", "", .Accepted)?
-        on.add("cyber x2", "", .Accepted)?
-        on.add("something newer", "", .Accepted)?
+        on.add("cyber x2", "", .Accepted, "2026-12-31/10-00-00")?
+        on.add("cyber x2", "", .Accepted, "2026-12-31/10-00-00")?
+        on.add("something newer", "", .Accepted, "2026-12-31/10-00-00")?
         on.correct("cyber x2", "Cybrex2")?
         History.from_settings(r#"{"history": {"enabled": false}}"#, folder)?.correct("cyber x2", "Something else")?
         on.correct("no such dictation", "Nothing")?
         let entries = std.json.decode<Vec<Entry>>(std.sys.Fs.read_text(std.path.join(folder, "history.json"))?)?
         assert entries.map({ e => e.corrected.clone() }) == [.None, .Some("Cybrex2"), .None]
-        assert entries[1].text == "cyber x2"
+        assert entries[1].text == "cyber x2" && entries[1].dictation == .Some("2026-12-31/10-00-00")
     }
+}
+
+test "the list for the key that pastes again has what can be pasted, newest first" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/d")?
+        let file = ""
+        for (text, more) in [("first", r#""accepted""#), ("dropped", r#""cancelled""#), ("a command", r#""accepted","route":"control""#), ("cyber x2", r#""failed","corrected":"Cybrex2""#)] {
+            file = "$file,{\"id\":1,\"timestamp_ms\":0,\"text\":\"$text\",\"target\":null,\"outcome\":$more}"
+        }
+        std.sys.Fs.write("/d/history.json", std.bytes.of_str("[${file[1..file.len()]}]"))?
+        let on = History.from_settings("{}", "/d")?
+        assert on.recent("Cybrex2").map({ r => r.text.clone() }) == ["Cybrex2", "first"]
+        assert on.recent("newer").map({ r => r.text.clone() }) == ["newer", "Cybrex2", "first"]
+        assert History.from_settings(r#"{"history": {"enabled": false}}"#, "/d")?.recent("newer").map({ r => r.text.clone() }) == ["newer"]
+    }
+    for (minutes, age) in [(0u64, "now"), (59, "59m"), (60, "1h"), (1_440, "1d")] { assert age_of(minutes) == age }
 }

@@ -129,6 +129,8 @@ pub enum Event {
     Cleanup
     Numbers
     SpeechLoad
+    ModelUnload
+    ReloadWait
     SpeechDownload
     ChatDownload
     ChatLoad
@@ -165,6 +167,8 @@ priv fn Event.name(e: Event) -> str {
         .Cleanup => "desktop_cleanup"
         .Numbers => "desktop_numbers"
         .SpeechLoad => "desktop_speech_load"
+        .ModelUnload => "desktop_model_unload"
+        .ReloadWait => "desktop_reload_wait"
         .SpeechDownload => "desktop_speech_download"
         .ChatDownload => "desktop_chat_download"
         .ChatLoad => "desktop_chat_load"

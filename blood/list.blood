@@ -1,0 +1,60 @@
+/// The list of recent dictations on the overlay: a title and a line for each, inside the look's own panel.
+namespace thalvi
+
+priv const LIST_TITLE: str = "Paste a recent dictation"
+priv const LIST_HINT: str = "↑↓  Enter  Esc"
+priv const LIST_PAD: f64 = 6.0
+priv const LIST_TITLE_HEIGHT: f64 = 22.0
+priv const LIST_ROW_HEIGHT: f64 = 20.0
+/// Between the text of a line and its age.
+priv const AGE_GAP: f64 = 12.0
+/// Half the height of the mark on the selected line, and the room every line leaves for it.
+priv const POINTER: f64 = 5.0
+priv const POINTER_ROOM: f64 = 13.0
+/// The most characters of a dictation that a line can need.
+priv const ROW_CHARS: u64 = 120
+
+priv const ASIDE: Face = Face { typeface: .Words, size: 12.0, line: 15.0 }
+
+pub fn list_height(rows: u64) -> f64 { 2.0 * LIST_PAD + LIST_TITLE_HEIGHT + rows.to_f64() * LIST_ROW_HEIGHT }
+
+/// The start of `text` on one line.
+pub fn one_line(text: str) -> str {
+    let words = std.text.split_whitespace(text[0..text.floor_char_boundary(std.num.min(text.len(), 8 * ROW_CHARS))])
+    let out = std.text.join(words, " ")
+    out[0..out.floor_char_boundary(std.num.min(out.len(), 4 * ROW_CHARS))].clone()
+}
+
+/// The list in a look with a pill, whose place it takes.
+pub fn draw_pill_list(mut p: Paint, fonts: Fonts, rows: [RecentText], selected: u64, colors: PillColors) {
+    let card = Area { x: PILL_SIDE, y: 2.0, w: WIDTH - 2.0 * PILL_SIDE, h: list_height(rows.len()) }
+    p.surface(card, CARD_RADIUS, colors, colors.card, colors.card_opacity, colors.line)
+    let inside = Area { x: card.x + CARD_INSET_X, w: card.w - 2.0 * CARD_INSET_X, ..card }
+    draw_list(mut p, fonts, rows, selected, inside, colors.text, colors.muted, colors.accent)
+}
+
+pub fn draw_list(mut p: Paint, fonts: Fonts, rows: [RecentText], selected: u64, a: Area, ink: svg.Rgba8, muted: svg.Rgba8, accent: svg.Rgba8) {
+    let y = a.y + LIST_PAD
+    let title = Area { x: a.x, y, w: a.w, h: LIST_TITLE_HEIGHT }
+    p.list_line(fonts, title, MESSAGE, LIST_TITLE, muted, LIST_HINT, muted)
+    y += LIST_TITLE_HEIGHT
+    for i in 0..rows.len() {
+        if i == selected {
+            p.box(Area { x: a.x - 4.0, y, w: a.w + 8.0, h: LIST_ROW_HEIGHT }, 3.0, accent, 0.18)
+            let middle = y + LIST_ROW_HEIGHT / 2.0
+            polygon(mut p.path, [svg.Pt { x: a.x, y: middle - POINTER }, svg.Pt { x: a.x + POINTER + 2.0, y: middle }, svg.Pt { x: a.x, y: middle + POINTER }])
+            p.fill(accent, 1.0)
+        }
+        let line = Area { x: a.x + POINTER_ROOM, y, w: a.w - POINTER_ROOM, h: LIST_ROW_HEIGHT }
+        p.list_line(fonts, line, DRAFT, one_line(rows[i].text), ink, rows[i].age, muted)
+        y += LIST_ROW_HEIGHT
+    }
+}
+
+/// `text` at the left of `a`, cut where it would reach `aside` at the right.
+priv fn Paint.list_line(mut p: Paint, fonts: Fonts, a: Area, face: Face, text: str, ink: svg.Rgba8, aside: str, muted: svg.Rgba8) {
+    let note = fonts.letters(ASIDE, aside)
+    let right = a.x + a.w - width_of(note)
+    p.text(fonts, ASIDE, note, right, a.y + (a.h - ASIDE.line) / 2.0, muted)
+    p.text(fonts, face, fonts.letters_within(face, text, right - AGE_GAP - a.x), a.x, a.y + (a.h - face.line) / 2.0, ink)
+}

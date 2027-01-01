@@ -1,5 +1,5 @@
 {
-  "name": "at equal times the greater id wins a duplicate live word",
+  "name": "at equal times both ids survive for the same word",
   "inputs": [
     {
       "version": 1,
@@ -37,8 +37,8 @@
       {
         "id": "00000000000000000000000000000001",
         "created": 3000,
-        "changed": 3001,
-        "deleted": true,
+        "changed": 3000,
+        "deleted": false,
         "kind": "word",
         "word": "Tag"
       },

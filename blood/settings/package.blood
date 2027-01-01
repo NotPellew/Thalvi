@@ -11,14 +11,14 @@ Package {
         Dep { name: "ui.doc", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "c3b7430d145ebedb7248e0b92a86780d14c8c211", path: "pkg/ui/doc" } }
     ]
     ffi: Ffi {
-        symbols: ["thalvi_settings_*"]
+        symbols: ["thalvi_settings_*", "thalvi_secret_*"]
         linux: Link {
-            c_sources: ["linux/system_linux.c"]
+            c_sources: ["linux/system_linux.c", "linux/secret_linux.c"]
             c_flags: ["-std=c23", "-D_GNU_SOURCE", "-Wall", "-Wextra"]
-            libs: ["asound"]
+            libs: ["asound", "systemd"]
         }
         windows: Link {
-            c_sources: ["win/system_win.c"]
+            c_sources: ["win/system_win.c", "win/secret_win.c"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]
             libs: ["advapi32", "ole32", "shell32", "user32"]
         }

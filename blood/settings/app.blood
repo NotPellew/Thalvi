@@ -26,6 +26,8 @@ pub struct App {
     /// The field whose draft is saved as soon as anything else happens.
     typing: Option<Field> = .None
     notes: Map<str, Note> = Map.new()
+    /// The numbers that name the entries of some lists, see `entry_name`.
+    names: Map<str, Vec<u64>> = Map.new()
     /// Folds and forms the user has opened.
     open: Set<str> = Set.new()
     /// The choice whose menu is open, and the button that waits for a yes.
@@ -113,6 +115,8 @@ pub enum Act {
     SkipCurrentApp
     StyleCurrentApp
     ResetDraft
+    /// Puts the words before the cleanup into the draft's field.
+    UseRaw
     DiscardDraft
 }
 
@@ -155,7 +159,7 @@ pub enum Msg {
     Answer { agreed: bool }
 }
 
-pub fn App.open(path: str, data: str) -> App needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } {
+pub fn App.open(path: str, data: str) -> App needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder, Secrets } {
     let s = App { store: Store.open(path), data: data.clone() }
     s.system_dark = Desktop.dark()
     s.see_scheme()
@@ -172,7 +176,7 @@ priv fn App.refresh_words(mut s: App) {
 }
 
 /// Reads the local word list, moving the old lists out of `desktop.json` on the first start.
-priv fn App.open_words(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder } {
+priv fn App.open_words(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder, Secrets } {
     let path = words_path_for(s.store.path)
     s.words = WordsState { path: path.clone(), folder: text_at(s.store.used, at("stt.words_folder"), "").trim().clone() }
     if !s.store.problem.is_empty() { s.words.book_ok = false; return }
@@ -251,7 +255,7 @@ priv fn App.words_changed_elsewhere(mut s: App) needs { std.sys.Fs } {
 }
 
 /// Writes the local `words.json` and asks the sync folder worker to follow it.
-priv fn App.save_words(mut s: App, next: Book, id: str) -> bool needs { std.sys.Fs, WordFolder } {
+priv fn App.save_words(mut s: App, next: Book, id: str) -> bool needs { std.sys.Fs, WordFolder, Secrets } {
     if !s.words.book_ok {
         let reason = if s.words.problem.is_empty() { "The word list cannot be read." } else { s.words.problem.clone() }
         s.say(id, false, reason)
@@ -270,7 +274,7 @@ priv fn App.save_words(mut s: App, next: Book, id: str) -> bool needs { std.sys.
     true
 }
 
-priv fn App.request_folder_sync(mut s: App) needs { std.sys.Fs, WordFolder } {
+priv fn App.request_folder_sync(mut s: App) needs { std.sys.Fs, WordFolder, Secrets } {
     let folder = text_at(s.store.used, at("stt.words_folder"), "").trim().clone()
     let moved = folder != s.words.folder
     s.words.folder = folder
@@ -300,7 +304,7 @@ priv fn App.request_folder_sync(mut s: App) needs { std.sys.Fs, WordFolder } {
     s.poll_folder()
 }
 
-priv fn App.poll_folder(mut s: App) needs { std.sys.Fs, WordFolder } {
+priv fn App.poll_folder(mut s: App) needs { std.sys.Fs, WordFolder, Secrets } {
     let done = WordFolder.news()
     let reload = false
     for (generation, report) in move done {
@@ -318,15 +322,15 @@ priv fn App.poll_folder(mut s: App) needs { std.sys.Fs, WordFolder } {
 }
 
 /// Adds the local names of one app to the records and removes only the local names it dropped.
-priv fn App.update_app_names(mut s: App, app: str, id: str, old_classes: [str], old_executables: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder } {
+priv fn App.update_app_names(mut s: App, app: str, id: str, old_classes: [str], old_executables: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder, Secrets } {
     if !s.words.book_ok { return }
     let local = lookup(s.store.used, at_in("apps", app.clone())) ?? .Null
     let classes = texts_at(local, ["classes"])
     let executables = texts_at(local, ["executables"])
     let removed_classes: Vec<str> = []
-    for old in old_classes { if !classes.contains(old.trim()) && !old.trim().is_empty() { removed_classes.push(old.trim().clone()) } }
+    for old in old_classes { if !old.trim().is_empty() && !classes.any({ name => std.text.lower(name.trim()) == std.text.lower(old.trim()) }) { removed_classes.push(old.trim().clone()) } }
     let removed_executables: Vec<str> = []
-    for old in old_executables { if !executables.contains(old.trim()) && !old.trim().is_empty() { removed_executables.push(old.trim().clone()) } }
+    for old in old_executables { if !old.trim().is_empty() && !executables.any({ name => std.text.lower(name.trim()) == std.text.lower(old.trim()) }) { removed_executables.push(old.trim().clone()) } }
     let now = now_ms()
     let next = try { sync_app_names(s.words.book, app.clone(), classes, executables, now)? } catch {
         std.os.Errno { .. } => { s.say(id, false, "The app names could not be given an id."); return }
@@ -367,17 +371,17 @@ priv fn App.unfold(mut s: App, id: str) { let _ = s.open.insert(id.clone()) }
 priv fn App.fold(mut s: App, id: str) { let _ = s.open.remove(id) }
 
 /// Saves `edits` and says next to the control `id` how that went.
-pub fn App.save(mut s: App, id: str, edits: Vec<Edit>) -> bool needs { std.sys.Fs } {
-    try {
-        s.store.apply(edits)?
-        s.say(id, true, "Applied.")
-        s.see_scheme()
-        true
-    } catch { Refused { reason } => { s.say(id, false, reason); s.see_scheme(); false } }
+pub fn App.save(mut s: App, id: str, edits: Vec<Edit>) -> bool needs { std.sys.Fs, Secrets } {
+    let before = s.store.used.clone()
+    let saved = try { s.store.apply(edits)?; s.say(id, true, "Applied."); true } catch { Refused { reason } => { s.say(id, false, reason); false } }
+    // A refused change may have read a file that another program changed.
+    s.follow_entries(before)
+    s.see_scheme()
+    saved
 }
 
 /// Saves the field that was typed in, if any.
-pub fn App.settle(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder } {
+pub fn App.settle(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, WordFolder, Secrets } {
     let .Some(field) = s.typing.take() else { return }
     let .Some(text) = s.drafts.lookup(field.id) else { return }
     if field.taking is .Draft { return }
@@ -443,7 +447,7 @@ priv fn need_model(folder: str) needs { std.sys.Fs } fails { Refused } {
     }
 }
 
-pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } {
+pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder, Secrets } {
     let stays = match msg {
         .TypedIn { field, .. } | .Area { field, .. } => match s.typing { .Some(typing) => typing.id == field.id, .None => true }
         .Secret { .. } | .Tick | .NewsTick | .Pasted { .. } | .Login { .. } | .Revert { .. } => true
@@ -548,7 +552,8 @@ pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
         .Tick => {
             s.watch()
             s.system_dark = Desktop.dark()
-            let _ = s.store.reload()
+            let before = s.store.used.clone()
+            if s.store.reload() { s.follow_entries(before) }
             s.see_scheme()
             s.poll_folder()
             s.words_changed_elsewhere()
@@ -572,7 +577,7 @@ priv fn App.go(mut s: App, page: str) needs { std.sys.Clock, std.sys.Fs, Desktop
 }
 
 /// Uses the wake word file the user picked.
-priv fn App.hear_picked(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, WordFolder } {
+priv fn App.hear_picked(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, WordFolder, Secrets } {
     let picked = Desktop.picked()
     if picked is .Open { return }
     s.picking = false
@@ -584,7 +589,7 @@ priv fn App.hear_picked(mut s: App) needs { std.sys.Clock, std.sys.Fs, std.sys.R
 }
 
 /// Uses the folder the user picked as the sync folder.
-pub fn App.hear_folder_picked(mut s: App) needs { std.sys.Fs, Desktop, WordFolder } {
+pub fn App.hear_folder_picked(mut s: App) needs { std.sys.Fs, Desktop, WordFolder, Secrets } {
     let picked = Desktop.picked()
     if picked is .Open { return }
     s.picking_folder = false
@@ -610,7 +615,7 @@ priv fn App.stop_recording(mut s: App) needs { Desktop } {
 }
 
 /// Uses the key that was pressed for the row that asked for one; Escape keeps the old one.
-priv fn App.record(mut s: App, key: str) needs { std.sys.Fs, Desktop } {
+priv fn App.record(mut s: App, key: str) needs { std.sys.Fs, Desktop, Secrets } {
     let id = s.recording.clone()
     s.stop_recording()
     if id.is_empty() || key.ends_with("Escape") { return }
@@ -630,8 +635,17 @@ priv fn App.record(mut s: App, key: str) needs { std.sys.Fs, Desktop } {
     }
 }
 
+/// Forgets the last dictation, here and in the running program, and shows a newer one that waits.
+priv fn App.drop_draft(mut s: App) needs { Helper } {
+    s.area = .None
+    s.forget(DRAFT_TEXT)
+    s.unsay(DRAFT_TEXT)
+    s.live.draft = s.live.newer.take()
+    if s.live.draft is .None { Helper.send("watch", "forget") }
+}
+
 /// Adds `item` to the list at `path`, or says what is wrong; the drafts in `from` go once it is saved.
-priv fn App.add(mut s: App, path: str, move item: std.json.Value, from: str) -> bool needs { std.sys.Fs } {
+priv fn App.add(mut s: App, path: str, move item: std.json.Value, from: str) -> bool needs { std.sys.Fs, Secrets } {
     let n = items_at(s.store.used, at(path)).len()
     let edit = if n == 0 {
         let items = std.buf.new<std.json.Value>()
@@ -645,14 +659,14 @@ priv fn App.add(mut s: App, path: str, move item: std.json.Value, from: str) -> 
 }
 
 /// Removes an item of the list at `path`, and the list with its last item where `whole` says so.
-priv fn App.remove_item(mut s: App, path: str, i: u64, whole: bool) needs { std.sys.Fs } {
+priv fn App.remove_item(mut s: App, path: str, i: u64, whole: bool) needs { std.sys.Fs, Secrets } {
     let last = items_at(s.store.used, at(path)).len() == 1
     if s.save(path, [removal(if last && whole { at(path) } else { at("$path.$i") })]) { s.unsay(path) }
     s.forget_drafts("$path.")
 }
 
 /// Drops drafts and notes that name places in a list that has moved.
-priv fn App.forget_drafts(mut s: App, prefix: str) {
+pub fn App.forget_drafts(mut s: App, prefix: str) {
     let ids: Vec<str> = []
     for id in s.drafts.keys_view() { if id.starts_with(prefix) { ids.push(id.clone()) } }
     for id in s.notes.keys_view() { if id.starts_with(prefix) { ids.push(id.clone()) } }
@@ -666,7 +680,7 @@ priv fn pair(a: str, x: str, b: str, y: str) -> std.json.ObjectBuilder {
     o
 }
 
-priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder } {
+priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, Desktop, Helper, WordFolder, Secrets } {
     let used = s.store.used.clone()
     match act {
         .RemoveEnding { phrase } => if s.save("endings", [removal(at_in("endings", phrase))]) { s.unsay("endings") }
@@ -718,7 +732,7 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
             if !app.is_empty() {
                 // Carry this app's local names with the replacement so another computer can recognise it.
                 for name in keys_at(s.store.used, ["apps"]) {
-                    if std.text.eq_ignore_ascii_case(name, app) {
+                    if same_app(name, app) {
                         let entry = lookup(s.store.used, at_in("apps", name)) ?? .Null
                         let classes = texts_at(entry, ["classes"])
                         let executables = texts_at(entry, ["executables"])
@@ -750,7 +764,7 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
         }
         .RemoveApp { name } => {
             let heard: Vec<str> = []
-            for r in replacements_of(s.words.book) { if std.text.eq_ignore_ascii_case(r.app, name) { heard.push(r.heard.clone()) } }
+            for r in replacements_of(s.words.book) { if same_app(r.app, name) { heard.push(r.heard.clone()) } }
             if !heard.is_empty() {
                 let first = heard[0].clone()
                 let reason = if heard.len() == 1 { "The replacement \"$first\" still uses $name. Remove that replacement or point it at another app first." } else { "The replacement \"$first\" and ${heard.len() - 1} more still use $name. Remove those replacements or point them at another app first." }
@@ -818,7 +832,7 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
         .RestoreKeys => if s.save("keys.new", [set_to(["keys"], default_keys())]) { s.forget_drafts("keys.") }
         .ClearWritingKey => {
             s.writing_key = Secret {}
-            let _ = s.save("writing.api_key", [removal(at("writing.api_key"))])
+            let _ = s.save("writing.api_key", [removal(at("writing.api_key")), removal(at("writing.key"))])
         }
         .RestorePrompt => {
             s.area = .None
@@ -841,11 +855,20 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
             c.focus(s.field_place(0, "servers", "form,where,part server.api_key", "server.api_key"))
         }
         .DeleteEntry { id } => {
-            try { delete_entry(s.data, id)?; s.load_history() } catch { Refused { reason } => s.history_problem = reason }
+            try {
+                let dictation = delete_entry(s.data, id)?
+                if !dictation.is_empty() && s.live.draft is .Some(d) && d.dictation == dictation { s.drop_draft() }
+                s.load_history()
+            } catch { Refused { reason } => s.say("history.entry.$id", false, reason) }
             s.forget_drafts("history.entry.")
         }
         .ClearHistory => {
-            try { clear_history(s.data)?; s.forget_dismissed(); s.load_history() } catch { Refused { reason } => s.history_problem = reason }
+            try {
+                let deleted = clear_history(s.data)?
+                if s.live.draft is .Some(d) && deleted.contains(d.dictation) { s.drop_draft() }
+                s.forget_dismissed()
+                s.load_history()
+            } catch { Refused { reason } => s.history_problem = reason }
         }
         .MoreHistory => s.history_shown += HISTORY_STEP
         .Fetch { what } => s.fetch(what)
@@ -873,12 +896,15 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
         }
         .DismissName { word } => { s.unsay("suggested"); s.dismiss(word) }
         .ResetDraft => { s.area = .None; s.forget(DRAFT_TEXT) }
-        .DiscardDraft => {
+        .UseRaw => if s.live.draft is .Some(d) {
             s.area = .None
-            s.forget(DRAFT_TEXT)
-            s.unsay(DRAFT_TEXT)
-            s.live.draft = s.live.newer.take()
-            if s.live.draft is .None { Helper.send("watch", "forget") }
+            s.drafts.insert(DRAFT_TEXT.clone(), d.raw.clone())
+        }
+        .DiscardDraft => {
+            let dictation = if s.live.draft is .Some(d) { d.dictation.clone() } else { "" }
+            try { if !dictation.is_empty() { delete_dictation(s.data, dictation)?; s.load_history() } }
+            catch { Refused { reason } => { s.say(DRAFT_TEXT, false, reason); return } }
+            s.drop_draft()
         }
         .OpenRecordings => {
             let folder = std.path.join(s.data, "recordings")
@@ -917,13 +943,13 @@ priv fn App.edit_server(mut s: App, i: Option<u64>, kind: str) {
     s.server = .Some(ServerForm { at: .None, kind: kind.clone() })
 }
 
-priv fn App.close_server(mut s: App) {
+pub fn App.close_server(mut s: App) {
     s.server = .None
     s.forget_drafts("server.")
     s.unsay("servers")
 }
 
-priv fn App.save_server(mut s: App) needs { std.sys.Clock, std.sys.Fs } {
+priv fn App.save_server(mut s: App) needs { std.sys.Clock, std.sys.Fs, Secrets } {
     let .Some(form) = s.server else { return }
     let entries = items_at(s.store.used, at("stt.entries"))
     let place = form.at ?? entries.len()
@@ -943,7 +969,7 @@ priv fn App.save_server(mut s: App) needs { std.sys.Clock, std.sys.Fs } {
     if form.kind != "on_device" {
         for part in ["address", "model"] { entry = edited(entry, set_to([part.clone()], text_value(s.draft("server.$part", "").trim()))) }
         if !form.key.value().is_empty() { entry = edited(entry, set_to(["api_key"], text_value(form.key.value()))) }
-        else if form.clear { entry = edited(entry, removal(["api_key"])) }
+        else if form.clear { entry = edited(edited(entry, removal(["api_key"])), removal(["key"])) }
     }
     if form.kind == "open_ai" {
         entry = edited(entry, set_to(["request"], text_value(s.draft("server.request", "transcriptions"))))

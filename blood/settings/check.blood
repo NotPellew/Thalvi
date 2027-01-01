@@ -233,8 +233,11 @@ priv fn check_endings(v: std.json.Value) fails { Refused } {
 
 priv fn check_speech(v: std.json.Value, kept: std.json.Value) fails { Refused } {
     if v is .Null { return }
-    object(v, "entries phrases replacements learn_from_corrections words_folder")?
+    object(v, "entries phrases replacements learn_from_corrections words_folder unload_after_minutes")?
     if !(member(v, "learn_from_corrections") is .Some(m) && m is .Null) { switches(v, "learn_from_corrections")? }
+    if member(v, "unload_after_minutes") is .Some(minutes) && !(minutes is .Null) {
+        need(listed("5 15 30 60", minutes.encode()), "stt.unload_after_minutes must be 5, 15, 30 or 60.")?
+    }
     if text(v, "words_folder", true)? is .Some(folder) { need(!blank(folder), "words_folder must be nonempty text.")? }
     if member(v, "entries") is .Some(entries) && !(entries is .Null) {
         let names: Set<str> = Set.new()
@@ -288,8 +291,8 @@ priv fn folded(s: str) -> str {
 pub fn check_server(entry: std.json.Value) fails { Refused } {
     let kind = required_text(entry, "kind")?
     match kind {
-        "realtime" => object(entry, "kind id name active address model api_key")?
-        "open_ai" => object(entry, "kind id name active address model api_key request language")?
+        "realtime" => object(entry, "kind id name active address model api_key key")?
+        "open_ai" => object(entry, "kind id name active address model api_key key request language")?
         "on_device" => object(entry, "kind id name active model")?
         _ => refuse("unknown speech server kind `$kind`")?
     }
@@ -306,6 +309,7 @@ pub fn check_server(entry: std.json.Value) fails { Refused } {
         return
     }
     let _ = text(entry, "api_key", false)?
+    key_place(entry)?
     let address = required_text(entry, "address")?
     if kind == "realtime" {
         need(address_ok(address, "ws wss", true), "Speech server \"$name\": the address must be a ws or wss URL with a host and no credentials, query or fragment.")?
@@ -321,6 +325,9 @@ pub fn check_server(entry: std.json.Value) fails { Refused } {
             "Speech server \"$name\": the language must be a two-letter ISO 639-1 code such as de, or empty.")?
     }
 }
+
+/// Where a key is that is not in the file.
+priv fn key_place(v: std.json.Value) fails { Refused } { if text(v, "key", true)? is .Some(place) { need(place == "keyring", "unknown place `$place` for a key")? } }
 
 priv fn check_app(name: str, app: std.json.Value) fails { Refused } {
     object(app, "classes executables input_keys references")?
@@ -464,11 +471,12 @@ pub fn has_endpoint(root: std.json.Value) -> bool {
 }
 
 priv fn check_writing(v: std.json.Value) fails { Refused } {
-    object(v, "url model api_key local chat_build prompt openings apps clean_dictation style numbers_as_digits spoken_formatting spoken_symbols")?
+    object(v, "url model api_key key local chat_build prompt openings apps clean_dictation style numbers_as_digits spoken_formatting spoken_symbols")?
     switches(v, "local clean_dictation numbers_as_digits spoken_formatting spoken_symbols")?
     let url = text(v, "url", true)?
     let model = text(v, "model", true)?
-    let key = text(v, "api_key", false)? ?? ""
+    let _ = text(v, "api_key", false)?
+    key_place(v)?
     let prompt = text(v, "prompt", true)?
     let build = text(v, "chat_build", true)?
     if build is .Some(b) { need(b == "vulkan" || b == "cpu", "unknown chat_build `$b`")? }
@@ -480,7 +488,7 @@ priv fn check_writing(v: std.json.Value) fails { Refused } {
     need(!flag_at(v, ["clean_dictation"], false) || local || !blank(url ?? ""), "writing.clean_dictation needs a writing endpoint. Set one under Settings → Providers first.")?
     if url is .None && model is .None && !local {
         let own_prompt = prompt is .Some(p) && !blank(p) && p.trim() != DEFAULT_PROMPT
-        for (set, name) in [(own_prompt, "prompt"), (openings.len() > 0, "openings"), (apps.len() > 0, "apps"), (build is .Some(_), "chat_build"), (!key.is_empty(), "api_key")] {
+        for (set, name) in [(own_prompt, "prompt"), (openings.len() > 0, "openings"), (apps.len() > 0, "apps"), (build is .Some(_), "chat_build"), (has_key(v), "api_key")] {
             need(!set, "writing.$name needs a writing endpoint. Set one under Settings → Providers first.")?
         }
     } else if url is .Some(_) || model is .Some(_) {

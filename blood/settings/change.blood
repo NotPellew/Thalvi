@@ -78,6 +78,7 @@ pub fn choice_edits(root: std.json.Value, id: str, path: Vec<str>, value: str) -
     if id == "writing.source" {
         return [set_to(at("writing.local"), flag_value(value == "local"))]
     }
+    if id == "stt.unload_after_minutes" { return [if value == "off" { removal(path.clone()) } else { set_to(path.clone(), known_json(value)) }] }
     if id == "server" { return use_server(root, value) }
     if path.len() == 3 && path[0] == "keys" && path[2] == "action" {
         let mode = at("keys.${path[1]}.mode")

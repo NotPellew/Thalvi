@@ -263,7 +263,7 @@ priv fn listening(s: App, gnome: bool) -> Vec<Group> {
 pub fn key_hint(action: str, mode: str) -> str {
     match (action, mode) {
         ("audio", _) => "Hold to record. Let go to paste the WAV."
-        ("paste_last", _) => "Press to paste the last dictation where you are typing."
+        ("paste_last", _) => "Tap to paste the last one. Hold to pick."
         ("write", "hold") => "Hold to speak. Release to write and paste."
         ("write", "toggle") => "Press to speak, again to write and paste."
         ("write", "start") => "Press to start a writing instruction."
@@ -314,6 +314,14 @@ priv fn recognition(s: App, gnome: bool) -> Vec<Group> {
                 warning: text_at(s.live.news, at("status.limit"), "")
             } },
         ] },
+        Group { title: "Memory", items: [.Row { row: Row {
+            id: "stt.unload_after_minutes", title: "Free memory when idle", hints: ["Unloads the speech and writing models."]
+            control: .Choice {
+                path: at("stt.unload_after_minutes"), picked: number_at(s.store.used, at("stt.unload_after_minutes"), "off")
+                options: [("off", "Off"), ("5", "5 minutes"), ("15", "15 minutes"), ("30", "30 minutes"), ("60", "60 minutes")]
+            }
+            state: if s.live.running && flag_at(s.live.news, at("status.unloaded"), false) { "Speech model: unloaded to free memory. It loads on your next dictation." } else { "" }
+        } }] },
     ]
 }
 
@@ -368,7 +376,7 @@ priv fn providers(s: App) -> Vec<Group> {
     let url = text_at(used, at("writing.url"), "")
     let model = text_at(used, at("writing.model"), "")
     let where_ = if url.is_empty() || model.is_empty() { "$url$model" } else { "$url · $model" }
-    let key = !text_at(used, at("writing.api_key"), "").is_empty()
+    let key = has_key(lookup(used, ["writing"]) ?? .Null)
     let writing: Vec<Item> = [item("writing.source", "Local or server", ["Run writing on this computer", "or a hosted service."], .Choice {
         path: [], options: [("manual", "On a server"), ("local", "On this computer")], picked: if local { "local" } else { "manual" }
     })]
@@ -382,7 +390,7 @@ priv fn providers(s: App) -> Vec<Group> {
             rows: [
                 Row { id: "writing.url", title: "Writing endpoint address", hints: ["Send writing requests to this server address."], control: .Text { field: field_at("writing.url", .Writing), saved: url, hint: "http://127.0.0.1:8000/v1" }, stacks: true },
                 Row { id: "writing.model", title: "Model on this server", hints: ["Choose which writing model the server uses."], control: .Text { field: field_at("writing.model", .Writing), saved: model, hint: "" }, stacks: true },
-                Row { id: "writing.api_key", title: "Writing API key", hints: ["The API key the writing server requires.", "Blank keeps the saved key."], control: .WritingKey, stacks: true },
+                Row { id: "writing.api_key", title: "Writing API key", hints: ["The API key the writing server requires.", "Kept in the ${keyring_name()}. Blank keeps the saved key."], control: .WritingKey, stacks: true, warning: key_warning(lookup(used, ["writing"]) ?? .Null) },
             ]
         })
     }
@@ -449,7 +457,7 @@ priv fn history(s: App) -> Vec<Group> {
         ] },
         Group { title: "Saved dictations", items: [
             wide("history.entries", "Recent dictations", "Newest first. Deleting takes effect at once.", "", .History),
-            item("history.clear", "Clear history", ["Deletes every saved entry and a damaged file."], .ClearHistory),
+            item("history.clear", "Clear history", ["Deletes entries, recordings and a damaged file."], .ClearHistory),
         ] },
         Group { title: "Diagnostic recordings", items: [
             flag_item(s, "recordings.metrics", false, "Metrics recording", ["Stats on when and how you dictate; kept locally."]),

@@ -1,0 +1,30 @@
+/// The screen lock: nothing is heard, pasted or started behind it, and what it stopped is told after the unlock.
+namespace thalvi
+
+pub extern service ScreenSys {
+    /// Has a thread follow the lock. What it knew last stays when the desktop stops telling.
+    fn screen_watch() = "thalvi_screen_watch"
+    /// How often the screen was locked and unlocked so far: odd while it is locked.
+    fn screen_changes() -> u32 = "thalvi_screen_changes"
+}
+
+pub fn is_locked() -> bool needs { ScreenSys } { ScreenSys.screen_changes() % 2 == 1 }
+
+/// The screen when something began, which must have been while it was unlocked.
+@derive(Copy)
+pub struct Unlocked { priv changes: u32 }
+
+pub fn Unlocked.now() -> Unlocked needs { ScreenSys } { Unlocked { changes: ScreenSys.screen_changes() } }
+
+/// Whether the screen was locked since, also when it is unlocked again.
+pub fn Unlocked.over(u: Unlocked) -> bool needs { ScreenSys } { ScreenSys.screen_changes() != u.changes }
+
+/// The screen was locked while something went on.
+@derive(Copy)
+pub struct ScreenLocked {}
+
+pub const LOCKED_NOTE: str = "Your recording stopped because you locked your screen. Start again if you want to go on."
+pub const LOCKED_KEPT: str = "Your recording stopped because you locked your screen. The words so far are in Last dictation. Start again if you want to go on."
+pub const LOCKED_PASTE: str = "Thalvi stopped pasting because you locked your screen. Part of the text may already be in the window. The whole text is in Last dictation."
+pub const LOCKED_UNPASTED: str = "Nothing was pasted, because you locked your screen. The whole text is in Last dictation."
+pub const LOCKED_CLIP: str = "Your recording stopped because you locked your screen. It is on the clipboard."
