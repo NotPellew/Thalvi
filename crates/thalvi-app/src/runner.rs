@@ -20,7 +20,6 @@ use thalvi_desktop::host::{
 use thalvi_desktop::learn::{FieldLimit, Learning};
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::models::ListedSpeech;
-use thalvi_desktop::secondary::endpoint_client;
 use thalvi_desktop::speech_device::SpeechDevices;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::LocalSet;
@@ -196,12 +195,17 @@ impl EngineLink {
                     .enable_all()
                     .build()
                     .map_err(|error| format!("Thalvi could not start: {error}"));
-                let http =
-                    endpoint_client().map_err(|error| format!("Thalvi could not start: {error}"));
-                let (runtime, http) = match runtime.and_then(|runtime| Ok((runtime, http?))) {
-                    Ok(started) => started,
+                let runtime = match runtime {
+                    Ok(runtime) => runtime,
                     Err(message) => {
                         let _ = ready_tx.send(Err(message));
+                        return;
+                    }
+                };
+                let http = match thalvi_desktop::secondary::provider_client() {
+                    Ok(http) => http,
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(format!("Thalvi could not start: {error}")));
                         return;
                     }
                 };

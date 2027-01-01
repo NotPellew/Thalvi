@@ -4,6 +4,7 @@ use std::{fmt, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
+use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -32,27 +33,32 @@ pub(crate) fn base_url(url: &str) -> Option<String> {
     .then(|| parsed.as_str().trim_end_matches('/').to_string())
 }
 
-/// The client for requests to the endpoints in Settings. It follows a redirect to an `http` address
-/// only on the same host and never from `https`: a 307 or 308 would send the recording or the words
-/// again, unencrypted, to where the user did not choose to send them that way.
+/// Whether `to` is on the server that answered for `from`: the same host and port, or its `https`
+/// side. [`reqwest::Url::port`] is `None` for a scheme's own port, so 80 to 443 counts as the same.
+fn same_server(from: &reqwest::Url, to: &reqwest::Url) -> bool {
+    from.host() == to.host()
+        && from.port() == to.port()
+        && (from.scheme() == to.scheme() || to.scheme() == "https")
+}
+
+/// The client that sends captures and words to the servers named in Settings. It follows a redirect
+/// only on the same server; any other redirect is the answer, and fails by its status.
 ///
 /// # Errors
-/// Fails when the TLS backend cannot start.
-pub fn endpoint_client() -> reqwest::Result<reqwest::Client> {
-    let redirects = reqwest::redirect::Policy::custom(|attempt| {
-        let next = attempt.url();
-        let chosen = next.scheme() == "https"
-            || attempt
-                .previous()
-                .iter()
-                .all(|url| url.scheme() == "http" && url.host() == next.host());
-        if chosen {
-            reqwest::redirect::Policy::default().redirect(attempt)
+/// The system's TLS or resolver setup could not be loaded.
+pub fn provider_client() -> reqwest::Result<reqwest::Client> {
+    let policy = Policy::custom(|attempt| {
+        let stays = attempt
+            .previous()
+            .last()
+            .is_some_and(|from| same_server(from, attempt.url()));
+        if stays {
+            Policy::default().redirect(attempt)
         } else {
             attempt.stop()
         }
     });
-    reqwest::Client::builder().redirect(redirects).build()
+    reqwest::Client::builder().redirect(policy).build()
 }
 
 /// Why a speech server's settings were refused.
@@ -615,4 +621,30 @@ async fn transcribe_chat(
     tokio::time::timeout(request_timeout(frames.len()), exchange)
         .await
         .map_err(|_| SecondaryError::Timeout)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_server;
+
+    #[test]
+    fn a_redirect_stays_only_on_the_same_host_and_port_and_never_leaves_https() {
+        let rows = [
+            ("http://nas:8000/v1/a", "http://nas:8000/b", true),
+            ("https://nas/v1/a", "https://NAS:443/v1/a/", true),
+            ("http://nas/v1/a", "https://nas/v1/a", true),
+            ("http://nas:8000/v1/a", "https://nas:8000/v1/a", true),
+            ("https://nas/v1/a", "http://nas/v1/a", false),
+            ("https://nas:8000/v1/a", "http://nas:8000/v1/a", false),
+            ("http://nas:8000/v1/a", "http://nas:9000/v1/a", false),
+            ("http://nas:8000/v1/a", "https://nas/v1/a", false),
+            ("https://api.example/v1/a", "https://example/v1/a", false),
+            ("https://api.example/v1/a", "https://127.0.0.1/v1/a", false),
+            ("http://localhost:8000/a", "http://127.0.0.1:8000/a", false),
+        ];
+        for (from, to, stays) in rows {
+            let url = |text| reqwest::Url::parse(text).expect("a URL");
+            assert_eq!(same_server(&url(from), &url(to)), stays, "{from} to {to}");
+        }
+    }
 }
