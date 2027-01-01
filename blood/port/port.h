@@ -21,6 +21,11 @@ void port_unlock(void);
 // Wakes everyone in `port_wait`, which is called with the lock held and has it again when it returns. Negative `ms` has no end.
 void port_wake(void);
 void port_wait(int ms);
+// Runs `work` on a thread of its own that nobody waits for; false when there is none to be had.
+bool port_start(void (*work)(void *), void *with);
+// Reads the whole regular file at `path`, which ends with a zero, into memory that `free` gives back. Its length, or one of the
+// numbers of `thalvi_port_file`. May take as long as a server that is gone.
+int64_t port_file(const char *path, size_t length, uint64_t most, char **bytes);
 
 // --- What `port.c` provides.
 

@@ -2,6 +2,7 @@
 // is not Thalvi's, so that a command for one of the two never reaches the other.
 #include "../port/port.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -48,6 +49,51 @@ void port_wait(int ms) {
     if (ms < 0) { pthread_cond_wait(&woken, &lock); return; }
     uint64_t end = port_now() + (uint64_t)ms;
     pthread_cond_timedwait(&woken, &lock, &(struct timespec){.tv_sec = (time_t)(end / 1000), .tv_nsec = (long)(end % 1000) * 1000000});
+}
+
+typedef struct { void (*work)(void *); void *with; } start_t;
+
+static void *started(void *given) {
+    start_t start = *(start_t *)given;
+    free(given);
+    start.work(start.with);
+    return nullptr;
+}
+
+bool port_start(void (*work)(void *), void *with) {
+    sigset_t all, before;
+    pthread_t thread;
+    start_t *start = malloc(sizeof *start);
+    if (!start) return false;
+    *start = (start_t){work, with};
+    // The app takes the signals that end it (`tray_linux.c`).
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &before);
+    int err = pthread_create(&thread, nullptr, started, start);
+    pthread_sigmask(SIG_SETMASK, &before, nullptr);
+    if (err != 0) { free(start); return false; }
+    pthread_detach(thread);
+    return true;
+}
+
+int64_t port_file(const char *path, size_t, uint64_t most, char **bytes) {
+    struct stat info;
+    // Without the flag, opening a pipe that nobody writes to would wait for a writer.
+    int file = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
+    if (file < 0) return errno == ENOENT || errno == ENOTDIR ? -1 : -2;
+    int64_t size = -2;
+    if (fstat(file, &info) == 0) size = !S_ISREG(info.st_mode) ? -3 : (uint64_t)info.st_size > most ? -5 : info.st_size;
+    if (size >= 0 && !(*bytes = malloc((size_t)size + 1))) size = -2;
+    int64_t got = 0;
+    while (size > got) {
+        ssize_t more = read(file, *bytes + got, (size_t)(size - got));
+        if (more < 0 && errno == EINTR) continue;
+        if (more < 0) size = -2;
+        if (more <= 0) break;
+        got += more;
+    }
+    close(file);
+    return size < 0 ? size : got;
 }
 
 // A connection is its descriptor plus one, so that none is a null pointer.

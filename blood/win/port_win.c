@@ -2,6 +2,7 @@
 // is not Thalvi's, so that a command for one of the two never reaches the other.
 #include "../port/port.h"
 #include "account_win.h"
+#include <stdlib.h>
 
 enum { BUFFER = 64 * 1024, FIRST_PAUSE_MS = 10, LAST_PAUSE_MS = 1000, STOP_MS = 2000 };
 
@@ -18,6 +19,52 @@ void port_lock(void) { AcquireSRWLockExclusive(&lock); }
 void port_unlock(void) { ReleaseSRWLockExclusive(&lock); }
 void port_wake(void) { WakeAllConditionVariable(&woken); }
 void port_wait(int ms) { SleepConditionVariableSRW(&woken, &lock, ms < 0 ? INFINITE : (DWORD)ms, 0); }
+
+typedef struct { void (*work)(void *); void *with; } start_t;
+
+static DWORD WINAPI started(void *given) {
+    start_t start = *(start_t *)given;
+    HeapFree(GetProcessHeap(), 0, given);
+    start.work(start.with);
+    return 0;
+}
+
+bool port_start(void (*work)(void *), void *with) {
+    start_t *start = HeapAlloc(GetProcessHeap(), 0, sizeof *start);
+    if (!start) return false;
+    *start = (start_t){work, with};
+    HANDLE thread = CreateThread(nullptr, 0, started, start, 0, nullptr);
+    if (!thread) { HeapFree(GetProcessHeap(), 0, start); return false; }
+    CloseHandle(thread);
+    return true;
+}
+
+int64_t port_file(const char *path, size_t length, uint64_t most, char **bytes) {
+    BY_HANDLE_FILE_INFORMATION info;
+    wchar_t *name = calloc(length + 1, sizeof *name);
+    if (!name || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, (int)length, name, (int)length) == 0) { free(name); return -2; }
+    // The path may name a pipe, whose server may learn who asks but not act as them, or a folder, which opens only with a flag.
+    HANDLE file = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    DWORD error = GetLastError();
+    free(name);
+    if (file == INVALID_HANDLE_VALUE) return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? -1 : -2;
+    int64_t size = GetFileType(file) != FILE_TYPE_DISK ? -3 : -2;
+    if (size == -2 && GetFileInformationByHandle(file, &info)) {
+        size = (int64_t)((uint64_t)info.nFileSizeHigh << 32 | info.nFileSizeLow);
+        if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) size = -3;
+        else if ((uint64_t)size > most) size = -5;
+    }
+    if (size >= 0 && !(*bytes = malloc((size_t)size + 1))) size = -2;
+    int64_t got = 0;
+    while (size > got) {
+        DWORD more = 0;
+        if (!ReadFile(file, *bytes + got, size - got < BUFFER ? (DWORD)(size - got) : BUFFER, &more, nullptr)) size = -2;
+        if (more == 0) break;
+        got += more;
+    }
+    CloseHandle(file);
+    return size < 0 ? size : got;
+}
 
 static pipe_t *pipe_of(HANDLE handle) {
     if (handle == INVALID_HANDLE_VALUE) return nullptr;

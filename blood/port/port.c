@@ -251,3 +251,78 @@ int64_t thalvi_port_ask(const char *folder, size_t folder_length, const char *re
     port_hang_up(line);
     return why;
 }
+
+// --- Files that another program names. Opening one can take as long as the server it is on does, so a thread does it that can
+// be left behind.
+
+enum { READERS = 4 };
+
+typedef struct {
+    enum { GOING, OVER, LEFT } state;
+    uint64_t most;
+    int64_t result;
+    char *bytes;
+    size_t length;
+    char path[];
+} file_t;
+
+static int readers;
+static file_t *read_file;
+
+static void drop_file(file_t *file) {
+    free(file->bytes);
+    free(file);
+}
+
+static void read_it(void *given) {
+    file_t *file = given;
+    file->result = port_file(file->path, file->length, file->most, &file->bytes);
+    port_lock();
+    readers--;
+    bool left = file->state == LEFT;
+    if (!left) file->state = OVER;
+    port_wake();
+    port_unlock();
+    if (left) drop_file(file);
+}
+
+// Reads a regular file of at most `most` bytes for `thalvi_port_file_take` and returns its length. -1 when there is none, -2
+// when it cannot be read, -3 when it is no regular file, -4 when it took longer than `ms` or the app ends, -5 when it is
+// larger, and -6 when too many are still being read. One caller at a time.
+int64_t thalvi_port_file(const char *path, size_t length, uint64_t most, int32_t ms) {
+    uint64_t end = port_now() + (uint64_t)ms, now;
+    file_t *file = calloc(1, sizeof *file + length + 1);
+    if (!file) return -2;
+    memcpy(file->path, path, length);
+    file->length = length;
+    file->most = most;
+    port_lock();
+    bool may = taking && readers < READERS;
+    if (may) readers++;
+    port_unlock();
+    if (!may) { free(file); return -6; }
+    if (!port_start(read_it, file)) {
+        port_lock();
+        readers--;
+        port_unlock();
+        free(file);
+        return -6;
+    }
+    port_lock();
+    while (taking && file->state == GOING && (now = port_now()) < end) port_wait((int)(end - now));
+    bool over = file->state == OVER;
+    if (!over) file->state = LEFT;
+    port_unlock();
+    if (!over) return -4;
+    int64_t result = file->result;
+    if (result < 0) { drop_file(file); return result; }
+    read_file = file;
+    return result;
+}
+
+void thalvi_port_file_take(char *out, size_t room) {
+    if (!read_file) return;
+    memcpy(out, read_file->bytes, (size_t)read_file->result < room ? (size_t)read_file->result : room);
+    drop_file(read_file);
+    read_file = nullptr;
+}
