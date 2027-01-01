@@ -71,9 +71,9 @@ enum Says {
     Fails,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The word confidence scores a scripted realtime backend sends with a final.
+#[derive(Clone, Copy)]
 enum Scores {
-    Absent,
     Valid,
     Mismatch,
     OutOfRange,
@@ -85,8 +85,8 @@ struct Plan {
     hold: Hold,
     /// A buffered backend that can show text before the end does so.
     preview: bool,
-    /// What word confidence scores the realtime scripted backend sends with a final.
-    scores: Scores,
+    /// `None` sends no list; only a backend with `scripted_scores` reads it.
+    scores: Option<Scores>,
 }
 
 impl Plan {
@@ -94,7 +94,7 @@ impl Plan {
         says: Says::Words,
         hold: Hold::No,
         preview: false,
-        scores: Scores::Absent,
+        scores: None,
     };
     const HELD: Self = Self {
         hold: Hold::Answer,
@@ -826,52 +826,21 @@ fn final_text(events: &[RecognizerEvent]) -> Result<&FinalTranscript, String> {
         .ok_or_else(|| format!("no final came in {events:?}"))
 }
 
-async fn a_valid_word_score_list_is_carried_with_the_final<A: Adapter>(adapter: &A) -> Check {
-    let planned = Plan {
-        scores: Scores::Valid,
-        ..Plan::HELD
-    };
-    let dictation = dictate_with(adapter, Said::Words, planned).await?;
-    let text = final_text(&dictation.events)?;
+async fn a_final_carries_word_scores_only_from_a_valid_list<A: Adapter>(adapter: &A) -> Check {
     let words = adapter.words().one_stretch;
     let expected = final_text(&words)?.text();
-    ensure!(
-        text.text() == expected,
-        "the final text was {:?}, expected {expected:?}",
-        text.text()
-    );
-    if A::scripted_scores() {
-        ensure!(
-            text.scores() == Some(&[0.9, 0.8, 0.7][..]),
-            "the final carried scores {:?}, expected one score per word",
-            text.scores()
-        );
-    } else {
-        ensure!(
-            text.scores().is_none(),
-            "the final carried scores {:?} from a session that has none",
-            text.scores()
-        );
-    }
-    Ok(())
-}
-
-async fn invalid_word_score_lists_are_dropped<A: Adapter>(adapter: &A) -> Check {
-    if !A::scripted_scores() {
-        return Ok(());
-    }
-    let words = adapter.words().one_stretch;
-    let expected = final_text(&words)?.text();
-    for (case, scores) in [
-        ("no list", Scores::Absent),
-        ("words that differ", Scores::Mismatch),
-        ("a score outside 0 to 1", Scores::OutOfRange),
+    let valid = A::scripted_scores().then_some(&[0.9, 0.8, 0.7][..]);
+    for (case, sent, scores) in [
+        ("a valid list", Some(Scores::Valid), valid),
+        ("no list", None, None),
+        ("words that differ", Some(Scores::Mismatch), None),
+        ("a score outside 0 to 1", Some(Scores::OutOfRange), None),
     ] {
-        let planned = Plan {
-            scores,
+        let plan = Plan {
+            scores: sent,
             ..Plan::HELD
         };
-        let dictation = dictate_with(adapter, Said::Words, planned).await?;
+        let dictation = dictate_with(adapter, Said::Words, plan).await?;
         let text = final_text(&dictation.events)?;
         ensure!(
             text.text() == expected,
@@ -879,8 +848,8 @@ async fn invalid_word_score_lists_are_dropped<A: Adapter>(adapter: &A) -> Check 
             text.text()
         );
         ensure!(
-            text.scores().is_none(),
-            "{case}: the final carried scores {:?}",
+            text.scores() == scores,
+            "{case}: the final carried scores {:?}, expected {scores:?}",
             text.scores()
         );
     }
@@ -1068,15 +1037,8 @@ async fn rows<A: Adapter>(adapter: &A) -> Report {
     report
         .row(
             Applies::Every,
-            "a valid word score list is carried with the final",
-            a_valid_word_score_list_is_carried_with_the_final(adapter),
-        )
-        .await;
-    report
-        .row(
-            Applies::Every,
-            "invalid word score lists are dropped",
-            invalid_word_score_lists_are_dropped(adapter),
+            "a final carries word scores only from a valid list",
+            a_final_carries_word_scores_only_from_a_valid_list(adapter),
         )
         .await;
     report

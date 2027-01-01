@@ -19,7 +19,7 @@ use super::{Adapter, Counters, EndsWithTest, Hold, Opened, Plan, Says, Scores, V
 
 pub(super) struct Realtime;
 
-fn message(event: RecognizerEvent, scores: Scores) -> Option<Message> {
+fn message(event: RecognizerEvent, scores: Option<Scores>) -> Option<Message> {
     let (kind, text) = match event {
         RecognizerEvent::Partial(text) => ("transcript", text),
         RecognizerEvent::Final(text) => ("speechComplete", text.text().to_owned()),
@@ -27,7 +27,9 @@ fn message(event: RecognizerEvent, scores: Scores) -> Option<Message> {
     };
     let mut body =
         json!({"type": kind, "turnId": "turn-0", "transcript": text.as_str(), "lengthStop": true});
-    if kind == "speechComplete" && scores != Scores::Absent {
+    if kind == "speechComplete"
+        && let Some(scores) = scores
+    {
         let words: Vec<Value> = text
             .split_whitespace()
             .enumerate()
@@ -36,7 +38,6 @@ fn message(event: RecognizerEvent, scores: Scores) -> Option<Message> {
                     Scores::Valid => (word.to_owned(), [0.9, 0.8, 0.7][index % 3]),
                     Scores::Mismatch => (format!("{word}?"), 0.5),
                     Scores::OutOfRange => (word.to_owned(), 1.5),
-                    Scores::Absent => (word.to_owned(), 0.5),
                 };
                 json!({"word": word, "confidence": confidence})
             })

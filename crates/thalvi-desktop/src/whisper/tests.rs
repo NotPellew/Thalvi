@@ -2408,7 +2408,8 @@ mod real {
         let Ok(RecognizerEvent::Final(spoken)) = result else {
             panic!("expected a final transcript, received {result:?}");
         };
-        let expected = "okay quick note bitte schick den quartalsbericht bis freitagnachmittag an das ganze team und erinnere alle daran dass das treffen auf dienstag verschoben wurde";
+        let expected = "okay quick note bitte schick den quartalsbericht bis freitagnachmittag an das ganze team \
+            und erinnere alle daran dass das treffen auf dienstag verschoben wurde";
         assert!(
             spoken
                 .text()

@@ -19,15 +19,6 @@ pub struct FinalTranscript {
 }
 
 impl FinalTranscript {
-    /// A transcript without word confidence scores.
-    #[must_use]
-    pub fn new(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            scores: None,
-        }
-    }
-
     /// A transcript with one confidence per whitespace-separated word of `text`, or `None`
     /// when the number of scores does not match the number of words.
     #[must_use]
@@ -55,13 +46,13 @@ impl FinalTranscript {
 
 impl From<String> for FinalTranscript {
     fn from(text: String) -> Self {
-        Self::new(text)
+        Self { text, scores: None }
     }
 }
 
 impl From<&str> for FinalTranscript {
     fn from(text: &str) -> Self {
-        Self::new(text)
+        text.to_owned().into()
     }
 }
 
@@ -287,7 +278,9 @@ fn close_error(frame: Option<&CloseFrame>) -> Error {
 /// Parses one recognizer text frame; ignored frames return `None`.
 #[must_use]
 pub fn parse_event(text: &str) -> Option<Result<Event, Error>> {
-    let value: Value = match serde_json::from_str(text) {
+    let value: Value = match serde_json::from_str(text)
+        .or_else(|error| serde_json::from_str(&null_non_finite(text)).map_err(|_| error))
+    {
         Ok(value) => value,
         Err(error) => {
             return Some(Err(Error::Protocol(format!(
@@ -308,22 +301,15 @@ pub fn parse_event(text: &str) -> Option<Result<Event, Error>> {
         Some("transcript") => Some(Ok(Event::Partial { text: transcript() })),
         Some("speechComplete") => {
             let text = transcript();
-            let transcript = match word_scores(&value, &text) {
-                Ok(Some(scores)) => {
-                    tracing::info!("accepted word confidence scores");
-                    FinalTranscript {
-                        text,
-                        scores: Some(scores),
-                    }
-                }
-                Ok(None) => FinalTranscript::new(text),
-                Err(reason) => {
-                    tracing::warn!("dropped word confidence scores: {reason}");
-                    FinalTranscript::new(text)
-                }
-            };
+            let scores = word_scores(&value, &text).unwrap_or_else(|reason| {
+                tracing::warn!("dropped word confidence scores: {reason}");
+                None
+            });
+            if scores.is_some() {
+                tracing::info!("accepted word confidence scores");
+            }
             Some(Ok(Event::SpeechComplete {
-                transcript,
+                transcript: FinalTranscript { text, scores },
                 length_stop: length_stop(&value),
             }))
         }
@@ -336,6 +322,32 @@ pub fn parse_event(text: &str) -> Option<Result<Event, Error>> {
         })),
         _ => None,
     }
+}
+
+/// Replaces each number outside a string that is not finite with `null`: Python's `json.dumps`
+/// writes `NaN` and `Infinity` bare, and `serde_json` refuses those and `1e400` with the whole frame.
+fn null_non_finite(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let (mut quoted, mut escaped, mut bare_from) = (false, false, 0);
+    for character in text.chars() {
+        if !quoted && !character.is_ascii_alphanumeric() && !matches!(character, '+' | '-' | '.') {
+            if kept[bare_from..]
+                .parse::<f64>()
+                .is_ok_and(|number| !number.is_finite())
+            {
+                kept.truncate(bare_from);
+                kept.push_str("null");
+            }
+            bare_from = kept.len() + character.len_utf8();
+        }
+        kept.push(character);
+        if character == '"' && !escaped {
+            quoted = !quoted;
+            bare_from = kept.len();
+        }
+        escaped = character == '\\' && !escaped;
+    }
+    kept
 }
 
 /// Reads the optional `words` list of a completed transcript; `Ok(None)` when absent, else the
@@ -406,9 +418,10 @@ mod tests {
             (
                 "speechComplete",
                 Event::SpeechComplete {
-                    transcript: FinalTranscript::new(
-                        server["speechComplete"]["transcript"].as_str().unwrap(),
-                    ),
+                    transcript: server["speechComplete"]["transcript"]
+                        .as_str()
+                        .unwrap()
+                        .into(),
                     length_stop: false,
                 },
             ),
@@ -422,22 +435,20 @@ mod tests {
             (
                 "speechCompleteLengthStop",
                 Event::SpeechComplete {
-                    transcript: FinalTranscript::new(
-                        server["speechCompleteLengthStop"]["transcript"]
-                            .as_str()
-                            .unwrap(),
-                    ),
+                    transcript: server["speechCompleteLengthStop"]["transcript"]
+                        .as_str()
+                        .unwrap()
+                        .into(),
                     length_stop: true,
                 },
             ),
             (
                 "speechCompleteWrongType",
                 Event::SpeechComplete {
-                    transcript: FinalTranscript::new(
-                        server["speechCompleteWrongType"]["transcript"]
-                            .as_str()
-                            .unwrap(),
-                    ),
+                    transcript: server["speechCompleteWrongType"]["transcript"]
+                        .as_str()
+                        .unwrap()
+                        .into(),
                     length_stop: false,
                 },
             ),
@@ -511,6 +522,18 @@ mod tests {
                 r#"{"type":"speechComplete","transcript":"Hello there.","words":[{"word":"Hello","confidence":0.9},{"word":"there.","confidence":1.4}]}"#,
             ),
             (
+                "a confidence overflows",
+                r#"{"type":"speechComplete","transcript":"Hello there.","words":[{"word":"Hello","confidence":-1e400},{"word":"there.","confidence":0.4}]}"#,
+            ),
+            (
+                "a confidence is a bare NaN",
+                r#"{"type":"speechComplete","transcript":"Hello there.","words":[{"word":"Hello","confidence":0.9},{"word":"there.","confidence":NaN}]}"#,
+            ),
+            (
+                "a confidence is a bare -Infinity",
+                r#"{"type":"speechComplete","transcript":"Hello there.","words":[{"word":"Hello","confidence": -Infinity },{"word":"there.","confidence":0.4}]}"#,
+            ),
+            (
                 "a confidence is negative",
                 r#"{"type":"speechComplete","transcript":"Hello there.","words":[{"word":"Hello","confidence":-0.1},{"word":"there.","confidence":0.4}]}"#,
             ),
@@ -519,11 +542,22 @@ mod tests {
             assert_eq!(
                 parse_event(frame).map(Result::unwrap),
                 Some(Event::SpeechComplete {
-                    transcript: FinalTranscript::new("Hello there."),
+                    transcript: "Hello there.".into(),
                     length_stop: false,
                 }),
                 "{case}"
             );
         }
+        assert_eq!(
+            parse_event(
+                r#"{"type":"speechComplete","transcript":"Say \"NaN, 1e400\" \\","words":[{"word":"Say","confidence":NaN}]}"#
+            )
+            .map(Result::unwrap),
+            Some(Event::SpeechComplete {
+                transcript: r#"Say "NaN, 1e400" \"#.into(),
+                length_stop: false,
+            }),
+            "a number spelled inside the transcript stays"
+        );
     }
 }
