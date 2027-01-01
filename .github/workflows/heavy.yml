@@ -32,7 +32,6 @@ env:
 
 jobs:
   start:
-    name: start
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -75,7 +74,6 @@ jobs:
           echo "superseded=$superseded" >> "$GITHUB_OUTPUT"
 
   ci:
-    name: ci
     needs: start
     if: needs.start.outputs.superseded == 'false' && (inputs.scope || 'all') != 'update-ab'
     uses: ./.github/workflows/ci.yml
@@ -83,7 +81,6 @@ jobs:
       scope: ${{ inputs.scope || 'all' }}
 
   explore:
-    name: explore
     needs: start
     if: needs.start.outputs.superseded == 'false' && contains(fromJSON('["all", "desktop-ui"]'), inputs.scope || 'all')
     runs-on: ubuntu-latest
@@ -108,7 +105,6 @@ jobs:
           EXPLORE_SEED=$seed npm run explore --prefix crates/thalvi-app/ui
 
   fuzz:
-    name: fuzz
     needs: start
     if: needs.start.outputs.superseded == 'false' && github.event_name != 'push' && (inputs.scope || 'all') == 'all'
     runs-on: ubuntu-latest
@@ -216,14 +212,7 @@ jobs:
         shell: bash
         run: |
           cargo build --release --locked -p thalvi-app
-          mkdir -p crates/thalvi-app/helpers/webgpu
-          for dll in webgpu_dawn.dll dxcompiler.dll; do
-            src="target/release/$dll"
-            if [[ ! -f $src && -n ${LOCALAPPDATA:-} ]]; then
-              src=$(find "$LOCALAPPDATA/ort.pyke.io" -name "$dll" -type f 2>/dev/null | head -n 1 || true)
-            fi
-            cp "$src" "crates/thalvi-app/helpers/webgpu/$dll"
-          done
+          .github/scripts/stage-windows-webgpu
       # One step per fixture stage (#1230): GitHub keeps step start times even when a frozen runner loses its log.
       - name: build signed package A
         if: runner.os == 'Windows'
@@ -406,7 +395,6 @@ jobs:
           retention-days: 7
 
   verified:
-    name: verified
     needs: [start, ci, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
     if: >-
       !cancelled() &&
@@ -443,7 +431,6 @@ jobs:
           echo "verified now points at $GITHUB_SHA." | tee -a "$GITHUB_STEP_SUMMARY"
 
   report:
-    name: report
     needs: [start, ci, explore, fuzz, update-ab, upgrade-from-release, e2e-linux]
     # A job that hits its time limit ends as cancelled, which failure() ignores.
     if: >-

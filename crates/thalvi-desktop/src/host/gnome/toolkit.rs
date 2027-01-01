@@ -19,6 +19,12 @@ pub trait Toolkit: Send + Sync {
     /// Why the clipboard could not be set.
     fn set_clipboard(&self, text: &str) -> Result<(), HostError>;
 
+    /// Puts the file at `uri` on the CLIPBOARD selection.
+    ///
+    /// # Errors
+    /// Why the clipboard could not be set.
+    fn set_clipboard_file(&self, uri: &str) -> Result<(), HostError>;
+
     /// The top of the primary monitor's work area, below the panel, in logical pixels.
     ///
     /// # Errors
@@ -48,6 +54,26 @@ impl Toolkit for Gtk {
             }
             gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text(&text);
             Ok(())
+        })
+        .unwrap_or_else(|()| Err(unanswered()))
+    }
+
+    fn set_clipboard_file(&self, uri: &str) -> Result<(), HostError> {
+        let uri = uri.to_owned();
+        run_on(&MainContext::default(), LIMIT, move || {
+            if !gtk::is_initialized_main_thread() {
+                return Err(not_ready());
+            }
+            let list = gtk::TargetEntry::new("text/uri-list", gtk::TargetFlags::empty(), 0);
+            let offered = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_with_data(
+                &[list],
+                move |_, data, _| {
+                    data.set_uris(&[&uri]);
+                },
+            );
+            offered.then_some(()).ok_or_else(|| {
+                HostError::NothingTyped("The clipboard could not take the recording.".to_owned())
+            })
         })
         .unwrap_or_else(|()| Err(unanswered()))
     }

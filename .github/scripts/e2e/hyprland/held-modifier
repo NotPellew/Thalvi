@@ -1,49 +1,14 @@
 #!/usr/bin/env bash
 # Proof for #780: does a paste still land as the dictated text while a second
 # virtual keyboard holds a modifier, on a strictly hosted Hyprland?
+# See .agents/skills/verify-thalvi/desktop.md, "Paste with a held modifier
+# (Hyprland, issue #780)" for the rig, targets, tools and proof cases.
 #
 #   .github/scripts/e2e/hyprland/held-modifier BIN OUT_DIR
 #
 # BIN is a thalvi-desktop debug build with libwebgpu_dawn.so beside it (see
-# .agents/skills/verify-thalvi/desktop.md, "Build the commit"). OUT_DIR receives
-# the measured table, per-case read-backs, the isolation proof and rig logs.
-#
-# The rig is the verify-thalvi nested Hyprland (headless KWin in a bwrap
-# sandbox, `thalvi-desktop-rig up`): nothing here touches the active desktop.
-# The targets are test targets only: the rig's victim terminal (foot, logging
-# every byte to typed.txt) and a minimal GTK 4 text field (gtk-field.py next to
-# this script) that logs every buffer change and clears on SIGUSR1. Each case
-# focuses one target, holds Ctrl, Alt or Shift down with a second virtual
-# keyboard, feeds the committed fixture (.github/scripts/e2e/fixtures/
-# dictation-feed.wav: wake word, the dictation, "paste that") through
-# `ctl feed`, and reads what the target received. The wake word starts the
-# capture and binds the focused window; "paste that" delivers it with
-# Hyprland's sendshortcut paste (Ctrl+V, or Ctrl+Shift+V into a terminal).
-#
-# The hold tool is vkhold.c (next to this script), built at run time: a virtual
-# keyboard that uploads the seat's own keymap. wtype cannot hold for this test
-# — it uploads a minimal keymap built from the keys it types (measured 1509
-# bytes without text, 1544 with, against the seat's 34206 on Hyprland 0.53.3),
-# and targets then cannot decode sendshortcut keys against it, so a wtype hold
-# measures wtype's keymap, not the modifier. One table row keeps a wtype hold
-# to record that artifact. Building the tools needs wayland-scanner, a C compiler
-# and the wayland-client dev files.
-#
-# Rows: "none" (no second keyboard), "keyboard" (second keyboard, full keymap,
-# no modifier held — separates the keyboard's presence from the modifier),
-# Ctrl/Alt/Shift (held with vkhold), and "Ctrl via wtype" (the stub-keymap
-# artifact). A compositor probe A/B/A tests `sendshortcut` itself with and
-# without each keyboard, recorded in OUT_DIR/compositor-probe.txt.
-#
-# A connected keyboard is not proof a modifier is held, so each proof case also
-# asserts the real state: modwatch.c (built at run time like vkhold) maps a tiny
-# window and logs the seat's modifier mask as Wayland events; focusing it samples
-# the state at that moment. The expected mask must be observed before the feed
-# and again after delivery, before the hold is released — a hold that never
-# holds, or dies before the paste, is a rig error and fails the run. The samples
-# are recorded in OUT_DIR/held-state.txt. The wtype row keeps no assertion: its
-# artifact is the keymap, not the modifier. vkhold releases its key and zeroes
-# the modifiers on SIGTERM, so no later window is told a key is still down.
+# desktop.md, "Build the commit"). OUT_DIR receives the measured table,
+# per-case read-backs, the isolation proof and rig logs.
 #
 # HELD_TARGETS and HELD_MODS (space-separated) override the default matrix, so a
 # planted fault can be demonstrated against this exact script, e.g.
@@ -55,8 +20,7 @@
 # and calls no paid service. Exit 0 when every proof case arrives intact with
 # the expected modifier observed held before the feed and after delivery, 1 when
 # any proof case measured otherwise, a held-state assertion failed, or the rig
-# failed. Only virtual keyboards are measured here; a physical held keyboard is
-# a separate, unproven case.
+# failed.
 set -euo pipefail
 
 [[ $# -eq 2 && -x $1 ]] || { echo "usage: held-modifier BIN OUT_DIR" >&2; exit 2; }
@@ -66,6 +30,8 @@ root=$(cd "$(dirname "$0")/../../../.." && pwd)
 rig=$root/.agents/skills/verify-thalvi/scripts/thalvi-desktop-rig
 check=$root/.github/scripts/e2e/gnome/check
 scripts=$root/.github/scripts/e2e/hyprland
+# shellcheck disable=SC1091 # sourced at runtime from the repository root
+source "$root/.github/scripts/e2e/await"
 fixture=$root/.github/scripts/e2e/fixtures/dictation-feed.wav
 expected=$(tr -d '\r' < "$root/.github/scripts/e2e/fixtures/dictation.txt")
 expected=${expected%$'\n'}
@@ -75,18 +41,6 @@ probe=$(mktemp -d /var/tmp/thalvi-held-modifier.XXXXXX)
 run=
 
 mkdir -p "$out"
-
-await() {
-  local deadline=$((SECONDS + $1)) label=$2
-  shift 2
-  until "$@"; do
-    if (( SECONDS >= deadline )); then
-      echo "Timed out waiting for $label" >&2
-      return 1
-    fi
-    sleep 0.2
-  done
-}
 
 # The model files the run hardlinks: on-device Nemotron plus the default wake
 # head (the app reads the wake files at start even before the first capture).
@@ -181,7 +135,7 @@ save_state() { tail -n 1 "$out/watch.jsonl" > "$1" 2>/dev/null || true; }
 # 0.53.3 write "active_layout_index": none (unquoted), which no JSON parser
 # accepts; a vkhold keyboard keeps the JSON valid. The app itself sends no
 # keyboard input in this flow (the paste is a sendshortcut, and "paste that"
-# sends no Enter), so every virtual keyboard here is a hold or a probe.
+# sends no Enter), so every virtual keyboard here is a hold.
 vk_keyboards() { "$rig" hypr "$run" devices -j 2>/dev/null | { grep -c 'hl-virtual-keyboard' || true; }; }
 keyboards_above() { (( $(vk_keyboards) > $1 )); }
 keyboards_at() { (( $(vk_keyboards) == $1 )); }
@@ -342,48 +296,6 @@ await 10 "a held modifier to register a second keyboard" keyboards_above "$base_
 hold_end
 await 10 "the held modifier to release its keyboard" keyboards_at "$base_keyboards"
 printf 'usable: input reaches both targets; vkhold hold registers and releases (virtual keyboards at rest=%s)\n' "$base_keyboards" | tee "$out/usability.txt"
-
-# --- compositor probe ------------------------------------------------------------
-# What does sendshortcut itself do with each keyboard connected? Rows into the
-# victim terminal with an explicit keycode (38 = "a" in the us keymap) and with
-# the key name, recording reply and read-back per row. This separates the
-# compositor's behavior from the app's keymap fallback, which the end-to-end
-# rows alone cannot distinguish, and records the wtype stub-keymap artifact.
-probe_row() {
-  local name=$1 setup=$2 shortcut=$3 out base
-  : > "$run/out/typed.txt"
-  base=$(vk_keyboards)
-  if [[ -n $setup ]]; then
-    "$rig" hypr "$run" dispatch exec "$setup" > /dev/null
-    await 10 "the probe keyboard to register ($name)" keyboards_above "$base"
-  fi
-  out=$("$rig" hypr "$run" dispatch sendshortcut "$shortcut" 2>&1 || true)
-  # Bounded wait for the read-back; a row that delivers nothing waits it out.
-  await 3 "the probe key to arrive ($name)" test -s "$run/out/typed.txt" || true
-  printf '%s: reply=[%s] typed=[%s]\n' "$name" "$out" "$(cat "$run/out/typed.txt")"
-  if [[ -n $setup ]]; then
-    hold_end
-    await 10 "the probe keyboard to release ($name)" keyboards_at "$base"
-  fi
-}
-
-compositor_probe() {
-  local victim
-  victim=$(victim_address)
-  "$rig" hypr "$run" dispatch focuswindow "address:$victim" > /dev/null
-  await 10 "the victim terminal to take focus (probe)" focused_is "$victim"
-  {
-    probe_row "no keyboard, code:38" "" ",code:38,address:$victim"
-    probe_row "wtype stub keymap, code:38" "wtype -s 30000" ",code:38,address:$victim"
-    probe_row "vkhold full keymap, code:38" "/home/rig/e2e/vkhold 0" ",code:38,address:$victim"
-    probe_row "vkhold full keymap, ctrl held, code:38" "/home/rig/e2e/vkhold 4" ",code:38,address:$victim"
-    probe_row "no keyboard again, code:38" "" ",code:38,address:$victim"
-    probe_row "wtype stub keymap, name a" "wtype -s 30000" ",a,address:$victim"
-  } | tee "$out/compositor-probe.txt"
-  : > "$run/out/typed.txt"
-}
-
-compositor_probe
 
 # --- the cases -------------------------------------------------------------------
 

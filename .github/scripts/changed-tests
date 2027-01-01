@@ -12,6 +12,8 @@ FILE doesn't name each listed test.
 Usage: .github/scripts/changed-tests [--body FILE] BASE HEAD
 """
 
+import importlib.machinery
+import importlib.util
 import posixpath
 import re
 import subprocess
@@ -19,6 +21,8 @@ import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+
+sys.dont_write_bytecode = True
 
 HEADER = re.compile(
     r"(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe|extern\s+\"[^\"]*\")\s+)*"
@@ -32,12 +36,23 @@ CFG = re.compile(r"#(!?)\[cfg\(")
 USE = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?use\s")
 EXTERN_BLOCK = re.compile(r"(?:unsafe\s+)?extern(?:\s+\"[^\"]*\")?\s*\{")
 PATH_ATTRIBUTE = re.compile(r"#\[path\s*=\s*\"([^\"]+)\"\]")
-RAW_STRING = re.compile(r"b?r(#*)\"")
 CLOSERS = ("}", "};", ");", ")", "];", "]", "});", "})")
 
 
 class Unreadable(Exception):
     pass
+
+
+def load_lint_exceptions():
+    path = str(Path(__file__).resolve().with_name("lint-exceptions"))
+    loader = importlib.machinery.SourceFileLoader("lint_exceptions", path)
+    spec = importlib.util.spec_from_loader("lint_exceptions", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+LEX = load_lint_exceptions()
 
 
 def git(*args: str) -> str:
@@ -47,66 +62,24 @@ def git(*args: str) -> str:
 def code_lines(text: str) -> list[bool]:
     """For each line, whether it starts in code rather than inside a string or comment."""
     starts_in_code = [True]
-    i, depth, n = 0, 0, len(text)
-    state = "code"
-    hashes = ""
-    while i < n:
-        c = text[i]
-        if c == "\n":
-            if state == "line_comment":
-                state = "code"
-            starts_in_code.append(state == "code")
-            i += 1
+    index = 0
+    while index < len(text):
+        if text.startswith("//", index):
+            newline = text.find("\n", index)
+            index = len(text) if newline < 0 else newline
             continue
-        if state == "code":
-            if text.startswith("//", i):
-                state = "line_comment"
-                i += 2
-                continue
-            if text.startswith("/*", i):
-                state, depth = "block_comment", 1
-                i += 2
-                continue
-            raw = RAW_STRING.match(text, i)
-            if raw and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-                state, hashes = "raw_string", raw.group(1)
-                i = raw.end()
-                continue
-            if c == '"':
-                state = "string"
-            elif c == "'":
-                if text.startswith("\\", i + 1):
-                    end = text.find("'", i + 2)
-                    i = end if end != -1 else i
-                elif i + 2 < n and text[i + 2] == "'":
-                    i += 2
-            i += 1
-        elif state == "block_comment":
-            if text.startswith("/*", i):
-                depth += 1
-                i += 2
-            elif text.startswith("*/", i):
-                depth -= 1
-                i += 2
-                if depth == 0:
-                    state = "code"
-            else:
-                i += 1
-        elif state == "string":
-            if c == "\\":
-                i += 1 if text.startswith("\n", i + 1) else 2
-                continue
-            if c == '"':
-                state = "code"
-            i += 1
-        elif state == "raw_string":
-            if text.startswith('"' + hashes, i):
-                state = "code"
-                i += 1 + len(hashes)
-            else:
-                i += 1
-        else:
-            i += 1
+        end = (
+            LEX.skip_block_comment(text, index)
+            if text.startswith("/*", index)
+            else LEX.try_skip_literal(text, index)
+        )
+        if end is not None:
+            starts_in_code.extend([False] * text.count("\n", index, end))
+            index = end
+            continue
+        if text[index] == "\n":
+            starts_in_code.append(True)
+        index += 1
     return starts_in_code
 
 

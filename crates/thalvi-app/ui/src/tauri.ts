@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { DownloadFailure, errorText } from "./contract.ts";
-import type { AudioStatus, Backend, BuildInfo, ChatModelInfo, CurrentApp, Draft, HistoryEntry, KeyDefaults, Learning, Level, OverlayPreviewState, PasteKeysState, PendingModel, SwitchState, Settings, SpeechModelInfo, SpeechModelProgress, Status, UpdateState, WakeModelInfo } from "./contract.ts";
+import type { AudioStatus, Backend, BuildInfo, ChatModelInfo, CurrentApp, Draft, HistoryEntry, KeyDefaults, KeyGrant, Learning, Level, OverlayPreviewState, PasteKeysState, PendingModel, SwitchState, Settings, SpeechModelInfo, SpeechModelProgress, Status, UpdateState, WakeModelInfo } from "./contract.ts";
 
 /** The rejection of `download_speech_model`, which carries `{ message, causes }`, as a typed error. */
 function downloadFailure(rejection: unknown): DownloadFailure {
@@ -86,7 +86,14 @@ export function tauriBackend(): Backend {
         listener(event.payload);
       });
     },
-    getHoldKeyUnavailable: () => invoke<string | null>("get_hold_key_unavailable"),
+    getKeyGrant: () => invoke<KeyGrant | null>("get_key_grant"),
+    onKeyGrant: (listener) => {
+      void listen<KeyGrant>("thalvi://key-grant", (event) => {
+        listener(event.payload);
+      });
+    },
+    setUpKeys: () => invoke<undefined>("set_up_keys"),
+    changeKeys: () => invoke<boolean>("change_keys"),
     getAppStylesUnavailable: () => invoke<string | null>("get_app_styles_unavailable"),
     getCurrentApp: () => invoke<CurrentApp | null>("get_current_app"),
     getKeyDefaults: () => invoke<KeyDefaults>("get_key_defaults"),

@@ -2,7 +2,8 @@
 # Reject an explicit fixture feature and require the build-time guard in the release package job.
 set -euo pipefail
 workflow=$1
-if grep -q 'update-fixture' "$workflow"; then
+gates=${2:-$(dirname "$0")/gates}
+if { cat "$workflow"; sed -n '/^\(bundle\|gate_package_[a-z]*\)()/,/^}/p' "$gates"; } | grep 'update-fixture' >/dev/null; then
   echo 'Release packages must not enable update-fixture.' >&2
   exit 1
 fi

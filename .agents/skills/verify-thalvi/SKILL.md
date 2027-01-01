@@ -78,10 +78,9 @@ checks below exercise parts of these journeys. A pass covers only the steps
 the script asserts. Use a fresh output directory for each run.
 
 - Linux package CI on affected PRs runs `.github/scripts/e2e/gnome/appimage-smoke APPIMAGE OUT_DIR`
-  for Settings, file dictation, clipboard and manual paste, and
-  `.github/scripts/e2e/gnome/spoken-endings APPIMAGE OUT_DIR` for spoken
-  endings, including cancellation. See [prerequisites](desktop.md#mounted-appimage-smoke-test)
-  and the voice requirements at the top of the second script.
+  for Settings, file dictation, clipboard and manual paste, and with `THALVI_SPOKEN_ENDINGS_OUT=DIR`
+  for spoken endings, including cancellation. See [prerequisites](desktop.md#mounted-appimage-smoke-test)
+  and the voice requirements at the top of `.github/scripts/e2e/gnome/spoken-endings-cases`.
 - Windows package CI on affected PRs runs
   `.github/scripts/windows-smoke.ps1 -Installer INSTALLER -OutDir OUT_DIR`
   on a fresh test account for Settings and dictation into Notepad.

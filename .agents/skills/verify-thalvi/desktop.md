@@ -250,7 +250,7 @@ dictation, "paste that") into a focused GTK 4 text field (`e2e/hyprland/gtk-fiel
 every buffer change and clears on SIGUSR1) and into the `victim` terminal, once per row: no second
 keyboard, a second virtual keyboard holding no modifier, one holding Ctrl, Alt or Shift, and one
 holding Ctrl via `wtype`. OUT_DIR receives the measured table, each case's read-back and app
-state, the compositor probe, the held-state samples, the isolation proof and the rig logs. Exit 0
+state, the held-state samples, the isolation proof and the rig logs. Exit 0
 only when every proof case arrives intact with the expected modifier observed held; the `wtype`
 row documents the stub-keymap artifact and does not decide the exit code. BIN is a debug build as
 in [Build the commit](#build-the-commit).
@@ -276,8 +276,7 @@ shows the `wl_keyboard.key` event) but decodes to nothing, and `devices -j` is i
 so the app cannot read the keymap and its key-name fallback fails loudly with `key not found`
 instead of reporting `Delivered.` with an empty target. A `wtype` hold therefore measures
 wtype's keymap, not the modifier; the script keeps one such row, labeled as the stub-keymap
-artifact, and its compositor probe A/B/A tests `sendshortcut` with no keyboard, with a wtype
-keyboard and with a vkhold keyboard (`compositor-probe.txt`).
+artifact.
 
 Measured on Hyprland 0.53.3 with vkhold holds: every row arrives intact, in both targets —
 `sendshortcut` sends its own modifiers event, so a modifier held on a second virtual keyboard
@@ -509,9 +508,9 @@ Afterwards `$R/out/victim.txt` holds the pasted text (once per paste) and
 Start with **Paste & actions → Paste into the focused window (at your own risk)**
 off (the default). GNOME then delivers to the clipboard and shows the manual
 paste notice. The opt-in RemoteDesktop paste path needs a separate check in
-a disposable editor. A portal grant alone does not prove delivery. Physical hold shortcuts are
-unavailable on GNOME Wayland. The CLI hold controls below exercise the engine;
-they do not establish a working keyboard shortcut.
+a disposable editor. A portal grant alone does not prove delivery. The CLI hold controls below
+exercise the engine; for the real keys follow
+[Keys on GNOME](features/controls.md#keys-on-gnome).
 
 After Launch and Doctor, keep the victim alive in a separate managed command
 (run it through `hosted`, so the shell sees its window and `gnome focus` names it):
