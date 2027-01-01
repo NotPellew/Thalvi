@@ -956,6 +956,7 @@ priv fn App.save_server(mut s: App) needs { std.sys.Clock, std.sys.Fs, Secrets }
     let entry: std.json.Value = if form.at is .Some(i) { entries[i].clone() } else {
         let made = pair("kind", form.kind, "id", "e-${std.time.wall_ns()}")
         made.push("active", flag_value(false))
+        if form.kind == "on_device" { made.push("model", text_value(TINY)) }
         (move made).finish()
     }
     let name = s.draft("server.name", "").trim().clone()
@@ -975,7 +976,8 @@ priv fn App.save_server(mut s: App) needs { std.sys.Clock, std.sys.Fs, Secrets }
         entry = edited(entry, set_to(["request"], text_value(s.draft("server.request", "transcriptions"))))
         entry = edited(entry, set_to(["language"], text_value(s.draft("server.language", "").trim())))
     }
-    try { check_server(entry)? } catch { Refused { reason } => { s.say("server.form", false, reason); return } }
+    // The checks are those of the released Thalvi.
+    try { check_server(if text_at(entry, ["model"], "") == TINY && form.kind == "on_device" { edited(entry, removal(["model"])) } else { entry })? } catch { Refused { reason } => { s.say("server.form", false, reason); return } }
     if s.save("server.form", [set_to(at("stt.entries.$place"), entry)]) {
         s.close_server()
         s.say("servers", true, "Applied.")

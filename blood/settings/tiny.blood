@@ -1,0 +1,52 @@
+namespace thalvi_settings
+
+/// TinyASR's name in this window. The settings file never holds it, because the released Thalvi would ignore every speech
+/// setting there, and its next save drop them: see `choices.blood` of `thalvi`, which reads what is written here.
+pub const TINY: str = "tinyasr"
+
+pub fn own_path(desktop_path: str) -> str { std.path.join(std.path.parent(desktop_path) ?? "", "blood.json") }
+
+/// What `text` says, or an empty object where it says nothing usable.
+pub fn own_choices(text: str) -> std.json.Value {
+    let own = std.json.Value.parse(text) ?? .Null
+    if own is .Object { .. } { own } else { known_json("{}") }
+}
+
+/// Thalvi writes its default model into an entry without one.
+priv fn shared_model(entry: std.json.Value) -> str { text_at(entry, ["model"], "nemotron_160ms") }
+
+/// The settings `root` with TinyASR in the entries that `own` names, unless another model was chosen there since.
+pub fn with_tiny(root: std.json.Value, own: std.json.Value) -> std.json.Value {
+    let out = root.clone()
+    let entries = items_at(root, at("stt.entries"))
+    for c in items_at(own, [TINY]) {
+        let beside = text_at(c, ["beside"], "")
+        for i in 0..entries.len() {
+            let now = shared_model(entries[i])
+            if text_at(entries[i], ["kind"], "") == "on_device" && text_at(entries[i], ["id"], "") == text_at(c, ["entry"], "") && (now == beside || (beside.is_empty() && now == "nemotron_160ms")) {
+                out = edited(out, set_to(at("stt.entries.$i.model"), text_value(TINY)))
+            }
+        }
+    }
+    out
+}
+
+/// Takes TinyASR out of `root` again: what goes into the settings file, where each of its entries keeps the model it has in
+/// `before`, and what goes into `own`.
+pub fn without_tiny(root: std.json.Value, before: std.json.Value, own: std.json.Value) -> (std.json.Value, std.json.Value) {
+    let out = root.clone()
+    let chosen = std.buf.new<std.json.Value>()
+    let entries = items_at(root, at("stt.entries"))
+    for i in 0..entries.len() {
+        if text_at(entries[i], ["model"], "") != TINY || text_at(entries[i], ["kind"], "") != "on_device" { continue }
+        let id = text_at(entries[i], ["id"], "")
+        let model = ""
+        for old in items_at(before, at("stt.entries")) { if text_at(old, ["id"], "") == id { model = text_at(old, ["model"], "") } }
+        if model == TINY { model = "" }
+        let place = at("stt.entries.$i.model")
+        out = edited(out, if model.is_empty() { removal(place) } else { set_to(place, text_value(model)) })
+        chosen.push(pair("entry", id, "beside", model).finish())
+    }
+    let kept = if chosen.len() > 0 { edited(own, set_to([TINY], .List { items: move chosen })) } else { edited(own, removal([TINY])) }
+    (out, kept)
+}

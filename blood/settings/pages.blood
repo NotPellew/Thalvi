@@ -328,8 +328,9 @@ priv fn recognition(s: App, gnome: bool) -> Vec<Group> {
 priv fn commands(s: App, gnome: bool) -> Vec<Group> {
     let ending = Row { id: "endings", title: "Ending phrases", hints: ["Say one to finish. Every action needs one."], control: .Endings, wide: true, words: "new ending phrase" }
     for e in items_at(s.store.used, at("stt.entries")) {
-        if flag_at(e, ["active"], false) && text_at(e, ["model"], "") == "parakeet_tdt_v3" && text_at(e, ["kind"], "") == "on_device" {
-            ending.warning = "Parakeet may not hear an English ending after speech in another language. Add endings in the language you dictate, like “text einfügen”."
+        let model = text_at(e, ["model"], "")
+        if flag_at(e, ["active"], false) && (model == "parakeet_tdt_v3" || model == TINY) && text_at(e, ["kind"], "") == "on_device" {
+            ending.warning = "${if model == TINY { "TinyASR" } else { "Parakeet" }} may not hear an English ending after speech in another language. Add endings in the language you dictate, like “text einfügen”."
         }
     }
     let quiet = changed(s, [("paste", "ending_pause.paste", "0.7"), ("paste and Enter", "ending_pause.submit", "2.5"), ("task", "ending_pause.task", "2.5")])

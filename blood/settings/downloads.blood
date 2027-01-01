@@ -53,7 +53,7 @@ pub fn speech_download(s: App, mut v: ui.View<Msg>, f: Frame, path: str, saved: 
 }
 
 priv fn model_size(id: str) -> str {
-    match id { "nemotron_160ms" => "662 MB", "unified_160ms" => "647 MB", "parakeet_tdt_v3" => "671 MB", _ => "575 MB" }
+    match id { "tinyasr" => "72 MB", "nemotron_160ms" => "662 MB", "unified_160ms" => "647 MB", "parakeet_tdt_v3" => "671 MB", _ => "575 MB" }
 }
 
 /// The chat model on this computer and its llama.cpp.
