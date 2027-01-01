@@ -1,0 +1,60 @@
+/// `thalvi speech FILE.wav`: recognizes a recording with the model on this computer, as a dictation would, without keys,
+/// microphone or clipboard.
+namespace thalvi
+
+/// What the model made of a recording that was played to it at its own speed.
+pub struct Overheard {
+    text: str
+    /// Milliseconds until the model was loaded.
+    load_ms: u64
+    /// Milliseconds of audio until there was text.
+    first_ms: Option<u64>
+    /// Milliseconds from the end of the recording to the last word.
+    last_ms: u64
+}
+
+/// Hears `clip` and tells each new state of the text, with how many milliseconds of the recording were over.
+pub fn overhear(settings: LocalSettings, places: ModelPlaces, clip: audio.WavClip, told: |u64, str|) -> Overheard
+    needs { OnnxSys, TinySys, TinyEars, Recording, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { SpeechError } {
+    let speech = LocalSpeech.new()
+    defer LocalSpeech.release(move speech)
+    let orders = speech.orders
+    let heard = speech.heard
+    scope {
+        let recognizing = fork { recognize(orders, heard, places) }
+        defer {
+            speech.stop()
+            std.tasks.Task.join_ok(move recognizing)
+        }
+        let session = LocalSession.open(speech, settings)
+        defer LocalSession.close(move session)
+        session.ending = .Accepted
+        let pcm: Vec<i16> = []
+        let framer = Framer.new(clip.sample_rate, LOCAL_RATE)
+        framer.push(clip.samples) { frame => for s in frame { pcm.push(s) } }
+        let t = Transcript {}
+        let shown = ""
+        let first: Option<u64> = .None
+        let begun = std.sys.Clock.now()
+        while session.is_loading() { let _ = session.hear(mut t, 20)? }
+        let load_ms = since_ms(begun)
+        let started = std.sys.Clock.now()
+        let sent: u64 = 0
+        while sent < pcm.len() || !session.is_done() {
+            let over = since_ms(started)
+            let due = std.num.min(over * LOCAL_RATE.to_u64() / 1_000, pcm.len())
+            if due > sent {
+                session.send(pcm[sent..due])?
+                sent = due
+                if sent == pcm.len() { session.end() }
+            }
+            if session.hear(mut t, 10)? && t.text() != shown {
+                shown = t.text()
+                if first is .None { first = .Some(since_ms(started)) }
+                told(since_ms(started), shown)
+            }
+        }
+        let length = pcm.len() * 1_000 / LOCAL_RATE.to_u64()
+        Overheard { text: t.text(), load_ms, first_ms: first, last_ms: since_ms(started) - std.num.min(since_ms(started), length) }
+    }
+}

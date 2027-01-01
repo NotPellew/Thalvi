@@ -25,3 +25,10 @@ void *thalvi_onnx_symbol(const char *file, const char *name) {
 }
 
 void thalvi_onnx_trim(void) {}
+
+double thalvi_seconds(void) {
+    LARGE_INTEGER now, second;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&second);
+    return (double)now.QuadPart / (double)second.QuadPart;
+}

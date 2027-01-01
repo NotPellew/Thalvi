@@ -20,7 +20,8 @@ const USAGE: str = """
     thalvi --from FILE.wav          the same, hearing a recording instead of the microphone
     thalvi record SECONDS FILE.wav  record the microphone
     thalvi chat install             download the chat model that writes and cleans up on this computer, 2.5 GB
-    thalvi speech install           download the speech model that the settings choose on this computer, 0.8 GB
+    thalvi speech install           download the speech model that the settings choose on this computer, 72 MB to 0.8 GB
+    thalvi speech FILE.wav          print what that speech model hears in a recording
     thalvi wake FILE.wav            print how sure the wake word model is, for every 80 ms
     thalvi transcript start         record a call and save what was said; `thalvi transcript` lists the other commands
     thalvi login [on | off]         show or change whether an installed copy starts at login
@@ -84,7 +85,7 @@ priv fn print_scores(mut wake: Wake, clip: audio.WavClip) needs { std.sys.Clock,
 pub fn main() -> u8 {
     let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
     defer std.sync.Channel.release(move notes)
-    provide { std.sys.Host, std.os.Libc, http.DnsLookup, tls.Unaudited, MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, AppSys, OnnxSys, FieldSys, LiveSys, TapeSys, ScreenSys, SecretSys, Secrets.System, Fields.Live, Recording.Queued(notes.sink()), Pasting.Live, StartSys, LoginSys, LoginEntry.System } {
+    provide { std.sys.Host, std.os.Libc, http.DnsLookup, tls.Unaudited, MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, AppSys, OnnxSys, TinySys, TinyEars.Live, FieldSys, LiveSys, TapeSys, ScreenSys, SecretSys, Secrets.System, Fields.Live, Recording.Queued(notes.sink()), Pasting.Live, StartSys, LoginSys, LoginEntry.System } {
         // A download tells how it went too, but has nobody to write that meanwhile.
         defer {
             std.sync.Channel.close(notes)
@@ -109,7 +110,7 @@ pub fn main() -> u8 {
                 return 0
             }
             if args.len() == 2 && args[0] == "speech" && args[1] == "install" {
-                let .Local(chosen) = Recognizer.from_settings(std.sys.Fs.read_text(settings_path()) ?? "{}")? else {
+                let .Local(chosen) = Recognizer.from_settings(effective_at(settings_path()))? else {
                     std.sys.Stdio.eprintln("Thalvi's settings use a speech server, which needs no download")
                     return 1
                 }
@@ -121,6 +122,19 @@ pub fn main() -> u8 {
                     } }
                 }
                 std.sys.Stdio.eprintln("The speech model is installed.")
+                return 0
+            }
+            if args.len() == 2 && args[0] == "speech" {
+                let .Local(chosen) = Recognizer.from_settings(effective_at(settings_path()))? else {
+                    std.sys.Stdio.eprintln("Thalvi's settings use a speech server")
+                    return 1
+                }
+                let clip = audio.decode_wav_mono(std.sys.Fs.read(args[1])?)?
+                provide { std.tasks.PoolTasks } {
+                    let o = try { overhear(chosen, ModelPlaces.here(data_folder()), clip) { ms, text => std.sys.Stdio.eprintln("$ms ms  $text") }? } catch { SpeechError { reason } => return give_up("${std.text.upper(reason[0..1])}${reason[1..]}.") }
+                    std.sys.Stdio.eprintln("${chosen.model.title()}: loaded in ${o.load_ms} ms, first text after ${o.first_ms ?? 0} ms, last words ${o.last_ms} ms after the end")
+                    std.sys.Stdio.write_out("${o.text}\n")?
+                }
                 return 0
             }
             if args.len() == 2 && args[0] == "chat" && args[1] == "install" {

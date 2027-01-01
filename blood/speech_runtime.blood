@@ -20,7 +20,7 @@ priv fn runtime_archive() -> (ModelFile, str) {
 /// Whether the library is there. Its hash is checked each time it is loaded.
 priv fn has_runtime(data: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(std.path.join(speech_runtime(data), runtime_file().name)) ?? false }
 
-/// Downloads what the speech model `model` misses: ONNX Runtime, unpacked with the system's `tar`, and the model's files.
+/// Downloads what the speech model `model` misses: its files and, unless it is TinyASR, ONNX Runtime, unpacked with the system's `tar`.
 /// `progress` is told each new percent, of each of the two anew. It blocks until all is there.
 pub fn install_speech(model: SpeechModel, data: str, tar: str, progress: |u64|) needs { http.Client, Recording, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ModelError } {
     let begun = std.sys.Clock.now()
@@ -30,7 +30,7 @@ pub fn install_speech(model: SpeechModel, data: str, tar: str, progress: |u64|) 
 }
 
 priv fn fetch_speech(model: SpeechModel, data: str, tar: str, progress: |u64|) needs { http.Client, std.sys.Fs, std.sys.Process } fails { ModelError } {
-    if !has_runtime(data) {
+    if model != .TinyAsr && !has_runtime(data) {
         let (archive, library) = runtime_archive()
         fetch_models([archive.clone()], data, progress)?
         let failed: Option<str> = try { take_out(tar, archive.path(data), library, speech_runtime(data))?; .None } catch { NotUnpacked { why } => .Some(why) }

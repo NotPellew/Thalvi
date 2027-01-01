@@ -1,0 +1,221 @@
+/// TinyASR on this computer, for English and German. It hears one language at a time and each has a pack of its own, so the
+/// start of a dictation goes to the language of the one before, and again to the other when it turns out to be that.
+namespace thalvi
+
+/// Its name in the settings. Only Blood knows it: see `choices.blood`.
+pub const TINY_NAME: str = "tinyasr"
+
+/// Every call is safe from any task, as long as only one uses a handle.
+pub shareable extern service TinySys {
+    /// Nonzero when the processor can run it.
+    fn tiny_fits() -> i32 = "thalvi_tiny_fits"
+    /// Loads the library at `path`; again is free. The calls that write into `why` return 0 when they worked.
+    fn tiny_start(path: [u8], mut why: [u8]) -> i32 = "thalvi_tiny_start"
+    fn tiny_open(english: [u8], german: [u8], voice: [u8], voice_bytes: [u8], languages: [u8], mut handle: u64, mut why: [u8]) -> i32 = "thalvi_tiny_open"
+    fn tiny_close(handle: u64) = "thalvi_tiny_close"
+    fn tiny_begin(handle: u64, german: i32, words: [u8], mut why: [u8]) -> i32 = "thalvi_tiny_begin"
+    /// This and the next return the length of what `tiny_said` gives then.
+    fn tiny_hear(handle: u64, samples: [f32]) -> u64 = "thalvi_tiny_hear"
+    fn tiny_end(handle: u64) -> u64 = "thalvi_tiny_end"
+    fn tiny_said(handle: u64, mut out: [u8]) = "thalvi_tiny_said"
+    fn tiny_german(handle: u64, samples: [f32], mut speech: u64) -> f32 = "thalvi_tiny_german"
+}
+
+/// What TinyASR is asked, apart from loading it.
+pub shareable service TinyEars {
+    /// Whether the processor can run it.
+    fn fits() -> bool
+    /// Begins to hear German or English, favouring `words`, one to a line. Returns why it cannot, or nothing.
+    fn begin(handle: u64, german: bool, words: str) -> str
+    /// Hears more and returns what became of the text, as TinyASR's JSON.
+    fn hear(handle: u64, samples: [f32]) -> str
+    /// Returns the last of it. The next audio needs `begin` first.
+    fn end(handle: u64) -> str
+    fn tell(handle: u64, samples: [f32]) -> Tongues
+}
+
+/// How likely speech is German and not English, and how many of the samples were speech.
+@derive(Copy)
+pub struct Tongues { pub german: f32, pub speech: u64 }
+
+pub layer TinyEars.Live: TinyEars needs { TinySys } {
+    fn fits() -> bool { TinySys.tiny_fits() != 0 }
+    fn begin(handle: u64, german: bool, words: str) -> str {
+        let why: [u8; 512] = [0; 512]
+        if TinySys.tiny_begin(handle, if german { 1 } else { 0 }, words, mut why) == 0 { "" } else { reason_in(why) }
+    }
+    fn hear(handle: u64, samples: [f32]) -> str { tiny_events(handle, TinySys.tiny_hear(handle, samples)) }
+    fn end(handle: u64) -> str { tiny_events(handle, TinySys.tiny_end(handle)) }
+    fn tell(handle: u64, samples: [f32]) -> Tongues {
+        let speech: u64 = 0
+        let german = TinySys.tiny_german(handle, samples, mut speech)
+        Tongues { german, speech }
+    }
+}
+
+priv fn tiny_events(handle: u64, length: u64) -> str needs { TinySys } {
+    let out: Vec<u8> = Vec.filled(length, 0u8)
+    TinySys.tiny_said(handle, mut out)
+    std.text.from_utf8(out) ?? "[]"
+}
+
+pub linear struct TinyModel {
+    handle: u64
+    /// The favoured words, one to a line.
+    priv words: str
+}
+
+/// The library beside the program.
+pub fn tiny_library(program: str) -> str {
+    std.path.join(std.path.parent(program.replace("\\", "/")) ?? "", if std.os.target() is .Windows { "tinyasr.dll" } else { "libtinyasr.so" })
+}
+
+/// Loads it from Thalvi's data folder, with the library at `library`. Takes half a second and about 200 MB of memory.
+pub fn TinyModel.load(data: str, library: str, phrases: [str]) -> TinyModel needs { TinySys, TinyEars, std.sys.Fs } fails { SpeechError } {
+    let title = SpeechModel.TinyAsr.title()
+    if !TinyEars.fits() { fail SpeechError { reason: "$title needs a processor with AVX, which this computer does not have. Choose another speech model or a speech server in the settings" } }
+    let files = SpeechModel.TinyAsr.files()
+    if !models_ready(files, data) { fail missing_model(title) }
+    let why: [u8; 512] = [0; 512]
+    if !(std.sys.Fs.exists(library) ?? false) { fail SpeechError { reason: "$title is not part of this copy of Thalvi: $library is missing. Install Thalvi in Blood again" } }
+    if TinySys.tiny_start(library, mut why) != 0 { fail SpeechError { reason: "$title at $library could not be used: ${reason_in(why)}" } }
+    let voice = try { std.sys.Fs.read(files[2].path(data))? } catch { _ => fail missing_model(title) }
+    let languages = try { std.sys.Fs.read(files[3].path(data))? } catch { _ => fail missing_model(title) }
+    let handle: u64 = 0
+    if TinySys.tiny_open(files[0].path(data), files[1].path(data), files[2].path(data), voice, languages, mut handle, mut why) != 0 {
+        fail SpeechError { reason: "the speech model $title could not be loaded: ${reason_in(why)}" }
+    }
+    TinyModel { handle, words: std.text.join(phrases.to_vec(), "\n") }
+}
+
+pub fn TinyModel.close(move t: TinyModel) needs { TinySys } {
+    let TinyModel { handle, .. } = move t
+    TinySys.tiny_close(handle)
+}
+
+pub fn TinyModel.favour(mut t: TinyModel, phrases: [str]) { t.words = std.text.join(phrases.to_vec(), "\n") }
+
+/// Samples from one look at the language to the next.
+priv const LOOK: u64 = 12_800
+/// Speech that is enough to tell the language when the odds are clear, and when they are not. A lone "Nein" passes for English.
+priv const LITTLE_SPEECH: u64 = 16_000
+priv const ENOUGH_SPEECH: u64 = 48_000
+priv const CLEAR_ODDS: f32 = 0.95
+/// The odds at which less speech than that still tells another language than the dictation before had.
+priv const SURE_ODDS: f32 = 0.98
+/// Audio after which the language is settled in any case: hearing more of it again would take too long.
+priv const LONGEST_LOOK: u64 = 96_000
+/// Audio kept from before the first speech.
+priv const LEAD: u64 = 16_000
+
+@derive(std.Json)
+priv struct TinyWord { text: str, join: bool = false }
+
+@derive(std.Json)
+priv struct TinyEvent { type: str, words: Vec<TinyWord> = [], open: Vec<TinyWord> = [], tail: Vec<TinyWord> = [] }
+
+/// One dictation.
+pub struct TinyHearing {
+    /// The language it is taken for, at first that of the dictation before.
+    pub german: bool
+    /// Whether the language is certain. Until then no text is final.
+    priv settled: bool = false
+    /// Whether TinyASR listens: not before the first audio nor after an end.
+    priv listens: bool = false
+    /// The audio so far while the language is open, and how much of it came since the last look.
+    priv audio: Vec<f32> = []
+    priv fresh: u64 = 0
+    /// The finished words that were not told as final yet, and the unfinished ones.
+    priv done: str = ""
+    priv open: str = ""
+    priv shown: str = ""
+}
+
+/// Adds `words` to `text`. TinyASR ends a sentence that it takes for unfinished with three dots, which nobody dictated.
+priv fn add_words(mut text: str, words: [TinyWord]) {
+    for w in words {
+        if !text.is_empty() && !w.join { text.push(" ") }
+        text.push(if w.text.ends_with("...") { w.text[0..w.text.len() - 3] } else { w.text })
+    }
+}
+
+priv fn TinyHearing.note(mut h: TinyHearing, json: str) fails { SpeechError } {
+    let events = try { std.json.decode<Vec<TinyEvent>>(json)? } catch { std.json.Bad { .. } => fail SpeechError { reason: "recognizing speech on this computer failed: TinyASR gave no usable text" } }
+    for e in events {
+        if e.type == "commit" { add_words(mut h.done, e.words) }
+        if e.type == "partial" {
+            h.open = ""
+            add_words(mut h.open, e.open)
+            add_words(mut h.open, e.tail)
+        }
+    }
+}
+
+priv fn TinyHearing.begin(mut h: TinyHearing, model: TinyModel) needs { TinyEars } fails { SpeechError } {
+    let why = TinyEars.begin(model.handle, h.german, model.words)
+    if !why.is_empty() { fail SpeechError { reason: "recognizing speech on this computer failed: $why" } }
+    h.listens = true
+    h.done = ""
+    h.open = ""
+}
+
+/// Looks which language it is, and hears everything again when it is not the one so far. At the end it has to decide.
+priv fn TinyHearing.look(mut h: TinyHearing, model: TinyModel, ends: bool) needs { TinyEars } fails { SpeechError } {
+    h.fresh = 0
+    let found = TinyEars.tell(model.handle, h.audio)
+    if found.speech == 0 {
+        if h.audio.len() > LEAD { h.audio = h.audio.view_of()[h.audio.len() - LEAD..h.audio.len()].to_vec() }
+        return
+    }
+    let german = found.german >= 0.5
+    let odds = if german { found.german } else { 1.0 - found.german }
+    let clear = odds >= CLEAR_ODDS && found.speech >= LITTLE_SPEECH
+    if !ends && !clear && found.speech < ENOUGH_SPEECH && h.audio.len() < LONGEST_LOOK { return }
+    h.settled = true
+    if german != h.german && (found.speech >= LITTLE_SPEECH || odds >= SURE_ODDS) {
+        h.german = german
+        h.begin(model)?
+        h.note(TinyEars.hear(model.handle, h.audio))?
+    }
+    h.audio.clear()
+}
+
+/// What became of the text since the last call.
+priv fn TinyHearing.news(mut h: TinyHearing, ends: bool) -> Vec<SpeechEvent> {
+    let out: Vec<SpeechEvent> = []
+    if (h.settled || ends) && !h.done.is_empty() {
+        out.push(.Final(std.mem.take(mut h.done)))
+        h.shown = ""
+    }
+    let text = joined(h.done, h.open)
+    if text != h.shown {
+        out.push(.Partial(text.clone()))
+        h.shown = text
+    }
+    out
+}
+
+/// Hears more 16 kHz audio.
+pub fn TinyHearing.hear(mut h: TinyHearing, model: TinyModel, pcm: [i16]) -> Vec<SpeechEvent> needs { TinyEars } fails { SpeechError } {
+    let samples = to_samples(pcm)
+    if !h.listens { h.begin(model)? }
+    h.note(TinyEars.hear(model.handle, samples))?
+    if !h.settled {
+        for s in samples { h.audio.push(s) }
+        h.fresh += samples.len()
+        if h.fresh >= LOOK { h.look(model, false)? }
+    }
+    h.news(false)
+}
+
+/// Hears the last of the audio and returns the last final text. More may follow, which begins a new sentence.
+pub fn TinyHearing.finish(mut h: TinyHearing, model: TinyModel, pcm: [i16]) -> Vec<SpeechEvent> needs { TinyEars } fails { SpeechError } {
+    let out: Vec<SpeechEvent> = if pcm.is_empty() { [] } else { h.hear(model, pcm)? }
+    if !h.listens { return out }
+    if !h.settled { h.look(model, true)? }
+    h.open = ""
+    h.note(TinyEars.end(model.handle))?
+    h.listens = false
+    for event in h.news(true) { out.push(event.clone()) }
+    out
+}

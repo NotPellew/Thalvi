@@ -4,3 +4,6 @@
 /thalvi
 /settings/thalvi-settings
 /package/out/
+/tinyasr/target/
+/tinyasr.dll
+/libtinyasr.so

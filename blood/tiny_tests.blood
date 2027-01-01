@@ -1,0 +1,115 @@
+namespace thalvi
+
+/// TinyASR as it hears a made-up recording, in which a sample says what it is: 0 silence, 0.25 English and 0.5 German.
+/// For every second it finishes a word that names its own language and the second.
+priv struct Hearsay { language: str = "", heard: u64 = 0, told: u64 = 0 }
+
+priv layer TinyEars.Test(avx: bool): TinyEars {
+    let state: std.sync.Shared<std.sync.Mutex<Hearsay>> = std.sync.Shared.new_mutex(Hearsay {})
+    fn fits() -> bool { avx }
+    fn begin(handle: u64, german: bool, words: str) -> str {
+        state.with_mutex { mut s => s = Hearsay { language: if german { "de" } else { "en" } } }
+        ""
+    }
+    fn hear(handle: u64, samples: [f32]) -> str {
+        state.with_mutex { mut s =>
+            s.heard += samples.len()
+            let words: Vec<str> = []
+            while (s.told + 1) * 16_000 <= s.heard { s.told += 1; words.push("{\"text\":\"${s.language}${s.told}\",\"start\":0.1,\"end\":0.2}") }
+            let tail = if s.heard % 16_000 == 0 { "" } else { "{\"text\":\"${s.language}...\"}" }
+            "[{\"type\":\"commit\",\"words\":[${std.text.join(words, ",")}]},{\"type\":\"eou\",\"at\":1.0,\"p\":0.1},{\"type\":\"partial\",\"open\":[],\"tail\":[$tail]}]"
+        }
+    }
+    fn end(handle: u64) -> str {
+        state.with_mutex { mut s => "[{\"type\":\"commit\",\"words\":[{\"text\":\"${s.language}-end...\"}]}]" }
+    }
+    fn tell(handle: u64, samples: [f32]) -> Tongues {
+        let (german, speech): (u64, u64) = (0, 0)
+        for s in samples {
+            if s != 0.0 { speech += 1 }
+            if s == 0.5 { german += 1 }
+        }
+        Tongues { german: german.to_f32() / std.num.max(speech, 1).to_f32(), speech }
+    }
+}
+
+/// The frames of 80 ms in "S40 G10": 40 of silence and then 10 of German. `E` is English.
+priv fn samples_of(frames: str) -> Vec<i16> fails { std.Malformed, std.Overflow } {
+    let out: Vec<i16> = []
+    for part in frames.split(" ") {
+        let sample: i16 = match part.byte(0) { 71 => 16_384, 69 => 8_192, _ => 0 }
+        for _ in 0..std.num.parse_u64(part[1..part.len()])? { out.push(sample) }
+    }
+    out
+}
+
+priv struct Spoken { frames: str, german_before: bool, after: u64, shows: str, settled: bool, text: str }
+
+test "a dictation is heard in the language it turns out to be in, from its start" {
+    let cases: Vec<Spoken> = [
+        // What is right from the start stays.
+        Spoken { frames: "G30", german_before: true, after: 20, shows: "de1 de", settled: true, text: "de1 de2 de-end" },
+        Spoken { frames: "E30", german_before: false, after: 20, shows: "en1 en", settled: true, text: "en1 en2 en-end" },
+        // The first look is after 0.8 s.
+        Spoken { frames: "G30", german_before: false, after: 9, shows: "en", settled: false, text: "de1 de2 de-end" },
+        Spoken { frames: "G30", german_before: false, after: 20, shows: "de1 de", settled: true, text: "de1 de2 de-end" },
+        // Only the last second of a long silence is heard again.
+        Spoken { frames: "S40 G10", german_before: false, after: 40, shows: "en1 en2 en3 en", settled: false, text: "de1 de-end" },
+        // Too short to tell before the end.
+        Spoken { frames: "E3", german_before: true, after: 3, shows: "de", settled: false, text: "en-end" },
+        // One word with doubtful odds stays in the language of the dictation before.
+        Spoken { frames: "G1 E4", german_before: true, after: 3, shows: "de", settled: false, text: "de-end" },
+        // Unclear odds: nothing is final until there are three seconds of speech.
+        Spoken { frames: "G7 E3 G7 E3 G7 E3 G7 E3", german_before: false, after: 30, shows: "en1 en2 en", settled: false, text: "de1 de2 de3 de-end" },
+    ]
+    for c in cases {
+        provide { TinyEars.Test(true) } {
+            let model = TinyModel { handle: 1, words: "" }
+            defer { let TinyModel { .. } = move model }
+            let h = TinyHearing { german: c.german_before }
+            let t = Transcript {}
+            let samples = samples_of(c.frames)?
+            for i in 0..samples.len() {
+                for e in h.hear(model, Vec.filled(1_280, samples[i]))? { t.apply(e) }
+                if i + 1 == c.after {
+                    std.test.assert_eq(c.frames, t.text(), c.shows)
+                    assert (t.settled() > 0) == c.settled
+                }
+            }
+            for e in h.finish(model, [])? { t.apply(e) }
+            std.test.assert_eq(c.frames, t.text(), c.text)
+            assert !t.is_open()
+            // A second end brings nothing, and more audio goes on after the words so far.
+            assert h.finish(model, [])?.is_empty()
+            for e in h.hear(model, Vec.filled(1_280, 8_192i16))? { t.apply(e) }
+            assert t.text().starts_with("${c.text} ")
+        }
+    }
+}
+
+test "TinyASR says in plain words why it cannot be used" {
+    for (avx, says) in [(false, "TinyASR needs a processor with AVX"), (true, "TinyASR is missing or damaged")] {
+        provide { std.sys.MemFs, TinySys, TinyEars.Test(avx) } {
+            let why = try { TinyModel.close(TinyModel.load("/data", "/tinyasr", [])?); "" } catch { SpeechError { reason } => reason }
+            assert why.contains(says)
+        }
+    }
+}
+
+test "only Blood runs TinyASR in the entries chosen for it, until another model is chosen there" {
+    // The model in the file, the one it stood for when TinyASR was chosen, and whether TinyASR still counts.
+    let cases: Vec<(str, str, bool)> = [
+        (r#","model":"nemotron_160ms""#, "nemotron_160ms", true), (r#","model":"unified_160ms""#, "unified_160ms", true),
+        // Thalvi writes its default into an entry that had none.
+        ("", "", true), (r#","model":"nemotron_160ms""#, "", true),
+        (r#","model":"parakeet_tdt_v3""#, "nemotron_160ms", false), (r#","model":"parakeet_tdt_v3""#, "", false),
+    ]
+    for (model, beside, tiny) in cases {
+        let file = "{\"stt\":{\"entries\":[{\"kind\":\"on_device\",\"id\":\"d\",\"active\":true$model}]}}"
+        let chosen = LocalSettings.from_settings(with_tiny(file, [TinyChoice { entry: "d", beside: beside.clone() }]))?
+        assert chosen is .Some(c) && (c.model == .TinyAsr) == tiny
+        // Another entry's choice changes nothing.
+        assert with_tiny(file, [TinyChoice { entry: "e", beside: beside.clone() }]) == std.json.Value.parse(file)?.encode()
+    }
+    assert with_tiny("{}", [TinyChoice { entry: "d" }]) == "{}"
+}

@@ -1,4 +1,4 @@
-// The one part of loading ONNX Runtime that differs between systems: win/onnx_win.c and linux/onnx_linux.c.
+// The one part of loading ONNX Runtime and TinyASR that differs between systems: win/onnx_win.c and linux/onnx_linux.c.
 #pragma once
 #include <stddef.h>
 #include "include/onnxruntime_c_api.h"
@@ -11,3 +11,6 @@ ORTCHAR_T *thalvi_onnx_path(const char *path, size_t length);
 
 // Gives the memory that was freed back to the system, where that does not happen by itself.
 void thalvi_onnx_trim(void);
+
+// Seconds of a clock that only goes forward.
+double thalvi_seconds(void);

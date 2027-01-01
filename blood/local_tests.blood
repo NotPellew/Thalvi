@@ -33,7 +33,7 @@ test "the encoder gets all threads but two" {
 
 test "the active entry of the settings chooses the model" {
     let fresh = LocalSettings.from_settings("{}")?
-    assert fresh is .Some(f) && f.model == .Nemotron && f.phrases.is_empty()
+    assert fresh is .Some(f) && f.model == .TinyAsr && f.phrases.is_empty()
     let named = LocalSettings.from_settings(r#"{"stt": {"phrases": ["Cybrex2"], "entries": [
         {"kind": "realtime", "active": false, "address": "ws://a", "model": "m"},
         {"kind": "on_device", "active": true, "model": "parakeet_tdt_v3"}]}}"#)?
@@ -135,13 +135,14 @@ test "words from before the quiet are owed until the model has heard past them" 
 }
 
 test "a session is told in plain words why there is no model" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, OnnxSys, Recording.Off } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, OnnxSys, TinySys, TinyEars.Live, Recording.Off } {
         let speech = LocalSpeech.new()
         let settings = NEMOTRON_SETTINGS
         let orders = speech.orders
         let heard = speech.heard
+        let places = ModelPlaces { data: "/data", runtime: "/runtime", tiny: "/tinyasr" }
         scope {
-            let worker = fork { recognize(orders, heard, "/data", "/runtime") }
+            let worker = fork { recognize(orders, heard, places) }
             let s = LocalSession.open(speech, settings)
             let t = Transcript {}
             let why = try { while !s.hear(mut t, 1_000)? {}; "" } catch { SpeechError { reason } => reason }

@@ -26,10 +26,11 @@ pub struct LocalSettings {
     pub phrases: Vec<str>
 }
 
-/// `.None` when the active entry is no model on this computer. A fresh install has no entries and uses Nemotron Streaming.
+/// `.None` when the active entry is no model on this computer. A fresh install has no entries and uses TinyASR. An entry without a
+/// model is for Nemotron Streaming, as with Thalvi.
 pub fn LocalSettings.from_settings(json: str) -> Option<LocalSettings> fails { std.json.Bad, SpeechError } {
     let phrases = word_list(json)?
-    let fresh = LocalSettings { model: .Nemotron, phrases: phrases.clone() }
+    let fresh = LocalSettings { model: .TinyAsr, phrases: phrases.clone() }
     let .Some(stt) = std.json.Cursor.new(json).opt_field("stt")? else { return .Some(fresh) }
     let .Some(entry_list) = stt.opt_field("entries")? else { return .Some(fresh) }
     while entry_list.next_elem()? is .Some(entry) {
@@ -37,6 +38,7 @@ pub fn LocalSettings.from_settings(json: str) -> Option<LocalSettings> fails { s
         if entry.str_or("kind", "")? != "on_device" { return .None }
         let name = entry.opt_str("model")? ?? "nemotron_160ms"
         let model = if name == "nemotron_160ms" { SpeechModel.Nemotron }
+            else if name == TINY_NAME { SpeechModel.TinyAsr }
             else if name == "unified_160ms" { SpeechModel.Unified }
             else if name == "parakeet_tdt_v3" { SpeechModel.Parakeet }
             else { fail SpeechError { reason: "the speech model $name does not run in Blood" } }
@@ -150,10 +152,9 @@ priv fn Desk.next(mut d: Desk) -> Option<Order> {
 
 priv fn Desk.tell(d: Desk, id: u64, move news: News) { let _ = d.heard.try_send(Heard { id, news }) }
 
-/// Loads models from Thalvi's data folder `data`, with the ONNX Runtime in the folder `runtime`, and recognizes speech with
-/// them until `LocalSpeech.stop`. For a task of its own.
-pub fn recognize(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>, data: str, runtime: str)
-    needs { OnnxSys, Recording, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+/// Loads models and recognizes speech with them until `LocalSpeech.stop`. For a task of its own.
+pub fn recognize(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>, places: ModelPlaces)
+    needs { OnnxSys, TinySys, TinyEars, Recording, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let desk = Desk { orders, heard, waiting: std.VecDeque.new() }
     let next = desk.next()
     while next.take() is .Some(order) {
@@ -162,7 +163,7 @@ pub fn recognize(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>
             .Begin { id, settings: wanted } => (id, wanted.clone())
             _ => { next = desk.next(); continue }
         }
-        next = try { desk.hold(data, runtime, settings, order)? } catch {
+        next = try { desk.hold(places, settings, order)? } catch {
             SpeechError { reason } => { desk.tell(id, .Failed(reason)); desk.next() }
         }
     }
@@ -170,20 +171,22 @@ pub fn recognize(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>
 
 /// Loads the model `settings` name and carries out `first` and what follows with it. Returns the order that needs another
 /// model or none, or needs this one loaded again after it failed.
-priv fn Desk.hold(mut d: Desk, data: str, runtime: str, settings: LocalSettings, first: Order) -> Option<Order>
-    needs { OnnxSys, Recording, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { SpeechError } {
+priv fn Desk.hold(mut d: Desk, places: ModelPlaces, settings: LocalSettings, first: Order) -> Option<Order>
+    needs { OnnxSys, TinySys, TinyEars, Recording, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { SpeechError } {
     let started = std.sys.Clock.now()
     // Blood runs every model on the processor.
     let details: Vec<(str, Detail)> = [("model", .Word(settings.model.key())), ("device", .Word("cpu")), ("fallback", .Word("cpu_model"))]
-    let model = try { Transducer.load(settings.model, data, runtime, settings.phrases)? } catch { e => {
+    let model = try { LoadedModel.load(settings, places)? } catch { e => {
         metric(.SpeechLoad, "error", .Some(std.sys.Clock.now() - started), [("model", .Word(settings.model.key()))])
         fail e
     } }
     metric(.SpeechLoad, "ok", .Some(std.sys.Clock.now() - started), details)
-    defer Transducer.close(move model)
+    defer LoadedModel.close(move model)
     let phrases = settings.phrases.clone()
     let session: u64 = 0
-    let recognition: Option<Recognition> = .None
+    let recognition: Option<Dictation> = .None
+    // Of the dictation before.
+    let german = false
     let tally = Tally {}
     let order = first.clone()
     // What was asked for while the model loaded may have made `first` pointless.
@@ -197,12 +200,12 @@ priv fn Desk.hold(mut d: Desk, data: str, runtime: str, settings: LocalSettings,
             .Load(wanted) | .Begin { settings: wanted, .. } => {
                 if wanted.model != settings.model { return .Some(order.clone()) }
                 if wanted.phrases != phrases {
-                    model.favour(wanted.phrases)
+                    model = LoadedModel.favour(move model, wanted.phrases)
                     phrases = wanted.phrases.clone()
                 }
                 if order is .Begin { id, .. } {
                     session = id
-                    recognition = .Some(Recognition.new(model))
+                    recognition = .Some(model.begin(german))
                     tally = Tally {}
                     d.tell(session, .Ready(std.sys.Clock.now()))
                 }
@@ -227,7 +230,8 @@ priv fn Desk.hold(mut d: Desk, data: str, runtime: str, settings: LocalSettings,
                 if recognition.take() is .Some(going) {
                     let begun = std.sys.Clock.now()
                     try {
-                        let events = if ends { going.finish(model, pcm)? } else { going.hear(model, pcm)? }
+                        let events = model.hear(mut going, pcm, ends)?
+                        german = going.german()
                         tally.add(frames, begun, if events.is_empty() { .None } else { .Some(sent) })
                         d.tell(session, if ends { .Ended { frames, events } } else { .Heard { frames, events } })
                     } catch { SpeechError { reason } => {

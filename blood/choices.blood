@@ -1,0 +1,32 @@
+/// Where TinyASR is chosen. The released Thalvi reads the same `desktop.json` and ignores everything under `stt`, the speech
+/// servers too, when a model there is unknown to it; its next save then drops them. So the file never names TinyASR:
+/// `blood.json` says which entries Blood runs with it, and Thalvi goes on with the model the file names.
+namespace thalvi
+
+/// An entry for speech on this computer that runs TinyASR in Blood.
+@derive(std.Json, Eq)
+pub struct TinyChoice {
+    /// The entry's id in `desktop.json`.
+    entry: str
+    /// The model that was there when it was chosen. Another one there now was chosen later, so that one counts.
+    beside: str = ""
+}
+
+/// Thalvi writes its default model into an entry without one.
+priv fn shared_model(name: str) -> str { if name.is_empty() { "nemotron_160ms" } else { name.clone() } }
+
+/// The settings `json` with TinyASR in the entries of `chosen`.
+pub fn with_tiny(json: str, chosen: [TinyChoice]) -> str {
+    if chosen.is_empty() { return json.clone() }
+    let root = std.json.Value.parse(json) ?? return json.clone()
+    let stt = w_lookup(root, "stt") ?? return json.clone()
+    let entry_list = w_lookup(stt, "entries") ?? return json.clone()
+    let .List { items } = entry_list else { return json.clone() }
+    let out = std.buf.new<std.json.Value>()
+    for i in 0..items.len() {
+        let (id, model) = (w_str_at(items[i], "id", ""), w_str_at(items[i], "model", ""))
+        let tiny = w_str_at(items[i], "kind", "") == "on_device" && chosen.any({ c => c.entry == id && shared_model(c.beside) == shared_model(model) })
+        out.push(if tiny { w_set_member(items[i], "model", w_text_value(TINY_NAME)) } else { items[i].clone() })
+    }
+    w_set_member(root, "stt", w_set_member(stt, "entries", .List { items: move out })).encode()
+}

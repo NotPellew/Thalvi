@@ -193,7 +193,7 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
 /// the user quits. Changed settings count from the next dictation on. Hears `clip` instead of the microphone when there is one.
 /// Writes the recordings that wait in `notes`.
 pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>, notes: std.sync.Channel<Note>)
-    needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, ChatRuntime, OnnxSys, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, ChatRuntime, OnnxSys, TinySys, TinyEars, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let initial = std.sys.Fs.read_text(file.path)?
     let loaded = ensure_words(file.path, initial)
@@ -232,7 +232,8 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>, notes: std.sync.
         }
         let orders = speech.orders
         let heard = speech.heard
-        let recognizing = fork { recognize(orders, heard, file.data, speech_runtime(file.data)) }
+        let places = ModelPlaces.here(file.data)
+        let recognizing = fork { recognize(orders, heard, places) }
         defer {
             speech.stop()
             std.tasks.Task.join_ok(move recognizing)
@@ -271,10 +272,12 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let stamp = file.stamp()
     let words_path = words_path_for(file.path)
     let words_stamp = modified(words_path)
+    let own_path = choices_path(std.path.parent(file.path) ?? "")
+    let own_stamp = modified(own_path)
     let desktop = std.sys.Fs.read_text(file.path)?
     let loaded = ensure_words(file.path, desktop)
     if !loaded.problem.is_empty() { std.sys.Stdio.eprintln(loaded.problem) }
-    let json = effective(desktop, loaded.text)
+    let json = with_tiny(effective(desktop, loaded.text), read_choices(own_path).tinyasr)
     // The user is asked to unlock the store beside this, so that the keys and the wake word work meanwhile.
     let keyed = with_keys(json, [], false)
     let asking = true
@@ -405,15 +408,17 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             overlay.follow_system()
             let now = file.stamp()
             let words_now = modified(words_path)
+            let own_now = modified(own_path)
             let answered = asking && unlocked.try_recv() is .Ok(_)
             if answered { asking = false }
-            if now != stamp || words_now != words_stamp || answered && locked {
+            if now != stamp || words_now != words_stamp || own_now != own_stamp || answered && locked {
                 stamp = now
                 words_stamp = words_now
+                own_stamp = own_now
                 try {
                     let desktop = std.sys.Fs.read_text(file.path)?
                     let loaded = ensure_words(file.path, desktop)
-                    let keyed = with_keys(effective(desktop, loaded.text), known, false)
+                    let keyed = with_keys(with_tiny(effective(desktop, loaded.text), read_choices(own_path).tinyasr), known, false)
                     let next = Settings.parse(keyed.text, file.data)?
                     overlay.apply(desktop)?
                     locked = keyed.unread

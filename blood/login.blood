@@ -50,6 +50,8 @@ pub struct BloodChoices {
     start_at_login: bool = false
     /// The server that the user agreed to send recordings of calls to; empty before the first one.
     transcript_server: str = ""
+    /// Where TinyASR recognizes speech.
+    tinyasr: Vec<TinyChoice> = []
 }
 
 /// Where they are, in the folder `config` of Thalvi's settings.

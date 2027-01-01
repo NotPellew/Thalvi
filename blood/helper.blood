@@ -31,7 +31,7 @@ priv const LOOK_DISK_MS: u64 = 500
 priv const REMOVE_MS: u64 = 5_000
 
 priv const WAKE_NAMES: [str; 3] = ["hey_thalvi", "hey_mycroft", "hey_jarvis"]
-priv const SPEECH_NAMES: [str; 3] = ["nemotron_160ms", "unified_160ms", "parakeet_tdt_v3"]
+priv const SPEECH_NAMES: [str; 4] = [TINY_NAME, "nemotron_160ms", "unified_160ms", "parakeet_tdt_v3"]
 
 /// The files of a wake word or speech model by its name in the settings.
 priv fn files_named(kind: str, name: str) -> Option<Vec<ModelFile>> {
@@ -44,14 +44,14 @@ priv fn files_named(kind: str, name: str) -> Option<Vec<ModelFile>> {
 
 /// Whisper Turbo is not among them: it does not run in Blood yet.
 priv fn speech_named(name: str) -> Option<SpeechModel> {
-    for model in [SpeechModel.Nemotron, .Unified, .Parakeet] { if model.key() == name { return .Some(model) } }
+    for model in [SpeechModel.TinyAsr, .Nemotron, .Unified, .Parakeet] { if model.key() == name { return .Some(model) } }
     .None
 }
 
 priv fn build_named(name: str) -> Option<ChatBuild> { match name { "vulkan" => .Some(.Vulkan), "cpu" => .Some(.Cpu), _ => .None } }
 
 priv fn has(kind: str, name: str, data: str) -> bool needs { std.sys.Fs } {
-    if files_named(kind, name) is .Some(files) { models_ready(files, data) && (kind != "speech" || has_runtime(data)) } else { false }
+    if files_named(kind, name) is .Some(files) { models_ready(files, data) && (kind != "speech" || name == TINY_NAME || has_runtime(data)) } else { false }
 }
 
 /// Everything that is downloaded, as `KIND NAME`. `chat model` is the model without a llama.cpp.

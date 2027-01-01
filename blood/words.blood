@@ -886,7 +886,7 @@ pub fn sync_once(desktop_path: str) -> FolderReport needs { std.sys.Fs } {
 /// Effective settings for a process that only reads them: no migration, just the copy beside `desktop_path`.
 pub fn effective_at(desktop_path: str) -> str needs { std.sys.Fs } {
     let desktop = try { std.sys.Fs.read_text(desktop_path)? } catch { _ => return "{}" }
-    let words = try { std.sys.Fs.read_text(words_path_for(desktop_path))? } catch { _ => return desktop }
-    if words.is_empty() { return desktop }
-    effective(desktop, words)
+    let words = std.sys.Fs.read_text(words_path_for(desktop_path)) ?? ""
+    let own = read_choices(choices_path(std.path.parent(desktop_path) ?? ""))
+    with_tiny(if words.is_empty() { desktop } else { effective(desktop, words) }, own.tinyasr)
 }
