@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use zbus::blocking::connection::Builder;
@@ -19,6 +19,7 @@ use super::portal::{
 };
 use crate::hold::{HoldChange, KeyBind, KeyName};
 use crate::host::{HoldReport, HoldWatch, HostError, InputCall, KeyGrant, KeyReport, KeyRequest};
+use crate::sync::locked;
 
 /// The id GNOME files Thalvi's keys under. GNOME takes only the name of an app menu entry, and
 /// shows the keys on that app's page in its Settings.
@@ -232,7 +233,7 @@ struct Shared {
 
 impl Shared {
     fn link(&self) -> std::sync::MutexGuard<'_, Option<Link>> {
-        self.link.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.link)
     }
 
     /// Asks GNOME to open its dialog for the granted keys; GNOME 50 has none.
@@ -359,7 +360,7 @@ where
         /// GNOME gives a key to one session at a time, and a change of rows starts the new watch
         /// before it drops the old one.
         static TURN: Mutex<()> = Mutex::new(());
-        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let _turn = locked(&TURN);
         if self.stopped() {
             return;
         }

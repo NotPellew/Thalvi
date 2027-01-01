@@ -71,7 +71,8 @@ interface Observation {
 interface Inputs {
   seed: number;
   numRuns: number;
-  path: string | undefined;
+  /** The index of the first trace to play, as a failure report names it. */
+  first: number;
 }
 
 class Violation extends Error {}
@@ -92,11 +93,10 @@ function integer(raw: string | undefined, name: string, fallback: number): numbe
 
 /** Validates the process environment once; everything after this trusts `Inputs`. */
 function readInputs(env: Record<string, string | undefined>): Inputs {
-  const path = env["EXPLORE_PATH"];
   return {
     seed: integer(env["EXPLORE_SEED"], "EXPLORE_SEED", DEFAULT_SEED),
     numRuns: integer(env["EXPLORE_RUNS"], "EXPLORE_RUNS", DEFAULT_RUNS),
-    path: path === undefined || path === "" ? undefined : path,
+    first: integer(env["EXPLORE_PATH"], "EXPLORE_PATH", 0),
   };
 }
 
@@ -869,35 +869,6 @@ function thrownMessage(error: unknown): string {
   return error instanceof Error ? error.message : "";
 }
 
-async function explore(session: Session, inputs: Inputs, query: string, start: readonly Step[] = []): Promise<void> {
-  const started = Date.now();
-  const property = fc.asyncProperty(trace, async (steps) => {
-    await play(session, [...start, ...steps], query);
-  });
-  const details = await fc.check(property, {
-    seed: inputs.seed,
-    numRuns: inputs.numRuns,
-    ...(inputs.path === undefined ? {} : { path: inputs.path }),
-    endOnFailure: true,
-    interruptAfterTimeLimit: TIME_LIMIT_MS,
-    markInterruptAsFailure: true,
-  });
-  const seconds = (Date.now() - started) / 1000;
-  if (details.failed || details.interrupted) {
-    const steps = details.counterexample?.[0] ?? [];
-    const log: string[] = [];
-    let message = thrownMessage(details.errorInstance);
-    try {
-      await play(session, [...start, ...steps], query, log);
-    } catch (error) {
-      // The replay names each control; an interrupt has no property message of its own.
-      if (message === "") message = thrownMessage(error);
-    }
-    throw new Error(reportFailure(inputs.seed, details.counterexamplePath, query, message, log));
-  }
-  console.log(`?${query}, seed ${String(inputs.seed)}: ${String(details.numRuns)} runs in ${seconds.toFixed(1)} s`);
-}
-
 interface ExploreSpec {
   query: string;
   start: readonly Step[];
@@ -918,11 +889,12 @@ class TraceFailure extends Error {
   }
 }
 
-async function exploreParallel(session: Session, inputs: Inputs, specs: readonly ExploreSpec[]): Promise<void> {
+async function explore(session: Session, inputs: Inputs, specs: readonly ExploreSpec[]): Promise<void> {
   const batches = specs.map((spec) => {
     const traces: Action[][] = [];
     fc.check(fc.property(trace, (steps) => { traces.push(steps); }), {
       seed: inputs.seed,
+      path: String(inputs.first),
       numRuns: inputs.numRuns,
     });
     return { spec, traces, started: null as number | null, done: 0, ended: null as number | null };
@@ -957,7 +929,7 @@ async function exploreParallel(session: Session, inputs: Inputs, specs: readonly
     } catch (replayError) {
       if (message === "") message = thrownMessage(replayError);
     }
-    throw new Error(reportFailure(inputs.seed, String(index), spec.query, message, log));
+    throw new Error(reportFailure(inputs.seed, String(inputs.first + index), spec.query, message, log));
   }
   for (const batch of batches) {
     const seconds = batch.started !== null && batch.ended !== null ? (batch.ended - batch.started) / 1000 : 0;
@@ -981,15 +953,10 @@ async function main(): Promise<void> {
     browser = await chromium.launch({ headless: true });
     const session: Session = { browser, base };
     await regressions(session);
-    const specs: readonly ExploreSpec[] = [
+    await explore(session, inputs, [
       { query: "fake", start: [] },
       { query: `fake&${WAKE_FAULT}`, start: WAKE_START },
-    ];
-    if (inputs.path === undefined) {
-      await exploreParallel(session, inputs, specs);
-    } else {
-      for (const spec of specs) await explore(session, inputs, spec.query, spec.start);
-    }
+    ]);
   } finally {
     await browser?.close();
     await server.close();

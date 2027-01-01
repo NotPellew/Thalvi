@@ -14,7 +14,7 @@ use self::toolkit::{Gtk, Toolkit};
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::command::{CommandRunner, SystemRunner, tool};
@@ -25,6 +25,7 @@ use super::{
 };
 use crate::hold::{HoldChange, KeyBind};
 use crate::learn::{FieldLimit, FieldProbe};
+use crate::sync::locked;
 
 /// How the host waits between a paste and Enter, the same pause Hyprland's `wtype -s 250` makes
 /// (decisions/delivery.md); the test seam records the wait instead of sleeping.
@@ -166,11 +167,11 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
     }
 
     fn switch(&self) -> std::sync::MutexGuard<'_, Switch> {
-        self.switch.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.switch)
     }
 
     fn session(&self) -> std::sync::MutexGuard<'_, Option<portal::Session>> {
-        self.session.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.session)
     }
 
     /// Whether the focused-window target is live: the switch is on and nothing sticky refuses it.
@@ -200,14 +201,11 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Gnome<R, T, P, S> {
             Ok(_) => "ok",
             Err(failure) => failure.outcome(),
         };
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(InputCall {
-                name,
-                outcome,
-                latency: started.elapsed(),
-            });
+        locked(&self.calls).push(InputCall {
+            name,
+            outcome,
+            latency: started.elapsed(),
+        });
         result
     }
 
@@ -495,7 +493,7 @@ impl<R: CommandRunner, T: Toolkit, P: Portal, S: Sleeper> Host for Gnome<R, T, P
     }
 
     fn take_input_calls(&self) -> Vec<InputCall> {
-        std::mem::take(&mut *self.calls.lock().unwrap_or_else(PoisonError::into_inner))
+        std::mem::take(&mut *locked(&self.calls))
     }
 
     fn restore_clipboard(&self) -> Result<Restored, HostError> {

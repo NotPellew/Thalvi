@@ -145,10 +145,9 @@ pub(super) fn module(
     label: &str,
     top: f32,
 ) {
-    let style = theme.measures.label(TAG);
     let spans = [(label, theme.state.live)];
-    let (width, _) = text.measure(&spans, style, Layout::Line, canvas.scale_of());
-    let gap = art::PART_GAP * theme.measures.spacing;
+    let (width, _) = text.measure(&spans, TAG, Layout::Line, canvas.scale_of());
+    let gap = art::PART_GAP;
     let offset = art::DOT + gap + art::STRIP + gap;
     let left = SLOT.0 + (SLOT_W - offset - width) / 2.0;
     let middle = top + WAVE_H / 2.0;
@@ -161,8 +160,8 @@ pub(super) fn module(
     text.draw(
         canvas,
         &spans,
-        style,
+        TAG,
         Layout::Line,
-        (left + offset, middle - style.line_height / 2.0),
+        (left + offset, middle - TAG.line_height / 2.0),
     );
 }

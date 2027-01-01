@@ -465,32 +465,6 @@ export function installStateProbe(): void {
     },
     moved(contentIn) {
       const now = Array.from(document.querySelectorAll(scope)).filter(shown);
-      let same = now.length === watched.length;
-      for (let index = 0; same && index < watched.length; index += 1) {
-        const element = watched[index];
-        if (element === undefined || now[index] !== element || text(element) !== restingText[index]) same = false;
-      }
-      if (same) {
-        const problems: string[] = [];
-        const labels = ["x", "y", "width", "height", "text width"];
-        for (const [index, element] of watched.entries()) {
-          const before = resting[index] ?? [];
-          const after = measure(element, cache, isNavButton[index] ?? false);
-          let movedAny = false;
-          for (let axis = 0; axis < 5; axis += 1) {
-            if (Math.abs((after[axis] ?? 0) - (before[axis] ?? 0)) > 0.5) {
-              movedAny = true;
-              break;
-            }
-          }
-          if (movedAny) {
-            const changed = after.flatMap((value, axis) => Math.abs(value - (before[axis] ?? value)) > 0.5
-              ? [`${labels[axis] ?? "?"} ${(before[axis] ?? 0).toFixed(1)}→${value.toFixed(1)}`] : []);
-            problems.push(`${name(element)} ${changed.join(", ")}`);
-          }
-        }
-        return { problems, content: [] };
-      }
       const kept = new Set(now);
       const was = new Set(watched);
       const changes: { element: Element; what: string; detail: string; box: number[] }[] = [];

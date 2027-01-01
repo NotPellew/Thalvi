@@ -1,9 +1,11 @@
 //! The lazy portal connection: connects on the first call only, so with the paste-keys switch
 //! off the app never touches the portal.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use super::portal::{Portal, PortalFailure, RemoteDesktop};
+
+use crate::sync::locked;
 
 /// Connects to the portal on the first call only, so with the paste-keys switch off the app
 /// never touches the portal. A failed connect is not remembered: the next call tries again,
@@ -31,10 +33,7 @@ impl LazyPortal {
     }
 
     fn get(&self) -> Result<std::sync::Arc<dyn Portal>, PortalFailure> {
-        let mut slot = self
-            .connection
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut slot = locked(&self.connection);
         if let Some(portal) = slot.as_ref() {
             return Ok(portal.clone());
         }

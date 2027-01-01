@@ -1,6 +1,6 @@
 //! Says Thalvi's status to a Linux screen reader over AT-SPI: one polite live region that never takes focus.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use accesskit::{
     ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, Live, Node, NodeId, Role,
@@ -9,6 +9,7 @@ use accesskit::{
 use accesskit_unix::Adapter;
 
 use crate::host::StatusAnnouncer;
+use crate::sync::locked;
 
 /// The tree's only window, named for the app; it never asks for focus.
 const WINDOW: NodeId = NodeId(0);
@@ -50,7 +51,7 @@ impl<S: ScreenReader> Announcer<S> {
 
 impl<S: ScreenReader> StatusAnnouncer for Announcer<S> {
     fn announce(&self, announcement: &str) {
-        let (reader, last) = &mut *self.reader.lock().unwrap_or_else(PoisonError::into_inner);
+        let (reader, last) = &mut *locked(&self.reader);
         if last == announcement {
             // AT-SPI needs a name change even when two captures produce the same announcement.
             reader.update_if_active(&mut || update("", Live::Off));
@@ -140,12 +141,9 @@ pub(crate) mod tests {
 
     impl ScreenReader for Reader {
         fn update_if_active(&mut self, build: &mut dyn FnMut() -> TreeUpdate) {
-            *self.offered.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+            *locked(&self.offered) += 1;
             if self.attached {
-                self.updates
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(build());
+                locked(&self.updates).push(build());
             }
         }
     }

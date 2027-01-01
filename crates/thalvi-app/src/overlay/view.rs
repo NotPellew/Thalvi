@@ -7,9 +7,9 @@ use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::device::Step;
 use thalvi_desktop::theme::overlay::{Rgba, module};
 
+pub(super) use super::wave::{FRAME, SETTLED_BELOW, Wave};
 #[cfg(test)]
-use super::wave::SETTLED_FRAME;
-pub(super) use super::wave::{FRAME, HISTORY, SETTLED_BELOW, TRAIL, Wave, speech_energy};
+use super::wave::{HISTORY, SETTLED_FRAME};
 use crate::status::{FailureKind, Status, load_notice};
 
 /// The overlay surface, in points; every look draws inside it.
@@ -49,36 +49,6 @@ pub(super) enum Tone {
     Working,
     Done,
     Failed,
-}
-
-/// The six states Settings can preview, named exactly as the command takes them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sample {
-    Live,
-    Quiet,
-    Working,
-    Pending,
-    Done,
-    Failed,
-}
-
-impl std::str::FromStr for Sample {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        match text {
-            "live" => Ok(Self::Live),
-            "quiet" => Ok(Self::Quiet),
-            "working" => Ok(Self::Working),
-            "pending" => Ok(Self::Pending),
-            "done" => Ok(Self::Done),
-            "failed" => Ok(Self::Failed),
-            _ => Err(
-                "The overlay preview state must be live, quiet, working, pending, done or failed."
-                    .to_owned(),
-            ),
-        }
-    }
 }
 
 /// What the one line of text shows.
@@ -133,64 +103,6 @@ impl View {
             sweep: false,
             clock: 0.0,
         }
-    }
-
-    /// A fixed view for one preview state, drawn without a recognizer.
-    #[must_use]
-    pub fn sample(state: Sample) -> Self {
-        let mut view = Self::new(false);
-        let status = match state {
-            Sample::Live => Status::Capturing {
-                target: None,
-                committed: "Hello from Thalvi".to_owned(),
-                partial: None,
-                notice: None,
-            },
-            Sample::Quiet => Status::Pending {
-                target: None,
-                route: CaptureRoute::Paste,
-                text: "Waiting for quiet".to_owned(),
-                waiting_for_quiet: true,
-                pause_ms: 2500,
-                copies: false,
-                final_confirmation: None,
-            },
-            Sample::Working => Status::Working {
-                target: None,
-                route: CaptureRoute::Paste,
-            },
-            Sample::Pending => Status::Pending {
-                target: None,
-                route: CaptureRoute::Paste,
-                text: "Hold on".to_owned(),
-                waiting_for_quiet: false,
-                pause_ms: 2500,
-                copies: false,
-                final_confirmation: None,
-            },
-            Sample::Done => Status::Done {
-                target: Some("kitty".to_owned()),
-                route: CaptureRoute::Paste,
-                notice: "Pasted.".to_owned(),
-                wake_words: true,
-            },
-            Sample::Failed => Status::Failed {
-                kind: FailureKind::Other,
-                offer: None,
-                notice: "The delivery failed.".to_owned(),
-                headline: "Couldn't send it".to_owned(),
-                causes: Vec::new(),
-            },
-        };
-        view.set_status(status, 1.0);
-        if let Some(wave) = &mut view.wave {
-            wave.smoothed = 0.5;
-            wave.live = speech_energy(0.68);
-            wave.phase = 1.0;
-            wave.history = [0.5; HISTORY];
-            wave.trail = [wave.live; TRAIL];
-        }
-        view
     }
 
     pub fn set_draft(&mut self, show: bool) {
