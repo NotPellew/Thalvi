@@ -688,19 +688,39 @@ async fn the_paste_last_key_pastes_the_last_dictation_again_and_says_when_there_
         .await;
 }
 
+/// How a spoken command ends after its key is pressed again.
+enum End {
+    Final,
+    Stop,
+    LateStop,
+    Cancel,
+    Fail,
+    Timeout,
+}
+
+/// Whether the command `words` is kept in `history` as cut short.
+async fn kept_cut_short(history: &History, words: &str) -> bool {
+    let mut kept = None;
+    pump_until("the command was not kept in history", || {
+        kept = history
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.text == words);
+        kept.is_some()
+    })
+    .await;
+    kept.unwrap().length_stop
+}
+
 #[tokio::test(start_paused = true)]
 async fn control_stops_while_settling_and_never_becomes_paste_last() {
     use thalvi_desktop::hold::{Action, Refusal};
     use thalvi_desktop::recognizer::{RecognizerError, RecognizerEvent};
-    enum End {
-        Final,
-        Stop,
-        LateStop,
-        Cancel,
-        Fail,
-        Timeout,
-    }
     const SPOTIFY: &str = "play One on Spotify";
+    let dir = std::env::temp_dir().join(format!("thalvi-command-history-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let history = Arc::new(History::at(dir.join("history.json")));
     for (words, end, expected) in [
         ("book a flight", End::Final, "Can't do that yet."),
         (
@@ -724,6 +744,8 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
                 let no_mic = matches!(end, End::Stop);
                 let spoken = crate::announcement::tests::Spoken::default();
                 let options = FedOptions {
+                    config: DesktopConfig::from_json_str(r#"{"ending_pause":{"paste":0}}"#).unwrap(),
+                    history: Arc::clone(&history),
                     stop_during_focus: matches!(end, End::LateStop),
                     announcer: Some(Arc::new(spoken.clone())),
                     ..FedOptions::default()
@@ -734,6 +756,7 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
                 }).await;
                 assert!(script.link.command.press().is_err());
                 script.link.command.enable(true);
+                script.server.length_stop(matches!(end, End::Final));
                 script.server.ready();
                 let (feed, mut ended) = Feed::new(spoken_clip());
                 script.link.send(Control::Feed(feed));
@@ -782,6 +805,11 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
                 assert!(!calls.iter().any(|call| matches!(*call, "copy" | "deliver" | "watch_field" | "focus_app")));
                 assert_eq!(calls.contains(&"focus_service"),matches!(end, End::Final | End::LateStop) && words.starts_with("play"));
                 script.stop().await;
+                if matches!(end, End::Final | End::LateStop) {
+                    assert_eq!(kept_cut_short(&history, words).await, matches!(end, End::Final), "{words}");
+                }
+                history.clear().unwrap();
             }).await;
     }
+    let _ = std::fs::remove_dir_all(&dir);
 }
