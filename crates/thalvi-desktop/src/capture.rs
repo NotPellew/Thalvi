@@ -646,11 +646,16 @@ impl CaptureSession {
     }
 
     /// `transcript` split into the punctuation closing the last piece and its own words, and the
-    /// capture so far with it.
+    /// capture so far with it. Punctuation a full capture has no room for is dropped.
     fn combined<'a>(&self, transcript: &'a str) -> (&'a str, &'a str, String) {
         let (closing, text) = closing_punctuation(transcript.trim());
-        let closing = if self.pieces.is_empty() { "" } else { closing };
         let mut combined = self.pieces.join(" ");
+        let fits = combined.chars().count() + closing.chars().count() <= MAX_CAPTURE_CHARS;
+        let closing = if self.pieces.is_empty() || !fits {
+            ""
+        } else {
+            closing
+        };
         combined.push_str(closing);
         if !combined.is_empty() {
             combined.push(' ');
@@ -1848,6 +1853,20 @@ mod tests {
                 assert_eq!(session.pending(), None);
             } else {
                 assert!(result.is_ok(), "{existing} + {}", next.len());
+            }
+        }
+    }
+
+    #[test]
+    fn punctuation_before_finals_without_words_never_grows_a_capture_past_the_limit() {
+        let closing = ".".repeat(6_000);
+        for after in ["uh", "scratch that"] {
+            let mut session = session();
+            feed(&mut session, &["first", "second"]);
+            for _ in 0..5 {
+                feed(&mut session, &[&format!("{closing} {after}")]);
+                let length = session.text().chars().count();
+                assert!(length <= MAX_CAPTURE_CHARS, "{after}: {length}");
             }
         }
     }

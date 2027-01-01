@@ -4,12 +4,16 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{self, Message};
 
 /// Bounds the whole attempt: reaching the recognizer, the WebSocket upgrade and the session reply.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The longest message a recognizer may send. A transcript is far shorter, and the library's own
+/// limit of 64 MiB lets one event take that much memory several times over.
+const MAX_MESSAGE: usize = 1024 * 1024;
 
 /// One event from the recognizer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,9 +111,13 @@ impl Connection {
     }
 
     async fn shake_hands(handshake: Handshake<'_>) -> Result<Self, Error> {
-        let (mut socket, _response) = tokio_tungstenite::connect_async(handshake.url)
-            .await
-            .map_err(Error::Connect)?;
+        let limits = WebSocketConfig::default()
+            .max_message_size(Some(MAX_MESSAGE))
+            .max_frame_size(Some(MAX_MESSAGE));
+        let (mut socket, _response) =
+            tokio_tungstenite::connect_async_with_config(handshake.url, Some(limits), false)
+                .await
+                .map_err(Error::Connect)?;
         let init = json!({
             "authorization": { "accessToken": format!("Bearer {}", handshake.api_key) },
             "audioEncoding": "PCM_24KHZ",
@@ -158,9 +166,7 @@ impl Connection {
             Some(Ok(_)) => Err(Error::Protocol(
                 "recognizer handshake had an unexpected frame".to_string(),
             )),
-            Some(Err(error)) => Err(Error::retryable(format!(
-                "recognizer handshake failed: {error}"
-            ))),
+            Some(Err(error)) => Err(read_error("handshake", &error)),
             None => Err(Error::retryable("recognizer closed during handshake")),
         }
     }
@@ -194,11 +200,7 @@ impl Connection {
                 }
                 Some(Ok(Message::Close(frame))) => return Some(Err(close_error(frame.as_ref()))),
                 Some(Ok(_)) => {}
-                Some(Err(error)) => {
-                    return Some(Err(Error::retryable(format!(
-                        "recognizer connection failed: {error}"
-                    ))));
-                }
+                Some(Err(error)) => return Some(Err(read_error("connection", &error))),
                 None => return Some(Err(Error::retryable("recognizer connection closed"))),
             }
         }
@@ -211,6 +213,15 @@ impl Connection {
             .send(Message::Text(r#"{"type":"endStream"}"#.into()))
             .await;
         let _ = self.socket.close(None).await;
+    }
+}
+
+/// A message past [`MAX_MESSAGE`] is not the protocol; any other failure is a broken connection.
+fn read_error(stage: &str, error: &tungstenite::Error) -> Error {
+    let detail = format!("recognizer {stage} failed: {error}");
+    match error {
+        tungstenite::Error::Capacity(_) => Error::Protocol(detail),
+        _ => Error::Retryable(detail),
     }
 }
 

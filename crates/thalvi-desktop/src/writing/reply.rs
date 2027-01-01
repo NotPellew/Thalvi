@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::Endpoint;
 use crate::report::UserError;
+use crate::secondary::lines::{LineTooLong, Lines, MAX_STREAMED};
 
 impl Endpoint {
     /// Streams writing under the selected prompt.
@@ -48,7 +49,8 @@ impl Endpoint {
                     .bytes_stream()
                     .map(|chunk| chunk.map(|bytes| bytes.to_vec())),
             ),
-            pending: Vec::new(),
+            lines: Lines::default(),
+            written: 0,
             over: false,
         })
     }
@@ -87,6 +89,9 @@ pub enum WritingError {
     Empty,
     #[error("The writing model cut the reply off at its length limit.")]
     CutOff,
+    /// One line, or the text so far, passed [`MAX_STREAMED`].
+    #[error("The writing model's reply was too long.")]
+    TooLong,
 }
 
 impl WritingError {
@@ -106,7 +111,14 @@ impl WritingError {
             Self::BadResponse => "bad_response",
             Self::Empty => "empty",
             Self::CutOff => "cut_off",
+            Self::TooLong => "too_long",
         }
+    }
+}
+
+impl From<LineTooLong> for WritingError {
+    fn from(_: LineTooLong) -> Self {
+        Self::TooLong
     }
 }
 
@@ -125,6 +137,7 @@ impl UserError for WritingError {
             Self::BadResponse => "Writing reply unreadable",
             Self::Empty => "Writing returned no text",
             Self::CutOff => "Writing reply cut off",
+            Self::TooLong => "Writing reply too long",
         }
         .to_owned()
     }
@@ -141,8 +154,9 @@ pub enum Piece {
 /// One streamed answer, read a piece at a time.
 pub struct Reply {
     chunks: Pin<Box<dyn Stream<Item = reqwest::Result<Vec<u8>>> + Send>>,
-    /// Bytes received that do not yet end a line.
-    pending: Vec<u8>,
+    lines: Lines,
+    /// Bytes of text handed out so far.
+    written: usize,
     over: bool,
 }
 
@@ -157,13 +171,22 @@ impl Reply {
     /// The next piece, or `None` once the answer is complete. Safe to drop and call again.
     ///
     /// # Errors
-    /// [`WritingError::Unreachable`] when the connection breaks, or
-    /// [`WritingError::BadResponse`] when a piece is not the chat completions format.
+    /// [`WritingError::Unreachable`] when the connection breaks,
+    /// [`WritingError::BadResponse`] when a piece is not the chat completions format, or
+    /// [`WritingError::TooLong`] when a line or the whole text passes [`MAX_STREAMED`].
     pub async fn next(&mut self) -> Result<Option<Piece>, WritingError> {
         loop {
-            if let Some(line) = self.take_line() {
-                match read_line(&line)? {
-                    Line::Piece(piece) => return Ok(Some(piece)),
+            if let Some(line) = self.lines.take()? {
+                match read_line(line)? {
+                    Line::Piece(piece) => {
+                        if let Piece::Text(text) = &piece {
+                            self.written += text.len();
+                            if self.written > MAX_STREAMED {
+                                return Err(WritingError::TooLong);
+                            }
+                        }
+                        return Ok(Some(piece));
+                    }
                     Line::Done => {
                         self.over = true;
                         return Ok(None);
@@ -175,24 +198,15 @@ impl Reply {
                 return Ok(None);
             }
             match self.chunks.next().await {
-                Some(Ok(bytes)) => self.pending.extend_from_slice(&bytes),
+                Some(Ok(bytes)) => self.lines.push(&bytes),
                 Some(Err(_)) => return Err(WritingError::Unreachable),
                 None => {
                     self.over = true;
                     // An answer that ends without a final newline still ends in a line.
-                    if !self.pending.is_empty() {
-                        self.pending.push(b'\n');
-                    }
+                    self.lines.push(b"\n");
                 }
             }
         }
-    }
-
-    fn take_line(&mut self) -> Option<Vec<u8>> {
-        let end = self.pending.iter().position(|byte| *byte == b'\n')?;
-        let mut line: Vec<u8> = self.pending.drain(..=end).collect();
-        line.pop();
-        Some(line)
     }
 }
 
@@ -249,7 +263,8 @@ mod tests {
     fn reply_from(parts: Vec<reqwest::Result<Vec<u8>>>) -> Reply {
         Reply {
             chunks: Box::pin(futures_util::stream::iter(parts)),
-            pending: Vec::new(),
+            lines: Lines::default(),
+            written: 0,
             over: false,
         }
     }
@@ -344,6 +359,50 @@ mod tests {
         ] {
             let (_, result) = pieces(reply_of(&[body])).await;
             assert_eq!(result, Err(WritingError::BadResponse), "{body:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_never_stops_growing_fails_while_dropped_reasoning_passes() {
+        let quarter = "x".repeat(MAX_STREAMED / 4);
+        let delta = |field: &str| {
+            format!("data: {{\"choices\":[{{\"delta\":{{\"{field}\":\"{quarter}\"}}}}]}}\n")
+        };
+        let (content, reasoning) = (delta("content"), delta("reasoning"));
+        let long_line = format!("{}\n", quarter.repeat(5));
+        // (name, one chunk, how often it is sent, the pieces read, the result)
+        let cases = [
+            ("text at the limit", &content, 4, 4, Ok(())),
+            (
+                "text past the limit",
+                &content,
+                5,
+                4,
+                Err(WritingError::TooLong),
+            ),
+            (
+                "a line that never ends",
+                &quarter,
+                5,
+                0,
+                Err(WritingError::TooLong),
+            ),
+            (
+                "a line past the limit in one chunk",
+                &long_line,
+                1,
+                0,
+                Err(WritingError::TooLong),
+            ),
+            ("reasoning past the limit", &reasoning, 5, 5, Ok(())),
+        ];
+        for (name, chunk, times, expected_pieces, expected_result) in cases {
+            let (read, result) = pieces(reply_of(&vec![chunk.as_bytes(); times])).await;
+            assert_eq!(
+                (read.len(), result),
+                (expected_pieces, expected_result),
+                "{name}"
+            );
         }
     }
 

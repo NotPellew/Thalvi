@@ -432,6 +432,15 @@ pub(super) fn idle_error(
     }
 }
 
+/// The most bytes of a text still coming in that are shown. The overlay shows the end of one line,
+/// and each change hands out a whole copy.
+const SHOWN_MAX: usize = 16 * 1024;
+
+/// The newest part of a text still coming in, for showing.
+pub(super) fn newest(text: &str) -> &str {
+    &text[text.ceil_char_boundary(text.len().saturating_sub(SHOWN_MAX))..]
+}
+
 /// What the user dictated, for recovery: the armed ending's text, else everything so far.
 pub(super) fn recoverable(text: &CaptureSession) -> Option<String> {
     let kept = text

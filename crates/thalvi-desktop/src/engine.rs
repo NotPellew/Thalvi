@@ -289,7 +289,8 @@ pub enum EngineState {
     Finishing {
         route: CaptureRoute,
     },
-    /// The writing model is putting the words into proper text; `text` is what has streamed in.
+    /// The writing model is putting the words into proper text; `text` is the newest
+    /// 16 KiB of what has streamed in.
     Writing {
         text: String,
     },
@@ -738,7 +739,10 @@ where
             },
             None => EngineState::Capturing {
                 committed: live.text.text(),
-                partial: live.partial.clone(),
+                partial: live
+                    .partial
+                    .as_deref()
+                    .map(|text| live::newest(text).to_owned()),
                 notice: live.notice.clone().or_else(|| {
                     (live.hold_route == Some(CaptureRoute::Control))
                         .then(|| "Listening for a command".to_owned())

@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 
 use crate::{
     frame::Frame,
@@ -17,6 +17,37 @@ use crate::{
     secondary::{Language, OpenAiLive, SecondaryError, request_audio, request_timeout},
     whole_clip,
 };
+
+/// Shows the text so far of an upload while its reply streams in.
+pub(crate) struct Previews {
+    /// All of it. A capture that reads late finds the newest text, and nothing waits for it.
+    text: watch::Sender<String>,
+    metrics: Metrics,
+    released_at: Instant,
+    deltas: u32,
+}
+
+impl Previews {
+    /// Adds `piece` to the text shown.
+    pub(crate) fn add(&mut self, piece: &str) {
+        self.metrics
+            .metric(Event::LiveSttDelta, "ok", None, serde_json::json!({}));
+        if self.deltas == 0 {
+            self.first_text();
+        }
+        self.deltas = self.deltas.saturating_add(1);
+        self.text.send_modify(|text| text.push_str(piece));
+    }
+
+    fn first_text(&self) {
+        self.metrics.metric(
+            Event::LiveSttFirstText,
+            "ok",
+            Some(self.released_at.elapsed()),
+            serde_json::json!({}),
+        );
+    }
+}
 
 pub struct OpenAiRecognizer {
     speech: SpeechSource,
@@ -79,6 +110,12 @@ fn failure(speech: &SpeechSource, error: &SecondaryError) -> RecognizerError {
                 "{subject} reported an error while transcribing. Nothing was delivered. Check the server's log."
             ),
         ),
+        SecondaryError::TooLong => (
+            TranscriptionFailure::BadReply,
+            format!(
+                "{subject} sent more text than a dictation can have. Nothing was delivered. Check the server's log."
+            ),
+        ),
         SecondaryError::BadResponse => (
             TranscriptionFailure::BadReply,
             format!(
@@ -89,6 +126,8 @@ fn failure(speech: &SpeechSource, error: &SecondaryError) -> RecognizerError {
     RecognizerError::Transcription { failure, message }
 }
 
+type AnswerSender = mpsc::Sender<Result<RecognizerEvent, RecognizerError>>;
+
 pub struct OpenAiSession {
     speech: SpeechSource,
     live: OpenAiLive,
@@ -96,8 +135,10 @@ pub struct OpenAiSession {
     frames: Vec<Frame>,
     finished: bool,
     client: reqwest::Client,
-    events: mpsc::UnboundedReceiver<Result<RecognizerEvent, RecognizerError>>,
-    event_sender: Option<mpsc::UnboundedSender<Result<RecognizerEvent, RecognizerError>>>,
+    preview: watch::Receiver<String>,
+    /// The final or the failure, once.
+    answer: mpsc::Receiver<Result<RecognizerEvent, RecognizerError>>,
+    senders: Option<(watch::Sender<String>, AnswerSender)>,
     started: bool,
     released_at: Option<Instant>,
     metrics: Metrics,
@@ -115,7 +156,8 @@ impl Recognizer for OpenAiRecognizer {
         reason = "Connecting only creates the in-memory session state."
     )]
     async fn connect(&self) -> Result<Self::Session, RecognizerError> {
-        let (sender, events) = mpsc::unbounded_channel();
+        let (preview_sender, preview) = watch::channel(String::new());
+        let (answer_sender, answer) = mpsc::channel(1);
         Ok(OpenAiSession {
             speech: self.speech.clone(),
             live: self.live.clone(),
@@ -123,8 +165,9 @@ impl Recognizer for OpenAiRecognizer {
             frames: Vec::new(),
             finished: false,
             client: self.client.clone(),
-            events,
-            event_sender: Some(sender),
+            preview,
+            answer,
+            senders: Some((preview_sender, answer_sender)),
             started: false,
             released_at: None,
             metrics: self.metrics.clone(),
@@ -189,7 +232,7 @@ impl RecognizerSession for OpenAiSession {
             let frames = self.frames.clone();
             let metrics = self.metrics.clone();
             let released_at = self.released_at.unwrap_or_else(Instant::now);
-            let Some(sender) = self.event_sender.take() else {
+            let Some((text, answer)) = self.senders.take() else {
                 return Err(RecognizerError::said(
                     "Speech transcription stopped unexpectedly.",
                 ));
@@ -198,35 +241,18 @@ impl RecognizerSession for OpenAiSession {
             let length_stop = Arc::clone(&self.length_stop);
             self.task = Some(tokio::spawn(async move {
                 let started = Instant::now();
-                let mut first_text = true;
-                let mut deltas = 0_u32;
+                let mut previews = Previews {
+                    text,
+                    metrics: metrics.clone(),
+                    released_at,
+                    deltas: 0,
+                };
                 let prompt = if words.is_empty() {
                     String::new()
                 } else {
                     words.hint()
                 };
-                let result = request_audio(&client, &live, &frames, &prompt, |event| {
-                    if matches!(event, RecognizerEvent::Partial(_)) {
-                        deltas = deltas.saturating_add(1);
-                        metrics.metric(Event::LiveSttDelta, "ok", None, serde_json::json!({}));
-                    }
-                    if first_text
-                        && matches!(
-                            event,
-                            RecognizerEvent::Partial(_) | RecognizerEvent::Final(_)
-                        )
-                    {
-                        first_text = false;
-                        metrics.metric(
-                            Event::LiveSttFirstText,
-                            "ok",
-                            Some(released_at.elapsed()),
-                            serde_json::json!({}),
-                        );
-                    }
-                    let _ = sender.send(Ok(event));
-                })
-                .await;
+                let result = request_audio(&client, &live, &frames, &prompt, &mut previews).await;
                 let outcome = if result.is_ok() { "ok" } else { "error" };
                 metrics.metric(
                     Event::LiveStt,
@@ -235,40 +261,44 @@ impl RecognizerSession for OpenAiSession {
                     serde_json::json!({
                         "model": live.settings.model(),
                         "request": live.request.name(),
-                        "deltas": deltas,
+                        "deltas": previews.deltas,
                     }),
                 );
-                match result {
+                let said = match result {
                     Ok(transcript) => {
                         *language.lock().unwrap_or_else(PoisonError::into_inner) =
                             transcript.language;
                         *length_stop.lock().unwrap_or_else(PoisonError::into_inner) =
                             transcript.length_stop;
-                        if first_text {
-                            metrics.metric(
-                                Event::LiveSttFirstText,
-                                "ok",
-                                Some(released_at.elapsed()),
-                                serde_json::json!({}),
-                            );
+                        if previews.deltas == 0 {
+                            previews.first_text();
                         }
                         let cleaned = whole_clip::clean(&transcript.text, &words);
                         if let Some(dropped) = cleaned.dropped {
                             whole_clip::record(&metrics, dropped, "openai_upload");
                         }
-                        let _ = sender.send(Ok(RecognizerEvent::Final(cleaned.text)));
+                        Ok(RecognizerEvent::Final(cleaned.text))
                     }
-                    Err(error) => {
-                        let _ = sender.send(Err(failure(&speech, &error)));
-                    }
-                }
+                    Err(error) => Err(failure(&speech, &error)),
+                };
+                // There is room: this is the only answer ever sent.
+                let _ = answer.try_send(said);
             }));
         }
-        match self.events.recv().await {
-            Some(event) => event,
-            None => Err(RecognizerError::said(
-                "Speech transcription stopped unexpectedly. Nothing was delivered.",
-            )),
+        tokio::select! {
+            biased;
+            Ok(()) = self.preview.changed() => {
+                Ok(RecognizerEvent::Partial(self.preview.borrow_and_update().clone()))
+            }
+            answer = self.answer.recv() => {
+                // A preview that came between the two polls is older than the answer.
+                self.preview.mark_unchanged();
+                answer.unwrap_or_else(|| {
+                    Err(RecognizerError::said(
+                        "Speech transcription stopped unexpectedly. Nothing was delivered.",
+                    ))
+                })
+            }
         }
     }
 
