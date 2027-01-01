@@ -24,6 +24,7 @@ use thalvi_desktop::sync::locked;
 use tokio::sync::{oneshot, watch};
 
 use super::lock::{Stopped, withheld};
+use super::printable::Printable;
 use super::requests::{Requests, drive};
 use super::rig::{Rig, Session};
 use super::run::{Flow, Runner};
@@ -675,24 +676,21 @@ pub(super) fn delivered(
     route: Option<CaptureRoute>,
     undelivered: FailureKind,
 ) -> Mode {
+    if let Some(finished) = &finished {
+        println!("{}", Printable(&finished.notice));
+    }
     match (finished, route) {
-        (Some(finished), Some(route)) if finished.delivered => {
-            println!("{}", finished.notice);
-            Mode::Done {
-                route,
-                notice: finished.notice,
-                in_window: finished.in_window,
-            }
-        }
-        (Some(finished), _) => {
-            println!("{}", finished.notice);
-            Mode::Failed(Failure {
-                notice: finished.notice,
-                headline: finished.headline,
-                causes: finished.causes,
-                kind: undelivered,
-            })
-        }
+        (Some(finished), Some(route)) if finished.delivered => Mode::Done {
+            route,
+            notice: finished.notice,
+            in_window: finished.in_window,
+        },
+        (Some(finished), _) => Mode::Failed(Failure {
+            notice: finished.notice,
+            headline: finished.headline,
+            causes: finished.causes,
+            kind: undelivered,
+        }),
         (None, _) => Mode::Idle,
     }
 }
