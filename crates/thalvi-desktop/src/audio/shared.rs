@@ -1,7 +1,7 @@
 //! What the capture and error callbacks tell the frames' consumer.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use cpal::ErrorKind;
@@ -11,6 +11,7 @@ use tokio::time::Instant;
 
 use super::AudioError;
 use crate::metrics::{Event, Metrics};
+use crate::sync::locked;
 
 /// State the capture and error callbacks share with the consumer.
 pub(super) struct Shared {
@@ -71,10 +72,7 @@ impl Shared {
         }
         tracing::warn!(kind = ?error.kind(), "microphone stream error");
         if let Some(error) = AudioError::from_stream(error) {
-            self.error
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get_or_insert(error);
+            locked(&self.error).get_or_insert(error);
             self.failed.store(true, Ordering::Release);
             self.waker.wake();
         }

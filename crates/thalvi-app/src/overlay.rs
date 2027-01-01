@@ -6,11 +6,13 @@ mod module;
 mod neon;
 mod paint;
 mod painter;
+#[cfg(test)]
+mod pixels;
 mod view;
 mod wave;
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use thalvi_desktop::config::Look;
@@ -20,53 +22,12 @@ use thalvi_desktop::host::{
     overlay_failure,
 };
 use thalvi_desktop::metrics::{Event, Metrics, RecordKinds, Recorder};
+use thalvi_desktop::sync::locked;
 use thalvi_desktop::theme::Style;
 
 use crate::status::{Failure, FailureKind, LastError, Status};
 use painter::Painter;
-pub use view::{Sample, View};
-
-/// Draws preview frames with one painter, restyling it when the look or palette changes.
-#[derive(Default)]
-pub struct Renderer {
-    painter: Option<Painter>,
-    scale: f32,
-}
-
-impl Renderer {
-    /// Draws `view` in `style` at `scale`, rebuilding the painter only when the scale changes.
-    /// Returns the pixel dimensions and straight-alpha RGBA bytes, or `None` if no skin was built.
-    pub fn draw(
-        &mut self,
-        view: &View,
-        style: Arc<Style>,
-        dark: bool,
-        scale: f32,
-    ) -> Option<(u32, u32, Vec<u8>)> {
-        if self.painter.is_none() || self.scale.to_bits() != scale.to_bits() {
-            self.painter = Some(Painter::new(scale, style, dark)?);
-            self.scale = scale;
-        } else {
-            let painter = self.painter.as_mut()?;
-            if !painter.restyle(&style, dark) {
-                return None;
-            }
-        }
-        Some(self.painter.as_mut()?.rgba(view))
-    }
-}
-
-/// Draws a synthetic view with a fresh live-overlay renderer, without opening a desktop surface.
-/// Returns the pixel dimensions and straight-alpha RGBA bytes, or `None` if allocation fails.
-#[must_use]
-pub fn render_rgba(
-    view: &View,
-    style: Arc<Style>,
-    dark: bool,
-    scale: f32,
-) -> Option<(u32, u32, Vec<u8>)> {
-    Renderer::default().draw(view, style, dark, scale)
-}
+pub use view::View;
 
 /// How long a delivery's confirmation stays on screen.
 const DONE_FOR: Duration = Duration::from_secs(1);
@@ -190,7 +151,7 @@ impl Default for Overlay {
 impl Overlay {
     /// Where overlay failures are shown. Set before [`Self::start`].
     pub fn report_to(&self, sink: FailureSink) {
-        *self.sink.lock().unwrap_or_else(PoisonError::into_inner) = Some(sink);
+        *locked(&self.sink) = Some(sink);
     }
 
     /// Starts the overlay's thread, which opens `plan`'s surface; `cancel` runs when its cancel
@@ -203,22 +164,14 @@ impl Overlay {
         recorder: Recorder,
         cancel: impl Fn() + Send + 'static,
     ) {
-        let Some(messages) = self
-            .waiting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        else {
+        let Some(messages) = locked(&self.waiting).take() else {
             return;
         };
         let (waker, level, failures, sink) = (
             Arc::clone(&self.waker),
             Arc::clone(&self.level),
             self.failures.clone(),
-            self.sink
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
+            locked(&self.sink).take(),
         );
         let started = std::thread::Builder::new()
             .name("overlay".to_owned())
@@ -249,14 +202,7 @@ impl Overlay {
     }
 
     fn report(&self, reason: &str) {
-        publish(
-            &self.failures,
-            self.sink
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_ref(),
-            reason,
-        );
+        publish(&self.failures, locked(&self.sink).as_ref(), reason);
     }
 
     /// Hands `status` to the overlay's thread, which shows or hides as the status and the
@@ -301,7 +247,7 @@ impl Overlay {
         let previous = f32::from_bits(self.level.swap(level.to_bits(), Ordering::Relaxed));
         if previous < view::SETTLED_BELOW
             && level >= view::SETTLED_BELOW
-            && let Some(waker) = &*self.waker.lock().unwrap_or_else(PoisonError::into_inner)
+            && let Some(waker) = &*locked(&self.waker)
         {
             waker.wake();
         }
@@ -309,7 +255,7 @@ impl Overlay {
 
     fn send(&self, message: Message) {
         let _ = self.messages.send(message);
-        if let Some(waker) = &*self.waker.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some(waker) = &*locked(&self.waker) {
             waker.wake();
         }
     }
@@ -345,7 +291,7 @@ fn run(thread: Thread, cancel: &dyn Fn()) {
             return;
         }
     };
-    *waker.lock().unwrap_or_else(PoisonError::into_inner) = Some(surface.waker());
+    *locked(&waker) = Some(surface.waker());
     // Fonts load here, before the first show, so no show waits for them.
     let Some(mut painter) =
         Painter::new(surface.scale(), Arc::new(Style::of(Look::default())), true)
@@ -1396,73 +1342,6 @@ mod tests {
         let lines = shown_lines(&mut overlay, root.path()).await;
         assert_eq!(lines.len(), 1, "turning metrics on writes the next show");
         assert_eq!(lines[0]["event"], "desktop_overlay_shown");
-    }
-
-    #[test]
-    fn each_preview_state_draws_its_own_frame_at_both_scales() {
-        let style = Arc::new(Style::of(Look::Holo));
-        let states = [
-            Sample::Live,
-            Sample::Quiet,
-            Sample::Working,
-            Sample::Pending,
-            Sample::Done,
-            Sample::Failed,
-        ];
-        let mut frames = Vec::new();
-        for state in states {
-            let (width, height, rgba) =
-                render_rgba(&View::sample(state), Arc::clone(&style), true, 1.0)
-                    .expect("a preview frame");
-            assert_eq!(
-                (width, height, rgba.len()),
-                (460, 200, 460 * 200 * 4),
-                "{state:?}"
-            );
-            frames.push(rgba);
-        }
-        for (i, first) in frames.iter().enumerate() {
-            for (j, second) in frames.iter().enumerate() {
-                assert!(
-                    i == j || first != second,
-                    "states {i} and {j} draw the same frame"
-                );
-            }
-        }
-        let (width, height, rgba) = render_rgba(&View::sample(Sample::Live), style, true, 2.0)
-            .expect("a scaled preview frame");
-        assert_eq!((width, height, rgba.len()), (920, 400, 920 * 400 * 4));
-    }
-
-    #[test]
-    fn one_renderer_reuses_its_painter_without_ever_showing_a_stale_look() {
-        let view = View::sample(Sample::Live);
-        let neon = Arc::new(Style::of(Look::Neon));
-        let plain = Arc::new(Style::of(Look::try_from("plain".to_owned()).unwrap()));
-        let cases = [
-            (Arc::new(Style::of(Look::Holo)), 1.0),
-            (Arc::new(Style::of(Look::Gunmetal)), 1.0),
-            (Arc::clone(&neon), 1.0),
-            (Arc::clone(&plain), 1.0),
-            (plain, 2.0),
-            (neon, 2.0),
-        ];
-        let mut renderer = Renderer::default();
-        let mut previous = None;
-        for (style, scale) in cases {
-            let fresh = render_rgba(&view, Arc::clone(&style), true, scale).expect("a fresh frame");
-            let reused = renderer
-                .draw(&view, Arc::clone(&style), true, scale)
-                .expect("a reused frame");
-            assert_eq!(reused, fresh, "a stale look at scale {scale}");
-            if (scale - 2.0).abs() < f32::EPSILON {
-                assert_eq!((reused.0, reused.1), (920, 400));
-            }
-            if let Some(previous) = previous {
-                assert_ne!(fresh, previous, "the cases must look different");
-            }
-            previous = Some(fresh);
-        }
     }
 }
 

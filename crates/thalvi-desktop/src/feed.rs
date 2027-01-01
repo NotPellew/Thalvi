@@ -2,7 +2,7 @@
 
 use std::io::{self, Read};
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
@@ -11,6 +11,7 @@ use tokio::time::{Instant, sleep_until};
 use crate::audio::{AudioError, Framer, InputGate};
 use crate::engine::FrameSource;
 use crate::frame::{FRAME_SAMPLES, FRAME_TIME, Frame, Queued};
+use crate::sync::locked;
 
 /// The sample rates a file may have; the framer converts any of them like a microphone's.
 const RATES: std::ops::RangeInclusive<u32> = 8_000..=192_000;
@@ -283,7 +284,7 @@ impl Feeder {
 
     fn source<S>(&self, microphone: Option<S>) -> Fed<S> {
         let (tx, rx) = mpsc::unbounded_channel();
-        *self.0.queue.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
+        *locked(&self.0.queue) = Some(tx);
         let feeding = Arc::clone(&self.0.feeding);
         let clip = feeding.subscribe();
         Fed {
@@ -298,13 +299,7 @@ impl Feeder {
 
     /// Plays `feed` from now, one frame per frame's duration, unless one is playing already.
     pub fn start(&self, feed: Feed) {
-        let Some(queue) = self
-            .0
-            .queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-        else {
+        let Some(queue) = locked(&self.0.queue).clone() else {
             return feed.refuse("Thalvi is not listening.");
         };
         if self.0.feeding.send_replace(true) {

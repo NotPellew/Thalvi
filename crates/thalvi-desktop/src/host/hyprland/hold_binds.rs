@@ -8,13 +8,14 @@ pub(super) use events::Events;
 use events::follow;
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Deserialize;
 
 use crate::hold::{Action, KeyBind, KeyName, ListKey};
 use crate::host::command::{CommandRunner, tool};
 use crate::host::{HoldReport, HoldSource, HoldWatch, HostError};
+use crate::sync::locked;
 
 /// What the user is told when Hyprland's reloads can no longer be followed.
 const RELOADS_NOT_FOLLOWED: &str = "Thalvi cannot follow Hyprland's config reloads. Thalvi's shortcuts stop working after a reload until Thalvi is restarted.";
@@ -322,7 +323,7 @@ pub(super) struct Installed(Arc<Mutex<Vec<Arc<[Bind]>>>>);
 
 impl Installed {
     fn watches(&self) -> MutexGuard<'_, Vec<Arc<[Bind]>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.0)
     }
 }
 
@@ -516,7 +517,7 @@ impl<R: CommandRunner> Shared<R> {
 
     /// Puts the binds back after Hyprland dropped them, unless something else took a key meanwhile.
     fn rebind(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = locked(&self.state);
         if matches!(*state, State::Gone) {
             return;
         }
@@ -541,10 +542,7 @@ impl<R: CommandRunner> Shared<R> {
     }
 
     fn is_live(&self) -> bool {
-        !matches!(
-            *self.state.lock().unwrap_or_else(PoisonError::into_inner),
-            State::Gone
-        )
+        !matches!(*locked(&self.state), State::Gone)
     }
 }
 
@@ -557,11 +555,7 @@ struct HoldBinds<R: CommandRunner> {
 impl<R: CommandRunner> Drop for HoldBinds<R> {
     fn drop(&mut self) {
         {
-            let mut state = self
-                .shared
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut state = locked(&self.shared.state);
             let bound = matches!(*state, State::Bound);
             *state = State::Gone;
             if bound {
@@ -652,7 +646,7 @@ fn watch<R: CommandRunner + 'static>(
     });
     let refusal = match shared.install() {
         Ok(()) => {
-            *shared.state.lock().unwrap_or_else(PoisonError::into_inner) = State::Bound;
+            *locked(&shared.state) = State::Bound;
             None
         }
         Err(error) => Some(error),

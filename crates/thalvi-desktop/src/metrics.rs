@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::private;
 use crate::report::UserError;
+use crate::sync::locked;
 
 mod dictation;
 
@@ -359,10 +360,7 @@ impl Recorder {
 
     /// Names the folder for the dictation that begins now.
     pub fn begin(&self) -> Dictation {
-        self.names
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .next(&ZonedDateTime::now())
+        locked(&self.names).next(&ZonedDateTime::now())
     }
 
     /// Queues one line for the dictation's `text.txt`.
@@ -531,7 +529,7 @@ impl Writer {
     fn metric(&self, mut line: String) -> io::Result<()> {
         line.push('\n');
         let path = self.root.join("metrics.jsonl");
-        let _log = METRICS_LOG.lock().unwrap_or_else(PoisonError::into_inner);
+        let _log = locked(&METRICS_LOG);
         private::create_dir(&self.root)?;
         let mut file = private::open_append(&path)?;
         if file.metadata()?.len() + line.len() as u64 > LOG_LIMIT {

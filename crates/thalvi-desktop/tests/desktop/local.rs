@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -24,6 +24,7 @@ use thalvi_desktop::recognizer::{
     RecognizerEvent, RecognizerSession,
 };
 use thalvi_desktop::report::UserError;
+use thalvi_desktop::sync::locked;
 use thalvi_desktop::transducer::{SpeechChoice, TransducerSource};
 use tokio::sync::Notify;
 
@@ -110,11 +111,7 @@ impl ModelSource for Source {
     ) -> impl Future<Output = Result<Fake, RecognizerError>> + Send {
         self.started.fetch_add(1, Ordering::SeqCst);
         step(Step::Reading);
-        let held = self
-            .held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let held = locked(&self.held).take();
         async move {
             if let Some((held, release)) = held {
                 step(held);
@@ -131,9 +128,7 @@ impl ModelSource for Source {
                     "Could not download the speech model.",
                 ))
             } else {
-                self.fakes
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
+                locked(&self.fakes)
                     .pop_front()
                     .ok_or_else(|| RecognizerError::said("The fake source has no model left."))
             }
@@ -175,21 +170,13 @@ impl SpeechModel for Fake {
     fn stream(&self) -> FakeStream {
         FakeStream {
             script: self.script,
-            gate: self
-                .gate
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
+            gate: locked(&self.gate).take(),
             seen: Arc::clone(&self.seen),
             done: self.done.clone(),
             held_back: self.held_back,
             batches: self.batches.clone(),
             end_fails: self.end_fails,
-            batch_gate: self
-                .batch_gate
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
+            batch_gate: locked(&self.batch_gate).take(),
             ends: Arc::clone(&self.ends),
         }
     }
@@ -198,10 +185,7 @@ impl SpeechModel for Fake {
 impl SpeechStream for FakeStream {
     fn accept(&mut self, _frame: &Frame) -> Reply {
         if let Some(batches) = &self.batches {
-            batches
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(1);
+            locked(batches).push(1);
         }
         let n = self.seen.fetch_add(1, Ordering::SeqCst);
         if n == 0
@@ -215,10 +199,7 @@ impl SpeechStream for FakeStream {
 
     fn accept_batch(&mut self, frames: &[Frame]) -> Reply {
         if let Some(batches) = &self.batches {
-            batches
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(frames.len());
+            locked(batches).push(frames.len());
         }
         if let Some(gate) = self.batch_gate.take() {
             let _ = gate.started.send(());
@@ -331,35 +312,26 @@ fn rig_on(
 impl Rig {
     /// The model that the next load provides, on the CPU.
     fn then_provide(&self, script: fn(usize) -> Reply) {
-        self.recognizer
-            .source()
-            .fakes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push_back(Fake {
-                device: Device::Cpu(Fallback::CpuModel),
-                placement: None,
-                script,
-                gate: Mutex::new(None),
-                seen: Arc::new(AtomicUsize::new(0)),
-                done: self.done_tx.clone(),
-                release_limit: RELEASE_LIMIT,
-                held_back: None,
-                batches: None,
-                end_fails: false,
-                batch_gate: Mutex::new(None),
-                ends: Arc::new(AtomicUsize::new(0)),
-            });
+        locked(&self.recognizer.source().fakes).push_back(Fake {
+            device: Device::Cpu(Fallback::CpuModel),
+            placement: None,
+            script,
+            gate: Mutex::new(None),
+            seen: Arc::new(AtomicUsize::new(0)),
+            done: self.done_tx.clone(),
+            release_limit: RELEASE_LIMIT,
+            held_back: None,
+            batches: None,
+            end_fails: false,
+            batch_gate: Mutex::new(None),
+            ends: Arc::new(AtomicUsize::new(0)),
+        });
     }
 
     /// Makes the model the next load provides opt into frame batching and records each batch size.
     fn then_batch(&self) -> Arc<Mutex<Vec<usize>>> {
         let batches = Arc::new(Mutex::new(Vec::new()));
-        self.recognizer
-            .source()
-            .fakes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        locked(&self.recognizer.source().fakes)
             .front_mut()
             .expect("a model to load")
             .batches = Some(Arc::clone(&batches));
@@ -368,11 +340,7 @@ impl Rig {
 
     /// Makes the model the next load provides hold `text` back until the input ends.
     fn then_hold_back(&self, text: &'static str) {
-        self.recognizer
-            .source()
-            .fakes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        locked(&self.recognizer.source().fakes)
             .front_mut()
             .expect("a model to load")
             .held_back = Some(text);
@@ -380,26 +348,17 @@ impl Rig {
 
     /// Holds the model the next load provides on its first batch of several frames.
     fn then_gate_batch(&self, gate: Gate) {
-        *self
-            .recognizer
-            .source()
-            .fakes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .front_mut()
-            .expect("a model to load")
-            .batch_gate
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(gate);
+        *locked(
+            &locked(&self.recognizer.source().fakes)
+                .front_mut()
+                .expect("a model to load")
+                .batch_gate,
+        ) = Some(gate);
     }
 
     /// Makes the model the next load provides fail when the input ends.
     fn then_fail_at_end(&self) {
-        self.recognizer
-            .source()
-            .fakes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        locked(&self.recognizer.source().fakes)
             .front_mut()
             .expect("a model to load")
             .end_fails = true;
@@ -407,11 +366,7 @@ impl Rig {
 
     /// Sets how long the model the next load provides takes for its final after the release.
     fn then_release_limit(&self, limit: Duration) {
-        self.recognizer
-            .source()
-            .fakes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        locked(&self.recognizer.source().fakes)
             .front_mut()
             .expect("a model to load")
             .release_limit = limit;
@@ -550,7 +505,7 @@ async fn a_batching_stream_drains_queued_frames_together_before_ending_the_input
     .await
     .expect("batched frames and end_input finish");
     assert_eq!(
-        *batches.lock().unwrap_or_else(PoisonError::into_inner),
+        *locked(&batches),
         [1, 4],
         "queued frames behind the first one are handed to accept_batch together"
     );
@@ -1191,11 +1146,7 @@ async fn a_load_goes_on_after_the_dictation_that_began_it_gives_up_and_a_failed_
     for failures in [0, 1] {
         let rig = rig(&format!("detached-{failures}"), dictation, None, failures);
         let release = Arc::new(Notify::new());
-        *rig.recognizer
-            .source()
-            .held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some((downloading, Arc::clone(&release)));
+        *locked(&rig.recognizer.source().held) = Some((downloading, Arc::clone(&release)));
         let mut steps = rig
             .recognizer
             .loading()
@@ -1230,11 +1181,7 @@ async fn a_load_goes_on_after_the_dictation_that_began_it_gives_up_and_a_failed_
 async fn everyone_waiting_for_a_load_gets_its_outcome_instead_of_starting_another() {
     let rig = rig("shared-load", dictation, None, 1);
     let release = Arc::new(Notify::new());
-    *rig.recognizer
-        .source()
-        .held
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some((Step::Reading, Arc::clone(&release)));
+    *locked(&rig.recognizer.source().held) = Some((Step::Reading, Arc::clone(&release)));
     let (preload, dictation, ()) = tokio::join!(
         rig.recognizer.load(),
         async { rig.recognizer.connect().await.err() },
@@ -1287,12 +1234,7 @@ impl ModelSource for FusedSource {
         _step: impl Fn(Step) + Send + Sync,
     ) -> impl Future<Output = Result<Self::Model, RecognizerError>> + Send {
         let model = FusedModel {
-            gate: Mutex::new(
-                self.gate
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take(),
-            ),
+            gate: Mutex::new(locked(&self.gate).take()),
             sizes: Arc::clone(&self.sizes),
             ends: Arc::clone(&self.ends),
             done: self.done.clone(),
@@ -1314,11 +1256,7 @@ impl SpeechModel for FusedModel {
 
     fn stream(&self) -> Self::Stream {
         FusedStream {
-            gate: self
-                .gate
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
+            gate: locked(&self.gate).take(),
             sizes: Arc::clone(&self.sizes),
             ends: Arc::clone(&self.ends),
             done: self.done.clone(),
@@ -1340,10 +1278,7 @@ impl SpeechStream for FusedStream {
     }
 
     fn finish_batch(&mut self, frames: &[Frame]) -> Option<Reply> {
-        self.sizes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(frames.len());
+        locked(&self.sizes).push(frames.len());
         Some(Ok(vec![RecognizerEvent::Final("hello world".to_owned())]))
     }
 
@@ -1411,7 +1346,7 @@ async fn a_queued_end_fuses_with_the_final_batch_when_the_stream_supports_it() {
     );
     assert!(!session.behind());
     assert_eq!(
-        *sizes.lock().unwrap_or_else(PoisonError::into_inner),
+        *locked(&sizes),
         [4],
         "queued frames and end-of-input fuse into one finish_batch call"
     );

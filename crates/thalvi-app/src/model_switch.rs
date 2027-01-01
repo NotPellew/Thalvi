@@ -1,8 +1,10 @@
 //! Owns the on-device model switch in flight: the latest choice, which replaces any earlier one.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use serde::Serialize;
+
+use thalvi_desktop::sync::locked;
 
 /// A model chosen for an on-device entry while it downloads or its folder is checked; the entry
 /// keeps its saved model until then.
@@ -20,27 +22,19 @@ impl ModelSwitch {
     /// Makes `choice` the switch in flight, or none for a choice of the model in use; returns the
     /// switch it replaced.
     pub fn choose(&self, choice: Option<PendingModel>) -> Option<PendingModel> {
-        std::mem::replace(
-            &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner),
-            choice,
-        )
+        std::mem::replace(&mut *locked(&self.0), choice)
     }
 
     /// Ends `choice` and says whether it was still the latest, so only the latest choice is saved.
     pub fn settle(&self, choice: &PendingModel) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        locked(&self.0)
             .take_if(|pending| pending == choice)
             .is_some()
     }
 
     /// The switch in flight, for a Settings window opened while it runs.
     pub fn pending(&self) -> Option<PendingModel> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        locked(&self.0).clone()
     }
 }
 

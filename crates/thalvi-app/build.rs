@@ -29,9 +29,8 @@ fn is_test_build_stamp(build: &str) -> bool {
     else {
         return false;
     };
-    !pr.is_empty()
-        && pr.bytes().all(|byte| byte.is_ascii_digit())
-        && pr != "0"
+    pr.bytes().all(|byte| byte.is_ascii_digit())
+        && pr.parse::<u32>().is_ok_and(|pr| pr > 0)
         && commit.len() >= 7
         && commit.len() <= 40
         && commit.bytes().all(|byte| byte.is_ascii_hexdigit())

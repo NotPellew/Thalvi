@@ -13,24 +13,26 @@ use super::paint::{Canvas, Text};
 use super::view::{CANCEL, HEIGHT, View, WIDTH};
 
 enum Skin {
-    Module(Module),
-    Neon(Neon),
+    Module(Box<Module>),
+    Neon(Box<Neon>),
 }
 
 impl Skin {
     fn new(style: &Style, dark: bool, scale: f32) -> Option<Self> {
         Some(match style.look() {
-            Look::Gunmetal => Self::Module(Module::new(
+            Look::Gunmetal => Self::Module(Box::new(Module::new(
                 Finish::Gunmetal,
                 overlay::Module::resolve(style),
                 scale,
-            )?),
-            Look::Holo => Self::Module(Module::new(
+            )?)),
+            Look::Holo => Self::Module(Box::new(Module::new(
                 Finish::Holo,
                 overlay::Module::resolve(style),
                 scale,
-            )?),
-            Look::Plain | Look::Neon => Self::Neon(Neon::new(overlay::Neon::resolve(style, dark))),
+            )?)),
+            Look::Plain | Look::Neon => {
+                Self::Neon(Box::new(Neon::new(overlay::Neon::resolve(style, dark))))
+            }
         })
     }
 }
@@ -53,14 +55,7 @@ impl Painter {
         Self::with_text(Text::new(), scale, style, dark)
     }
 
-    pub(super) fn with_text(
-        mut text: Text,
-        scale: f32,
-        style: Arc<Style>,
-        dark: bool,
-    ) -> Option<Self> {
-        let scheme = style.scheme(dark);
-        text.set_families(&scheme.font_family, &scheme.mono_family);
+    pub(super) fn with_text(text: Text, scale: f32, style: Arc<Style>, dark: bool) -> Option<Self> {
         Some(Self {
             text,
             canvas: Canvas::new(WIDTH, HEIGHT, scale)?,
@@ -94,13 +89,10 @@ impl Painter {
 
     /// Applies a new active palette on the next frame. An inactive palette can change in place.
     pub(super) fn restyle(&mut self, style: &Arc<Style>, dark: bool) -> bool {
-        let scheme = style.scheme(dark);
-        if self.style.look() != style.look() || self.style.scheme(self.dark) != scheme {
+        if self.style.look() != style.look() || self.style.scheme(self.dark) != style.scheme(dark) {
             let Some(skin) = Skin::new(style, dark, self.scale) else {
                 return false;
             };
-            self.text
-                .set_families(&scheme.font_family, &scheme.mono_family);
             self.skin = skin;
             #[cfg(test)]
             {
@@ -122,11 +114,6 @@ impl Painter {
     #[cfg(test)]
     pub(super) fn draw(&mut self, view: &View, clock: f64) -> &OverlayFrame {
         self.render(view, clock).0
-    }
-
-    pub(super) fn rgba(&mut self, view: &View) -> (u32, u32, Vec<u8>) {
-        self.paint(view, view.clock);
-        self.canvas.rgba()
     }
 
     fn paint(&mut self, view: &View, clock: f64) -> bool {
@@ -162,6 +149,7 @@ mod tests {
     use thalvi_desktop::capture::{CaptureRoute, EndingPauses};
 
     use super::*;
+    use crate::overlay::pixels::pixel;
 
     fn plain() -> Look {
         Look::try_from("plain".to_owned()).unwrap()
@@ -218,12 +206,7 @@ mod tests {
 
     /// The frame's colour at `(x, y)` points, at scale 1, as RGB.
     fn rgb(frame: &OverlayFrame, (x, y): (f32, f32)) -> [u8; 3] {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "test probes are nonnegative points inside the 460 by 200 scale-1 frame"
-        )]
-        let at = (y as usize * frame.width as usize + x as usize) * 4;
+        let at = (pixel(y) * frame.width as usize + pixel(x)) * 4;
         [frame.bgra[at + 2], frame.bgra[at + 1], frame.bgra[at]]
     }
 
@@ -995,15 +978,10 @@ mod tests {
     }
 
     #[test]
-    fn the_largest_font_and_spacing_show_the_full_draft() {
+    fn every_look_shows_the_full_glyphs_of_the_draft() {
         let words = "Gypsy jumps";
         for (look, dark) in looks() {
-            let mut style = Style::of(look);
-            for scheme in std::iter::once(&mut style.dark).chain(style.light.iter_mut()) {
-                scheme.font_scale = 1.25;
-                scheme.spacing = 1.5;
-            }
-            let mut painter = Painter::new(1.0, Arc::new(style), dark).unwrap();
+            let mut painter = painter(1.0, look, dark);
             let draw = |painter: &mut Painter, committed: &str| {
                 let shown = calm_view(Status::Capturing {
                     target: None,
@@ -1037,17 +1015,11 @@ mod tests {
             } else {
                 overlay::TICKER
             };
-            let scale = 1.25;
-            let scaled = overlay::TextStyle {
-                size: style.size * scale,
-                line_height: style.line_height * scale,
-                ..style
-            };
             let mut fixture = Canvas::new(WIDTH, HEIGHT, 1.0).unwrap();
             painter.text.draw(
                 &mut fixture,
                 &[(words, overlay::WHITE)],
-                scaled,
+                style,
                 super::super::paint::Layout::Line,
                 (40.0, 40.0),
             );
@@ -1086,37 +1058,6 @@ mod tests {
         }
         assert_eq!(painter.restyles, 1, "drawing and sending equal styles");
         assert_ne!(painter.frame.bgra, original);
-    }
-
-    #[test]
-    fn a_missing_family_falls_back_and_the_preview_uses_the_live_renderer() {
-        let shown = calm_view(capturing());
-        let look = Look::Holo;
-        let baseline = Arc::new(Style::of(look));
-        let mut missing = Style::of(look);
-        for scheme in std::iter::once(&mut missing.dark).chain(missing.light.iter_mut()) {
-            scheme.font_family = "Thalvi Missing Font".to_owned();
-        }
-        let missing = Arc::new(missing);
-        let before = super::super::render_rgba(&shown, baseline, true, 1.0).unwrap();
-        let after = super::super::render_rgba(&shown, Arc::clone(&missing), true, 1.0).unwrap();
-        assert_eq!(before, after);
-        assert_eq!((after.0, after.1, after.2.len()), (460, 200, 460 * 200 * 4));
-        let mut painter = Painter::new(1.0, missing, true).unwrap();
-        let bgra = &painter.draw(&shown, shown.clock).bgra;
-        for ([r, g, b, a], [bb, gg, rr, aa]) in after
-            .2
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(bgra.as_chunks::<4>().0)
-        {
-            assert_eq!(a, aa);
-            for (straight, packed) in [(*r, *rr), (*g, *gg), (*b, *bb)] {
-                let restored = (u16::from(straight) * u16::from(*a) + 127) / 255;
-                assert_eq!(restored, u16::from(packed));
-            }
-        }
     }
 
     #[test]

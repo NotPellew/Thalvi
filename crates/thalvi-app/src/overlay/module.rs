@@ -65,7 +65,7 @@ impl Module {
 
     /// How long until the look itself moves again while the view is still; holo's shine.
     pub(super) fn motion(&self, clock: f64) -> Option<Duration> {
-        if !self.theme.shine {
+        if self.finish != Finish::Holo {
             return None;
         }
         let at = clock % art::SHINE_CYCLE;
@@ -89,8 +89,8 @@ impl Module {
         }
         canvas.copy(&self.background);
         let theme = &self.theme;
-        if theme.shine {
-            shine(canvas, theme, clock);
+        if self.finish == Finish::Holo {
+            shine(canvas, clock);
         }
         canvas.clip(Some((SLOT.0, SLOT.1, SLOT_W, SLOT_H)));
         let tone_color = color(theme, view.tone);
@@ -100,7 +100,7 @@ impl Module {
                 art::WAVE_WITH_TEXT
             } else {
                 art::WAVE_ALONE
-            } * theme.measures.spacing;
+            };
         #[expect(
             clippy::cast_possible_truncation,
             reason = "monotonic Duration seconds fit f32; the wave only needs a rounded phase"
@@ -123,7 +123,7 @@ impl Module {
                 draw_wave(canvas, view, strands, seconds, origin);
             }
             if let Some(label) = &view.label {
-                tag(canvas, text, label, tone_color, wave_top, theme);
+                tag(canvas, text, label, tone_color, wave_top);
             }
         }
         let complete = if let Status::Done {
@@ -133,8 +133,8 @@ impl Module {
             ..
         } = &view.status
         {
-            let style = theme.measures.text(CONFIRMATION);
-            let inset = art::CONFIRMATION_LEFT * theme.measures.spacing;
+            let style = CONFIRMATION;
+            let inset = art::CONFIRMATION_LEFT;
             let layout = Layout::Centred {
                 width: SLOT_W - 2.0 * inset,
             };
@@ -200,7 +200,6 @@ impl Module {
         list::draw(
             canvas,
             text,
-            theme.measures,
             &list::Colors {
                 text: theme.text,
                 muted: theme.muted,
@@ -267,15 +266,10 @@ fn rule(canvas: &mut Canvas, theme: &Theme) {
         (0.5, theme.muted.faded(art::RULE_ALPHA)),
         (1.0, TRANSPARENT),
     ];
-    let inset = art::TICKER_LEFT * theme.measures.spacing;
+    let inset = art::TICKER_LEFT;
     let (left, right) = (SLOT.0 + inset, SLOT.0 + SLOT_W - inset);
     canvas.rect(
-        (
-            left,
-            SLOT.1 + art::RULE_TOP.min(ticker_top(theme) - art::RULE_WIDTH),
-            right - left,
-            art::RULE_WIDTH,
-        ),
+        (left, SLOT.1 + art::RULE_TOP, right - left, art::RULE_WIDTH),
         0.0,
         &Fill::Linear {
             from: (left, 0.0),
@@ -299,24 +293,18 @@ fn background(finish: Finish, theme: &Theme, scale: f32, hangs: [f32; 3]) -> Opt
     let mut shadow = Canvas::new(WIDTH, HEIGHT, scale)?;
     let shoulder = art::SHOULDER;
     let slant = art::SLANT;
-    let radius = 0.0;
-    shadow.rounded_polygon(
+    shadow.polygon(
         &trapezoid([x, art::SHADOW_OFFSET, across, down], shoulder),
-        radius,
         &Fill::Solid(theme.shadow),
     );
     shadow.blur(art::SHADOW_BLUR);
     canvas.draw(&shadow, (0.0, 0.0), 1.0);
     let outer = [x, 0.0, across, down];
-    let width = match finish {
-        Finish::Gunmetal => art::FRAME_EDGE,
-        Finish::Holo => theme.measures.border,
-    };
-    let panel = panel(width, hangs)?;
+    let panel = panel(hangs);
     match finish {
         Finish::Gunmetal => {
-            shade(&mut canvas, outer, shoulder, radius, &theme.metal);
-            shade(&mut canvas, panel, shoulder, radius, &theme.face);
+            shade(&mut canvas, outer, shoulder, &theme.metal);
+            shade(&mut canvas, panel, shoulder, &theme.face);
             hexes(&mut canvas, panel, shoulder, theme.mesh);
             let bezel = art::FRAME_EDGE;
             shade(
@@ -328,10 +316,9 @@ fn background(finish: Finish, theme: &Theme, scale: f32, hangs: [f32; 3]) -> Opt
                     slot[3] + bezel,
                 ],
                 slant,
-                radius,
                 &theme.bezel,
             );
-            shade(&mut canvas, slot, slant, radius, &theme.glass);
+            shade(&mut canvas, slot, slant, &theme.glass);
             let inset = [(0.0, art::SLOT_SHADE), (1.0, TRANSPARENT)];
             canvas.clip(Some((slot[0], slot[1], slot[2], slot[3])));
             canvas.rect(
@@ -346,27 +333,19 @@ fn background(finish: Finish, theme: &Theme, scale: f32, hangs: [f32; 3]) -> Opt
             canvas.clip(None);
         }
         Finish::Holo => {
-            if width > 0.0 {
-                canvas.rounded_polygon(
-                    &trapezoid(outer, shoulder),
-                    radius,
-                    &Fill::Solid(theme.rim),
-                );
-            }
-            shade(&mut canvas, panel, shoulder, radius, &theme.field);
+            canvas.polygon(&trapezoid(outer, shoulder), &Fill::Solid(theme.rim));
+            shade(&mut canvas, panel, shoulder, &theme.field);
             hexes(&mut canvas, panel, shoulder, theme.mesh);
             canvas.clip_to(&trapezoid(panel, shoulder));
-            if theme.scanlines {
-                let (stroke, step, opacity) = art::SCANLINE;
-                let mut y = panel[1];
-                while y < panel[1] + panel[3] {
-                    canvas.rect(
-                        (panel[0], y, panel[2], stroke),
-                        0.0,
-                        &Fill::Solid(theme.accent.faded(opacity)),
-                    );
-                    y += step;
-                }
+            let (stroke, step, opacity) = art::SCANLINE;
+            let mut y = panel[1];
+            while y < panel[1] + panel[3] {
+                canvas.rect(
+                    (panel[0], y, panel[2], stroke),
+                    0.0,
+                    &Fill::Solid(theme.accent.faded(opacity)),
+                );
+                y += step;
             }
             let (stroke, blur, opacity) = art::VIGNETTE;
             let mut vignette = Canvas::new(WIDTH, HEIGHT, scale)?;
@@ -378,9 +357,7 @@ fn background(finish: Finish, theme: &Theme, scale: f32, hangs: [f32; 3]) -> Opt
             vignette.blur(blur);
             canvas.draw(&vignette, (0.0, 0.0), 1.0);
             canvas.clip(None);
-            if theme.corners {
-                accents(&mut canvas, scale, theme, hangs)?;
-            }
+            accents(&mut canvas, scale, theme, hangs)?;
         }
     }
     Some(canvas)
@@ -442,16 +419,14 @@ fn accents(
 }
 
 /// Holo's sheen crossing the panel once every few seconds.
-fn shine(canvas: &mut Canvas, theme: &Theme, clock: f64) {
+fn shine(canvas: &mut Canvas, clock: f64) {
     let at = clock % art::SHINE_CYCLE;
     if at < art::SHINE_FROM {
         return;
     }
     #[expect(clippy::cast_possible_truncation, reason = "a share of one cycle")]
     let travel = ((at - art::SHINE_FROM) / (art::SHINE_CYCLE - art::SHINE_FROM)) as f32;
-    let Some(panel) = panel(theme.measures.border, MODULE) else {
-        return;
-    };
+    let panel = panel(MODULE);
     let (offscreen, distance, width) = art::SHINE_RANGE;
     let x = panel[0] - offscreen + distance * travel;
     let stops = [
@@ -472,12 +447,10 @@ fn shine(canvas: &mut Canvas, theme: &Theme, clock: f64) {
     canvas.clip(None);
 }
 
-fn panel(border: f32, [x, across, down]: [f32; 3]) -> Option<[f32; 4]> {
-    let height = down - border;
-    // The mesh and scanline loops walk the panel, so it must be a height the frame holds.
-    (0.0..=down)
-        .contains(&height)
-        .then_some([x + border, 0.0, across - 2.0 * border, height])
+/// What the frame's edge leaves of the module at `[x, width, height]`, which hangs from the top.
+fn panel([x, across, down]: [f32; 3]) -> [f32; 4] {
+    let edge = art::FRAME_EDGE;
+    [x + edge, 0.0, across - 2.0 * edge, down - edge]
 }
 
 /// The corners of a trapezoid `[x, y, width, height]` whose bottom edge is `inset` in from each side.
@@ -495,10 +468,9 @@ fn closed(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
 }
 
 /// Fills a trapezoid with a vertical gradient through `stops`.
-fn shade(canvas: &mut Canvas, rect: [f32; 4], inset: f32, radius: f32, stops: &[(f32, Rgba)]) {
-    canvas.rounded_polygon(
+fn shade(canvas: &mut Canvas, rect: [f32; 4], inset: f32, stops: &[(f32, Rgba)]) {
+    canvas.polygon(
         &trapezoid(rect, inset),
-        radius,
         &Fill::Linear {
             from: (0.0, rect[1]),
             to: (0.0, rect[1] + rect[3]),
@@ -608,10 +580,10 @@ fn draw_wave(canvas: &mut Canvas, view: &View, color: Rgba, seconds: f32, origin
 }
 
 /// The label between two short lines that fade towards it, centred over the wave.
-fn tag(canvas: &mut Canvas, text: &mut Text, label: &str, color: Rgba, top: f32, theme: &Theme) {
-    let style = theme.measures.label(TAG);
-    let line = art::TAG_LINE * theme.measures.spacing;
-    let gap = art::TAG_GAP * theme.measures.spacing;
+fn tag(canvas: &mut Canvas, text: &mut Text, label: &str, color: Rgba, top: f32) {
+    let style = TAG;
+    let line = art::TAG_LINE;
+    let gap = art::TAG_GAP;
     let spans = [(label, color)];
     let (width, _) = text.measure(&spans, style, Layout::Line, canvas.scale_of());
     let total = line + gap + width + gap + line;
@@ -645,11 +617,6 @@ fn tag(canvas: &mut Canvas, text: &mut Text, label: &str, color: Rgba, top: f32,
 
 /// One line that never wraps. Words that overflow it keep their newest end in view and fade out
 /// at the start; a notice that overflows fades out at its end.
-fn ticker_top(theme: &Theme) -> f32 {
-    (art::TICKER_TOP + (theme.measures.spacing - 1.0) * art::TICKER_TRAVEL)
-        .min(SLOT_H - theme.measures.text(TICKER).line_height - art::TICKER_BOTTOM)
-}
-
 fn ticker(
     canvas: &mut Canvas,
     text: &mut Text,
@@ -658,11 +625,11 @@ fn ticker(
     theme: &Theme,
     final_preview: bool,
 ) -> bool {
-    let style = theme.measures.text(TICKER);
-    let inset = art::TICKER_LEFT * theme.measures.spacing;
+    let style = TICKER;
+    let inset = art::TICKER_LEFT;
     let (left, top, width) = (
         SLOT.0 + inset,
-        SLOT.1 + ticker_top(theme),
+        SLOT.1 + art::TICKER_TOP,
         SLOT_W - 2.0 * inset,
     );
     let right = left + width;
@@ -752,7 +719,7 @@ fn cancel_button(canvas: &mut Canvas, text: &mut Text, finish: Finish, theme: &T
     let (x, y, width, height) = CANCEL;
     button_face(canvas, finish, theme);
     let glyph = theme.button_glyph;
-    let style = theme.measures.text(MODULE_CANCEL);
+    let style = MODULE_CANCEL;
     let spans = [("×", glyph)];
     let (used, _) = text.measure(&spans, style, Layout::Line, canvas.scale_of());
     #[cfg(test)]
@@ -846,6 +813,7 @@ mod tests {
     use thalvi_desktop::host::OverlayFrame;
 
     use super::*;
+    use crate::overlay::pixels::{pixel, point};
     use thalvi_desktop::{config::Look, theme::Style};
 
     fn built_in(finish: Finish) -> Theme {
@@ -854,13 +822,6 @@ mod tests {
             Finish::Holo => Look::Holo,
         };
         Theme::resolve(&Style::of(look))
-    }
-
-    /// The holo look with `width`'s border, as Settings' border control sets it.
-    fn holo_with_border(width: u8) -> Theme {
-        let mut style = Style::of(Look::Holo);
-        style.dark.border_width = width;
-        Theme::resolve(&style)
     }
 
     fn ticker(canvas: &mut Canvas, text: &mut Text, line: &Line, blink_on: bool) {
@@ -883,12 +844,7 @@ mod tests {
         TEXT.with_borrow_mut(use_text)
     }
 
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the overlay's size in pixels at scale 1"
-    )]
-    const COLUMNS: usize = WIDTH as usize;
+    const COLUMNS: usize = pixel(WIDTH);
 
     /// The ink of `line` along the ticker's row: the strongest alpha in each column.
     fn ink(line: &Line, blink_on: bool) -> Vec<u8> {
@@ -897,12 +853,7 @@ mod tests {
         let mut frame = OverlayFrame::default();
         canvas.frame_into(&mut frame);
         let width = frame.width as usize;
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "the slot's rows"
-        )]
-        let rows = (SLOT.1 + 52.0) as usize..(SLOT.1 + 52.0 + 22.0) as usize;
+        let rows = pixel(SLOT.1 + 52.0)..pixel(SLOT.1 + 52.0 + 22.0);
         (0..width)
             .map(|x| {
                 rows.clone()
@@ -926,11 +877,6 @@ mod tests {
         let (left, right) = edges();
         let short = ink(&words("hello", false), true);
         let (first, last) = inked(&short);
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "the rounded-up advance of the five fixture glyphs is a nonnegative pixel count"
-        )]
         let used = with_text(|text| {
             text.measure(
                 &[("hello", built_in(Finish::Gunmetal).text)],
@@ -939,8 +885,8 @@ mod tests {
                 1.0,
             )
         })
-        .0
-        .ceil() as usize;
+        .0;
+        let used = pixel(used.ceil());
         assert!(
             (left..=left + 5).contains(&first) && last <= left + used + 1,
             "{first}..{last} for {used}"
@@ -1003,13 +949,7 @@ mod tests {
 
     /// The ticker's left and right edge, in pixels.
     fn edges() -> (usize, usize) {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "the slot's columns"
-        )]
-        let edges = ((SLOT.0 + 24.0) as usize, (SLOT.0 + SLOT_W - 24.0) as usize);
-        edges
+        (pixel(SLOT.0 + 24.0), pixel(SLOT.0 + SLOT_W - 24.0))
     }
 
     /// The first and last inked column.
@@ -1082,11 +1022,7 @@ mod tests {
                     .unwrap_or(0),
             );
             if weight > 0.0 {
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "scale-1 pixel coordinates are below 460 by 200 and exact in f32"
-                )]
-                let (px, py) = ((i % width) as f32, (i / width) as f32);
+                let (px, py) = (point(i % width), point(i / width));
                 (sum, x, y) = (sum + weight, x + px * weight, y + py * weight);
                 rows = (rows.0.min(i / width), rows.1.max(i / width));
             }
@@ -1095,11 +1031,7 @@ mod tests {
     }
 
     fn drawn(finish: Finish, view: &View) -> Vec<[u8; 4]> {
-        drawn_with(finish, built_in(finish), view)
-    }
-
-    fn drawn_with(finish: Finish, theme: Theme, view: &View) -> Vec<[u8; 4]> {
-        let mut module = Module::new(finish, theme, 1.0).expect("a module to draw");
+        let mut module = Module::new(finish, built_in(finish), 1.0).expect("a module to draw");
         painted(|canvas, text| {
             module.draw(canvas, text, view, view.clock);
         })
@@ -1138,20 +1070,6 @@ mod tests {
             view.clock = 5.5;
             assert_eq!(drawn(finish, &view) != still, shines, "{finish:?}");
         }
-    }
-
-    #[test]
-    fn a_holo_module_with_no_border_keeps_its_panel_to_the_module_edges() {
-        let view = shown(capturing(), false, 0.0, 0.0);
-        let bare = drawn_with(Finish::Holo, holo_with_border(0), &view);
-        let rimmed = drawn_with(Finish::Holo, holo_with_border(1), &view);
-        let (_, rows) = changed(&bare, &rimmed);
-        assert_eq!(rows, (0, 83), "no border reaches the module's last row");
-        let (bare, rimmed) = (bare[45], rimmed[45]);
-        assert!(
-            bare[3] > 200 && bare != rimmed,
-            "the panel sits where the rim was: {bare:?} against {rimmed:?}"
-        );
     }
 
     #[test]
@@ -1201,12 +1119,7 @@ mod tests {
         let ticker = |clock: f64| {
             let mut view = shown(capturing(), true, 0.0, 0.0);
             view.clock = clock;
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "the ticker's rows"
-            )]
-            let rows = (SLOT.1 + 52.0) as usize * COLUMNS..(SLOT.1 + 74.0) as usize * COLUMNS;
+            let rows = pixel(SLOT.1 + 52.0) * COLUMNS..pixel(SLOT.1 + 74.0) * COLUMNS;
             drawn(Finish::Gunmetal, &view)[rows].to_vec()
         };
         let cyan = |pixels: &[[u8; 4]]| {
@@ -1238,12 +1151,7 @@ mod tests {
             (x - (SLOT.0 + 24.0 + used + 2.0)).abs() <= 1.0,
             "{x} after {used}"
         );
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "the fixture caret row is the nonnegative integral offset SLOT.1 + 56 below HEIGHT"
-        )]
-        let row = (SLOT.1 + 52.0 + 4.0) as usize;
+        let row = pixel(SLOT.1 + 52.0 + 4.0);
         assert_eq!(top, row);
         let long = words(&"the newest words stay in view ".repeat(6), true);
         let on = painted(|canvas, text| ticker(canvas, text, &long, true));
@@ -1269,24 +1177,16 @@ mod tests {
             .iter()
             .enumerate()
             .filter(|(i, [b, g, r, _])| {
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "scale-1 row indices are below 200 and exact in f32"
-                )]
-                let in_slot = ((i / width) as f32) < SLOT.1 + SLOT_H;
+                let in_slot = point(i / width) < SLOT.1 + SLOT_H;
                 in_slot && *r < 120 && *g > 200 && *b > 100 && *b < 180
             })
             .map(|(i, _)| (i % width, i / width))
             .collect();
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "fixture columns and rows are below 460 and 200, respectively, and exact in f32"
-        )]
         let span = |pick: fn(&(usize, usize)) -> usize| {
             let values = green.iter().map(pick);
             (
-                values.clone().min().unwrap() as f32,
-                values.max().unwrap() as f32,
+                point(values.clone().min().unwrap()),
+                point(values.max().unwrap()),
             )
         };
         let ((left, right), (top, bottom)) = (span(|p| p.0), span(|p| p.1));
@@ -1328,7 +1228,7 @@ mod tests {
             "✓ Pasted into {}. Delivered.",
             "a-window-with-a-rather-long-name-".repeat(6)
         );
-        let style = built_in(Finish::Gunmetal).measures.text(CONFIRMATION);
+        let style = CONFIRMATION;
         let layout = Layout::Centred {
             width: SLOT_W - 16.0,
         };
@@ -1350,14 +1250,7 @@ mod tests {
         let top = SLOT.1 + 2.0;
         let amber = Rgba::rgb(255, 194, 75);
         let tagged = painted(|canvas, text| {
-            tag(
-                canvas,
-                text,
-                "PASTE IN 3 s",
-                amber,
-                top,
-                &built_in(Finish::Gunmetal),
-            );
+            tag(canvas, text, "PASTE IN 3 s", amber, top);
         });
         let width = COLUMNS;
         let inked: Vec<(usize, usize)> = tagged
@@ -1370,21 +1263,12 @@ mod tests {
             inked.iter().map(|p| p.0).min().unwrap(),
             inked.iter().map(|p| p.0).max().unwrap(),
         );
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "two scale-1 columns sum to at most 918, exact in f32"
-        )]
-        let middle_x = (left + right) as f32 / 2.0;
+        let middle_x = point(left + right) / 2.0;
         assert!(
             (middle_x - (SLOT.0 + 5.0 + WAVE_W / 2.0)).abs() <= 1.5,
             "{left}..{right}"
         );
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "the positive tag centre is inside the 84-point module; drop the subpixel part"
-        )]
-        let middle = (top + WAVE_H / 2.0) as usize;
+        let middle = pixel(top + WAVE_H / 2.0);
         let at = |x: usize, y: usize| tagged[y * width + x][3];
         for x in [left + 20, right - 20] {
             assert!(
@@ -1397,16 +1281,8 @@ mod tests {
             .filter(|p| p.0.abs_diff(left + (right - left) / 2) < 30)
             .map(|p| p.1)
             .collect();
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "two scale-1 rows sum to at most 398, exact in f32"
-        )]
-        let words_middle = (words.iter().min().unwrap() + words.iter().max().unwrap()) as f32 / 2.0;
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "the scale-1 tag centre is below 84 pixels and exact in f32"
-        )]
-        let middle = middle as f32;
+        let words_middle = point(words.iter().min().unwrap() + words.iter().max().unwrap()) / 2.0;
+        let middle = point(middle);
         assert!(
             (words_middle - middle).abs() <= 3.0,
             "{words_middle} on {middle}"

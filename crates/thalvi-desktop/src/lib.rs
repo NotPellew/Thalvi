@@ -38,6 +38,7 @@ pub mod segments;
 pub mod speech_device;
 mod spoken;
 mod style;
+pub mod sync;
 pub mod tasks;
 mod tdt;
 pub mod theme;

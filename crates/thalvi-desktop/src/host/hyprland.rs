@@ -8,7 +8,7 @@ mod menu;
 
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -22,6 +22,7 @@ use super::{
 };
 
 use crate::learn::{FieldLimit, FieldProbe};
+use crate::sync::locked;
 
 /// The window as Hyprland identifies it; the pid tells a reused address from the original window.
 #[derive(Clone, Debug, Eq)]
@@ -314,7 +315,7 @@ impl<R: CommandRunner> Hyprland<R> {
     }
 
     fn pending(&self) -> std::sync::MutexGuard<'_, Option<Pending>> {
-        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.pending)
     }
 
     fn json(&self, query: &str) -> Result<String, HostError> {

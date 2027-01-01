@@ -1,7 +1,7 @@
 //! The last dictation, kept in memory so the user can fix it before copying it.
 
 use std::fmt::Display;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use serde::Serialize;
 
@@ -10,6 +10,7 @@ use crate::delivery::{Bound, Finished};
 use crate::engine::CaptureOutcome;
 use crate::history::{Capture, Entry, Outcome};
 use crate::metrics::{Dictation, now_ms};
+use crate::sync::locked;
 
 /// What the last delivery of the draft's text came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -167,7 +168,7 @@ pub struct Drafts {
 
 impl Drafts {
     fn slot(&self) -> MutexGuard<'_, Slot> {
-        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.slot)
     }
 
     /// Makes `draft` the last dictation, unless the current one was edited: then it waits until
