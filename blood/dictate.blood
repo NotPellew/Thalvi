@@ -148,7 +148,37 @@ priv fn LookWatch.follow(mut w: LookWatch, mut overlay: Overlay) needs { Overlay
     if now == w.stamp { return }
     w.stamp = now
     // A half-written file is read again once it is complete, because that changes its time.
-    try { overlay.apply(std.sys.Fs.read_text(w.path)?)? } catch { _ => () }
+    try {
+        let (text, _) = usable(std.sys.Fs.read_text(w.path)?)?
+        overlay.apply(text)?
+    } catch { _ => () }
+}
+
+/// What the settings file says.
+priv struct Understood {
+    settings: Settings
+    /// Its text without the settings that cannot be used, for what reads the rest of them.
+    text: str
+    ignored: Vec<IgnoredSetting>
+    /// The keys from the system's store, and whether one of them could not be read. Of the keys known before, those stay.
+    keys: Vec<(str, str)>
+    unread: bool
+}
+
+/// Reads `desktop`, the file's text, with the word list `words`. The user is not asked to unlock the store.
+priv fn SettingsFile.understand(f: SettingsFile, desktop: str, words: str, known: Vec<(str, str)>) -> Understood needs { Secrets } fails { NoServer, std.json.Bad, WritingRefused } {
+    let keyed = with_keys(desktop, known, false)
+    let (text, ignored) = usable(keyed.text)?
+    let settings = Settings.parse(effective(text, words), f.data)?
+    Understood { settings, text, ignored, keys: keyed.keys.clone(), unread: keyed.unread }
+}
+
+/// Tells the user which settings are ignored. The file is theirs and stays.
+priv fn tell_ignored(ignored: [IgnoredSetting]) needs { StartSys, std.sys.Stdio } {
+    if ignored.len() == 0 { return }
+    let notice = ignored_notice(ignored)
+    std.sys.Stdio.eprintln(notice)
+    StartSys.start_notice(ignored_title(ignored), notice)
 }
 
 /// How long after a failed download the next try starts: the network may not be up yet after a login.
@@ -201,7 +231,7 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
 /// the user quits. Changed settings count from the next dictation on. Hears `clip` instead of the microphone when there is one.
 /// Writes the recordings that wait in `notes`.
 pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>, notes: std.sync.Channel<Note>)
-    needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, PortSys, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, ChatRuntime, OnnxSys, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, PortSys, StartSys, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, ChatRuntime, OnnxSys, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     // Nobody has changed a setting yet: without the folder, the word list could not be written either.
     std.sys.Fs.make_dir_all(std.path.parent(file.path) ?? "")?
@@ -275,7 +305,7 @@ priv const ERRANDS: u64 = 16
 
 /// Listens, and answers other programs meanwhile.
 priv fn attend(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpeech, chat: LocalChat, updates: Updates, was_paused: bool, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>, unlocked: std.sync.Channel<bool>)
-    needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, PortSys, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, ChatRuntime, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, PortSys, StartSys, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, ChatRuntime, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let quick: std.sync.Channel<Errand> = std.sync.Channel.new(ERRANDS)
     defer std.sync.Channel.release(move quick)
@@ -314,7 +344,7 @@ priv fn attend(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
 }
 
 priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpeech, chat: LocalChat, updates: Updates, was_paused: bool, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>, unlocked: std.sync.Channel<bool>)
-    needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, Installer, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, StartSys, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, Installer, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let uses_mic = clip is .None
     let source = if clip is .Some(c) { Source.recording(c.clone()) } else { Source.closed() }
@@ -329,25 +359,26 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let desktop = file.read()?
     let loaded = ensure_words(file.path, desktop)
     if !loaded.problem.is_empty() { std.sys.Stdio.eprintln(loaded.problem) }
-    let json = effective(desktop, loaded.text)
     // The user is asked to unlock the store beside this, so that the keys and the wake word work meanwhile.
-    let keyed = with_keys(json, [], false)
+    let read = file.understand(desktop, loaded.text, [])?
     let asking = true
-    let locked = keyed.unread
+    let locked = read.unread
     let warned = false
-    let known = keyed.keys.clone()
-    let settings = Settings.parse(keyed.text, file.data)?
+    let known = read.keys.clone()
+    let ignored = read.ignored.clone()
+    tell_ignored(ignored)
+    let settings = read.settings.clone()
     Recording.choose(settings.recordings)
     chat.follow(settings.writer)
     DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
     if settings.recognizer.local() is .Some(l) { speech.warm(l) }
-    let channel = UpdateChannel.from_settings(desktop)
+    let channel = UpdateChannel.from_settings(read.text)?
     updates.follow(channel)
     let keys = Keys.open(settings.keys)
     defer Keys.close(move keys)
     let overlay = Overlay.new()
     overlay.follow_system()
-    overlay.apply(desktop)?
+    overlay.apply(read.text)?
     let detector = load_wake(settings.wake, file.data, wanted)
     let stats = WakeStats {}
     listen_afresh(mut detector, mut stats)
@@ -499,14 +530,18 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 try {
                     let desktop = std.sys.Fs.read_text(file.path)?
                     let loaded = ensure_words(file.path, desktop)
-                    let keyed = with_keys(effective(desktop, loaded.text), known, false)
-                    let next = Settings.parse(keyed.text, file.data)?
-                    overlay.apply(desktop)?
-                    locked = keyed.unread
+                    let read = file.understand(desktop, loaded.text, known)?
+                    let next = read.settings.clone()
+                    overlay.apply(read.text)?
+                    if read.ignored != ignored {
+                        ignored = read.ignored.clone()
+                        tell_ignored(ignored)
+                    }
+                    locked = read.unread
                     // Once is enough: the user may have closed the question on purpose.
                     if locked && !asking && !warned { overlay.show(.Failed(unread_key()), Transcript {}) }
                     warned = locked && !asking
-                    known = keyed.keys.clone()
+                    known = read.keys.clone()
                     if next.wake != settings.wake { detector = load_wake(next.wake, file.data, wanted) }
                     if next.keys != settings.keys {
                         Keys.close(move keys)
@@ -528,7 +563,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                     Recording.choose(settings.recordings)
                     chat.follow(settings.writer)
                     DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
-                    channel = UpdateChannel.from_settings(desktop)
+                    channel = UpdateChannel.from_settings(read.text)?
                     updates.follow(channel)
                     std.sys.Stdio.eprintln("The settings changed.")
                 } catch { _ => std.sys.Stdio.eprintln("The changed settings cannot be used, so the ones before stay.") }

@@ -148,13 +148,12 @@ test "outlines of the other kind of font are drawn by their programs" {
     for (name, program, expected) in cases { std.test.assert_eq(name, covered(program, points)?, expected) }
 }
 
-test "the look and the colours come from the settings, and unknown names count as the defaults" {
+test "the look and the colours come from the settings" {
     let cases: Vec<(str, Skin)> = [
         ("{}", Skin { look: .Plain, scheme: .System }),
         (r#"{"look": "neon", "color_scheme": "light"}"#, Skin { look: .Neon, scheme: .Light }),
         (r#"{"look": "holo", "color_scheme": "dark"}"#, Skin { look: .Holo, scheme: .Dark }),
         (r#"{"look": "gunmetal"}"#, Skin { look: .Gunmetal, scheme: .System }),
-        (r#"{"look": "Holo", "color_scheme": "blue"}"#, Skin {}),
     ]
     for (json, expected) in cases { std.test.assert_eq(json, Skin.from_settings(json)?, expected) }
 }

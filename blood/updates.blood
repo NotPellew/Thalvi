@@ -18,8 +18,12 @@ pub fn update_feed() -> Option<UpdateFeed> { .None }
 pub enum UpdateChannel { Stable, Development }
 
 /// Thalvi's own setting; what it would refuse counts as Stable, its default.
-pub fn UpdateChannel.from_settings(json: str) -> UpdateChannel {
-    if (std.json.Cursor.new(json).str_or("update_channel", "stable") ?? "stable") == "development" { .Development } else { .Stable }
+pub fn UpdateChannel.from_settings(json: str) -> UpdateChannel fails { std.json.Bad } {
+    match std.json.Cursor.new(json).str_or("update_channel", "stable")? {
+        "stable" => .Stable
+        "development" => .Development
+        _ => fail bad_setting("update_channel", "stable or development")
+    }
 }
 
 /// A newer version, downloaded and verified.

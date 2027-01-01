@@ -34,7 +34,9 @@ pub struct History {
 
 pub fn History.from_settings(json: str, folder: str) -> History fails { std.json.Bad } {
     let .Some(history) = std.json.Cursor.new(json).opt_field("history")? else { return History { folder: folder.clone(), enabled: true, limit: 200 } }
-    History { folder: folder.clone(), enabled: history.bool_or("enabled", true)?, limit: history.u64_or("limit", 200)? }
+    let limit = history.u64_or("limit", 200)?
+    if limit < 1 || limit > 1_000 { fail bad_setting("limit", "a whole number of entries from 1 to 1000") }
+    History { folder: folder.clone(), enabled: history.bool_or("enabled", true)?, limit }
 }
 
 /// How many dictations the list of the paste key holds.

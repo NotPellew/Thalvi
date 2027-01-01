@@ -173,13 +173,15 @@ pub fn Overlay.apply(mut o: Overlay, json: str) needs { OverlaySys, TraySys } fa
 priv fn read_settings(mut o: Overlay, json: str) fails { std.json.Bad } {
     o.skin = Skin.from_settings(json)?
     o.endings = .Some(Endings.from_settings(json)?)
-    if std.json.Cursor.new(json).opt_field("overlay")? is .Some(overlay) {
-        o.used = overlay.bool_or("show", true)?
-        o.words_shown = overlay.bool_or("draft", true)?
-    } else {
-        o.used = true
-        o.words_shown = true
-    }
+    let (used, words_shown) = overlay_switches(json)?
+    o.used = used
+    o.words_shown = words_shown
+}
+
+/// Whether the overlay is shown, and the words on it.
+pub fn overlay_switches(json: str) -> (bool, bool) fails { std.json.Bad } {
+    let .Some(overlay) = std.json.Cursor.new(json).opt_field("overlay")? else { return (true, true) }
+    (overlay.bool_or("show", true)?, overlay.bool_or("draft", true)?)
 }
 
 /// Follows the system's colours, dark or light, where the settings leave the choice to it.

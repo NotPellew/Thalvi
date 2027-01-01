@@ -27,7 +27,7 @@ test "the word list goes to a server that says it favours one" {
 
 test "an active on-device model is not a server" {
     let json = r#"{"stt": {"entries": [{"kind": "on_device", "active": true, "model": "nemotron"}]}}"#
-    let refused = try { let _ = Server.from_settings(json)?; false } catch { NoServer {} => true, std.json.Bad { .. } => false }
+    let refused = try { let _ = Server.from_settings(json)?; false } catch { NoServer { .. } => true, std.json.Bad { .. } => false }
     assert refused
 }
 

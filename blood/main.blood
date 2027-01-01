@@ -181,9 +181,9 @@ pub fn main() -> u8 {
             std.Malformed { .. } => { std.sys.Stdio.eprintln("SECONDS must be a whole number, and files must be valid"); 2 }
             std.Overflow { .. } => { std.sys.Stdio.eprintln("SECONDS is too large"); 2 }
             BadModel {} => give_up("the wake word model cannot be used")
-            NoServer {} => give_up("Thalvi's settings choose no speech recognizer that runs in Blood")
+            NoServer { reason } => give_up("Thalvi's settings choose no speech recognizer that runs in Blood: $reason")
             WritingRefused { reason } => give_up(reason)
-            std.json.Bad { .. } => give_up("Thalvi's settings could not be read")
+            std.json.Bad { .. } => give_up("${settings_path()} is damaged. Correct or remove it, then start Thalvi again.")
             MicError { code } => give_up("the microphone failed: error $code")
             MicStalled {} => give_up("the microphone stopped delivering audio")
             audio.Error { .. } => give_up("the audio could not be encoded or decoded")

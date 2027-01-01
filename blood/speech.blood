@@ -12,9 +12,8 @@ pub struct Server {
     phrases: Vec<str>
 }
 
-/// Thalvi's settings name no active realtime server.
-@derive(Copy)
-pub struct NoServer {}
+/// Thalvi's settings choose no speech recognizer that runs in Blood.
+pub struct NoServer { reason: str }
 
 /// The active realtime server in Thalvi's `desktop.json`.
 pub fn Server.from_settings(json: str) -> Server fails { std.json.Bad, NoServer } {
@@ -29,7 +28,7 @@ pub fn Server.from_settings(json: str) -> Server fails { std.json.Bad, NoServer 
             }
         }
     }
-    fail NoServer {}
+    fail NoServer { reason: "no speech recognizer that Blood has is active" }
 }
 
 /// What to send a server that accepted the session with `answer`: the word list, if it says that it favours one.

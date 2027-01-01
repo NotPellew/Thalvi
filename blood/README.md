@@ -70,6 +70,9 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - **Microphone:** the one chosen in Thalvi's settings, or the default one. When it goes away, Blood opens it again as soon as it
   is back. Only one Blood runs at a time.
 - Changed settings count from the next dictation on, without a restart. Without a settings file, Thalvi's defaults count.
+  They also count for each setting that cannot be used, and Blood names it once, in a box when there is no terminal (`usable` in
+  `settings.blood`). The file stays as it is, so there is no backup as with Thalvi, whose next save drops such a setting. A field that only a newer
+  Thalvi knows costs nothing here; Thalvi ignores the whole setting then. Of a repeated field inside a setting, the first counts.
 - A dictation into a window that got one in the last five minutes starts with a space. Not after
   Enter, with or without Shift: the keyboard hook sees it on Windows, and on Hyprland a bind that leaves the key to the app. No app
   is asked what stands before the cursor, so after a click elsewhere the space is one too many, and after Enter and typed words it is missing.
@@ -187,7 +190,6 @@ to an `extern service` changes both C files, and a change that was tried on only
 - Speech servers with OpenAI's upload interface (`open_ai`), for dictating: only calls use them. With one chosen, `thalvi` does not start. The
   same goes for a speech model in a folder of the user's own.
 - Words while a recording that will be pasted as a file is taken, and the offer of a lighter model when this computer cannot keep up.
-- One unusable value in the settings keeps `thalvi` from starting. Thalvi uses the default for it, says so and keeps a backup.
 - A proxy from `HTTPS_PROXY` and the like, for speech servers, chat servers and downloads.
 - The settings `desktop_control` and `control_key`: Blood has no Control key, and refuses `control-toggle`.
 - Hold keys on GNOME.

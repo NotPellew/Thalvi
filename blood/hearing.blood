@@ -13,7 +13,7 @@ pub enum Recognizer {
 pub fn Recognizer.from_settings(json: str) -> Recognizer fails { std.json.Bad, NoServer } {
     let local: Option<LocalSettings> = try { LocalSettings.from_settings(json)? } catch {
         // A model that does not run in Blood.
-        SpeechError { .. } => fail NoServer {}
+        SpeechError { reason } => fail NoServer { reason }
         _ => ?
     }
     if local is .Some(l) { .Local(l.clone()) } else { .Server(Server.from_settings(json)?) }

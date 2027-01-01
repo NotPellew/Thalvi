@@ -23,14 +23,21 @@ int32_t thalvi_start_output(void) {
     return heard;
 }
 
-// Says why the app ends when nobody can read it in a terminal.
-void thalvi_start_alert(const char *text, size_t length) {
-    char body[1024];
+// Tells news while the app goes on, when nobody can read it in a terminal.
+void thalvi_start_notice(const char *title, size_t title_length, const char *text, size_t length) {
+    char head[128], body[4096];
     pid_t child;
     if (heard) return;
+    snprintf(head, sizeof head, "%.*s", (int)title_length, title);
     snprintf(body, sizeof body, "%.*s", (int)length, text);
     // Without `notify-send` the journal still has the text.
-    posix_spawnp(&child, "notify-send", nullptr, nullptr, (char *[]){"notify-send", "Thalvi in Blood", body, nullptr}, environ);
+    posix_spawnp(&child, "notify-send", nullptr, nullptr, (char *[]){"notify-send", head, body, nullptr}, environ);
+}
+
+// Says why the app ends.
+void thalvi_start_alert(const char *text, size_t length) {
+    static const char name[] = "Thalvi in Blood";
+    thalvi_start_notice(name, sizeof name - 1, text, length);
 }
 
 // Whether `pid` runs one of the two programs in `folder`. The helpers that keep the clipboard and remove the keys run the

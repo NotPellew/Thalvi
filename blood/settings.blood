@@ -25,6 +25,59 @@ pub struct Settings {
     unload_ms: Option<u64>
 }
 
+/// A setting in the file that cannot be used, and why.
+@derive(Eq)
+pub struct IgnoredSetting { key: str, reason: str }
+
+/// What Thalvi reads, in its order: a later setting is checked with the earlier ones in force.
+priv const SETTING_KEYS: str = "wake cues ending_pause capture_limits endings apps stt scripts overlay microphone look color_scheme update_channel recordings history keys audio writing gnome_paste"
+
+/// `json` without each setting that cannot be used, so that its default counts, and why. The file keeps them. A field that only
+/// another Thalvi knows costs nothing; Thalvi itself ignores the whole setting then.
+pub fn usable(json: str) -> (str, Vec<IgnoredSetting>) fails { std.json.Bad } {
+    let root = std.json.Value.parse(json)?
+    let .Object { keys, values } = root else { fail bad_setting("desktop.json", "a JSON object") }
+    let out: Vec<IgnoredSetting> = []
+    let kept = std.json.Value.parse("{}")?
+    for key in SETTING_KEYS.split(" ") {
+        let found: Vec<std.json.Value> = []
+        for i in 0..keys.len() { if keys[i] == key { found.push(values[i].clone()) } }
+        if found.is_empty() { continue }
+        let candidate = w_set_member(kept, key, found[0].clone())
+        let wrong = if found.len() > 1 { Option.Some("it is there more than once") } else { trouble_in(candidate.encode()) }
+        if wrong is .Some(reason) { out.push(IgnoredSetting { key: key.clone(), reason: reason.clone() }) } else { kept = move candidate }
+    }
+    (kept.encode(), out)
+}
+
+/// Why the settings `json` cannot be used, if they cannot.
+priv fn trouble_in(json: str) -> Option<str> {
+    try {
+        if !Settings.parse(json, "")?.endings.is_complete() { fail bad_setting("endings", "a phrase for each of paste, write, submit, task, scratch and cancel") }
+        let _ = Skin.from_settings(json)?
+        let _ = overlay_switches(json)?
+        let _ = UpdateChannel.from_settings(json)?
+        .None
+    } catch {
+        std.json.Bad { field, expected, .. } => {
+            // The parser names only a field that is missing.
+            let wanted = if expected == "bool" { "true or false" } else { expected.clone() }
+            .Some(if field is .Some(name) { "`$name` must be $wanted" } else { "a value in it must be $wanted" })
+        }
+        NoServer { reason } | WritingRefused { reason } => .Some(reason)
+    }
+}
+
+/// What the user is told about them, in Thalvi's words.
+pub fn ignored_title(ignored: [IgnoredSetting]) -> str { if ignored.len() == 1 { "A setting couldn't be read" } else { "Some settings couldn't be read" } }
+
+pub fn ignored_notice(ignored: [IgnoredSetting]) -> str {
+    let out = if ignored.len() == 1 { "Thalvi couldn't read this setting in desktop.json, so it uses the default for now:" }
+        else { "Thalvi couldn't read these settings in desktop.json, so it uses their defaults for now:" }
+    for i in ignored { out.push("\n${i.key}: ${i.reason}") }
+    "$out\nYour file stays as it is."
+}
+
 /// `data` is Thalvi's data folder.
 pub fn Settings.parse(json: str, data: str) -> Settings fails { std.json.Bad, NoServer, WritingRefused } {
     Settings {
@@ -41,11 +94,17 @@ pub fn Settings.parse(json: str, data: str) -> Settings fails { std.json.Bad, No
         references: ReferenceApps.from_settings(json)?
         clips: ClipRules.from_settings(json)?
         wake: WakeSettings.from_settings(json)?
-        microphone: std.json.Cursor.new(json).opt_str("microphone")? ?? ""
+        microphone: microphone_of(json)?
         paste_keys: std.json.Cursor.new(json).bool_or("gnome_paste", false)?
         unload_ms: idle_ms(json)?
         keys: keys_from_settings(json, std.os.target() is .Windows)?
     }
+}
+
+priv fn microphone_of(json: str) -> str fails { std.json.Bad } {
+    let .Some(name) = std.json.Cursor.new(json).opt_str("microphone")? else { return "" }
+    if name.trim().is_empty() { fail bad_setting("microphone", "nonempty text") }
+    name
 }
 
 priv fn idle_ms(json: str) -> Option<u64> fails { std.json.Bad } {
