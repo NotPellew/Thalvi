@@ -105,6 +105,7 @@ pub struct OpenAiSession {
     task: Option<tokio::task::JoinHandle<()>>,
     finished_signal: Notify,
     language: Arc<Mutex<Option<Language>>>,
+    length_stop: Arc<Mutex<bool>>,
 }
 
 impl Recognizer for OpenAiRecognizer {
@@ -131,6 +132,7 @@ impl Recognizer for OpenAiRecognizer {
             task: None,
             finished_signal: Notify::new(),
             language: Arc::new(Mutex::new(None)),
+            length_stop: Arc::new(Mutex::new(false)),
         })
     }
 }
@@ -157,6 +159,10 @@ impl RecognizerSession for OpenAiSession {
 
     fn language(&self) -> Option<Language> {
         *locked(&self.language)
+    }
+
+    fn length_stop(&self) -> bool {
+        *locked(&self.length_stop)
     }
 
     #[expect(
@@ -187,6 +193,7 @@ impl RecognizerSession for OpenAiSession {
                 ));
             };
             let language = Arc::clone(&self.language);
+            let length_stop = Arc::clone(&self.length_stop);
             self.task = Some(tokio::spawn(async move {
                 let started = Instant::now();
                 let mut first_text = true;
@@ -232,6 +239,7 @@ impl RecognizerSession for OpenAiSession {
                 match result {
                     Ok(transcript) => {
                         *locked(&language) = transcript.language;
+                        *locked(&length_stop) = transcript.length_stop;
                         if first_text {
                             metrics.metric(
                                 Event::LiveSttFirstText,

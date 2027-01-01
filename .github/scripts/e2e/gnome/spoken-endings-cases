@@ -1,6 +1,10 @@
 # shellcheck shell=bash disable=SC1091,SC2034,SC2154,SC2329  # root, rig, check, probe, victim_pid come from caller; out is read by speech; await callbacks are indirect
-# Spoken-endings clip preparation (with optional THALVI_CLIPS_CACHE) and case runner shared by
-# `spoken-endings` (standalone) and `appimage-smoke` (when THALVI_SPOKEN_ENDINGS_OUT is set).
+# Spoken endings through the real packaged app on GNOME, run by appimage-smoke when
+# THALVI_SPOKEN_ENDINGS_OUT is set: it prepares generated-speech clips there (cached in
+# THALVI_CLIPS_CACHE) and checks what a focused text field receives for each spoken ending. No
+# audio, model or voice is committed; the default on-device recognizer and the app's `ctl feed`
+# route are used. Needs ffmpeg and a Piper 1.8.0 CLI (PIPER and THALVI_VOICE_CACHE as in
+# ../speech); THALVI_MODEL_CACHE holds the Nemotron and wake models.
 
 SPOKEN_ENDINGS_CLIPS=(
   paste-paused

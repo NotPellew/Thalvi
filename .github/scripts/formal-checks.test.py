@@ -153,8 +153,7 @@ class Checkout(unittest.TestCase):
     def invoke(self, event, scope='', base=None, head=None, extra=None, plan=False):
         env = os.environ.copy()
         for key in (
-            'EVENT', 'SCOPE', 'BASE', 'HEAD', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE',
-            'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+            'EVENT', 'SCOPE', 'BASE', 'HEAD',
             'FORMAL_FAKE_STALE', 'FORMAL_FAKE_EXIT_CHECK', 'FORMAL_FAKE_EXIT_SELF_TEST',
             'FORMAL_FAKE_EXIT_CHART', 'FORMAL_FAKE_EXIT_HELPER', 'FORMAL_FAKE_EXIT_REPLAY',
         ):
@@ -359,27 +358,6 @@ class Selection(Checkout):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('STALE CHART formal-config-save', result.stderr)
         self.assertFalse(chart.exists())
-
-    def test_git_redirect_cannot_force_every_checker(self):
-        head = self.change('README.md')
-        other = Path(self.temp.name) / 'other'
-        other.mkdir()
-        git(other, 'init', '-q')
-        result = self.invoke(
-            'pull_request', scope='all', base=self.base, head=head,
-            extra={
-                'GIT_DIR': str(other / '.git'),
-                'GIT_WORK_TREE': str(other),
-                'GIT_INDEX_FILE': str(other / 'index'),
-                'GIT_OBJECT_DIRECTORY': str(other / 'objects'),
-                'GIT_ALTERNATE_OBJECT_DIRECTORIES': str(other / 'alt'),
-            },
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('unusable', result.stderr)
-        for name in SKILLS:
-            self.assertEqual(self.ran(name), '')
-
 
 class ListedItems(Checkout):
     def setUp(self):

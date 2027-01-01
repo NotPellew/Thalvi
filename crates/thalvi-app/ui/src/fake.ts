@@ -327,7 +327,7 @@ export function fakeBackend(params: URLSearchParams): Backend {
 
   const now = Date.now();
   let history: HistoryEntry[] = [
-    { id: 3, timestamp_ms: now - 60_000, text: text("Remind me to call the dentist tomorow morning."), target: text("Slack"), outcome: "accepted", corrected: text("Remind me to call the dentist tomorrow morning.") },
+    { id: 3, timestamp_ms: now - 60_000, text: text("Remind me to call the dentist tomorow morning."), target: text("Slack"), outcome: "accepted", corrected: text("Remind me to call the dentist tomorrow morning."), length_stop: true },
     { id: 2, timestamp_ms: now - 3_600_000, text: text("Thalvi could not reach the window that was open when you started."), target: null, outcome: "failed" },
     { id: 1, timestamp_ms: now - 86_400_000, text: text("Hey, I'm running a few minutes late"), target: text("Firefox"), outcome: "cancelled" },
   ];

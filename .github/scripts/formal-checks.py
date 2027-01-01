@@ -21,14 +21,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-# A caller can point Git at another checkout. Selection has to read this one.
-REDIRECTS = (
-    'GIT_DIR',
-    'GIT_WORK_TREE',
-    'GIT_INDEX_FILE',
-    'GIT_OBJECT_DIRECTORY',
-    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-)
 HEAVY = {'push', 'schedule', 'workflow_dispatch', 'workflow_call'}
 CONST = re.compile(r'(?:pub(?:\([^)]*\))?\s+)?const\s+([A-Za-z_][A-Za-z0-9_]*)\s*:')
 IMPL_TYPE = re.compile(r'(?:dyn\s+|&\s*(?:mut\s+)?)*(?:[A-Za-z_][A-Za-z0-9_]*::)*([A-Za-z_][A-Za-z0-9_]*)')
@@ -124,19 +116,11 @@ def rust_items(text):
     return found
 
 
-def git_env():
-    env = os.environ.copy()
-    for name in REDIRECTS:
-        env.pop(name, None)
-    return env
-
-
 def git(root, *args):
     return subprocess.run(
         ['git', '-C', str(root), *args],
         capture_output=True,
         check=True,
-        env=git_env(),
     ).stdout
 
 

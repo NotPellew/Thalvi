@@ -255,11 +255,12 @@ impl fmt::Display for Language {
     }
 }
 
-/// A transcription's text, and the language the endpoint reported for it.
+/// A transcription's text, the language the endpoint reported for it, and whether it was cut short.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transcript {
     pub text: String,
     pub language: Option<Language>,
+    pub length_stop: bool,
 }
 
 /// How a live OpenAI-compatible entry sends the capture.
@@ -350,6 +351,21 @@ fn detected_language(answer: &Value) -> Option<Language> {
         .and_then(Language::detected)
 }
 
+/// Reads the optional `lengthStop` flag; another type is ignored and said once.
+fn length_stop_flag(answer: &Value, warned: &mut bool) -> bool {
+    match answer.get("lengthStop") {
+        None => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => {
+            if !*warned {
+                *warned = true;
+                tracing::warn!("ignored a lengthStop field that was not a boolean");
+            }
+            false
+        }
+    }
+}
+
 /// Sends the capture as the entry's request kind. A transcriptions request streams: it emits
 /// cumulative text as SSE arrives. A chat request emits nothing before its one answer.
 ///
@@ -437,15 +453,19 @@ async fn read_transcription(
             .and_then(Value::as_str)
             .ok_or(SecondaryError::BadResponse)?
             .to_owned();
+        let mut warned = false;
         return Ok(Transcript {
             text,
             language: detected_language(&answer),
+            length_stop: length_stop_flag(&answer, &mut warned),
         });
     }
     let mut stream = response.bytes_stream();
     let mut pending = Vec::new();
     let mut transcript = String::new();
     let mut language = None;
+    let mut length_stop = false;
+    let mut length_stop_warned = false;
     while let Some(chunk) = stream.next().await {
         pending.extend_from_slice(&chunk.map_err(|error| SecondaryError::connection(&error))?);
         while let Some(newline) = pending.iter().position(|byte| *byte == b'\n') {
@@ -458,6 +478,7 @@ async fn read_transcription(
                     return Ok(Transcript {
                         text: transcript,
                         language,
+                        length_stop,
                     });
                 }
                 let value: Value =
@@ -470,6 +491,7 @@ async fn read_transcription(
                 if let Some(detected) = detected_language(&value) {
                     language = Some(detected);
                 }
+                length_stop |= length_stop_flag(&value, &mut length_stop_warned);
                 match value.get("type").and_then(Value::as_str) {
                     Some("transcript.text.delta") => {
                         if let Some(delta) = value.get("delta").and_then(Value::as_str) {
@@ -484,6 +506,7 @@ async fn read_transcription(
                             return Ok(Transcript {
                                 text: text.to_owned(),
                                 language,
+                                length_stop,
                             });
                         }
                     }
@@ -509,6 +532,7 @@ async fn read_transcription(
     Ok(Transcript {
         text: transcript,
         language,
+        length_stop,
     })
 }
 
@@ -558,9 +582,11 @@ async fn transcribe_chat(
             .and_then(Value::as_str)
             .ok_or(SecondaryError::BadResponse)?
             .to_owned();
+        let mut warned = false;
         Ok(Transcript {
             text,
             language: detected_language(&answer),
+            length_stop: length_stop_flag(&answer, &mut warned),
         })
     };
     tokio::time::timeout(request_timeout(frames.len()), exchange)

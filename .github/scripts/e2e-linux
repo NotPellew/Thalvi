@@ -52,6 +52,10 @@ fake_asr=$root/.github/scripts/e2e/fake-asr
 # shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/gnome/unmount-appimage"
 # shellcheck disable=SC1091 # sourced at runtime from the repository root
+source "$root/.github/scripts/e2e/gnome/models-ready"
+# shellcheck disable=SC1091 # sourced at runtime from the repository root
+source "$root/.github/scripts/e2e/await"
+# shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/hyprland/interrupts"
 # shellcheck disable=SC1091 # sourced at runtime from the repository root
 source "$root/.github/scripts/e2e/hyprland/endings"
@@ -105,55 +109,6 @@ mkdir -p "$out" "$appimages"
 source "$root/.github/scripts/e2e/speech"
 export THALVI_RIG_BASE=$probe/rig
 export THALVI_RIG_APPIMAGES=$appimages
-
-await() {
-  local deadline=$((SECONDS + $1)) label=$2
-  shift 2
-  until "$@"; do
-    if (( SECONDS >= deadline )); then
-      echo "Timed out waiting for $label" >&2
-      return 1
-    fi
-    sleep 0.2
-  done
-}
-
-# The on-device Nemotron plus the default wake head: the app fetches the wake files at start even
-# with wake disabled, so the offline run needs them cached too.
-models_ready() {
-  (cd "$1" && sha256sum --check --status) 2>/dev/null <<'EOF'
-dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff  nemotron_160ms.tokens.txt
-71111f61b18e1e65e01e369434a5c0434868d2f44892742ae54240600c681209  nemotron_160ms.encoder.int8.onnx
-0be9702c2f427a2b6bb241d298e0d3836a558de1f5b9fd3018f1cce6e2b3fa98  nemotron_160ms.decoder.int8.onnx
-a35eac38a22ebceb04d230ed7afe0d68f446ba6914a036b97f14fece95967e23  nemotron_160ms.joiner.int8.onnx
-ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f  melspectrogram.onnx
-70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f  embedding_model.onnx
-2462290e29875bc9458c866387ddf7a6f75168849aae9f45cfc587d2f07ad29e  hey_thalvi_v0.0.14.onnx
-EOF
-}
-
-copy_models() {
-  local src=$1 dst=$2
-  mkdir -p "$dst"
-  (
-    shopt -s nullglob
-    local files=("$src"/nemotron_160ms.* "$src"/melspectrogram.onnx "$src"/embedding_model.onnx \
-      "$src"/hey_thalvi*.onnx "$src"/hey_mycroft*.onnx)
-    cp -a "${files[@]}" "$dst/"
-    if [[ -d $src/openwakeword ]]; then
-      cp -a "$src/openwakeword" "$dst/"
-    fi
-  )
-}
-
-save_models() {
-  local cache=${THALVI_MODEL_CACHE:-} models
-  [[ -n $cache && -n $run ]] || return 0
-  models=$run/home/.local/share/thalvi/models
-  [[ -d $models ]] || return 0
-  mkdir -p "$cache"
-  cp -a "$models"/. "$cache/"
-}
 
 # Every log the run produced, so a failed step still leaves its app, compositor and supervisor diagnostics.
 save_run_diagnostics() {

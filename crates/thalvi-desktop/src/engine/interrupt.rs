@@ -181,9 +181,7 @@ where
     }
 
     fn keep_interrupted_final(&mut self, live: &mut Live<R::Session>, text: &str) {
-        if let Some(language) = live.session.language() {
-            self.language = Some(language);
-        }
+        self.note_final_details(&live.session);
         if has_words(text) {
             self.lag(Event::FinalLag, live.heard.last.take());
         }
