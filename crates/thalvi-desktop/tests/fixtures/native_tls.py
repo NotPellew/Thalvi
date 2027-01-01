@@ -1,4 +1,4 @@
-"""Serve isolated HTTPS/WSS fixtures until stdin closes; never modify system trust."""
+"""Serve isolated HTTPS/WSS fixtures, and a plain HTTP one they can redirect to, until stdin closes; never modify system trust."""
 
 import base64
 import hashlib
@@ -12,12 +12,23 @@ import tempfile
 import threading
 
 
+# Where a POST to /to-SCHEME/PATH is redirected.
+ports = {}
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
+        scheme, _, path = self.path.removeprefix("/to-").partition("/")
+        if scheme in ports:
+            self.send_response(307)
+            self.send_header("Location", f"{scheme}://localhost:{ports[scheme]}/{path}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         assert self.path == "/v1/audio/transcriptions"
         body = b'{"text":"Trusted transcription."}'
         self.send_response(200)
@@ -67,12 +78,15 @@ with tempfile.TemporaryDirectory(prefix="thalvi-native-tls-") as temporary:
     root = pathlib.Path(temporary)
     trusted = serve(root / "trusted")
     untrusted = serve(root / "untrusted")
+    plain = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=plain.serve_forever, daemon=True).start()
+    ports.update(http=plain.server_port, https=trusted.server_port)
     (root / "empty").mkdir()
     try:
         print(json.dumps({"ca": str(root / "trusted/ca.pem"), "directory": str(root / "empty"),
                           "trusted": trusted.server_port, "untrusted": untrusted.server_port}), flush=True)
         sys.stdin.readline()
     finally:
-        for server in (trusted, untrusted):
+        for server in (trusted, untrusted, plain):
             server.shutdown()
             server.server_close()

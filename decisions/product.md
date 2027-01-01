@@ -21,3 +21,6 @@ What Thalvi is, the desktops it runs on and what it is built from.
 - **Self-hosted; parts swap by endpoint.** Settings names each speech server and the writing model by
   address on a standard protocol (Meta realtime ASR, OpenAI transcriptions, Chat Completions). Why: any
   provider or local server plugs in without code. Rejected: a plugin system (no faster, much more code).
+- **Unencrypted servers are allowed, and said so.** An `http` or `ws` address outside this computer, private networks and tailnets gets a warning in Settings; a redirect from `https` to `http` is not followed.
+  Why: home servers and VPNs rarely have certificates, but nobody chose a downgrade or sees a mistyped scheme.
+  Rejected: refusing such addresses, or keys over them (a name can't show whether a VPN carries it); warning on home networks.

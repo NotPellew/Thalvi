@@ -32,6 +32,23 @@ pub(crate) fn base_url(url: &str) -> Option<String> {
     .then(|| parsed.as_str().trim_end_matches('/').to_string())
 }
 
+/// The client for requests to the endpoints in Settings. It follows redirects, except from `https`
+/// to `http`: a 307 or 308 would send the recording or the words again, unencrypted.
+///
+/// # Errors
+/// Fails when the TLS backend cannot start.
+pub fn endpoint_client() -> reqwest::Result<reqwest::Client> {
+    let redirects = reqwest::redirect::Policy::custom(|attempt| {
+        let encrypted = attempt.previous().iter().any(|url| url.scheme() == "https");
+        if encrypted && attempt.url().scheme() == "http" {
+            attempt.stop()
+        } else {
+            reqwest::redirect::Policy::default().redirect(attempt)
+        }
+    });
+    reqwest::Client::builder().redirect(redirects).build()
+}
+
 /// Why a speech server's settings were refused.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SecondarySttError {

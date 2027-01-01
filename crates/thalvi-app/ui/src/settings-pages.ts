@@ -1563,6 +1563,24 @@ function serverWhere(entry: RealtimeEntry | OpenAiEntry): string {
   return parts.filter((part) => part !== "").join(" · ");
 }
 
+/** Hosts on this computer, in a private network or in a tailnet, as `URL.hostname` writes them. */
+const PRIVATE_HOST = new RegExp([
+  String.raw`^[^.:]+$`,
+  String.raw`\.(?:localhost|local|lan|home|internal|home\.arpa|ts\.net)$`,
+  String.raw`^(?:0|10|127)(?:\.\d+){3}$`,
+  String.raw`^(?:192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))(?:\.\d+){2}$`,
+  String.raw`^\[(?:::1\]|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:)`,
+].join("|"));
+
+/** What is wrong with a saved server address that sends over the internet without encryption; empty when nothing is. */
+function unencrypted(address: string): string {
+  if (address.trim() === "") return "";
+  const url = new URL(address);
+  if (!["http:", "ws:"].includes(url.protocol) || PRIVATE_HOST.test(url.hostname)) return "";
+  const secure = url.protocol === "ws:" ? "wss://" : "https://";
+  return `The connection to ${url.host} is not encrypted: others on the way can read what Thalvi sends, including any API key. Use ${secure} instead, unless a VPN protects the connection.`;
+}
+
 /** A catalog model as the model drop-down lists it: what it is, its size, and `state`. */
 function modelLabel(info: SpeechModelInfo, state: string): string {
   const languages = info.languages.length === 1 ? info.languages.join("") : `${String(info.languages.length)} languages`;
@@ -1984,7 +2002,7 @@ function speech(context: PageContext): SpeechRows {
     const timing = el("small", { class: "supporting" });
     const name = el("strong", { class: "phrase" });
     const where = el("small", { class: "supporting" });
-    const keyWarning = banner("warning");
+    const warning = banner("warning");
     const edit = button("Edit", () => {
       const entry = entries().find((known) => known.id === id);
       if (entry) openEditor(edit, entry);
@@ -1992,7 +2010,7 @@ function speech(context: PageContext): SpeechRows {
     base.node.append(base.radio, base.name, el("span", { class: "detail" }, timing), base.notes);
     return {
       choice: base.node,
-      provider: el("div", { class: "trow server" }, name, el("span", { class: "tail" }, edit), where, keyWarning),
+      provider: el("div", { class: "trow server" }, name, el("span", { class: "tail" }, edit), where, warning),
       edit,
       option,
       update: (entry) => {
@@ -2001,7 +2019,7 @@ function speech(context: PageContext): SpeechRows {
         name.textContent = entry.name;
         option.textContent = entry.name;
         where.textContent = serverWhere(entry);
-        say(keyWarning, entry.key_warning ?? "");
+        say(warning, [unencrypted(entry.address), entry.key_warning ?? ""].filter((part) => part !== "").join(" "));
         edit.setAttribute("aria-label", `Edit ${entry.name}`);
         edit.setAttribute("aria-expanded", String(editingId === id));
       },
@@ -2615,6 +2633,9 @@ function speech(context: PageContext): SpeechRows {
     sourceNote.hidden = !serverDraft;
   }
   const writingUrl = controls.text(writing?.url ?? "", () => applyWriting(), { placeholder: "http://127.0.0.1:8000/v1" });
+  const writingUrlWarning = banner("warning");
+  say(writingUrlWarning, unencrypted(writing?.url ?? ""));
+  const writingUrlField = { node: el("div", { class: "stack" }, writingUrl.node, writingUrlWarning), field: writingUrl.field };
   const writingModel = controls.text(writing?.model ?? "", () => applyWriting());
   const writingKey = controls.text("", () => applyWriting(true), { type: "password", placeholder: writing?.has_key === true ? "A key is saved" : "" });
   const defaultPrompt = settings.writing_default_prompt;
@@ -2682,6 +2703,7 @@ function speech(context: PageContext): SpeechRows {
     }).then(() => {
       writingUrl.acknowledge(settings.writing?.url ?? "");
       writingModel.acknowledge(settings.writing?.model ?? "");
+      say(writingUrlWarning, unencrypted(settings.writing?.url ?? ""));
       say(writingKeyWarning, settings.writing?.key_warning ?? "");
       if (settings.writing?.url) serverDraft = false;
       syncCleanup();
@@ -2910,7 +2932,7 @@ function speech(context: PageContext): SpeechRows {
     "chat/writing/endpoint",
     `Server address, model & key${writingWhere === "" ? "" : ` · ${writingWhere}`}${writing?.has_key === true ? " · key set" : ""}`,
     [
-      row("Writing endpoint address", "Send writing requests to this server address.", writingUrl),
+      row("Writing endpoint address", "Send writing requests to this server address.", writingUrlField),
       row("Model on this server", "Choose which writing model the server uses.", writingModel),
       row("Writing API key", ["The API key the writing server requires.", "Blank keeps the saved key."], writingKeyField),
     ],

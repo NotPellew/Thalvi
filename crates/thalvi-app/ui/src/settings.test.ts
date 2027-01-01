@@ -2683,6 +2683,34 @@ describe("the Recognition page", () => {
     expect(sent(stub).stt.entries.find((entry) => entry.id === CYBREX.id)).not.toHaveProperty("api_key");
   });
 
+  it("warns beside a server reached over the internet without encryption, and not in a private network", async () => {
+    const addresses: [address: string, secure: string | null][] = [
+      ["ws://asr.example:8012", "wss://"], ["ws://203.0.113.7", "wss://"], ["ws://172.32.0.1", "wss://"], ["ws://100.128.0.1", "wss://"],
+      ["ws://10.example.com", "wss://"], ["ws://localhost.example", "wss://"], ["ws://[2001:db8::1]:8012", "wss://"],
+      ["wss://asr.example", null], ["ws://localhost:8012", null], ["ws://127.0.0.1:8012", null], ["ws://[::1]:8012", null],
+      ["ws://192.168.1.5", null], ["ws://172.16.0.1", null], ["ws://10.0.0.2", null], ["ws://100.64.0.2:8012", null],
+      ["ws://[fd7a:115c::1]", null], ["ws://[fe80::1]", null], ["ws://nas:8012", null], ["ws://nas.local", null], ["ws://gpu.tail1234.ts.net", null],
+    ];
+    const entries = addresses.map(([address], index): SpeechEntry => ({ ...CYBREX, id: `s${String(index)}`, name: address, active: index === 0, address }));
+    const stub = await open({ ...several(), stt: stt(entries) });
+    goTo("providers");
+    const shown = (node: Element | null | undefined): string => node?.querySelector('.banner[data-tone="warning"]:not([hidden])')?.textContent ?? "";
+    for (const [address, secure] of addresses) {
+      if (secure === null) expect(shown(serverRow(address)), address).toBe("");
+      else expect(shown(serverRow(address)), address).toMatch(new RegExp(`is not encrypted.*${secure}`));
+    }
+
+    const writingRow = (): Element | null => control("Writing endpoint address", "input").closest(".row");
+    expect(shown(writingRow())).toBe("");
+    type(control("Writing endpoint address", "input"), "http://llm.example/v1");
+    await settle();
+    expect(sent(stub).writing?.url).toBe("http://llm.example/v1");
+    expect(shown(writingRow())).toMatch(/llm\.example is not encrypted.*https:\/\//);
+    type(control("Writing endpoint address", "input"), "https://llm.example/v1");
+    await settle();
+    expect(shown(writingRow())).toBe("");
+  });
+
   it("clears a saved key on Save, keeping focus in the key field once Clear saved key hides", async () => {
     const stub = await openSeveral();
     edit("Cybrex2");
