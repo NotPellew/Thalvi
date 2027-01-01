@@ -1,7 +1,7 @@
 //! Carries an accepted capture to the desktop: pastes it into the window bound at wake, runs the task, or keeps the text on the clipboard.
 
 use std::fmt::Display;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -15,6 +15,7 @@ use crate::host::{CopyKind, Delivered, Host, HostError, PasteText, WindowApp};
 use crate::learn::{FieldLimit, FieldProbe};
 use crate::metrics::{Event, Metrics, Recorder};
 use crate::report::{UserError, causes};
+use crate::sync::locked;
 use crate::tasks::{self, Task};
 
 mod clipboard;
@@ -148,11 +149,7 @@ where
     /// Waits for the clipboard restore of the last paste; `false` when none was waiting.
     #[cfg(test)]
     pub(crate) async fn restored(&self) -> bool {
-        let restore = self
-            .restore
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let restore = locked(&self.restore).take();
         match restore {
             Some(restore) => restore.await.is_ok(),
             None => false,
@@ -162,11 +159,7 @@ where
     /// Waits for the input-session release of the last portal paste; `false` when none was waiting.
     #[cfg(test)]
     pub(crate) async fn released(&self) -> bool {
-        let release = self
-            .release
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let release = locked(&self.release).take();
         match release {
             Some(release) => release.await.is_ok(),
             None => false,
@@ -455,11 +448,7 @@ where
                 );
             }
         });
-        let earlier = self
-            .release
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(release);
+        let earlier = locked(&self.release).replace(release);
         if let Some(earlier) = earlier {
             earlier.abort();
         }
@@ -613,11 +602,7 @@ mod tests {
     impl FieldProbe for BlockingProbe {
         fn field(self: Box<Self>, _pasted: &str) -> Result<Box<dyn Field>, FieldLimit> {
             let _ = self.entered.send(());
-            let _ = self
-                .release
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .recv();
+            let _ = locked(&self.release).recv();
             Ok(self.source.field())
         }
     }
@@ -1776,10 +1761,7 @@ mod tests {
             }
             let mut message = Message(String::new());
             event.record(&mut message);
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(message.0);
+            locked(&self.0).push(message.0);
         }
 
         fn enter(&self, _: &tracing::span::Id) {}
@@ -1807,7 +1789,7 @@ mod tests {
             ),
             (HostError::Unsupported("thalvi release probe".to_owned()), 0),
         ] {
-            logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            locked(&logs).clear();
             let delivery = Delivery::new(
                 FakeHost::default()
                     .portal()
@@ -1826,9 +1808,7 @@ mod tests {
                 .await;
             tokio::time::advance(RELEASE_AFTER + Duration::from_millis(100)).await;
             assert!(delivery.released().await, "{error}");
-            let warned = logs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+            let warned = locked(&logs)
                 .iter()
                 .filter(|message| message.contains("The input session was not closed"))
                 .count();

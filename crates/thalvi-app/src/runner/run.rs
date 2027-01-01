@@ -23,7 +23,8 @@ use super::lock::Stopped;
 use super::publisher::{Publisher, load_showing};
 use super::rig::{Rig, Session, build_session};
 use super::{
-    AudioStatus, Control, LearnFields, Restart, SetPasteKeys, pressed, report_refusal, stop_watch,
+    AudioStatus, Control, LearnFields, Restart, RunnerEnds, SetPasteKeys, pressed, report_refusal,
+    stop_watch,
 };
 use crate::status::{Failure, FailureKind, Mode, load_notice};
 use crate::update::Stop;
@@ -45,26 +46,6 @@ enum Woke {
     Idle,
     /// A file playing with no microphone has ended, before it woke a capture.
     FileEnded,
-}
-
-/// What the app shares with the runner besides its controls.
-pub(super) struct Shared<S: Rig> {
-    pub(super) rig: S,
-    pub(super) last_writing_window: Arc<Mutex<Option<WindowApp>>>,
-    /// Whether the hold key is down.
-    pub(super) key: watch::Receiver<KeyState>,
-    pub(super) screen: watch::Receiver<Screen>,
-    pub(super) quitting: watch::Receiver<bool>,
-    pub(super) history: Arc<History>,
-    pub(super) drafts: Arc<Drafts>,
-    /// Whether a file's audio is being fed in place of the microphone's.
-    pub(super) feeding: Arc<watch::Sender<bool>>,
-    /// Whether listening starts paused.
-    pub(super) paused: bool,
-    pub(super) learning: Arc<Learning>,
-    pub(super) watch_enabled: watch::Sender<bool>,
-    pub(super) learn_fields: LearnFields,
-    pub(super) paste_keys: SetPasteKeys,
 }
 
 pub(super) struct Runner<S: Rig> {
@@ -129,18 +110,18 @@ pub(super) struct Runner<S: Rig> {
 
 impl<S: Rig> Runner<S> {
     pub(super) fn new(
+        ends: RunnerEnds,
         config: DesktopConfig,
+        paused: bool,
+        rig: S,
         delivery: Arc<Delivery<S::Host>>,
-        control: mpsc::UnboundedReceiver<Control>,
-        publisher: Arc<Publisher>,
-        level: Arc<watch::Sender<f32>>,
-        audio: watch::Sender<AudioStatus>,
-        shared: Shared<S>,
+        history: Arc<History>,
+        drafts: Arc<Drafts>,
     ) -> Self {
         Self {
             config,
             session: None,
-            paused: shared.paused,
+            paused,
             stopping: false,
             reopen: None,
             open_failure: None,
@@ -150,28 +131,28 @@ impl<S: Rig> Runner<S> {
             command_problem: None,
             unshown: None,
             missed_command: false,
-            last_writing_window: shared.last_writing_window,
-            control,
-            publisher,
-            level,
-            audio,
+            last_writing_window: ends.last_writing_window,
+            control: ends.control,
+            publisher: ends.publisher,
+            level: ends.level,
+            audio: ends.audio,
             delivery,
-            history: shared.history,
-            drafts: shared.drafts,
-            feeding: shared.feeding,
-            rig: shared.rig,
+            history,
+            drafts,
+            feeding: ends.feeding,
+            rig,
             audio_copies: tokio::task::JoinSet::new(),
             loading: None,
             idle_since: Instant::now(),
-            key: Presses::new(shared.key.clone()),
-            key_state: shared.key,
-            screen: shared.screen,
+            key: Presses::new(ends.key.clone()),
+            key_state: ends.key,
+            screen: ends.screen,
             stopped_by_lock: None,
-            quitting: shared.quitting,
-            learning: shared.learning,
-            watch_enabled: shared.watch_enabled,
-            learn_fields: shared.learn_fields,
-            paste_keys: shared.paste_keys,
+            quitting: ends.quitting,
+            learning: ends.learning,
+            watch_enabled: ends.watch_enabled,
+            learn_fields: ends.learn_fields,
+            paste_keys: ends.paste_keys,
             field_listening: None,
             paste_keys_set: None,
             watch_cancel: None,

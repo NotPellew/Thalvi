@@ -1,13 +1,14 @@
 //! Sets off a dictation that continues another in the same window.
 
 use std::borrow::Cow;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::time::Instant;
 
 use super::{Bound, Delivery};
 use crate::host::Host;
+use crate::sync::locked;
 
 /// How long after a paste the next one into the same window counts as its continuation.
 const CONTINUES_FOR: Duration = Duration::from_mins(5);
@@ -24,11 +25,7 @@ impl<T> Default for Continuable<T> {
 impl<H: Host + 'static> Delivery<H> {
     /// `text`, set off with a space when it continues an earlier paste into the bound window.
     pub(super) fn spaced<'a>(&self, bound: &Bound<H::Target>, text: &'a str) -> Cow<'a, str> {
-        let pastes = self
-            .continuable
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let pastes = locked(&self.continuable.0);
         let continues = bound.result.as_ref().is_ok_and(|target| {
             pastes
                 .iter()
@@ -44,12 +41,7 @@ impl<H: Host + 'static> Delivery<H> {
     /// Notes that the user pressed Enter: the next dictation into the window in front starts a line
     /// or a message, so it continues nothing.
     pub async fn enter_pressed(&self) {
-        let pastes = || {
-            self.continuable
-                .0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-        };
+        let pastes = || locked(&self.continuable.0);
         if pastes().is_empty() {
             return;
         }
@@ -64,11 +56,7 @@ impl<H: Host + 'static> Delivery<H> {
     /// ends in a space or line break, or one on a desktop that cannot tell windows apart.
     pub(super) fn note_paste(&self, bound: &Bound<H::Target>, text: &str, enter: bool) {
         let Ok(target) = &bound.result else { return };
-        let mut pastes = self
-            .continuable
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut pastes = locked(&self.continuable.0);
         pastes.retain(|(window, at)| window != target && at.elapsed() < CONTINUES_FOR);
         if !enter
             && !text.ends_with(char::is_whitespace)

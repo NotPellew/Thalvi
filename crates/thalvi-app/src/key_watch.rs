@@ -1,6 +1,6 @@
 //! Watching the hold keys and the Control key: starting the watch, and what a refusal means.
 
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter, Manager};
 use thalvi_desktop::config::DesktopConfig;
@@ -9,6 +9,7 @@ use thalvi_desktop::host::{
     Desktop, HoldSource, HoldWatch, HostError, InputCall, KeyReport, KeyRequest,
 };
 use thalvi_desktop::metrics::{Event, RecordKinds, Recorder};
+use thalvi_desktop::sync::locked;
 
 use crate::app::AppState;
 use crate::runner::{Control, EngineLink};
@@ -46,10 +47,7 @@ impl AppState {
     /// tells the user when the desktop refuses them.
     pub(crate) fn start_keys(&self, request: KeyRequest) {
         self.saves.in_use(|config| {
-            let mut watch = self
-                .hold_watch
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut watch = locked(&self.hold_watch);
             let held = self.watch_keys(config, request, false);
             *watch = held.watch;
             if let Some(notice) = held.refusal {
@@ -60,9 +58,7 @@ impl AppState {
 
     /// Opens the desktop's own dialog to change the hold keys; false when it has none.
     pub(crate) fn change_keys(&self) -> bool {
-        self.hold_watch
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        locked(&self.hold_watch)
             .as_ref()
             .is_some_and(HoldWatch::configure)
     }

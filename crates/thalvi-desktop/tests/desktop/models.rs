@@ -7,7 +7,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use axum::Router;
@@ -22,6 +22,7 @@ use thalvi_desktop::models::{
     SpeechAssets, SpeechDownloads, SpeechProgress, WHISPER_TURBO,
 };
 use thalvi_desktop::report::causes;
+use thalvi_desktop::sync::locked;
 use thalvi_desktop::transducer::SpeechChoice;
 use thalvi_desktop::whisper::WhisperBackend;
 
@@ -473,9 +474,7 @@ async fn serve_after_another_fetch_finished(
                 std::io::Write::write_all(&mut file, GOOD).expect("written");
                 file.set_modified(SystemTime::now() - Duration::from_hours(1))
                     .expect("backdated");
-                held.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(file);
+                locked(&held).push(file);
                 GOOD
             }
         }),

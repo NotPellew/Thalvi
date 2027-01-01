@@ -342,6 +342,13 @@ function say(target: HTMLElement, message: string): void {
   target.hidden = message === "";
 }
 
+/** A rejection handler that shows the error in `target`. */
+function sayError(target: HTMLElement): (error: unknown) => void {
+  return (error) => {
+    say(target, errorText(error));
+  };
+}
+
 function listText(values: readonly string[]): string {
   return values.join(", ");
 }
@@ -370,216 +377,180 @@ function fileName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
-interface WakeHead {
-  custom: boolean;
-  customPath: string;
-  render: () => void;
-  sayProblem: (message: string) => void;
-  /** Says why the last read failed, until a read works. */
-  readFailed: (message: string) => void;
-  readDone: () => void;
-}
-
 /** The dictation wake picker: catalog phrases with download badges, or a custom `.onnx` file. */
-function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLElement } {
+function wakePicker(context: PageContext): { model: HTMLElement; threshold: HTMLElement } {
   const { settings, controls, backend, live, apply } = context;
   const infos = new Map<string, WakeModelInfo>();
   const downloading = new Set<string>();
-  const heads: WakeHead[] = [];
   let readFailed = false;
   let reads = 0;
 
-  function head(): { model: HTMLElement; threshold: HTMLElement } {
-    const name = "dictation";
-    const picker = el("select", { id: uid("f") });
-    const badge = el("span", { class: "badge" });
-    const problem = note();
-    const readProblem = note();
-    const chosenFile = el("span", { class: "unit" });
-    const applied = el("small", { class: "applied", role: "status" });
-    const model = (): string => settings.wake.capture.model;
-    let failedDownload: string | null = null;
-    const state: WakeHead = {
-      custom: !WAKE_MODELS.some(([known]) => known === model()),
-      customPath: "",
-      render: () => undefined,
-      sayProblem: (message) => {
-        failedDownload = null;
-        say(problem, message);
-      },
-      readFailed: (message) => {
-        say(readProblem, message);
-      },
-      readDone: () => {
-        say(readProblem, "");
-        if (failedDownload !== null && infos.get(failedDownload)?.cached === true) state.sayProblem("");
-      },
-    };
-    if (state.custom) state.customPath = model();
-    function startDownload(wanted: string): void {
-      state.sayProblem("");
-      downloading.add(wanted);
-      state.render();
-      backend.downloadWakeModel(wanted).then(
-        () => {
-          downloading.delete(wanted);
-          const info = infos.get(wanted);
-          if (info) info.cached = true;
-          for (const other of heads) other.render();
-        },
-        (error: unknown) => {
-          downloading.delete(wanted);
-          state.sayProblem(errorText(error));
-          failedDownload = wanted;
-          const onRow = field.node.contains(document.activeElement);
-          state.render();
-          if (onRow && !download.hidden) {
-            download.focus();
-            // Leaving an open picker commits its highlighted choice before Download takes focus, which can hide Download.
-            if (document.activeElement !== download) picker.focus();
-          }
-        },
-      );
-    }
-    const download = button("Download", () => {
-      startDownload(model());
-    });
+  const picker = el("select", { id: uid("f") });
+  const badge = el("span", { class: "badge" });
+  const problem = note();
+  const readProblem = note();
+  const chosenFile = el("span", { class: "unit" });
+  const applied = el("small", { class: "applied", role: "status" });
+  const model = (): string => settings.wake.capture.model;
+  let failedDownload: string | null = null;
+  let custom = !WAKE_MODELS.some(([known]) => known === model());
+  let customPath = custom ? model() : "";
 
-    /** Applies a model, and the threshold it starts at when it has one; says why not, and keeps the model in use. */
-    function use(wanted: string, threshold: number | undefined, wasCustom: boolean): Promise<boolean> {
-      state.sayProblem("");
-      applied.textContent = "";
-      return apply((next) => {
-        next.wake.capture.model = wanted;
-        if (threshold !== undefined) next.wake.capture.threshold = threshold;
-      }).then(
-        () => {
-          applied.textContent = controls.confirmation();
-          return true;
-        },
-        (error: unknown) => {
-          state.custom = wasCustom;
-          state.sayProblem(errorText(error));
-          return false;
-        },
-      );
-    }
+  function sayProblem(message: string): void {
+    failedDownload = null;
+    say(problem, message);
+  }
 
-    /** Checks the model file is a wake model, then applies it. */
-    function useFile(path: string, wasCustom: boolean): void {
-      backend.validateWakeModels(path).then(
-        () => use(path, undefined, wasCustom),
-        (error: unknown) => {
-          state.sayProblem(errorText(error));
-        },
-      ).then(() => {
-        for (const other of heads) other.render();
-      }, () => undefined);
-    }
+  function startDownload(wanted: string): void {
+    sayProblem("");
+    downloading.add(wanted);
+    render();
+    backend.downloadWakeModel(wanted).then(
+      () => {
+        downloading.delete(wanted);
+        const info = infos.get(wanted);
+        if (info) info.cached = true;
+        render();
+      },
+      (error: unknown) => {
+        downloading.delete(wanted);
+        sayProblem(errorText(error));
+        failedDownload = wanted;
+        const onRow = field.node.contains(document.activeElement);
+        render();
+        if (onRow && !download.hidden) {
+          download.focus();
+          // Leaving an open picker commits its highlighted choice before Download takes focus, which can hide Download.
+          if (document.activeElement !== download) picker.focus();
+        }
+      },
+    );
+  }
+  const download = button("Download", () => {
+    startDownload(model());
+  });
 
-    const browse = button("Browse…", () => {
-      backend.pickWakeModelFile().then(
-        (path) => {
-          if (path === null) return;
-          state.customPath = path;
-          state.render();
-          useFile(path, state.custom);
-        },
-        (error: unknown) => {
-          state.sayProblem(errorText(error));
-        },
-      );
-    });
-    const customRow = el("div", { class: "trow file" }, el("span", { class: "supporting" }, "Custom model"), browse, chosenFile);
-    state.render = () => {
-      picker.replaceChildren(
-        ...WAKE_MODELS.map(([known, label]) => {
-          const info = infos.get(known);
-          const status = downloading.has(known)
-            ? "Downloading…"
-            : readFailed
-              ? "Unknown"
-              : info
-                ? info.cached ? "Ready" : "Not downloaded"
-                : "";
-          return el("option", { value: known }, status === "" ? label : `${label} — ${status}`);
-        }),
-        el("option", { value: CUSTOM_MODEL }, "Custom model…"),
-      );
-      picker.value = state.custom ? CUSTOM_MODEL : model();
-      const info = infos.get(model());
-      badge.textContent = state.custom
-        ? state.customPath === ""
-          ? "No file chosen"
-          : "Custom model"
-        : downloading.has(model())
+  /** Applies a model, and the threshold it starts at when it has one; says why not, and keeps the model in use. */
+  function use(wanted: string, threshold: number | undefined, wasCustom: boolean): Promise<boolean> {
+    sayProblem("");
+    applied.textContent = "";
+    return apply((next) => {
+      next.wake.capture.model = wanted;
+      if (threshold !== undefined) next.wake.capture.threshold = threshold;
+    }).then(
+      () => {
+        applied.textContent = controls.confirmation();
+        return true;
+      },
+      (error: unknown) => {
+        custom = wasCustom;
+        sayProblem(errorText(error));
+        return false;
+      },
+    );
+  }
+
+  /** Checks the model file is a wake model, then applies it. */
+  function useFile(path: string, wasCustom: boolean): void {
+    backend.validateWakeModels(path).then(
+      () => use(path, undefined, wasCustom),
+      (error: unknown) => {
+        sayProblem(errorText(error));
+      },
+    ).then(render, () => undefined);
+  }
+
+  const browse = button("Browse…", () => {
+    backend.pickWakeModelFile().then(
+      (path) => {
+        if (path === null) return;
+        customPath = path;
+        render();
+        useFile(path, custom);
+      },
+      (error: unknown) => {
+        sayProblem(errorText(error));
+      },
+    );
+  });
+  const customRow = el("div", { class: "trow file" }, el("span", { class: "supporting" }, "Custom model"), browse, chosenFile);
+  function render(): void {
+    picker.replaceChildren(
+      ...WAKE_MODELS.map(([known, label]) => {
+        const info = infos.get(known);
+        const status = downloading.has(known)
           ? "Downloading…"
           : readFailed
             ? "Unknown"
             : info
-              ? info.cached
-                ? "Ready"
-                : "Not downloaded"
-              : "Checking…";
-      badge.dataset["on"] = String(!state.custom && !readFailed && info?.cached === true);
-      const hideDownload = state.custom || downloading.has(model()) || readFailed || info?.cached !== false;
-      // Hiding a focused Download would drop focus to the page.
-      if (hideDownload && document.activeElement === download) picker.focus();
-      download.hidden = hideDownload;
-      customRow.hidden = !state.custom;
-      chosenFile.textContent = state.customPath === "" ? "" : fileName(state.customPath);
-    };
-    picker.addEventListener("change", () => {
-      const wasCustom = state.custom;
-      if (picker.value === CUSTOM_MODEL) {
-        state.custom = true;
-        if (state.customPath === "") state.sayProblem("Pick a wake model file with Browse… first.");
-        else useFile(state.customPath, wasCustom);
-      } else {
-        state.custom = false;
-        const wanted = picker.value;
-        if (infos.get(wanted)?.cached === false && !downloading.has(wanted)) startDownload(wanted);
-        const start = infos.get(wanted)?.threshold;
-        if (start !== undefined) {
+              ? info.cached ? "Ready" : "Not downloaded"
+              : "";
+        return el("option", { value: known }, status === "" ? label : `${label} — ${status}`);
+      }),
+      el("option", { value: CUSTOM_MODEL }, "Custom model…"),
+    );
+    picker.value = custom ? CUSTOM_MODEL : model();
+    const info = infos.get(model());
+    badge.textContent = custom
+      ? customPath === ""
+        ? "No file chosen"
+        : "Custom model"
+      : downloading.has(model())
+        ? "Downloading…"
+        : readFailed
+          ? "Unknown"
+          : info
+            ? info.cached
+              ? "Ready"
+              : "Not downloaded"
+            : "Checking…";
+    badge.dataset["on"] = String(!custom && !readFailed && info?.cached === true);
+    const hideDownload = custom || downloading.has(model()) || readFailed || info?.cached !== false;
+    // Hiding a focused Download would drop focus to the page.
+    if (hideDownload && document.activeElement === download) picker.focus();
+    download.hidden = hideDownload;
+    customRow.hidden = !custom;
+    chosenFile.textContent = customPath === "" ? "" : fileName(customPath);
+  }
+  picker.addEventListener("change", () => {
+    const wasCustom = custom;
+    if (picker.value === CUSTOM_MODEL) {
+      custom = true;
+      if (customPath === "") sayProblem("Pick a wake model file with Browse… first.");
+      else useFile(customPath, wasCustom);
+    } else {
+      custom = false;
+      const wanted = picker.value;
+      if (infos.get(wanted)?.cached === false && !downloading.has(wanted)) startDownload(wanted);
+      const start = infos.get(wanted)?.threshold;
+      if (start !== undefined) {
+        const slider = threshold.field as HTMLInputElement;
+        slider.value = String(start);
+        slider.dispatchEvent(new Event("input"));
+      }
+      use(wanted, start, wasCustom).then((used) => {
+        if (!used) {
           const slider = threshold.field as HTMLInputElement;
-          slider.value = String(start);
+          slider.value = String(settings.wake.capture.threshold);
           slider.dispatchEvent(new Event("input"));
         }
-        use(wanted, start, wasCustom).then((used) => {
-          if (!used) {
-            const slider = threshold.field as HTMLInputElement;
-            slider.value = String(settings.wake.capture.threshold);
-            slider.dispatchEvent(new Event("input"));
-          }
-          for (const other of heads) other.render();
-        }, () => undefined);
-      }
-      for (const other of heads) other.render();
-    });
-    const threshold = controls.slider(settings.wake.capture.threshold, { min: 0.05, max: 1, step: 0.05 }, (value) =>
-      apply((next) => {
-        next.wake.capture.threshold = value;
-      }),
-    );
-    heads.push(state);
-    const field: Field = {
-      node: el("div", { class: "stack wide" }, el("div", { class: "trow pick" }, picker, badge, download), customRow, applied, readProblem, problem),
-      field: picker,
-    };
-    const thresholdRow = row(
-      `Threshold (${name})`,
-      "Higher is stricter; fewer false wakes.",
-      threshold,
-    );
-    const shown = settings.wake.capture.threshold;
-    const start = defaultThreshold(model());
-    return {
-      model: row(`Wake model (${name})`, ["Change the words you say to start dictation.", "Or add your own .onnx model file."], field),
-      threshold: details("listening/Dictation wake word/threshold", `Wake sensitivity${changedSummary([["threshold", shown, start]])}`, [thresholdRow]),
-    };
-  }
+        render();
+      }, () => undefined);
+    }
+    render();
+  });
+  const threshold = controls.slider(settings.wake.capture.threshold, { min: 0.05, max: 1, step: 0.05 }, (value) =>
+    apply((next) => {
+      next.wake.capture.threshold = value;
+    }),
+  );
+  const field: Field = {
+    node: el("div", { class: "stack wide" }, el("div", { class: "trow pick" }, picker, badge, download), customRow, applied, readProblem, problem),
+    field: picker,
+  };
+  const shown = settings.wake.capture.threshold;
+  const start = defaultThreshold(model());
 
-  const nodes = head();
   function refresh(): void {
     const read = ++reads;
     backend.listWakeModels().then(
@@ -588,19 +559,17 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
         const changed = readFailed || models.some((info) => infos.get(info.name)?.cached !== info.cached);
         readFailed = false;
         for (const info of models) infos.set(info.name, info);
-        for (const state of heads) state.readDone();
+        say(readProblem, "");
+        if (failedDownload !== null && infos.get(failedDownload)?.cached === true) sayProblem("");
         // Rebuilding the options would disturb a dropdown the user has open.
-        if (changed) for (const state of heads) state.render();
+        if (changed) render();
       },
       (error: unknown) => {
         if (read !== reads) return;
         const wasFailed = readFailed;
         readFailed = true;
-        const message = errorText(error);
-        for (const state of heads) {
-          state.readFailed(message);
-          if (!wasFailed) state.render();
-        }
+        say(readProblem, errorText(error));
+        if (!wasFailed) render();
       },
     );
   }
@@ -610,8 +579,13 @@ function wakeHeads(context: PageContext): { model: HTMLElement; threshold: HTMLE
     refresh();
   };
   refresh();
-  for (const state of heads) state.render();
-  return nodes;
+  render();
+  return {
+    model: row("Wake model (dictation)", ["Change the words you say to start dictation.", "Or add your own .onnx model file."], field),
+    threshold: details("listening/Dictation wake word/threshold", `Wake sensitivity${changedSummary([["threshold", shown, start]])}`, [
+      row("Threshold (dictation)", "Higher is stricter; fewer false wakes.", threshold),
+    ]),
+  };
 }
 
 function endingsTable({ settings, controls, apply }: PageContext): HTMLElement {
@@ -628,9 +602,7 @@ function endingsTable({ settings, controls, apply }: PageContext): HTMLElement {
     say(problem, "");
     return apply((next) => {
       edit(next.endings);
-    }).then(render, (error: unknown) => {
-      say(problem, errorText(error));
-    });
+    }).then(render, sayError(problem));
   }
 
   let removes: [string, HTMLButtonElement][] = [];
@@ -911,16 +883,12 @@ function learning({ settings, controls, backend, apply, reloadWordList }: PageCo
       ...next.suggestions.map(({ word, heard }) => {
         const add = button("Add", () => {
           say(problem, "");
-          backend.acceptSuggestion(word).then(reloadWordList, (error: unknown) => {
-            say(problem, errorText(error));
-          });
+          backend.acceptSuggestion(word).then(reloadWordList, sayError(problem));
         });
         add.setAttribute("aria-label", `Add ${word}`);
         const dismiss = button("Dismiss", () => {
           say(problem, "");
-          backend.dismissSuggestion(word).catch((error: unknown) => {
-            say(problem, errorText(error));
-          });
+          backend.dismissSuggestion(word).catch(sayError(problem));
         }, "quiet");
         dismiss.setAttribute("aria-label", `Dismiss ${word}`);
         return el("div", { class: "suggestion", "data-word": word },
@@ -969,7 +937,7 @@ function pasteKeysRow({ settings, controls, apply, backend, live, pasteKeys }: P
 }
 
 /** The voice activation switch: off, Thalvi keeps listening but only keybinds start a capture. */
-function wakeSwitch({ settings, controls, backend, apply }: PageContext): HTMLElement[] {
+function wakeSwitch({ settings, controls, backend, apply }: PageContext): HTMLElement {
   const state = el("div", { class: "state", role: "status" });
   let paused = false;
   const show = (): void => {
@@ -990,10 +958,8 @@ function wakeSwitch({ settings, controls, backend, apply }: PageContext): HTMLEl
   backend.onStatus(follow);
   backend.getStatus().then(follow, () => undefined);
   show();
-  return [
-    row("Start dictation by voice", null,
-      { node: toggle.node, field: toggle.field }, state),
-  ];
+  return row("Start dictation by voice", null,
+    { node: toggle.node, field: toggle.field }, state);
 }
 
 /** The key a `keydown` names as the settings file does, such as `Alt+KeyZ`; null for a modifier alone, except AltGr. */
@@ -1160,9 +1126,7 @@ function keybindRow(
     clear();
     apply((next) => {
       next.keys.splice(index, 1);
-    }).then(rebuilt, (error: unknown) => {
-      say(problem, errorText(error));
-    });
+    }).then(rebuilt, sayError(problem));
   }, "destructive");
   const editorId = `keys-editor-${String(index + 1)}`;
   const editor = el("div", { class: "trow keys-editor", id: editorId, role: "group", "aria-label": `Edit ${label}`, hidden: true },
@@ -1225,17 +1189,13 @@ function gnomeKeys(backend: Backend): { node: HTMLElement; show: (grant: KeyGran
   };
   const setUp = button("Set up keys in GNOME…", () => {
     clear();
-    backend.setUpKeys().catch((error: unknown) => {
-      say(problem, errorText(error));
-    });
+    backend.setUpKeys().catch(sayError(problem));
   });
   const change = button("Change in GNOME…", () => {
     clear();
     backend.changeKeys().then((opened) => {
       if (!opened) say(where, "Change them in GNOME’s own Settings: Apps → Thalvi → Global Shortcuts.");
-    }, (error: unknown) => {
-      say(problem, errorText(error));
-    });
+    }, sayError(problem));
   });
   const hint = el("small", {});
   const node = row("Keys in GNOME", null, el("span", { class: "stack" }, setUp, change, where, problem), el("div", {}, hint, failure));
@@ -1261,7 +1221,7 @@ const GNOME_KEY_HINTS: Readonly<Record<KeyGrant["kind"], string>> = {
 };
 
 /** The list of keybinds: each row's action, mode and key, adding a row, and the desktop's defaults. */
-function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement[] } {
+function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement } {
   const { settings, apply, keyDefaults, live, backend } = context;
   let grant = context.keyGrant;
   let shownRows: ReturnType<typeof keybindRow>[] = [];
@@ -1297,9 +1257,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
           () => {
             render();
           },
-          (error: unknown) => {
-            say(problem, errorText(error));
-          },
+          sayError(problem),
         );
       },
       () => {
@@ -1315,9 +1273,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
       () => {
         render(0);
       },
-      (error: unknown) => {
-        say(problem, errorText(error));
-      },
+      sayError(problem),
     );
   }, "destructive");
   render();
@@ -1330,7 +1286,7 @@ function keybinds(context: PageContext): { rows: HTMLElement[]; add: HTMLElement
   };
   return {
     rows: gnome === null ? [list] : [list, gnome.node],
-    add: [row("Add a keybind", "Edit a key to dictate, write or record audio.", el("span", { class: "stack" }, add, restore, applied, problem))],
+    add: row("Add a keybind", "Edit a key to dictate, write or record audio.", el("span", { class: "stack" }, add, restore, applied, problem)),
   };
 }
 
@@ -1395,9 +1351,7 @@ function audioPaste({ keyGrant, settings, controls, apply, backend }: PageContex
   const problem = note();
   const setAudio = (change: (audio: Settings["audio"]) => Settings["audio"]): Promise<void> => {
     say(problem, "");
-    return apply((next) => { next.audio = change(next.audio); }).then(render, (error: unknown) => {
-      say(problem, errorText(error));
-    });
+    return apply((next) => { next.audio = change(next.audio); }).then(render, sayError(problem));
   };
   const toggle = controls.toggle(settings.audio.paste, (wanted) => apply((next) => {
     next.audio = { ...next.audio, paste: wanted };
@@ -1454,9 +1408,7 @@ function audioPaste({ keyGrant, settings, controls, apply, backend }: PageContex
         return;
       }
       add(app.app);
-    }, (error: unknown) => {
-      say(problem, errorText(error));
-    });
+    }, sayError(problem));
   }, "quiet");
   render();
   return [
@@ -1466,7 +1418,7 @@ function audioPaste({ keyGrant, settings, controls, apply, backend }: PageContex
 }
 
 function commands(context: PageContext): {
-  endings: HTMLElement[];
+  endings: HTMLElement;
   quiet: HTMLElement;
   appNames: HTMLDataListElement;
   apps: HTMLElement;
@@ -1508,7 +1460,7 @@ function commands(context: PageContext): {
   );
   const taskRows = tasks(context);
   return {
-    endings: [endingsRow],
+    endings: endingsRow,
     quiet,
     ...taskRows,
   };
@@ -1621,7 +1573,7 @@ interface SpeechRows {
   openings: HTMLElement;
   openingSetup: HTMLElement;
   formatting: HTMLElement[];
-  chat: Record<"source" | "localRuntime" | "localModel" | "endpoint" | "setup" | "style" | "formattingSetup" | "cleanup" | "prompt" | "appStyles", HTMLElement[]>;
+  chat: Record<"source" | "localRuntime" | "localModel" | "setup" | "style" | "formattingSetup" | "cleanup" | "prompt" | "appStyles", HTMLElement> & { endpoint: HTMLElement[] };
 }
 
 function speech(context: PageContext): SpeechRows {
@@ -1661,9 +1613,7 @@ function speech(context: PageContext): SpeechRows {
     if (switching === null) return;
     cancelledByUser = true;
     busy(cancelLighter, true);
-    backend.cancelSpeechDownload(switching).catch((error: unknown) => {
-      say(lighterProblem, errorText(error));
-    });
+    backend.cancelSpeechDownload(switching).catch(sayError(lighterProblem));
   }, "quiet");
   cancelLighter.hidden = true;
   const lighter = button("Use the lighter model", () => {
@@ -2473,9 +2423,7 @@ function speech(context: PageContext): SpeechRows {
           closeEditor();
           checkWordList();
         })
-        .catch((error: unknown) => {
-          say(message, errorText(error));
-        });
+        .catch(sayError(message));
     }, "primary");
     const cancel = button("Cancel", () => {
       closeEditor();
@@ -2509,9 +2457,7 @@ function speech(context: PageContext): SpeechRows {
           const edits = Array.from(servers.values(), (server) => server.edit);
           focusOrSearch(edits[position] ?? edits.at(-1) ?? addServer);
         },
-        (error: unknown) => {
-          say(message, errorText(error));
-        },
+        sayError(message),
       );
     };
     const label = `Remove ${entry.name}`;
@@ -2637,9 +2583,7 @@ function speech(context: PageContext): SpeechRows {
       const hadFocus = document.activeElement === clearWritingKey;
       clearWritingKey.hidden = true;
       if (hadFocus) input.focus();
-    }, (error: unknown) => {
-      say(clearProblem, errorText(error));
-    });
+    }, sayError(clearProblem));
   }, "destructive");
   clearWritingKey.hidden = writing?.has_key !== true;
   const writingKeyField = { node: el("div", { class: "stack" }, writingKey.node, clearWritingKey, writingKeyWarning, clearProblem), field: writingKey.field };
@@ -2715,9 +2659,7 @@ function speech(context: PageContext): SpeechRows {
           setOpenings((known) => known.map((other) => (other.phrase === opening.phrase ? { ...other, prompt: value } : other)), false),
         { rows: 5, label: `Prompt for “${opening.phrase}”` });
         const remove = button("Remove", () => {
-          void setOpenings((known) => known.filter((other) => other.phrase !== opening.phrase)).catch((error: unknown) => {
-            say(openingProblem, errorText(error));
-          });
+          void setOpenings((known) => known.filter((other) => other.phrase !== opening.phrase)).catch(sayError(openingProblem));
         }, "destructive");
         remove.setAttribute("aria-label", `Remove “${opening.phrase}”`);
         return el("div", { class: "stack wide" }, el("div", { class: "trow" }, el("span", { class: "phrase" }, `“${opening.phrase}”`), remove), prompt.node);
@@ -2744,9 +2686,7 @@ function speech(context: PageContext): SpeechRows {
       if (!(settings.writing?.openings ?? []).some((known) => known.phrase === phrase)) return;
       input.value = "";
       input.focus();
-    }, (error: unknown) => {
-      say(openingProblem, errorText(error));
-    });
+    }, sayError(openingProblem));
   });
   const openingsField = el(
     "div",
@@ -2798,9 +2738,7 @@ function speech(context: PageContext): SpeechRows {
       }), { label: `Title contains for “${style.app}”`, placeholder: "—" });
       const prompt = controls.text(style.prompt, (value) => update((other) => ({ ...other, prompt: value })), { rows: 4, label: `Prompt for app “${style.app}”` });
       const remove = button("Remove", () => {
-        void setAppStyles((known) => known.filter((_, at) => at !== index)).catch((error: unknown) => {
-          say(appStyleProblem, errorText(error));
-        });
+        void setAppStyles((known) => known.filter((_, at) => at !== index)).catch(sayError(appStyleProblem));
       }, "destructive");
       remove.setAttribute("aria-label", `Remove app style for “${style.app}”`);
       return el("div", { class: "stack wide", "data-entry": "" }, el("div", { class: "trow kind-add" }, miniField("App", app), miniField("Title contains (optional)", title), remove), miniField("Prompt", prompt));
@@ -2825,9 +2763,7 @@ function speech(context: PageContext): SpeechRows {
       titleInput.value = "";
       addRow.hidden = true;
       byName.focus();
-    }, (error: unknown) => {
-      say(appStyleProblem, errorText(error));
-    });
+    }, sayError(appStyleProblem));
   });
   const addRow = el("div", { class: "trow kind-add", hidden: true }, miniField("App", newApp), miniField("Title contains (optional)", newTitle), add);
   const byName = button("Add by name", () => {
@@ -2848,9 +2784,7 @@ function speech(context: PageContext): SpeechRows {
       titleInput.value = current.title;
       addRow.hidden = false;
       titleInput.focus();
-    }, (error: unknown) => {
-      say(appStyleProblem, errorText(error));
-    });
+    }, sayError(appStyleProblem));
   }, "quiet");
   if (context.appStylesUnavailable !== null) {
     appStylesField.prepend(unavailable({ kind: "unavailable", reason: context.appStylesUnavailable, line: null }));
@@ -2957,30 +2891,26 @@ function speech(context: PageContext): SpeechRows {
       serverApplied,
     ],
     chat: {
-      source: [row("Local or server", ["Run writing on this computer", "or a hosted service."], source, sourceNote)],
-      localRuntime: [localRuntime],
-      localModel: [localModel],
+      source: row("Local or server", ["Run writing on this computer", "or a hosted service."], source, sourceNote),
+      localRuntime,
+      localModel,
       endpoint: manualRows,
-      setup: [el("div", { class: "writing-setup" }, cleanupWhy, el("div", { class: "trow settings-jump" }, writingSetup))],
-      style: [row("Dictation style", ["Tone: As said, Polished, Casual or Notes.", "Shapes the pasted text; works offline."], dictationStyle)],
-      formattingSetup: [el("div", { class: "trow settings-jump" }, formattingSetup)],
-      cleanup: [
-        row(
-          "Clean up dictation",
-          "Tidies each dictation; cutting “um” is one fix.",
-          cleanup,
-        ),
-      ],
-      prompt: [details("chat/writing/prompt", "Edit writing prompt", [
+      setup: el("div", { class: "writing-setup" }, cleanupWhy, el("div", { class: "trow settings-jump" }, writingSetup)),
+      style: row("Dictation style", ["Tone: As said, Polished, Casual or Notes.", "Shapes the pasted text; works offline."], dictationStyle),
+      formattingSetup: el("div", { class: "trow settings-jump" }, formattingSetup),
+      cleanup: row(
+        "Clean up dictation",
+        "Tidies each dictation; cutting “um” is one fix.",
+        cleanup,
+      ),
+      prompt: details("chat/writing/prompt", "Edit writing prompt", [
         row("Writing prompt", "Standing rules the rewriter follows each time.", writingPromptField),
-      ])],
-      appStyles: [
-        row(
-          "App styles",
-          "A prompt for the app you write into.",
-          appStylesField,
-        ),
-      ],
+      ]),
+      appStyles: row(
+        "App styles",
+        "A prompt for the app you write into.",
+        appStylesField,
+      ),
     },
   };
 }
@@ -2991,7 +2921,7 @@ function openMicrophoneName(audio: AudioStatus): string {
   return audio.active;
 }
 
-function microphone({ settings, backend, controls, microphones, live, audio, apply }: PageContext): { banners: HTMLElement[]; listening: HTMLElement[]; active: HTMLElement[]; level: HTMLElement[]; device: HTMLElement[] } {
+function microphone({ settings, backend, controls, microphones, live, audio, apply }: PageContext): { banners: HTMLElement[]; listening: HTMLElement; active: HTMLElement; level: HTMLElement; device: HTMLElement } {
   const names = Array.isArray(microphones) ? microphones : [];
   const chosen = settings.microphone;
   const options: (readonly [string, string])[] = [
@@ -3048,44 +2978,34 @@ function microphone({ settings, backend, controls, microphones, live, audio, app
       refused,
       problem,
     ],
-    listening: [
-      row("Listening", "Turns the microphone on or off now.", {
-        node: listening.node,
-        field: listeningInput,
-      }),
-    ],
-    active: [
-      row("Active microphone", "The device actually open now.", {
-        node: active,
-        field: el("span", { id: uid("f") }),
-      }),
-    ],
-    level: [
-      row("Level", "Moves while Thalvi is listening or capturing.", {
-        node: meterNode,
-        field: el("span", { id: uid("f") }),
-      }),
-    ],
-    device: [chosenDevice],
+    listening: row("Listening", "Turns the microphone on or off now.", {
+      node: listening.node,
+      field: listeningInput,
+    }),
+    active: row("Active microphone", "The device actually open now.", {
+      node: active,
+      field: el("span", { id: uid("f") }),
+    }),
+    level: row("Level", "Moves while Thalvi is listening or capturing.", {
+      node: meterNode,
+      field: el("span", { id: uid("f") }),
+    }),
+    device: chosenDevice,
   };
 }
 
-function overlay({ settings, controls, apply }: PageContext): { show: HTMLElement[]; draft: HTMLElement[] } {
+function overlay({ settings, controls, apply }: PageContext): { show: HTMLElement; draft: HTMLElement } {
   return {
-    show: [
-      row("Show the overlay", ["Shows the floating indicator while dictating.", "Submit still shows its preview."],
-        controls.toggle(settings.overlay.show, (value) =>
-          apply((next) => {
-            next.overlay.show = value;
-          }), true)),
-    ],
-    draft: [
-      row("Show the draft", "The text so far, under the pill.",
-        controls.toggle(settings.overlay.draft, (value) =>
-          apply((next) => {
-            next.overlay.draft = value;
-          }), true)),
-    ],
+    show: row("Show the overlay", ["Shows the floating indicator while dictating.", "Submit still shows its preview."],
+      controls.toggle(settings.overlay.show, (value) =>
+        apply((next) => {
+          next.overlay.show = value;
+        }), true)),
+    draft: row("Show the draft", "The text so far, under the pill.",
+      controls.toggle(settings.overlay.draft, (value) =>
+        apply((next) => {
+          next.overlay.draft = value;
+        }), true)),
   };
 }
 
@@ -3334,26 +3254,24 @@ function tasks(context: PageContext): { appNames: HTMLDataListElement; apps: HTM
   };
 }
 
-function limits({ settings, controls, apply }: PageContext): HTMLElement[] {
+function limits({ settings, controls, apply }: PageContext): HTMLElement {
   const limits = settings.capture_limits;
-  return [
-    details(
-      "listening/capture-limits/limits",
-      `Details${changedSummary([["silence", limits.idle, 60], ["stop after", limits.max, 300]])}`,
-      [
-        row("Stop after silence", "No words for this long ends it, 10 to 600 s.",
-          controls.number(limits.idle, { min: 10, max: 600, step: 1, unit: "s" }, (value) =>
-            apply((next) => {
-              next.capture_limits.idle = value;
-            }))),
-        row("Stop after", "This long stops any capture, 60 to 3600 s.",
-          controls.number(limits.max, { min: 60, max: 3600, step: 1, unit: "s" }, (value) =>
-            apply((next) => {
-              next.capture_limits.max = value;
-            }))),
-      ],
-    ),
-  ];
+  return details(
+    "listening/capture-limits/limits",
+    `Details${changedSummary([["silence", limits.idle, 60], ["stop after", limits.max, 300]])}`,
+    [
+      row("Stop after silence", "No words for this long ends it, 10 to 600 s.",
+        controls.number(limits.idle, { min: 10, max: 600, step: 1, unit: "s" }, (value) =>
+          apply((next) => {
+            next.capture_limits.idle = value;
+          }))),
+      row("Stop after", "This long stops any capture, 60 to 3600 s.",
+        controls.number(limits.max, { min: 60, max: 3600, step: 1, unit: "s" }, (value) =>
+          apply((next) => {
+            next.capture_limits.max = value;
+          }))),
+    ],
+  );
 }
 
 interface SwitchOps {
@@ -3413,9 +3331,7 @@ function unavailable({ reason, line }: Extract<SwitchState, { kind: "unavailable
         .then(() => {
           copyButton.textContent = "Copied";
         })
-        .catch((error: unknown) => {
-          say(problem, errorText(error));
-        });
+        .catch(sayError(problem));
     });
     node.append(el("code", { class: "line" }, line), copyButton, problem);
   }
@@ -3455,9 +3371,7 @@ function recordings({ settings, backend, controls, apply }: PageContext): Record
   const problem = note();
   const open = button("Open folder", () => {
     say(problem, "");
-    backend.openRecordings().catch((error: unknown) => {
-      say(problem, errorText(error));
-    });
+    backend.openRecordings().catch(sayError(problem));
   });
   const recording = (kind: keyof Settings["recordings"], label: string, hint: string): HTMLElement =>
     row(`${label} recording`, hint,
@@ -3533,7 +3447,7 @@ function startingText(draft: Draft): string {
 }
 
 /** The last dictation: editable, with Copy, Reset and Delete. Editing sends and copies nothing. `deleted` runs once its history entry is gone too. */
-function lastDictation({ backend, live }: PageContext, deleted: () => void): { row: HTMLElement[]; refresh: () => void } {
+function lastDictation({ backend, live }: PageContext, deleted: () => void): { row: HTMLElement; refresh: () => void } {
   let current: Draft | null = null;
   const empty = el("p", { class: "note ok", tabindex: "-1" }, "Nothing to recover yet. The last dictation appears here, also when it failed or you cancelled it.");
   const outcome = el("p", { class: "note ok" });
@@ -3578,17 +3492,13 @@ function lastDictation({ backend, live }: PageContext, deleted: () => void): { r
     backend.deleteDraft(current.id).then(() => {
       refresh();
       deleted();
-    }, (error: unknown) => {
-      say(problem, errorText(error));
-    });
+    }, sayError(problem));
   }, "Delete the last dictation");
   const editor = el("div", { class: "stack wide", hidden: true }, newer, outcome, text, heardLine, beforeCleanupLine, el("span", { class: "trow" }, copy, reset, useBeforeCleanup, remove), done);
 
   function saveEdit(): void {
     latestRefresh += 1;
-    backend.editDraft(text.value).catch((error: unknown) => {
-      say(problem, errorText(error));
-    });
+    backend.editDraft(text.value).catch(sayError(problem));
   }
   function sync(): void {
     if (current === null) return;
@@ -3645,15 +3555,13 @@ function lastDictation({ backend, live }: PageContext, deleted: () => void): { r
   refresh();
 
   return {
-    row: [
-      row("Last dictation", ["Edit and copy your most recent text.", "Editing sends nothing."],
-        { node: el("div", { class: "stack wide" }, empty, editor, problem), field: text }),
-    ],
+    row: row("Last dictation", ["Edit and copy your most recent text.", "Editing sends nothing."],
+      { node: el("div", { class: "stack wide" }, empty, editor, problem), field: text }),
     refresh,
   };
 }
 
-function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement[]; entries: HTMLElement[]; recent: HTMLElement[]; clear: HTMLElement[] } {
+function history(context: PageContext): { last: HTMLElement; keep: HTMLElement; entries: HTMLElement; recent: HTMLElement; clear: HTMLElement } {
   const { settings, backend, controls, live, apply } = context;
   const last = lastDictation(context, refresh);
   const list = el("div", { class: "entries" });
@@ -3684,9 +3592,7 @@ function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement
     done.then(() => {
       refresh();
       last.refresh();
-    }, (error: unknown) => {
-      say(problem, errorText(error));
-    });
+    }, sayError(problem));
   }
   const before = live.opened;
   live.opened = (id) => {
@@ -3701,33 +3607,25 @@ function history(context: PageContext): { last: HTMLElement[]; keep: HTMLElement
 
   return {
     last: last.row,
-    keep: [
-      row("Keep a history", "Keeps a saved log of text and delivery outcomes.",
-        controls.toggle(settings.history.enabled, (value) =>
-          apply((next) => {
-            next.history.enabled = value;
-          }))),
-    ],
-    entries: [
-      row("Entries to keep", "The oldest go first past this number, 1 to 1000.",
-        controls.number(settings.history.limit, { min: 1, max: 1000, step: 1 }, (value) =>
-          apply((next) => {
-            next.history.limit = value;
-          }))),
-    ],
-    recent: [
-      row("Recent dictations", "Newest first. Delete removes the recording too.", el("div", { class: "stack wide" }, problem, list)),
-    ],
-    clear: [
-      row("Clear history", "Deletes entries, recordings and a damaged file.",
-        confirmed("Clear history", "Delete every entry and its recording? This cannot be undone.", "Yes, clear history", "Keep history", () => {
-          change(backend.clearHistory());
-        })[0]),
-    ],
+    keep: row("Keep a history", "Keeps a saved log of text and delivery outcomes.",
+      controls.toggle(settings.history.enabled, (value) =>
+        apply((next) => {
+          next.history.enabled = value;
+        }))),
+    entries: row("Entries to keep", "The oldest go first past this number, 1 to 1000.",
+      controls.number(settings.history.limit, { min: 1, max: 1000, step: 1 }, (value) =>
+        apply((next) => {
+          next.history.limit = value;
+        }))),
+    recent: row("Recent dictations", "Newest first. Delete removes the recording too.", el("div", { class: "stack wide" }, problem, list)),
+    clear: row("Clear history", "Deletes entries, recordings and a damaged file.",
+      confirmed("Clear history", "Delete every entry and its recording? This cannot be undone.", "Yes, clear history", "Keep history", () => {
+        change(backend.clearHistory());
+      })[0]),
   };
 }
 
-function about({ backend }: PageContext, build: Promise<BuildInfo>): HTMLElement[] {
+function about({ backend }: PageContext, build: Promise<BuildInfo>): HTMLElement {
   const version = el("output", { class: "badge" }, "…");
   const testBuild = el("span", { class: "badge build-badge", hidden: true });
   const problem = note();
@@ -3745,17 +3643,13 @@ function about({ backend }: PageContext, build: Promise<BuildInfo>): HTMLElement
       link.addEventListener("click", (event) => {
         event.preventDefault();
         say(problem, "");
-        backend.openBuildPullRequest().catch((error: unknown) => {
-          say(problem, errorText(error));
-        });
+        backend.openBuildPullRequest().catch(sayError(problem));
       });
       testBuild.append(document.createTextNode("Test build · "), link, document.createTextNode(` · ${info.test.commit}`));
       testBuild.hidden = false;
     })
     .catch(() => undefined);
-  return [
-    row("Version", null, { node: el("span", { class: "stack app-version" }, version, testBuild, problem), field: el("span", { id: uid("f") }) }),
-  ];
+  return row("Version", null, { node: el("span", { class: "stack app-version" }, version, testBuild, problem), field: el("span", { id: uid("f") }) });
 }
 
 const CHANNELS: readonly (readonly [UpdateChannel, string])[] = [
@@ -3790,7 +3684,7 @@ function updateText(update: UpdateState, version: string): string {
   }
 }
 
-function updates({ settings, backend, controls, live, apply }: PageContext, build: Promise<BuildInfo>): { banners: HTMLElement[]; channel: HTMLElement[]; check: HTMLElement[] } {
+function updates({ settings, backend, controls, live, apply }: PageContext, build: Promise<BuildInfo>): { banners: HTMLElement[]; channel: HTMLElement; check: HTMLElement } {
   let installed = "";
   let testBuild: BuildInfo["test"] = null;
   let latest: UpdateState = { phase: { state: "idle" }, notes: null, notice: null };
@@ -3816,15 +3710,11 @@ function updates({ settings, backend, controls, live, apply }: PageContext, buil
     .catch(() => undefined);
   const check = button("Check for updates", () => {
     say(problem, "");
-    backend.checkForUpdates().catch((error: unknown) => {
-      say(problem, errorText(error));
-    });
+    backend.checkForUpdates().catch(sayError(problem));
   }, "primary");
   const notes = button("Release notes", () => {
     say(problem, "");
-    backend.openReleaseNotes().catch((error: unknown) => {
-      say(problem, errorText(error));
-    });
+    backend.openReleaseNotes().catch(sayError(problem));
   }, "quiet");
   notes.hidden = true;
 
@@ -3864,9 +3754,7 @@ function updates({ settings, backend, controls, live, apply }: PageContext, buil
       show(latest);
     })
     .catch(() => undefined);
-  backend.getUpdateState().then(show, (error: unknown) => {
-    say(problem, errorText(error));
-  });
+  backend.getUpdateState().then(show, sayError(problem));
   live.update = show;
   show(latest);
 
@@ -3877,15 +3765,11 @@ function updates({ settings, backend, controls, live, apply }: PageContext, buil
   );
   return {
     banners: [testNote, updateProblem, problem],
-    channel: [
-      row("Update channel", "Stable or Development.",
-        { node: el("span", { class: "stack" }, channel.node, switchNote), field: channel.field }),
-    ],
-    check: [
-      row("Check for updates", "Checks once a day and installs while idle.",
-        { node: el("span", { class: "num" }, check, notes), field: check },
-        el("div", { class: "state" }, status, notice)),
-    ],
+    channel: row("Update channel", "Stable or Development.",
+      { node: el("span", { class: "stack" }, channel.node, switchNote), field: channel.field }),
+    check: row("Check for updates", "Checks once a day and installs while idle.",
+      { node: el("span", { class: "num" }, check, notes), field: check },
+      el("div", { class: "state" }, status, notice)),
   };
 }
 
@@ -3916,7 +3800,7 @@ export function buildPages(context: PageContext): Page[] {
   const mic = microphone(context);
   const wake = wakeSwitch(context);
   const paste = pasteKeysRow(context);
-  const wakeHead = wakeHeads(context);
+  const wakeRows = wakePicker(context);
   const keys = keybinds(context);
   const control = desktopControl(context);
   const recorded = audioPaste(context);
@@ -3942,9 +3826,9 @@ export function buildPages(context: PageContext): Page[] {
         mic.device,
       ] },
       { heading: "Wake phrase & activation", rows: [
-        wakeHead.model,
+        wakeRows.model,
         wake,
-        wakeHead.threshold,
+        wakeRows.threshold,
       ] },
       { heading: "Keys", rows: [
         keys.rows,

@@ -19,6 +19,7 @@ use tokio::sync::watch;
 use crate::chosen::ChosenSession;
 use crate::frame::{FRAME_SAMPLES, Frame};
 use crate::recognizer::{RecognizerError, RecognizerEvent, RecognizerSession};
+use crate::sync::locked;
 use crate::whisper::Launcher;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -119,14 +120,14 @@ impl Gate {
     }
 
     fn release(&self) {
-        *self.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        *locked(&self.open) = true;
         self.changed.notify_all();
         self.now_open.send_replace(true);
     }
 
     /// For a backend on a thread of its own; gives up after [`GATE_LIMIT`] so a failed test ends.
     fn wait_blocking(&self) {
-        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let open = locked(&self.open);
         drop(
             self.changed
                 .wait_timeout_while(open, GATE_LIMIT, |open| !*open)

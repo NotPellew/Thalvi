@@ -3,6 +3,7 @@
 use std::sync::Barrier;
 
 use thalvi_desktop::config::Look;
+use thalvi_desktop::sync::locked;
 
 use super::*;
 
@@ -61,13 +62,10 @@ fn save_look(saves: &SyncedConfig, applied: &Mutex<Vec<FormApplication>>, look: 
                 expected.look = look;
                 write()?;
                 saves.set(config);
-                applied
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(FormApplication {
-                        expected,
-                        sent: config.clone(),
-                    });
+                locked(applied).push(FormApplication {
+                    expected,
+                    sent: config.clone(),
+                });
                 Ok(())
             },
         )
@@ -147,9 +145,7 @@ fn check_overlapping_saves(switch_last: bool) {
     stop.store(true, Ordering::SeqCst);
     reader.join().unwrap();
     let (running, file) = (saves.config(), saves.store.load().unwrap());
-    let mut last = applied
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    let mut last = locked(&applied)
         .pop()
         .expect("a form sent a config to the engine");
     let leftovers: Vec<_> = std::fs::read_dir(&dir)
@@ -223,10 +219,7 @@ fn only_a_download_of_the_saved_wake_head_reapplies_the_saved_config_under_the_s
                 synced.lock.try_lock().is_err(),
                 "{case}: the config is read and sent under the save lock"
             );
-            applied
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(config.clone());
+            locked(&applied).push(config.clone());
         });
         let applied = applied.into_inner().unwrap_or_else(PoisonError::into_inner);
         let _ = std::fs::remove_dir_all(&dir);

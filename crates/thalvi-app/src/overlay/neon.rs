@@ -22,7 +22,6 @@ use crate::status::{PickRow, Status};
 pub(super) struct Neon {
     theme: Theme,
     pub(super) cancel: Option<(f32, f32, f32, f32)>,
-    built_in_cancel: Option<CancelAnchor>,
 }
 
 impl Neon {
@@ -30,7 +29,6 @@ impl Neon {
         Self {
             theme,
             cancel: None,
-            built_in_cancel: None,
         }
     }
 
@@ -56,7 +54,7 @@ impl Neon {
                 view,
                 &self.theme,
                 &words,
-                pill.1 + pill.3 + art::GAP * self.theme.measures.spacing,
+                pill.1 + pill.3 + art::GAP,
             )
         })
     }
@@ -67,12 +65,11 @@ impl Neon {
         let rect = (left, art::LIST_TOP, WIDTH - 2.0 * left, list::height(rows));
         shadow(canvas, rect, art::CARD_RADIUS, theme);
         canvas.rect(rect, art::CARD_RADIUS, &Fill::Solid(theme.card));
-        canvas.outline(rect, art::CARD_RADIUS, theme.line, theme.measures.border);
+        canvas.outline(rect, art::CARD_RADIUS, theme.line, art::BASE_EDGE);
         let inset = art::DRAFT_INSETS.0;
         list::draw(
             canvas,
             text,
-            theme.measures,
             &list::Colors {
                 text: theme.fg,
                 muted: theme.muted,
@@ -86,20 +83,13 @@ impl Neon {
     /// Draws the pill; its rectangle.
     fn pill(&mut self, canvas: &mut Canvas, text: &mut Text, view: &View) -> (f32, f32, f32, f32) {
         let theme = &self.theme;
-        let style = theme.measures;
         let scale = canvas.scale_of();
         let (tone, words, target) = pill_words(view);
         let ends = matches!(tone, Tone::Done | Tone::Failed);
         let (label_style, label_color) = pill_label(theme, tone);
-        let target_style = style.text(TARGET);
         let cancellable = view.cancellable();
-        let custom_geometry = label_style != LABEL && !ends
-            || target_style != TARGET
-            || style.spacing.to_bits() != 1.0f32.to_bits()
-            || text.has_custom_families();
-        let [left_inset, right_inset] =
-            [art::PILL_INSETS.0, art::PILL_INSETS.1].map(|inset| inset * style.spacing);
-        let gap = art::PART_GAP * style.spacing;
+        let (left_inset, right_inset) = art::PILL_INSETS;
+        let gap = art::PART_GAP;
         let fixed_marks = art::DOT + art::STRIP;
         let mut fixed = left_inset + right_inset + 2.0 * art::BASE_EDGE;
         let mut parts = 0.0;
@@ -118,12 +108,7 @@ impl Neon {
             parts += 1.0;
         }
         let gaps = gap * parts;
-        let original_cancel = (cancellable && custom_geometry).then(|| {
-            CancelAnchor::resolve(&mut self.built_in_cancel, text, label, target, parts, scale)
-        });
-        let cancel_right = art::CANCEL_SIZE + right_inset + art::BASE_EDGE;
-        let right = original_cancel.map_or(WIDTH - art::SIDE, |x| x + cancel_right);
-        let room = right - art::SIDE;
+        let room = WIDTH - 2.0 * art::SIDE;
         let available = (room - fixed - gaps).max(art::MIN_LABEL_ROOM);
         let label_layout = if ends {
             Layout::Wrapped { width: available }
@@ -132,7 +117,7 @@ impl Neon {
         };
         let label = PillText::measure(text, label, label_style, label_layout, scale);
         let mut target =
-            target.map(|span| PillText::measure(text, span, target_style, Layout::Line, scale));
+            target.map(|span| PillText::measure(text, span, TARGET, Layout::Line, scale));
         if let Some(target) = &mut target {
             target.width = target.width.min((available - label.width).max(0.0));
         }
@@ -144,10 +129,9 @@ impl Neon {
             ..label
         };
         let inner = if ends { label.height } else { art::BAR_H };
-        let vertical = art::PILL_VERTICAL * if cancellable { 1.0 } else { style.spacing };
-        let height = inner + 2.0 * vertical + 2.0 * art::BASE_EDGE;
+        let height = inner + 2.0 * art::PILL_VERTICAL + 2.0 * art::BASE_EDGE;
         let width = (fixed + gaps + label.width + target_width).min(room);
-        let left = original_cancel.map_or((WIDTH - width) / 2.0, |_| right - width);
+        let left = (WIDTH - width) / 2.0;
         let top = art::TOP;
         let rect = (left, top, width, height);
         pill_surface(canvas, theme, tone, rect);
@@ -172,7 +156,6 @@ impl Neon {
             x += target.width + gap;
         }
         canvas.set_text_bounds(None);
-        let x = original_cancel.unwrap_or(x);
         self.cancel = cancellable.then_some((
             x,
             middle - art::CANCEL_SIZE / 2.0,
@@ -203,7 +186,7 @@ impl Neon {
         if let (Some((mode, colors)), Some(wave)) = (ribbon, &view.wave) {
             let aurora = Aurora::new(wave, mode, colors);
             aurora.rim(canvas, rect);
-            aurora.marks(canvas, (x, middle), art::PART_GAP * theme.measures.spacing);
+            aurora.marks(canvas, (x, middle), art::PART_GAP);
             return;
         }
         let dot = match tone {
@@ -231,7 +214,7 @@ impl Neon {
             art::DOT / 2.0,
             &Fill::Solid(dot),
         );
-        let bars = x + art::DOT + art::PART_GAP * theme.measures.spacing;
+        let bars = x + art::DOT + art::PART_GAP;
         let bar_color = match tone {
             Tone::Live => theme.accent,
             Tone::Pending => theme.state.pending,
@@ -256,13 +239,11 @@ impl Neon {
 }
 
 fn pill_label(theme: &Theme, tone: Tone) -> (Style, Rgba) {
-    let label = theme.measures.label(LABEL);
-    let message = theme.measures.text(CONFIRMATION);
     match tone {
-        Tone::Done => (message, theme.state.done),
-        Tone::Failed => (message, theme.state.failed),
-        Tone::Pending => (label, theme.state.pending),
-        _ => (label, theme.muted),
+        Tone::Done => (CONFIRMATION, theme.state.done),
+        Tone::Failed => (CONFIRMATION, theme.state.failed),
+        Tone::Pending => (LABEL, theme.state.pending),
+        _ => (LABEL, theme.muted),
     }
 }
 
@@ -277,7 +258,7 @@ fn pill_surface(canvas: &mut Canvas, theme: &Theme, tone: Tone, rect: (f32, f32,
     let radius = rect.3 / 2.0;
     shadow(canvas, rect, radius, theme);
     canvas.rect(rect, radius, &Fill::Solid(theme.glass));
-    canvas.outline(rect, radius, border, theme.measures.border);
+    canvas.outline(rect, radius, border, art::BASE_EDGE);
 }
 
 struct PillText<'a> {
@@ -318,55 +299,6 @@ impl<'a> PillText<'a> {
     }
 }
 
-struct CancelAnchor {
-    label: String,
-    target: Option<String>,
-    x: f32,
-}
-
-impl CancelAnchor {
-    fn resolve(
-        held: &mut Option<Self>,
-        text: &mut Text,
-        label: (&str, Rgba),
-        target: Option<(&str, Rgba)>,
-        parts: f32,
-        scale: f32,
-    ) -> f32 {
-        let name = target.map(|(name, _)| name);
-        if let Some(held) = held
-            .as_ref()
-            .filter(|held| held.label == label.0 && held.target.as_deref() == name)
-        {
-            return held.x;
-        }
-        let room = WIDTH - 2.0 * art::SIDE;
-        let target_width = target.map_or(0.0, |span| text.built_in_width(&[span], TARGET, scale));
-        let label_width = text.built_in_width(&[label], LABEL, scale);
-        let fixed = art::PILL_INSETS.0
-            + art::PILL_INSETS.1
-            + 2.0 * art::BASE_EDGE
-            + (art::DOT + art::STRIP)
-            + art::CANCEL_SIZE;
-        let gaps = art::PART_GAP * parts;
-        let label_width =
-            label_width.min((room - fixed - gaps - target_width).max(art::MIN_LABEL_ROOM));
-        let width = (fixed + gaps + label_width + target_width).min(room);
-        let mut x = (WIDTH - width) / 2.0 + art::BASE_EDGE + art::PILL_INSETS.0;
-        x += art::DOT + art::PART_GAP + art::STRIP + art::PART_GAP;
-        x += label_width + art::PART_GAP;
-        if name.is_some() {
-            x += target_width + art::PART_GAP;
-        }
-        *held = Some(Self {
-            label: label.0.to_owned(),
-            target: name.map(str::to_owned),
-            x,
-        });
-        x
-    }
-}
-
 fn text_width(canvas: &mut Canvas, left: f32, width: f32) {
     canvas.set_text_bounds(Some(TextBounds {
         left,
@@ -378,7 +310,7 @@ fn text_width(canvas: &mut Canvas, left: f32, width: f32) {
 
 /// Draws the glyph centred inside the unchanged cancel area.
 fn cancel_mark(canvas: &mut Canvas, text: &mut Text, theme: &Theme, (x, middle): (f32, f32)) {
-    let style = theme.measures.text(NEON_CANCEL);
+    let style = NEON_CANCEL;
     let spans = [("×", theme.muted)];
     let (used, _) = text.measure(&spans, style, Layout::Line, canvas.scale_of());
     #[cfg(test)]
@@ -405,27 +337,15 @@ fn cancel_mark(canvas: &mut Canvas, text: &mut Text, theme: &Theme, (x, middle):
 
 /// The pill's tone, its words and the target it names.
 fn pill_words(view: &View) -> (Tone, String, Option<&str>) {
-    let words = |text: &str| text.to_owned();
-    match &view.status {
-        Status::Starting {
-            target,
-            loading: true,
-        } => (Tone::Working, words("LOADING"), target.as_deref()),
-        Status::RecordingAudio { .. } => (
-            Tone::Recording,
-            view.label.clone().unwrap_or_default(),
-            None,
-        ),
-        Status::Starting { target, .. } | Status::Capturing { target, .. } => {
-            (Tone::Live, words("LISTENING"), target.as_deref())
+    let words = match &view.status {
+        Status::Starting { loading: false, .. } | Status::Capturing { .. } => {
+            "LISTENING".to_owned()
         }
         Status::Pending {
-            target,
             waiting_for_quiet: true,
             ..
-        } => (Tone::Quiet, words("QUIET"), target.as_deref()),
+        } => "QUIET".to_owned(),
         Status::Pending {
-            target,
             route,
             copies,
             pause_ms,
@@ -435,46 +355,32 @@ fn pill_words(view: &View) -> (Tone, String, Option<&str>) {
                 .countdown
                 .as_ref()
                 .map_or(*pause_ms, |running| view.left_ms(running));
-            (
-                Tone::Pending,
-                countdown(*route, *copies, left),
-                target.as_deref(),
-            )
+            countdown(*route, *copies, left)
         }
-        Status::Writing { target, .. } => (Tone::Working, words("WRITING…"), target.as_deref()),
-        Status::Thinking { target } => (Tone::Working, words("THINKING…"), target.as_deref()),
-        Status::StartingChat { target, again } => (
-            Tone::Working,
-            words(if *again {
-                "RESTARTING MODEL…"
-            } else {
-                "STARTING MODEL…"
-            }),
-            target.as_deref(),
-        ),
-        Status::Transcribing { target, .. } => {
-            (Tone::Working, words("TRANSCRIBING…"), target.as_deref())
-        }
-        Status::Finishing { target, .. } => (Tone::Working, words("FINISHING…"), target.as_deref()),
-        Status::CleaningUp { target } => (Tone::Working, words("CLEANING UP…"), target.as_deref()),
-        Status::Working { target, .. } => (Tone::Working, words("WORKING"), target.as_deref()),
         Status::Done {
             target,
             route,
             notice,
             ..
-        } => (
-            Tone::Done,
-            done_message(*route, target.as_deref(), notice),
-            None,
-        ),
-        Status::Failed { headline, .. } => (Tone::Failed, words(headline), None),
-        Status::Loading { notice, .. } => (Tone::Working, notice.clone(), None),
-        // The list takes the pill's place.
-        Status::Picking { .. } | Status::Paused | Status::Listening | Status::KeyboardOnly => {
-            (Tone::Live, String::new(), None)
-        }
-    }
+        } => done_message(*route, target.as_deref(), notice),
+        Status::Failed { headline, .. } => headline.clone(),
+        Status::Loading { notice, .. } => notice.clone(),
+        _ => view.label.clone().unwrap_or_default(),
+    };
+    let target = match &view.status {
+        Status::Starting { target, .. }
+        | Status::Capturing { target, .. }
+        | Status::Pending { target, .. }
+        | Status::Writing { target, .. }
+        | Status::Thinking { target }
+        | Status::StartingChat { target, .. }
+        | Status::Transcribing { target, .. }
+        | Status::Finishing { target, .. }
+        | Status::CleaningUp { target }
+        | Status::Working { target, .. } => target.as_deref(),
+        _ => None,
+    };
+    (view.tone, words, target)
 }
 
 /// The pill's countdown: the action and whole seconds left, rounded down but at least one.
@@ -570,12 +476,8 @@ fn card(
     words: &Draft,
     top: f32,
 ) -> bool {
-    let measures = theme.measures;
-    let style = measures.text(DRAFT);
-    let (inset_x, inset_y) = (
-        art::DRAFT_INSETS.0 * measures.spacing,
-        art::DRAFT_INSETS.1 * measures.spacing,
-    );
+    let style = DRAFT;
+    let (inset_x, inset_y) = art::DRAFT_INSETS;
     let radius = art::CARD_RADIUS;
     let scale = canvas.scale_of();
     let width = (WIDTH - 2.0 * art::SIDE) * art::CARD_SHARE;
@@ -624,7 +526,7 @@ fn card(
         (left, top, width, height),
         radius,
         theme.line,
-        measures.border,
+        art::BASE_EDGE,
     );
     let text_left = left + art::BASE_EDGE + inset_x;
     let text_top = top + art::BASE_EDGE + inset_y;
@@ -647,12 +549,7 @@ fn card(
     if words.caret && view.caret_on() {
         let (left, top, width, height) = art::CARET;
         canvas.rect(
-            (
-                text_left + last + left,
-                last_top + top,
-                width,
-                height * measures.font_scale,
-            ),
+            (text_left + last + left, last_top + top, width, height),
             0.0,
             &Fill::Solid(theme.accent),
         );
@@ -743,24 +640,15 @@ fn shadow(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::overlay::pixels::{pixel, point};
     use thalvi_desktop::{config::Look, theme::Style};
 
     fn dark() -> Theme {
         Theme::resolve(&Style::of(Look::Neon), true)
     }
 
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the overlay's size in pixels at scale 1"
-    )]
-    const COLUMNS: usize = WIDTH as usize;
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the overlay's size in pixels at scale 1"
-    )]
-    const ROWS: usize = HEIGHT as usize;
+    const COLUMNS: usize = pixel(WIDTH);
+    const ROWS: usize = pixel(HEIGHT);
     use crate::overlay::view::HEIGHT;
 
     thread_local! {
@@ -838,12 +726,7 @@ mod tests {
             plain,
             "the words alone still fit one line"
         );
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a line's height"
-        )]
-        let line = DRAFT.line_height.round() as usize;
+        let line = pixel(DRAFT.line_height.round());
         assert!(grown.abs_diff(counting + line) <= 1, "{grown} {counting}");
     }
 
@@ -855,11 +738,7 @@ mod tests {
         let (short, long) = ("hi", "hello there");
         let (at_short, row) = caret(&words(short, true, None)).unwrap();
         let (at_long, same_row) = caret(&words(long, true, None)).unwrap();
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "the two scale-1 caret columns differ by less than 460, exact in f32"
-        )]
-        let moved = (at_long - at_short) as f32;
+        let moved = point(at_long - at_short);
         assert!(
             (moved - (width(long) - width(short))).abs() <= 1.5,
             "{moved}"
@@ -870,12 +749,7 @@ mod tests {
             None,
             "no caret without one"
         );
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a line's height"
-        )]
-        let line = DRAFT.line_height.round() as usize;
+        let line = pixel(DRAFT.line_height.round());
         // Three words at a time, far less than a line, the caret drops one line at each wrap until
         // the card shows three lines.
         let mut draft = "word".to_owned();

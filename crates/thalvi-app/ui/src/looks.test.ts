@@ -162,16 +162,8 @@ describe("the settings stylesheets", () => {
     expect(literalColors).toEqual([]);
   });
 
-  const sharedDefinitions = new Set([
-    ...Array.from(settingsLooksCss.matchAll(/(--[\w-]+):/g), (match) => match[1]),
-    ...Object.entries(palettes).flatMap(([look, schemes]) =>
-      Object.keys(schemes.dark).map((role) => `--palette-${look}-${role.replaceAll("_", "-")}`),
-    ),
-  ]);
-  const used = new Set(
-    [themeCss, settingsCss, settingsLooksCss]
-      .flatMap((css) => Array.from(css.matchAll(/var\((--[\w-]+)/g), (match) => match[1]))
-      .filter((name) => name !== "--p" && !sharedDefinitions.has(name)),
+  const paletteNames = Object.entries(palettes).flatMap(([look, schemes]) =>
+    Object.keys(schemes.dark).map((role) => `--palette-${look}-${role.replaceAll("_", "-")}`),
   );
 
   it.each([
@@ -179,12 +171,15 @@ describe("the settings stylesheets", () => {
     ["plain", plainCss],
     ["holo", holoCss],
     ["gunmetal", gunmetalCss],
-  ] as const)("the %s stylesheet defines every property the rules read", (look, css) => {
-    const defined = new Set(Array.from(css.matchAll(/^\s*(--[\w-]+):/gm), (match) => match[1]));
-    expect(defined.size).toBeGreaterThan(0);
-    for (const name of used) {
-      expect(defined.has(name), `${look} has no ${String(name)}`).toBe(true);
-    }
+  ] as const)("the %s look defines every property its rules read", (look, css) => {
+    const rules = [themeCss, settingsCss, settingsLooksCss, css].join("\n").replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{};]+)\{([^{}]*)\}/g);
+    const bodies = Array.from(rules, ([, selector = "", body = ""]) =>
+      !selector.includes("data-look=") || selector.includes(`data-look="${look}"`) ? body : "",
+    ).join("\n");
+    const defined = new Set([...paletteNames, ...Array.from(bodies.matchAll(/(--[\w-]+):/g), ([, name]) => name)]);
+    const read = Array.from(bodies.matchAll(/var\((--[\w-]+)/g), ([, name]) => name);
+    expect(read).toContain("--bg");
+    expect(read.filter((name) => !defined.has(name))).toEqual([]);
   });
 
   const previews = /^\s*(--(?:lk-(?:chamfer|gm-[\w-]+|holo-[\w-]+|mini-bg|mini-border|module-[\w-]+|neon-[\w-]+|plain-[\w-]+)|radius-pill)):\s*([^;]+);$/gm;
@@ -192,11 +187,13 @@ describe("the settings stylesheets", () => {
     Object.fromEntries(Array.from(css.matchAll(previews), ([, name = "", value = ""]) => [name, value.trim()]));
 
   it.each([
+    ["gunmetal", gunmetalCss],
     ["holo", holoCss],
     ["neon", neonCss],
     ["plain", plainCss],
-  ] as const)("the %s window previews every look as the gunmetal window does", (_look, css) => {
-    expect(previewValues(css)).toEqual(previewValues(gunmetalCss));
+  ] as const)("the %s window previews every look with the shared values", (_look, css) => {
+    expect(Object.keys(previewValues(themeCss))).toContain("--lk-plain-accent");
+    expect(previewValues(css)).toEqual({});
   });
 
   const plainValues = new Map(
@@ -268,7 +265,6 @@ describe("the settings stylesheets", () => {
     };
     const holo = varsOf(holoCss);
     const gunmetal = varsOf(gunmetalCss);
-    expect(Array.from(holo.keys()).sort()).toEqual(Array.from(gunmetal.keys()).sort());
     const pairedBezelPadding = [
       ["--app-bezel", "--app-pad"],
       ["--bar-bezel", "--bar-pad-top"],
@@ -281,23 +277,20 @@ describe("the settings stylesheets", () => {
     }
     const pairedNames = new Set<string>(pairedBezelPadding.flat());
     const paintOnly = new Set([
-      "--amber", "--applied", "--arrow", "--bg", "--blue", "--button-1", "--button-2", "--button-hover-1",
-      "--button-hover-2", "--button-quiet", "--button-text", "--check-knob", "--check-knob-on", "--corner-display",
-      "--deep", "--edge", "--fg", "--gm-metal-1", "--gm-metal-2", "--gm-metal-3", "--gm-metal-4", "--group-clip",
-      "--h3-rule", "--line", "--lk-text", "--mut", "--nav-current-text", "--nav-text", "--nav-text-hover", "--neon",
-      "--ok-solid", "--on-accent", "--range-base", "--range-rule", "--rowline", "--search-text", "--surf", "--thumb",
-      "--thumb-1", "--thumb-2", "--thumb-stripe", "--warn",
+      "--amber", "--bg", "--blue", "--button-quiet", "--button-text", "--check-knob", "--check-knob-on", "--deep",
+      "--fg", "--group-clip", "--h3-rule", "--line", "--lk-text", "--mut", "--nav-text", "--nav-text-hover", "--neon",
+      "--on-accent", "--range-base", "--rowline", "--surf", "--warn",
     ]);
     // Visual trim differences in holo (chamfered fields, angular corners/knobs, thinner range thumb); mid-size holo
     // normal layout passes still sweep rendered boxes across every breakpoint band.
     const shapeExceptions = new Set([
       "--chamfer", "--check-knob-radius", "--radius-badge", "--radius-button", "--radius-check", "--radius-input",
-      "--radius-thumb", "--range-thumb-h", "--range-thumb-margin", "--range-thumb-w",
+      "--range-thumb-h", "--range-thumb-w",
     ]);
     const isAllowedDiff = (name: string): boolean =>
       paintOnly.has(name) || shapeExceptions.has(name) || /(?:color|bg|edge|shadow|glow|dot)(?:$|-)/.test(name);
     const unexpected = Array.from(holo.keys()).filter((name) =>
-      !pairedNames.has(name) && !isAllowedDiff(name) && holo.get(name) !== gunmetal.get(name),
+      gunmetal.has(name) && !pairedNames.has(name) && !isAllowedDiff(name) && holo.get(name) !== gunmetal.get(name),
     );
     expect(unexpected).toEqual([]);
   });
@@ -313,7 +306,7 @@ describe("the settings stylesheets", () => {
       style.remove();
     }
     for (const [look, css] of [["gunmetal", gunmetalCss], ["holo", holoCss]] as const) {
-      const editorBg = /^\s*--editor-bg:\s*(#[0-9a-fA-F]{6});$/m.exec(css)?.[1];
+      const editorBg = /^\s*--editor-bg:\s*(#[0-9a-fA-F]{6});$/m.exec(settingsLooksCss + css)?.[1];
       if (editorBg === undefined) throw new Error(`${look} --editor-bg is not a hex colour`);
       expect(luminance(editorBg), `${look} --editor-bg`).toBeLessThan(0.05);
     }

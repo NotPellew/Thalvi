@@ -1,9 +1,11 @@
 //! Tests for the update driver, run against the repo's fakes under a paused clock.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use super::*;
+
+use thalvi_desktop::sync::locked;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -46,7 +48,7 @@ struct Fake(Arc<Mutex<Script>>);
 
 impl Fake {
     fn script(&self) -> std::sync::MutexGuard<'_, Script> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.0)
     }
 }
 
@@ -167,7 +169,7 @@ struct FakeHost(Arc<Mutex<HostLog>>);
 
 impl FakeHost {
     fn log(&self) -> std::sync::MutexGuard<'_, HostLog> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.0)
     }
 }
 
@@ -225,10 +227,7 @@ impl Rig {
         let config = {
             let channel = Arc::clone(&channel);
             move || {
-                let name = channel
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .name();
+                let name = locked(&channel).name();
                 DesktopConfig::from_json_str(&format!(
                     r#"{{"update_channel": "{name}", "recordings": {{"metrics": true}}}}"#
                 ))
@@ -263,7 +262,7 @@ impl Rig {
     }
 
     fn use_channel(&self, channel: UpdateChannel) {
-        *self.channel.lock().unwrap_or_else(PoisonError::into_inner) = channel;
+        *locked(&self.channel) = channel;
         self.updates.config_changed();
     }
 

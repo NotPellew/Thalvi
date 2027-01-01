@@ -40,28 +40,9 @@ include!(concat!(env!("OUT_DIR"), "/palette.rs"));
 
 /// One scheme of a look.
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "one flag per fixed decoration or effect"
-)]
 pub struct Scheme {
     pub palette: Palette,
-    pub font_family: String,
-    pub mono_family: String,
-    pub font_scale: f32,
-    pub font_weight: u16,
-    pub tracking: f32,
-    pub spacing: f32,
-    pub radius: u8,
-    pub chamfer: u8,
-    pub border_width: u8,
     pub opacity: f32,
-    pub glow: f32,
-    pub mesh: f32,
-    pub scanlines: bool,
-    pub corners: bool,
-    pub shine: bool,
-    pub pulse: bool,
 }
 
 /// A look's fixed palette, with a light scheme for Neon and Plain.
@@ -126,35 +107,11 @@ impl Style {
     }
 }
 
-const SANS: &str = "system-ui, -apple-system, \"Segoe UI\", sans-serif";
-const MONO: &str = "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, monospace";
-
-fn with_fonts(mut scheme: Scheme) -> Scheme {
-    SANS.clone_into(&mut scheme.font_family);
-    MONO.clone_into(&mut scheme.mono_family);
-    scheme
-}
-
 fn plain_dark() -> Scheme {
-    with_fonts(Scheme {
+    Scheme {
         palette: PLAIN_DARK_PALETTE,
-        chamfer: 0,
-        border_width: 1,
         opacity: 1.0,
-        glow: 0.0,
-        mesh: 0.0,
-        scanlines: false,
-        corners: false,
-        shine: false,
-        font_family: String::new(),
-        mono_family: String::new(),
-        font_scale: 1.0,
-        font_weight: 400,
-        tracking: 0.0,
-        spacing: 1.0,
-        radius: 6,
-        pulse: false,
-    })
+    }
 }
 
 fn plain_light() -> Scheme {
@@ -165,77 +122,31 @@ fn plain_light() -> Scheme {
 }
 
 fn neon_dark() -> Scheme {
-    with_fonts(Scheme {
+    Scheme {
         palette: NEON_DARK_PALETTE,
-        chamfer: 0,
-        border_width: 1,
         opacity: 0.92,
-        glow: 0.25,
-        mesh: 0.0,
-        scanlines: false,
-        corners: false,
-        shine: false,
-        font_family: String::new(),
-        mono_family: String::new(),
-        font_scale: 1.0,
-        font_weight: 700,
-        tracking: 0.12,
-        spacing: 1.0,
-        radius: 6,
-        pulse: true,
-    })
+    }
 }
 
 fn neon_light() -> Scheme {
     Scheme {
         palette: NEON_LIGHT_PALETTE,
         opacity: 0.94,
-        ..neon_dark()
     }
 }
 
 fn holo() -> Scheme {
-    with_fonts(Scheme {
+    Scheme {
         palette: HOLO_DARK_PALETTE,
-        chamfer: 7,
-        border_width: 1,
         opacity: 0.45,
-        glow: 0.6,
-        mesh: 0.05,
-        scanlines: true,
-        corners: true,
-        shine: true,
-        font_family: String::new(),
-        mono_family: String::new(),
-        font_scale: 1.0,
-        font_weight: 700,
-        tracking: 0.18,
-        spacing: 1.0,
-        radius: 0,
-        pulse: true,
-    })
+    }
 }
 
 fn gunmetal() -> Scheme {
-    with_fonts(Scheme {
+    Scheme {
         palette: GUNMETAL_DARK_PALETTE,
-        chamfer: 9,
-        border_width: 5,
         opacity: 1.0,
-        glow: 0.6,
-        mesh: 0.06,
-        scanlines: false,
-        corners: false,
-        shine: false,
-        font_family: String::new(),
-        mono_family: String::new(),
-        font_scale: 1.0,
-        font_weight: 700,
-        tracking: 0.18,
-        spacing: 1.0,
-        radius: 2,
-        pulse: true,
-    })
+    }
 }
 
 impl Look {
@@ -256,53 +167,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_look_and_scheme_draws_the_captured_built_in_palette() {
-        let cases: &[(&str, bool, &str, &str)] = &[
-            (
-                "neon",
-                true,
-                "dark",
-                r#"Scheme { palette: Palette { background: Color([2, 6, 23, 255]), surface: Color([4, 18, 46, 255]), raised: Color([6, 26, 61, 255]), text: Color([234, 255, 243, 255]), muted: Color([156, 199, 180, 255]), border: Color([18, 49, 94, 255]), accent: Color([43, 255, 136, 255]), on_accent: Color([2, 18, 10, 255]), secondary: Color([59, 130, 246, 255]), pending: Color([255, 194, 75, 255]), done: Color([43, 255, 136, 255]), failed: Color([255, 107, 94, 255]), live: Color([18, 49, 94, 255]), working: Color([156, 199, 180, 153]), quiet: Color([156, 199, 180, 255]) }, font_family: "system-ui, -apple-system, \"Segoe UI\", sans-serif", mono_family: "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, monospace", font_scale: 1.0, font_weight: 700, tracking: 0.12, spacing: 1.0, radius: 6, chamfer: 0, border_width: 1, opacity: 0.92, glow: 0.25, mesh: 0.0, scanlines: false, corners: false, shine: false, pulse: true }"#,
-            ),
-            (
-                "neon",
-                false,
-                "light",
-                r#"Scheme { palette: Palette { background: Color([232, 239, 247, 255]), surface: Color([247, 251, 255, 255]), raised: Color([211, 227, 243, 255]), text: Color([7, 24, 46, 255]), muted: Color([61, 90, 115, 255]), border: Color([185, 203, 221, 255]), accent: Color([0, 115, 67, 255]), on_accent: Color([255, 255, 255, 255]), secondary: Color([11, 61, 145, 255]), pending: Color([138, 90, 0, 255]), done: Color([0, 122, 67, 255]), failed: Color([180, 35, 24, 255]), live: Color([185, 203, 221, 255]), working: Color([61, 90, 115, 153]), quiet: Color([61, 90, 115, 255]) }, font_family: "system-ui, -apple-system, \"Segoe UI\", sans-serif", mono_family: "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, monospace", font_scale: 1.0, font_weight: 700, tracking: 0.12, spacing: 1.0, radius: 6, chamfer: 0, border_width: 1, opacity: 0.94, glow: 0.25, mesh: 0.0, scanlines: false, corners: false, shine: false, pulse: true }"#,
-            ),
-            (
-                "holo",
-                true,
-                "dark",
-                r#"Scheme { palette: Palette { background: Color([12, 24, 32, 255]), surface: Color([10, 28, 36, 115]), raised: Color([15, 26, 34, 255]), text: Color([223, 233, 239, 255]), muted: Color([142, 167, 181, 255]), border: Color([93, 146, 180, 255]), accent: Color([107, 248, 255, 255]), on_accent: Color([4, 20, 26, 255]), secondary: Color([107, 248, 255, 255]), pending: Color([255, 194, 75, 255]), done: Color([43, 255, 136, 255]), failed: Color([255, 107, 94, 255]), live: Color([107, 248, 255, 255]), working: Color([107, 248, 255, 255]), quiet: Color([143, 179, 196, 255]) }, font_family: "system-ui, -apple-system, \"Segoe UI\", sans-serif", mono_family: "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, monospace", font_scale: 1.0, font_weight: 700, tracking: 0.18, spacing: 1.0, radius: 0, chamfer: 7, border_width: 1, opacity: 0.45, glow: 0.6, mesh: 0.05, scanlines: true, corners: true, shine: true, pulse: true }"#,
-            ),
-            (
-                "gunmetal",
-                true,
-                "dark",
-                r#"Scheme { palette: Palette { background: Color([15, 16, 18, 255]), surface: Color([20, 21, 23, 255]), raised: Color([88, 86, 93, 255]), text: Color([223, 233, 239, 255]), muted: Color([142, 167, 181, 255]), border: Color([58, 58, 61, 255]), accent: Color([107, 248, 255, 255]), on_accent: Color([107, 248, 255, 255]), secondary: Color([107, 248, 255, 255]), pending: Color([255, 194, 75, 255]), done: Color([43, 255, 136, 255]), failed: Color([255, 107, 94, 255]), live: Color([107, 248, 255, 255]), working: Color([107, 248, 255, 255]), quiet: Color([143, 179, 196, 255]) }, font_family: "system-ui, -apple-system, \"Segoe UI\", sans-serif", mono_family: "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, monospace", font_scale: 1.0, font_weight: 700, tracking: 0.18, spacing: 1.0, radius: 2, chamfer: 9, border_width: 5, opacity: 1.0, glow: 0.6, mesh: 0.06, scanlines: false, corners: false, shine: false, pulse: true }"#,
-            ),
-            (
-                "plain",
-                true,
-                "dark",
-                r#"Scheme { palette: Palette { background: Color([20, 21, 22, 255]), surface: Color([39, 41, 43, 255]), raised: Color([52, 55, 57, 255]), text: Color([242, 244, 246, 255]), muted: Color([190, 195, 200, 255]), border: Color([86, 92, 98, 255]), accent: Color([106, 186, 255, 255]), on_accent: Color([20, 21, 22, 255]), secondary: Color([161, 204, 246, 255]), pending: Color([242, 188, 87, 255]), done: Color([131, 199, 151, 255]), failed: Color([240, 156, 145, 255]), live: Color([86, 92, 98, 255]), working: Color([190, 195, 200, 153]), quiet: Color([190, 195, 200, 255]) }, font_family: "system-ui, -apple-system, \"Segoe UI\", sans-serif", mono_family: "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, monospace", font_scale: 1.0, font_weight: 400, tracking: 0.0, spacing: 1.0, radius: 6, chamfer: 0, border_width: 1, opacity: 1.0, glow: 0.0, mesh: 0.0, scanlines: false, corners: false, shine: false, pulse: false }"#,
-            ),
-            (
-                "plain",
-                false,
-                "light",
-                r#"Scheme { palette: Palette { background: Color([231, 232, 233, 255]), surface: Color([255, 255, 255, 255]), raised: Color([223, 225, 227, 255]), text: Color([23, 25, 27, 255]), muted: Color([72, 77, 82, 255]), border: Color([164, 171, 178, 255]), accent: Color([19, 100, 171, 255]), on_accent: Color([255, 255, 255, 255]), secondary: Color([58, 110, 165, 255]), pending: Color([135, 84, 0, 255]), done: Color([39, 104, 65, 255]), failed: Color([163, 53, 43, 255]), live: Color([164, 171, 178, 255]), working: Color([72, 77, 82, 153]), quiet: Color([72, 77, 82, 255]) }, font_family: "system-ui, -apple-system, \"Segoe UI\", sans-serif", mono_family: "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, monospace", font_scale: 1.0, font_weight: 400, tracking: 0.0, spacing: 1.0, radius: 6, chamfer: 0, border_width: 1, opacity: 1.0, glow: 0.0, mesh: 0.0, scanlines: false, corners: false, shine: false, pulse: false }"#,
-            ),
-        ];
-        for (name, dark, scheme_name, expected) in cases {
-            let look = Look::try_from((*name).to_owned()).unwrap();
+    fn the_overlay_draws_each_look_and_scheme_in_its_palettes_text_colours() {
+        for (look, dark) in [
+            (Look::Plain, true),
+            (Look::Plain, false),
+            (Look::Neon, true),
+            (Look::Neon, false),
+            (Look::Holo, true),
+            (Look::Gunmetal, true),
+        ] {
             let style = Style::of(look);
-            let scheme = style.scheme(*dark);
-            assert_eq!(format!("{scheme:?}"), *expected, "{name} {scheme_name}");
+            let palette = style.scheme(dark).palette;
             let (accent, text, muted) = match look {
                 Look::Plain | Look::Neon => {
-                    let theme = overlay::Neon::resolve(&style, *dark);
+                    let theme = overlay::Neon::resolve(&style, dark);
                     (theme.accent, theme.fg, theme.muted)
                 }
                 Look::Holo | Look::Gunmetal => {
@@ -310,13 +188,13 @@ mod tests {
                     (theme.accent, theme.text, theme.muted)
                 }
             };
-            assert_eq!(accent, scheme.palette.accent.into(), "{name} {scheme_name}");
-            assert_eq!(text, scheme.palette.text.into(), "{name} {scheme_name}");
-            assert_eq!(muted, scheme.palette.muted.into(), "{name} {scheme_name}");
+            assert_eq!(accent, palette.accent.into(), "{look:?} dark {dark}");
+            assert_eq!(text, palette.text.into(), "{look:?} dark {dark}");
+            assert_eq!(muted, palette.muted.into(), "{look:?} dark {dark}");
             assert_eq!(
                 style.light.is_some(),
-                matches!(*name, "neon" | "plain"),
-                "{name}"
+                matches!(look, Look::Neon | Look::Plain),
+                "{look:?}"
             );
         }
     }

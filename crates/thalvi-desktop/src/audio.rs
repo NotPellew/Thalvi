@@ -8,8 +8,8 @@ mod open;
 mod shared;
 
 use std::future::poll_fn;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -29,6 +29,7 @@ use shared::Shared;
 
 use crate::frame::{Frame, Queued};
 use crate::metrics::{Event, Metrics};
+use crate::sync::locked;
 
 /// Frames queued between the capture thread and the consumer: 10 s.
 const QUEUE_FRAMES: usize = 125;
@@ -218,11 +219,7 @@ impl Frames {
     pub(crate) fn failure(&mut self) -> Option<AudioError> {
         if self.failure.is_none() {
             let reported = if self.shared.failed.load(Ordering::Acquire) {
-                self.shared
-                    .error
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take()
+                locked(&self.shared.error).take()
             } else {
                 None
             };
