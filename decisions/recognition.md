@@ -11,9 +11,9 @@ Turning speech into text: on-device models, speech servers and the word list.
 - **A can't-keep-up failure offers Parakeet TDT v3 as the lighter model.** The notice and the tray
   offer it only while the on-device choice is Nemotron Streaming or Unified; otherwise it points to a server recognizer.
   Why: Parakeet costs about 0.15× real time against Unified's 1×. Rejected: offering every other model or ranking by speed.
-- **Experimental Whisper Turbo in an app-owned whisper.cpp helper.** Separate CPU and Vulkan loopback binaries restart on mid-request cancellation. Both carry `whisper-helper.patch` for timestamp jumps (#723). Only Vulkan shows previews, and the final reuses the latest language detected in that capture or detects its own.
-  Why: a missing Vulkan driver affects only Vulkan, per-call VAD keeps silence empty, and reuse avoids a second encoder pass.
-  Rejected: linking whisper.cpp into the app, one binary for both backends, a device picker, locking language from the first preview or across captures.
+- **Experimental Whisper Turbo in an app-owned whisper.cpp helper.** CPU and Vulkan binaries restart when cancelled mid-request and serve on a port Thalvi holds; `whisper-helper.patch` does that and fixes timestamp jumps (#723). Only Vulkan previews; finals reuse the capture's latest language or detect their own.
+  Why: a missing Vulkan driver affects only Vulkan, per-call VAD keeps silence empty, reuse saves one pass, and free ports can be stolen.
+  Rejected: a key sent with the audio, linking whisper.cpp, one binary, a device picker, locking language from the first preview or across captures.
 - **Whole-clip recognizers get no call without voice.** A buffered capture sends no frames until three 80 ms frames (240 ms) pass the WebRTC voice detector, fresh each capture, keeping only the last 2 s of leading silence; a result equal to a subset of a two-entry word list after folding case, punctuation and separators and a fixed trailing credit are dropped, recorded by rule without the text.
   Why: a silent hold could paste "Thank you." or the word list.
   Rejected: the strict detector, an unbounded silent lead, filtering only after the call.
