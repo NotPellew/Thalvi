@@ -154,7 +154,7 @@ real engine's outcome through the real admission code.
 A finding prints `FINDING` and exits 1; a resolved replay exits 0; a compile or
 setup failure, a build over 900 s or a replay over 300 s exits 2 and prints the log's last lines. Raw evidence stays outside Git.
 The replay observes a cancelled outcome carrying the
-dictated text with `ended=true`, no host call, and one cancelled history entry
+dictated text with `ended=true`, no host delivery or copy call, and one cancelled history entry
 and draft carrying the text.
 The second replay gates the same shutdown without Cancel, presses and releases
 the hold key while close is pending, and checks one refusal and successful delivery.

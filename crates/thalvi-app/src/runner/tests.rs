@@ -1,7 +1,6 @@
 //! The rigs and helpers the runner's tests share; the tests sit in `tests/`, one file per concern.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
@@ -12,6 +11,7 @@ use thalvi_desktop::audio::{InputGate, Microphone};
 use thalvi_desktop::chosen::{Chosen, Preload};
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::Delivery;
+use thalvi_desktop::delivery::fakes::FakeFieldSource;
 use thalvi_desktop::draft::Drafts;
 use thalvi_desktop::engine::{CpalCuePlayer, FrameSource};
 use thalvi_desktop::history::Store as History;
@@ -39,26 +39,6 @@ mod settle;
 mod switching;
 
 const WAIT: Duration = Duration::from_secs(5);
-
-type FieldReads = VecDeque<Result<String, thalvi_desktop::learn::FieldEnd>>;
-
-/// The reads a watched field will give.
-#[derive(Clone, Default)]
-struct FieldSource(Arc<Mutex<(FieldReads, usize)>>);
-
-impl FieldSource {
-    fn text(&self, text: &str) {
-        self.0.lock().unwrap().0.push_back(Ok(text.to_owned()));
-    }
-
-    fn end(&self, end: thalvi_desktop::learn::FieldEnd) {
-        self.0.lock().unwrap().0.push_back(Err(end));
-    }
-
-    fn reads(&self) -> usize {
-        self.0.lock().unwrap().1
-    }
-}
 
 /// Holds a fake field until the test releases it, announcing when it was reached.
 struct FieldGate {
@@ -93,7 +73,7 @@ impl FieldGate {
 }
 
 struct TestField {
-    source: FieldSource,
+    field: Box<dyn thalvi_desktop::learn::Field>,
     gate: Option<FieldGate>,
 }
 
@@ -102,15 +82,13 @@ impl thalvi_desktop::learn::Field for TestField {
         if let Some(gate) = self.gate.take() {
             gate.wait();
         }
-        let mut source = self.source.0.lock().unwrap();
-        source.1 += 1;
-        source.0.pop_front().unwrap_or(Ok(String::new()))
+        self.field.text()
     }
 }
 
 #[derive(Clone, Default)]
 struct TestProbe {
-    source: FieldSource,
+    source: FakeFieldSource,
     gate: Arc<Mutex<Option<FieldGate>>>,
 }
 
@@ -128,7 +106,7 @@ impl thalvi_desktop::learn::FieldProbe for TestProbe {
             other => other,
         };
         Ok(Box::new(TestField {
-            source: self.source,
+            field: self.source.field(),
             gate,
         }))
     }
@@ -184,7 +162,7 @@ impl TestHost {
         self.0.lock().unwrap().clone()
     }
 
-    fn watching(source: FieldSource) -> Self {
+    fn watching(source: FakeFieldSource) -> Self {
         Self(
             Arc::new(Mutex::new(Vec::new())),
             Arc::new(Mutex::new(Vec::new())),
@@ -201,7 +179,7 @@ impl TestHost {
         )
     }
 
-    fn gated(source: FieldSource, gate: FieldGate) -> Self {
+    fn gated(source: FakeFieldSource, gate: FieldGate) -> Self {
         Self(
             Arc::new(Mutex::new(Vec::new())),
             Arc::new(Mutex::new(Vec::new())),

@@ -136,7 +136,7 @@ async fn settle_watching(
 async fn a_paste_with_learning_on_sets_the_history_and_draft_fixes_and_offers_the_name() {
     let dir = std::env::temp_dir().join(format!("thalvi-learning-runner-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let source = FieldSource::default();
+    let source = FakeFieldSource::default();
     source.text("before Cyber X2 after");
     source.text("before Cybrex2 after");
     source.end(thalvi_desktop::learn::FieldEnd::FocusLeft);
@@ -354,7 +354,7 @@ async fn only_a_paste_with_learning_on_arms_a_probe() {
         ),
     ];
     for (label, config, route, watches) in cases {
-        let host = TestHost::watching(FieldSource::default());
+        let host = TestHost::watching(FakeFieldSource::default());
         let (_, _, _, _, _enabled, _cancel) =
             settle_watching(host.clone(), config, &request(route, "cyber x2"), &dir).await;
         assert_eq!(host.calls().contains(&"watch_field"), watches, "{label}");
@@ -388,7 +388,7 @@ async fn a_field_limit_is_kept_for_the_switch() {
 async fn a_newer_delivery_stops_the_watch_already_running() {
     let dir = std::env::temp_dir().join(format!("thalvi-learning-cancel-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let source = FieldSource::default();
+    let source = FakeFieldSource::default();
     source.text("before cyber x2 after");
     for _ in 0..1000 {
         source.text("before Cybrex2 after");
@@ -446,7 +446,7 @@ impl GatedWatch {
         let mut on =
             DesktopConfig::from_json_str(r#"{"stt":{"learn_from_corrections":true}}"#).unwrap();
         on.recordings.metrics = true;
-        let source = FieldSource::default();
+        let source = FakeFieldSource::default();
         source.text("before Cyber X2 after");
         source.text("before Cybrex2 after");
         source.end(thalvi_desktop::learn::FieldEnd::FocusLeft);

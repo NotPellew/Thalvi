@@ -7,6 +7,7 @@
 "clippy::inline_always" = 1
 "clippy::large_enum_variant" = 1
 "clippy::needless_pass_by_value" = 1
+"clippy::panic" = 1
 "clippy::ref_as_ptr" = 1
 "clippy::struct_excessive_bools" = 6
 "clippy::too_many_arguments" = 0

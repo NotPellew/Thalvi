@@ -7,8 +7,8 @@ use std::time::Duration;
 use thalvi_desktop::audio::InputGate;
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
-use thalvi_desktop::control::{Focus, Permit, Service};
 use thalvi_desktop::cues::{Cue, CueError, CueTiming, Mic};
+use thalvi_desktop::delivery::fakes::FakeHost;
 use thalvi_desktop::delivery::{Bound, Delivery, Finished};
 use thalvi_desktop::draft::Draft;
 use thalvi_desktop::draft::Drafts;
@@ -19,10 +19,7 @@ use thalvi_desktop::feed::Feed;
 use thalvi_desktop::frame::Frame;
 use thalvi_desktop::history::{Capture, Outcome, Store as History};
 use thalvi_desktop::hold::{HoldInput, KeyState, ListKey, Presses, Refusal};
-use thalvi_desktop::host::{
-    App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, Host, HostError, InputCall, Linking, PasteKeys, PasteText, Restored,
-    Reference, WebUrl, WindowApp,
-};
+use thalvi_desktop::host::Host;
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
 use thalvi_desktop::metrics::{Dictation, Recorder};
 use thalvi_desktop::recognizer::{
@@ -38,102 +35,6 @@ fn switch_failure(_: String) -> Failure {}
 mod command {
     //! The replay never starts a desktop command.
     pub type Command = std::convert::Infallible;
-}
-
-#[derive(Clone, Default)]
-struct RecordingHost(Arc<Mutex<Vec<&'static str>>>);
-impl RecordingHost {
-    fn called(&self, call: &'static str) {
-        self.0.lock().unwrap().push(call);
-    }
-}
-impl Host for RecordingHost {
-    type Target = String;
-    fn overlay_takes_clicks(&self) -> bool {
-        false
-    }
-    fn copies_only(&self) -> bool {
-        false
-    }
-    fn is_terminal(&self, _target: &String) -> bool {
-        false
-    }
-    fn watch_field(&self, _target: &String) -> Result<Box<dyn FieldProbe>, FieldLimit> {
-        self.called("watch_field");
-        Err(FieldLimit::NoAccessibility)
-    }
-    fn learn_fields(&self, on: bool) -> Result<(), FieldLimit> {
-        self.called(if on { "learn_fields:true" } else { "learn_fields:false" });
-        Ok(())
-    }
-    fn writing_target(&self, target: &String) -> Result<WindowApp, AppMatchLimit> {
-        Ok(WindowApp::new(target.clone(), ""))
-    }
-    fn recent_app(&self) -> Result<Option<WindowApp>, AppMatchLimit> {
-        Ok(None)
-    }
-    fn capture_target(&self) -> Result<String, HostError> {
-        Ok("Editor".to_owned())
-    }
-    fn deliver(&self, _: &String, _: &PasteText, _: bool) -> Result<Delivered, HostError> {
-        self.called("deliver");
-        Ok(Delivered::InWindow)
-    }
-    fn audio_target(&self) -> Result<Option<String>, HostError> {
-        Ok(None)
-    }
-    fn copy_audio(&self, _: &std::path::Path, _: Option<&String>) -> Result<AudioDelivery, HostError> {
-        self.called("copy_audio");
-        Ok(AudioDelivery::Copied)
-    }
-    fn link_reference(
-        &self,
-        _: &String,
-        _: Reference,
-        _: &dyn Fn() -> bool,
-    ) -> Result<Linking, HostError> {
-        self.called("link_reference");
-        Ok(Linking::NotOffered)
-    }
-    fn copy(&self, _: &str, _: CopyKind) -> Result<(), HostError> {
-        self.called("copy");
-        Ok(())
-    }
-    fn list_keys(&self, _: bool) -> Result<(), HostError> {
-        unreachable!()
-    }
-
-    fn paste_keys(&self, _: bool) -> Result<(), HostError> {
-        Err(HostError::Unsupported("The replay opens no input session.".to_owned()))
-    }
-    fn paste_keys_switch(&self) -> PasteKeys {
-        PasteKeys::NotOffered
-    }
-    fn release_keys(&self) -> Result<(), HostError> {
-        Err(HostError::Unsupported("The replay opens no input session.".to_owned()))
-    }
-    fn take_input_calls(&self) -> Vec<InputCall> {
-        Vec::new()
-    }
-    fn restore_clipboard(&self) -> Result<Restored, HostError> {
-        Ok(Restored::Nothing)
-    }
-    fn focus_service(&self, _: Service, _: &Permit) -> Focus {
-        self.called("focus_service");
-        Focus::Unsupported
-    }
-    fn focus_app(&self, _: &App) -> Result<String, HostError> {
-        self.called("focus_app");
-        Ok("App".to_owned())
-    }
-    fn open_url(&self, _: &WebUrl) -> Result<(), HostError> {
-        self.called("open_url");
-        Ok(())
-    }
-    fn open_folder(&self, _: &std::path::Path) -> Result<(), HostError> {
-        self.called("open_folder");
-        Ok(())
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -444,7 +345,7 @@ async fn closing_capture_local(cancel: bool) {
         },
         "PRESS_DURING_CLOSE_SILENTLY_DROPPED"
     );
-    let host = RecordingHost::default();
+    let host = FakeHost::default();
     let delivery = Delivery::new(host.clone());
     let recorder = Recorder::disabled();
     let bound = delivery.bind(&recorder).await;
@@ -475,16 +376,16 @@ async fn closing_capture_local(cancel: bool) {
         None
     };
     let delivered = finished.as_ref().is_some_and(|finished| finished.delivered);
-    let calls = host.0.lock().unwrap().clone();
+    let calls = host.calls();
     eprintln!(
         "Cancel consumed while close pending; outcome={outcome:?}; ended={}; delivered={delivered}; host calls={calls:?}",
         requests.ended
     );
     assert!(
         if cancel {
-            !delivered && calls.is_empty()
+            !delivered && calls == ["capture_target"]
         } else {
-            delivered && calls == ["deliver"]
+            delivered && calls == ["capture_target", "deliver:the editor:\"keep me\":enter=false"]
         },
         "CANCEL_REACHED_DELIVERY: a consumed Cancel must prevent host delivery"
     );
