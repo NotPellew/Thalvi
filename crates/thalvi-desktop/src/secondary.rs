@@ -32,18 +32,24 @@ pub(crate) fn base_url(url: &str) -> Option<String> {
     .then(|| parsed.as_str().trim_end_matches('/').to_string())
 }
 
-/// The client for requests to the endpoints in Settings. It follows redirects, except from `https`
-/// to `http`: a 307 or 308 would send the recording or the words again, unencrypted.
+/// The client for requests to the endpoints in Settings. It follows a redirect to an `http` address
+/// only on the same host and never from `https`: a 307 or 308 would send the recording or the words
+/// again, unencrypted, to where the user did not choose to send them that way.
 ///
 /// # Errors
 /// Fails when the TLS backend cannot start.
 pub fn endpoint_client() -> reqwest::Result<reqwest::Client> {
     let redirects = reqwest::redirect::Policy::custom(|attempt| {
-        let encrypted = attempt.previous().iter().any(|url| url.scheme() == "https");
-        if encrypted && attempt.url().scheme() == "http" {
-            attempt.stop()
-        } else {
+        let next = attempt.url();
+        let chosen = next.scheme() == "https"
+            || attempt
+                .previous()
+                .iter()
+                .all(|url| url.scheme() == "http" && url.host() == next.host());
+        if chosen {
             reqwest::redirect::Policy::default().redirect(attempt)
+        } else {
+            attempt.stop()
         }
     });
     reqwest::Client::builder().redirect(redirects).build()

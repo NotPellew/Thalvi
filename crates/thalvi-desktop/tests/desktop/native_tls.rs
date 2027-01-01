@@ -25,6 +25,7 @@ struct Fixture {
     directory: String,
     trusted: u16,
     untrusted: u16,
+    plain: u16,
 }
 
 #[test]
@@ -97,15 +98,31 @@ async fn transcribe(
 
 async fn check(fixture: &Fixture) {
     let client = endpoint_client().unwrap();
+    let (secure, plain) = (fixture.trusted, fixture.plain);
+    // Each redirect leads to localhost.
     for (route, expected) in [
-        ("to-https/v1", Ok("Trusted transcription.")),
-        ("to-http/v1", Err("returned HTTP 307")),
+        (
+            format!("https://localhost:{secure}/to-https/v1"),
+            Ok("Trusted transcription."),
+        ),
+        (
+            format!("http://localhost:{plain}/to-http/v1"),
+            Ok("Trusted transcription."),
+        ),
+        (
+            format!("http://127.0.0.1:{plain}/to-https/v1"),
+            Ok("Trusted transcription."),
+        ),
+        (
+            format!("https://localhost:{secure}/to-http/v1"),
+            Err("returned HTTP 307"),
+        ),
+        (
+            format!("http://127.0.0.1:{plain}/to-http/v1"),
+            Err("returned HTTP 307"),
+        ),
     ] {
-        let heard = transcribe(
-            &client,
-            &format!("https://localhost:{}/{route}", fixture.trusted),
-        )
-        .await;
+        let heard = transcribe(&client, &route).await;
         match (heard, expected) {
             (Ok(RecognizerEvent::Final(text)), Ok(expected)) => assert_eq!(text, expected),
             (Err(error), Err(expected)) => {

@@ -84,7 +84,8 @@ with tempfile.TemporaryDirectory(prefix="thalvi-native-tls-") as temporary:
     (root / "empty").mkdir()
     try:
         print(json.dumps({"ca": str(root / "trusted/ca.pem"), "directory": str(root / "empty"),
-                          "trusted": trusted.server_port, "untrusted": untrusted.server_port}), flush=True)
+                          "trusted": trusted.server_port, "untrusted": untrusted.server_port,
+                          "plain": plain.server_port}), flush=True)
         sys.stdin.readline()
     finally:
         for server in (trusted, untrusted, plain):

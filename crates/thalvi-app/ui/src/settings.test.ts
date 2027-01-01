@@ -2689,26 +2689,73 @@ describe("the Recognition page", () => {
       ["ws://10.example.com", "wss://"], ["ws://localhost.example", "wss://"], ["ws://[2001:db8::1]:8012", "wss://"],
       ["wss://asr.example", null], ["ws://localhost:8012", null], ["ws://127.0.0.1:8012", null], ["ws://[::1]:8012", null],
       ["ws://192.168.1.5", null], ["ws://172.16.0.1", null], ["ws://10.0.0.2", null], ["ws://100.64.0.2:8012", null],
-      ["ws://[fd7a:115c::1]", null], ["ws://[fe80::1]", null], ["ws://nas:8012", null], ["ws://nas.local", null], ["ws://gpu.tail1234.ts.net", null],
+      ["ws://[fd7a:115c::1]", null], ["ws://[fe80::1]", null], ["ws://nas:8012", null], ["ws://nas.local", null], ["ws://nas.local.", null], ["ws://gpu.tail1234.ts.net", null],
     ];
     const entries = addresses.map(([address], index): SpeechEntry => ({ ...CYBREX, id: `s${String(index)}`, name: address, active: index === 0, address }));
-    const stub = await open({ ...several(), stt: stt(entries) });
+    await open({ ...several(), stt: stt(entries) });
     goTo("providers");
     const shown = (node: Element | null | undefined): string => node?.querySelector('.banner[data-tone="warning"]:not([hidden])')?.textContent ?? "";
     for (const [address, secure] of addresses) {
       if (secure === null) expect(shown(serverRow(address)), address).toBe("");
       else expect(shown(serverRow(address)), address).toMatch(new RegExp(`is not encrypted.*${secure}`));
     }
+  });
 
-    const writingRow = (): Element | null => control("Writing endpoint address", "input").closest(".row");
-    expect(shown(writingRow())).toBe("");
-    type(control("Writing endpoint address", "input"), "http://llm.example/v1");
+  it("warns about an unencrypted address while it is typed, before anything is sent", async () => {
+    const stub = await openSeveral();
+    goTo("providers");
+    const shown = (label: string): string => control(label, "input").closest(".row")?.querySelector('.banner[data-tone="warning"]:not([hidden])')?.textContent ?? "";
+    const draft = (label: string, value: string): string => {
+      const input = control(label, "input");
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      return shown(label);
+    };
+    edit("Cybrex2");
+    stub.backend.wordListSupport.mockClear();
+    for (const [label, plain, secure] of [["Address", "ws://asr.example", "wss://asr.example"], ["Writing endpoint address", "http://llm.example/v1", "https://llm.example/v1"]] as const) {
+      expect(shown(label)).toBe("");
+      expect(draft(label, plain)).toContain("is not encrypted");
+      expect(draft(label, secure)).toBe("");
+      expect(draft(label, "not an address")).toBe("");
+      expect(draft(label, `\u00a0${plain}`)).toContain("is not encrypted");
+    }
+    expect(stub.backend.saveSettings).not.toHaveBeenCalled();
+    expect(stub.backend.wordListSupport).not.toHaveBeenCalled();
+  });
+
+  it("keeps the writing address warning and the closed details' summary in step with saves, Escape and a reload", async () => {
+    const [plain, secure] = ["http://llm.example/v1", "https://llm.example/v1"];
+    const stub = await open({ ...several(), writing: { ...WRITING, url: plain } });
+    goTo("providers");
+    const field = () => control("Writing endpoint address", "input");
+    const state = (): [boolean, string | undefined] => [
+      field().closest(".row")?.querySelector('.banner[data-tone="warning"]:not([hidden])') !== null,
+      root.querySelector('[data-fold="chat/writing/endpoint"] > summary')?.textContent,
+    ];
+    const closed = { plain: `Server address, model & key · ${plain} · glimmer · not encrypted`, secure: `Server address, model & key · ${secure} · glimmer` };
+    expect(state()).toEqual([true, closed.plain]);
+    type(field(), secure);
     await settle();
-    expect(sent(stub).writing?.url).toBe("http://llm.example/v1");
-    expect(shown(writingRow())).toMatch(/llm\.example is not encrypted.*https:\/\//);
-    type(control("Writing endpoint address", "input"), "https://llm.example/v1");
+    expect(state()).toEqual([false, closed.secure]);
+    type(field(), plain);
     await settle();
-    expect(shown(writingRow())).toBe("");
+    expect(state()).toEqual([true, closed.plain]);
+
+    stub.backend.saveSettings.mockRejectedValueOnce("No.");
+    type(field(), secure);
+    await settle();
+    expect(state()).toEqual([false, closed.plain]);
+    field().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(state()).toEqual([true, closed.plain]);
+
+    field().focus();
+    field().value = secure;
+    stub.backend.getSettings.mockResolvedValue({ ...several(), look: "holo", writing: { ...WRITING, url: plain } });
+    stub.changedElsewhere();
+    await settle();
+    expect(field().value).toBe(secure);
+    expect(state()).toEqual([false, closed.plain]);
   });
 
   it("clears a saved key on Save, keeping focus in the key field once Clear saved key hides", async () => {

@@ -78,6 +78,7 @@ export function createControls(confirmation: (atOnce?: boolean) => string, canSa
     input.addEventListener("keydown", (event) => {
       if (event.key !== "Escape") return;
       input.value = appliedValue();
+      input.dispatchEvent(new Event("input"));
       input.setAttribute("aria-invalid", "false");
       shown.problem.hidden = true;
       shown.applied.textContent = "";
