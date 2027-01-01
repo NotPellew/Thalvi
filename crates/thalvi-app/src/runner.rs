@@ -37,6 +37,7 @@ mod command;
 mod lock;
 mod microphone;
 mod pick;
+mod printable;
 mod publisher;
 mod requests;
 mod rig;
