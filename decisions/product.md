@@ -24,3 +24,6 @@ What Thalvi is, the desktops it runs on and what it is built from.
 - **A redirect stays on the server named in Settings.** Speech and writing requests follow one only to the same host and port,
   or from `http` to its `https`; any other fails with its status. Why: dictated audio and text go only where the user
   chose, never on to another host or a local service. Rejected: no redirects (breaks a proxy that upgrades to `https`).
+- **Servers without encryption work, with a warning.** Settings warns about an `http` or `ws` address that looks like an internet host, as it is typed.
+  Why: home servers and VPNs rarely have certificates, but a mistyped scheme goes unseen.
+  Rejected: refusing such addresses, or keys over them (an address can't show whether a VPN carries it); warning on home networks.
