@@ -1,6 +1,6 @@
 #Requires -Version 7
 # Builds the Windows installer, `package/out/Thalvi-in-Blood_VERSION_x64-setup.exe`. See "Packages" in the README.
-# Needs `blood`, LLVM 21 and makensis (NSIS 3) on PATH, or makensis given with -MakeNsis.
+# Needs `blood`, Rust, LLVM 21 and makensis (NSIS 3) on PATH, or makensis given with -MakeNsis.
 param([string]$MakeNsis = 'makensis')
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -29,6 +29,10 @@ function Build-Program([string]$Folder, [string]$Entry, [string]$File, [string]$
 Build-Program $blood 'thalvi.main' 'thalvi.exe' 'Thalvi in Blood'
 Build-Program "$blood/settings" 'thalvi_settings.main' 'thalvi-settings.exe' 'Thalvi in Blood settings'
 
+# TinyASR, which `thalvi` loads from beside itself. Cargo.lock pins its commit.
+cargo build --release --locked --manifest-path "$blood/tinyasr/Cargo.toml" --target-dir "$out/tinyasr"
+Copy-Item "$out/tinyasr/release/tinyasr.dll" $stage
+
 # Not part of Windows. Microsoft lets programs ship it beside them.
 $runtime = Get-ChildItem 'C:/Program Files*/Microsoft Visual Studio/*/*/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT/vcruntime140.dll' |
     Sort-Object { [version]$_.VersionInfo.FileVersionRaw } | Select-Object -Last 1
@@ -38,6 +42,7 @@ Copy-Item $runtime $stage
 $toolchain = Split-Path (Split-Path (Get-Command blood).Source)
 Copy-Item "$(Split-Path $blood)/LICENSE" "$stage/licenses/thalvi.txt"
 Copy-Item "$blood/LICENSE-webrtc" "$stage/licenses/webrtc.txt"
+Copy-Item "$blood/tinyasr/LICENSE" "$stage/licenses/tinyasr.txt"
 Copy-Item "$toolchain/LICENSE" "$stage/licenses/blood.txt"
 Copy-Item "$toolchain/THIRD-PARTY-NOTICES.md" "$stage/licenses/blood-third-party.md"
 

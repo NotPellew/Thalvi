@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the Linux package, `package/out/Thalvi-in-Blood_VERSION_linux-x86_64.tar.gz`. See "Packages" in the README.
 #
-# Needs what both programs need to build (README), `patchelf`, and
+# Needs what both programs need to build (README), Rust, `patchelf`, and
 #   BLOOD_SOURCE  Blood's source at the pinned commit, where the settings window is built as a member of its workspace
 #   WGPU          the unpacked wgpu-native release
 # or THALVI_SETTINGS, the path of a settings window that is already built, with WGPU for its library.
@@ -20,6 +20,9 @@ command -v patchelf >/dev/null || { echo "patchelf is missing" >&2; exit 1; }
 rm -rf "$out/linux"
 mkdir -p "$stage/lib" "$stage/licenses"
 (cd "$blood" && blood build thalvi.main --release -o "$stage/thalvi")
+# TinyASR, which `thalvi` loads from beside itself. Cargo.lock pins its commit.
+cargo build --release --locked --manifest-path "$blood/tinyasr/Cargo.toml" --target-dir "$out/tinyasr"
+cp "$out/tinyasr/release/libtinyasr.so" "$stage/"
 
 if [[ -z ${THALVI_SETTINGS:-} ]]; then
     : "${BLOOD_SOURCE:?BLOOD_SOURCE names the source of Blood, or THALVI_SETTINGS a settings window that is already built}"
@@ -53,6 +56,7 @@ chmod 755 "$stage/install" "$stage/uninstall" "$stage/switch"
 cp "$blood/../crates/thalvi-app/icons/icon.png" "$stage/thalvi-blood.png"
 cp "$blood/../LICENSE" "$stage/licenses/thalvi.txt"
 cp "$blood/LICENSE-webrtc" "$stage/licenses/webrtc.txt"
+cp "$blood/tinyasr/LICENSE" "$stage/licenses/tinyasr.txt"
 for license in "$WGPU"/LICENSE*; do [[ -f $license ]] && cp "$license" "$stage/licenses/wgpu-native-$(basename "$license").txt"; done
 compgen -G "$stage/licenses/wgpu-native-*" >/dev/null || echo "warning: $WGPU has no LICENSE files, which wgpu-native's release leaves out: add them from its repository before publishing" >&2
 if [[ -n ${BLOOD_SOURCE:-} ]]; then cp "$BLOOD_SOURCE/LICENSE" "$stage/licenses/blood.txt"; fi

@@ -29,7 +29,28 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   its prompt for the app or the first words. If that fails, the words are copied. The cleanup of dictations, when it is on, gives
   up after 3 s and pastes them as said; before a "submit" it runs first, so the countdown shows what will be sent. A dictation
   key stops either and drops the text (`writing.blood`).
-- **Speech model on this computer:** Nemotron Streaming, Nemotron Unified (on the processor) and Parakeet TDT v3, with Thalvi's
+- **TinyASR on this computer:** Telegram's model for English and German (`tiny.blood`), the default where the settings choose no
+  recognizer. `thalvi speech install` downloads it, 72 MB; it needs no ONNX Runtime. It hears one language at a time, and the
+  settings have no language for a model on this computer, so each dictation starts in the language of the one before, and is
+  heard again from its start when TinyASR's language model says that it is the other. That takes 1 s of speech, or 3 s when the odds are
+  unclear; until then no text is final. A single word with doubtful odds stays in the language before. The word list goes to
+  its full pass over each sentence, which takes the 32 rarest words at most. Without AVX (older than 2011) it says so.
+  The library is built from a pinned commit (`tinyasr/`) and lies beside `thalvi`. On an i7-10510U, in three runs with a
+  synthetic voice, for 15.1 s of English:
+
+  | | TinyASR | Nemotron Streaming |
+  | --- | --- | --- |
+  | First text | 0.69 s | 0.76 s |
+  | From the end to the last words | 0.11–0.13 s | 1.0–2.0 s |
+  | Processor time, with loading | 4.5 s | 56–61 s |
+  | Most memory | 140 MB | 754 MB |
+
+- **Where TinyASR is chosen:** in `blood.json`, never in `desktop.json` (`choices.blood`). The released Thalvi ignores everything
+  under `stt`, the speech servers too, when one model there is unknown to it, and its next save drops them. So it sees the model
+  it had before, and runs that. Another model chosen there later counts in Blood too. An entry without a model is for Nemotron in both.
+- **`thalvi speech FILE.wav`** prints what the speech model in the settings hears in a recording, played at its own speed
+  (`overheard.blood`), and when each part came. It needs no keys, microphone or clipboard.
+- **Other speech models on this computer:** Nemotron Streaming, Nemotron Unified (on the processor) and Parakeet TDT v3, with Thalvi's
   words (`local.blood`, `hearing.blood`). `thalvi speech install` downloads the chosen one and Microsoft's ONNX Runtime 1.31.0. It needs
   a fast processor. On Linux, a 9800X3D works 0.35 s (Nemotron) to 0.55 s (Unified) for each second of speech, and Blood uses
   about 0.8 GB with a model loaded. An i7-10510U keeps up with Nemotron while
@@ -252,6 +273,17 @@ done
 wayland-scanner --strict private-code $protocols/stable/xdg-shell/xdg-shell.xml linux/generated/xdg-shell.c
 ```
 
+### TinyASR
+
+`thalvi` loads it from beside itself, so building and testing need nothing of it. To use it, build it with Rust and put it there:
+
+```sh
+cargo build --release --locked --manifest-path tinyasr/Cargo.toml --target-dir package/out/tinyasr
+cp package/out/tinyasr/release/tinyasr.dll .       # on Linux libtinyasr.so
+```
+
+`tinyasr/Cargo.toml` and `Cargo.lock` pin its commit; `tinyasr/include` has the headers of the same one.
+
 ## Packages
 
 Both take their version from `VERSION` in `start.blood` and end up in `package/out/`. They install as "Thalvi in Blood" with a
@@ -261,14 +293,14 @@ from the same folder are asked, so a released Thalvi or another build goes on.
 
 ### Windows
 
-Needs what building needs, PowerShell 7 and [NSIS 3](https://nsis.sourceforge.io/Download); its zip file is enough.
+Needs what building needs, Rust, PowerShell 7 and [NSIS 3](https://nsis.sourceforge.io/Download); its zip file is enough.
 
 ```sh
 pwsh -File package/windows.ps1 -MakeNsis C:/path/to/makensis.exe
 ```
 
-`/S` installs and uninstalls without a window. The programs go to `%LOCALAPPDATA%\Programs\Thalvi in Blood`, with Microsoft's
-`vcruntime140.dll`, which Windows lacks.
+`/S` installs and uninstalls without a window. The programs go to `%LOCALAPPDATA%\Programs\Thalvi in Blood`, with `tinyasr.dll` and
+Microsoft's `vcruntime140.dll`, which Windows lacks.
 
 Blood links console programs only and takes no resources, so the script adds icon, version and manifest afterwards. The manifest's
 `consoleAllocationPolicy` keeps the console window away and still lets `thalvi record` print in a terminal. That needs Windows 11
@@ -276,7 +308,7 @@ Blood links console programs only and takes no resources, so the script adds ico
 
 ### Linux
 
-Needs what building both programs needs, and [`patchelf`](https://github.com/NixOS/patchelf/releases). `wgpu-native`'s release has
+Needs what building both programs needs, Rust, and [`patchelf`](https://github.com/NixOS/patchelf/releases). `wgpu-native`'s release has
 no licence files; add them from its repository to `$WGPU` before publishing. As with Thalvi, a plain Hyprland session runs no login
 entries, so there `thalvi login` answers with an `exec-once` line for `hyprland.conf`.
 
