@@ -50,6 +50,8 @@ pub enum SpeechEvent {
     Partial(str)
     /// A finished stretch of speech.
     Final(str)
+    /// One that the server cut short at its limit, because it repeated itself.
+    CutFinal(str)
     Failed(str)
     Ignored
 }
@@ -59,7 +61,11 @@ pub fn SpeechEvent.parse(message: str) -> SpeechEvent fails { std.json.Bad } {
     let kind = event.str_or("type", "")?
     if kind == "speechStart" { return .Started }
     if kind == "transcript" { return .Partial(event.str_or("transcript", "")?) }
-    if kind == "speechComplete" { return .Final(event.str_or("transcript", "")?) }
+    if kind == "speechComplete" {
+        let text = event.str_or("transcript", "")?
+        // Another type than true or false does not cost the user the text.
+        return if event.bool_or("lengthStop", false) ?? false { .CutFinal(text) } else { .Final(text) }
+    }
     if kind == "error" { return .Failed(event.str_or("message", "speech recognition failed")?) }
     .Ignored
 }
@@ -74,6 +80,8 @@ pub struct Transcript {
     /// The finished texts that `Capture.read` has not seen yet, and whether an unfinished one had words.
     priv fresh: Vec<str> = []
     priv had_partial: bool = false
+    /// Whether the server cut a stretch short.
+    pub cut: bool = false
 }
 
 /// A finished text, to show instead of what was heard.
@@ -83,7 +91,8 @@ pub fn Transcript.apply(mut t: Transcript, event: SpeechEvent) {
     match event {
         .Started => t.open = true
         .Partial(text) => { t.open = true; t.partial = text.clone(); if has_words(text) { t.had_partial = true } }
-        .Final(text) => {
+        .Final(text) | .CutFinal(text) => {
+            if event is .CutFinal(_) { t.cut = true }
             t.done = joined(t.done, text)
             t.fresh.push(text.clone())
             t.partial = ""

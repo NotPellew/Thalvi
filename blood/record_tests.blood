@@ -96,6 +96,20 @@ test "each ending is told in the words and names of Thalvi" {
     }
 }
 
+test "what the user is told says when the server cut the text short" {
+    provide { std.sys.Clock.Test, Recording.Off } {
+        for (event, pasted, failed) in [
+            (SpeechEvent.Final("One."), "Pasted", "It failed."),
+            (.CutFinal("One."), "Pasted. Cut short: the recognizer repeated itself.", "It failed. Cut short: the recognizer repeated itself."),
+        ] {
+            let capture = Capture.start(.None, "file", "", 16_000)
+            let heard = Transcript {}
+            for next in [event.clone(), .Final("Two.")] { heard.apply(next); capture.read(mut heard) }
+            assert capture.noted("Pasted") == pasted && capture.noted("It failed.") == failed
+        }
+    }
+}
+
 test "an ending that waits is told from its first words until it is taken or gone" {
     let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
     defer std.sync.Channel.release(move notes)

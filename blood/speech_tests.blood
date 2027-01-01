@@ -46,6 +46,13 @@ test "stretches of speech join into one line" {
     assert !t.is_open() && t.finals == 2
 }
 
+test "a text the server cut short is kept with its mark, and a mark that is no flag changes nothing" {
+    for (mark, cut) in [("", false), (r#","lengthStop":false"#, false), (r#","lengthStop":true"#, true), (r#","lengthStop":"yes""#, false)] {
+        let t = heard(["{\"type\":\"speechComplete\",\"transcript\":\"One.\"$mark}", r#"{"type":"speechComplete","transcript":"Two."}"#])?
+        assert t.text() == "One. Two." && t.finals == 2 && t.cut == cut
+    }
+}
+
 test "a dictation after another starts with a space, but punctuation does not" {
     assert continued("And then?") == " And then?" && continued("(Really.)") == " (Really.)"
     assert continued("\nNext") == "\nNext"

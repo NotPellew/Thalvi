@@ -685,7 +685,7 @@ priv fn rescue(settings: Settings, start: Start, what: str, why: str, kind: str,
     capture.fail_as(kind, what)
     let text = settings.endings.corrected(transcript.text())
     let copied = !text.is_empty() && copy_text(text)
-    let note = if copied { "$what The words so far are copied." } else { "$what Nothing was pasted." }
+    let note = capture.noted(if copied { "$what The words so far are copied." } else { "$what Nothing was pasted." })
     overlay.show(.Failed(note.clone()), transcript)
     // The model on this computer says it in `what` already.
     let known = std.text.lower(what).contains(std.text.lower(why))
@@ -795,7 +795,7 @@ priv fn title_of(window: u64) -> str needs { DesktopSys } {
 /// Notes a dictation in the history. Failing to do so must not cost the user the dictation.
 priv fn keep(history: History, capture: Capture, text: str, target: str, outcome: Outcome, raw: str = "") needs { LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     LastDictation { text: text.clone(), target: target.clone(), outcome: outcome.name(), raw: raw.clone(), dictation: capture.folder.clone() }.tell()
-    try { history.add(text, target, outcome, capture.folder)? } catch { _ => std.sys.Stdio.eprintln("The history could not be written.") }
+    try { history.add(text, target, outcome, capture.folder, capture.cut)? } catch { _ => std.sys.Stdio.eprintln("The history could not be written.") }
 }
 
 /// Whether the wake word ends in `samples`.
@@ -1074,7 +1074,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
                 capture.read_rest(transcript)
                 let kind = if since_ms(last_words) < endings.idle_ms { "too_long" } else if called || words.is_empty() { "no_ending" } else { "held_silence" }
                 capture.fail_as(kind, "Stopped after $limit.")
-                stop_forgotten(limit, endings, transcript, mut overlay)?
+                stop_forgotten(limit, endings, capture, transcript, mut overlay)?
                 keep(settings.history, capture, endings.corrected(transcript.text()), start.name, .Cancelled)
                 return .Nowhere
             }
@@ -1256,12 +1256,13 @@ priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hand
     if task is .Some(wanted) {
         capture.accept("task", text)
         let begun = std.sys.Clock.now()
-        let (worked, note) = wanted.run()
+        let (worked, done) = wanted.run()
         host_call(if wanted is .OpenUrl { .. } { "open_url" } else { "focus_app" }, all_or_nothing(worked), begun)
         settings.cues.play(if worked { .Accepted } else { .Error })
         if !worked { let _ = copy_text(text) }
+        let note = capture.noted(done)
         overlay.show(if worked { .Done(note.clone()) } else { .Failed(note.clone()) }, transcript)
-        std.sys.Stdio.write_out("$note.\n")?
+        std.sys.Stdio.write_out("$done.\n")?
         keep(settings.history, capture, text, start.name, if worked { .Accepted } else { .Failed })
         return .Nowhere
     }
@@ -1281,7 +1282,7 @@ priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hand
             .Failed(reason) => {
                 if screen.over() { withhold(settings, start, words, mut last, mut capture, mut overlay); return .Nowhere }
                 capture.fail_as("writing", reason)
-                let why = "$reason${if copy_text(words) { " Your words are copied." } else { "" }}"
+                let why = capture.noted("$reason${if copy_text(words) { " Your words are copied." } else { "" }}")
                 settings.cues.play(.Error)
                 overlay.show(.Failed(why.clone()), transcript)
                 std.sys.Stdio.write_out("$why\n  $words\n")?
@@ -1313,6 +1314,7 @@ priv fn settle(settings: Settings, chat: LocalChat, start: Start, due: Due, hand
     if note.is_empty() || !worked { note = result }
         else if landed is .Copied { note = "$result. ${note.replace("pasted", "copied")}" }
         else if result.starts_with("Pasted. ") { note = "$result $note" }
+    note = capture.noted(note)
     settings.cues.play(if worked { .Accepted } else { .Error })
     overlay.show(if worked || note.starts_with("Copied") { .Done(note.clone()) } else { .Failed(note.clone()) }, transcript)
     std.sys.Stdio.write_out("$note ${since_ms(ended)} ms after the end $timing\n  $text\n")?
@@ -1380,11 +1382,11 @@ priv fn settled(result: i32, screen: Unlocked, turn: |bool|) -> i32 needs { Desk
 }
 
 /// Ends a hands-free dictation nobody ended. What was said is only copied: nobody expects a paste now.
-priv fn stop_forgotten(limit: str, endings: Endings, transcript: Transcript, mut overlay: Overlay)
+priv fn stop_forgotten(limit: str, endings: Endings, capture: Capture, transcript: Transcript, mut overlay: Overlay)
     needs { DesktopSys, OverlaySys, TraySys, Recording, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let text = endings.corrected(transcript.text())
     let copied = !text.is_empty() && copy_text(text)
-    let note = if copied { "Stopped after $limit. The text is copied." } else { "Stopped after $limit." }
+    let note = capture.noted(if copied { "Stopped after $limit. The text is copied." } else { "Stopped after $limit." })
     overlay.show(.Failed(note.clone()), transcript)
     std.sys.Stdio.write_out("$note\n")?
 }

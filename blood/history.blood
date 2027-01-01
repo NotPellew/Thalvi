@@ -22,6 +22,9 @@ priv struct Entry {
     @std.Json(omit_empty: true) dictation: Option<str> = .None
 }
 
+/// What `cleanup` says of a text that the speech server cut short: a field of its own would keep older Thalvis from opening the file.
+priv const CUT_SHORT: str = "cut short"
+
 /// Where dictations are kept, and how many. Nothing is kept when it is off.
 pub struct History {
     folder: str
@@ -71,7 +74,7 @@ priv fn age_of(minutes: u64) -> str {
 
 /// Adds a dictation and drops the oldest past the limit. A damaged file is left as it is.
 /// Only the user may read the file, as with Thalvi.
-pub fn History.add(h: History, text: str, target: str, outcome: Outcome, dictation: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc }
+pub fn History.add(h: History, text: str, target: str, outcome: Outcome, dictation: str, cut: bool = false) needs { std.sys.Fs, std.sys.Clock, std.os.Libc }
     fails { std.sys.IoError, std.os.Errno, std.Malformed, std.json.Bad } {
     if !h.enabled || text.trim().is_empty() { return }
     let path = std.path.join(h.folder, "history.json")
@@ -85,6 +88,7 @@ pub fn History.add(h: History, text: str, target: str, outcome: Outcome, dictati
         text: text.clone()
         target: if target.is_empty() { .None } else { .Some(target.clone()) }
         outcome: outcome.name()
+        cleanup: if cut { .Some(CUT_SHORT) } else { .None }
         dictation: if dictation.is_empty() { .None } else { .Some(dictation.clone()) }
     })
     if entries.len() > h.limit { entries = entries[entries.len() - h.limit..].to_vec() }
