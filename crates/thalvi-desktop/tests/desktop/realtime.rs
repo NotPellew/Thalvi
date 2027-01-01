@@ -12,8 +12,8 @@ use thalvi_desktop::metrics::{RecordKinds, Recorder};
 use thalvi_desktop::phrases::{WordList, realtime_boosts};
 use thalvi_desktop::realtime::RealtimeRecognizer;
 use thalvi_desktop::recognizer::{
-    ConnectFailure, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
-    UPSAMPLED_SAMPLES,
+    ConnectFailure, FinalTranscript, Recognizer, RecognizerError, RecognizerEvent,
+    RecognizerSession, UPSAMPLED_SAMPLES,
 };
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
@@ -56,6 +56,16 @@ fn recognizer(address: &str, phrases: &[&str]) -> RealtimeRecognizer {
 
 fn text(value: &Value) -> Message {
     Message::Text(value.to_string().into())
+}
+
+fn scored_final(fixture: &Value) -> RecognizerEvent {
+    let text = fixture["transcript"].as_str().expect("transcript");
+    let scores = fixture["words"]
+        .as_array()
+        .expect("words")
+        .iter()
+        .map(|word| word["confidence"].as_f64().expect("confidence"));
+    RecognizerEvent::Final(FinalTranscript::scored(text, scores).expect("one score per word"))
 }
 
 /// Serves one connection with `script` and returns its address.
@@ -107,8 +117,14 @@ async fn a_recognizer_is_used_directly_with_its_key_model_word_list_audio_and_ev
     let server = &wire["serverToClient"];
     let client = &wire["clientToServer"];
     let handshake = text(&server["handshake"]);
-    let events =
-        ["speechStart", "transcript", "speechComplete", "error"].map(|name| text(&server[name]));
+    let events = [
+        "speechStart",
+        "transcript",
+        "speechComplete",
+        "speechCompleteWords",
+        "error",
+    ]
+    .map(|name| text(&server[name]));
     let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
     let address = serve(move |mut socket| async move {
         let init: Value =
@@ -145,23 +161,18 @@ async fn a_recognizer_is_used_directly_with_its_key_model_word_list_audio_and_ev
             .await
             .expect("event")
     };
+    let partial = server["transcript"]["transcript"]
+        .as_str()
+        .expect("transcript");
+    assert_eq!(next().await, Ok(RecognizerEvent::Partial(partial.into())));
+    let transcript = server["speechComplete"]["transcript"]
+        .as_str()
+        .expect("transcript");
+    assert_eq!(next().await, Ok(RecognizerEvent::Final(transcript.into())));
     assert_eq!(
         next().await,
-        Ok(RecognizerEvent::Partial(
-            server["transcript"]["transcript"]
-                .as_str()
-                .expect("transcript")
-                .into()
-        ))
-    );
-    assert_eq!(
-        next().await,
-        Ok(RecognizerEvent::Final(
-            server["speechComplete"]["transcript"]
-                .as_str()
-                .expect("transcript")
-                .into()
-        ))
+        Ok(scored_final(&server["speechCompleteWords"])),
+        "the final carries the fixture's word scores"
     );
     let failed = next().await.unwrap_err();
     assert_eq!(

@@ -3,6 +3,8 @@
 pub mod echo;
 pub mod prefix;
 
+pub use thalvi_asr::FinalTranscript;
+
 use std::{
     future::Future,
     sync::{
@@ -26,17 +28,17 @@ use crate::secondary::Language;
 pub const UPSAMPLED_SAMPLES: usize = FRAME_SAMPLES / 2 * 3;
 
 /// Text the recognizer produced; a `Final` arms an ending at once, a `Partial` once it stays quiet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum RecognizerEvent {
     Partial(String),
-    Final(String),
+    Final(FinalTranscript),
     /// Every result for the audio the hold's end signal covered has been sent, including any
     /// text the model held back until it heard the end.
     Ended,
 }
 
 /// One ordered observation. Local decoders report progress even on a silent batch.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Observation {
     Arrival(RecognizerEvent),
     Decoded {

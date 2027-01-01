@@ -262,11 +262,11 @@ where
             }
             Ok(RecognizerEvent::Final(text)) => {
                 self.note_final_details(&live.session);
-                if has_words(&text) {
+                if has_words(text.text()) {
                     live.last_words = Instant::now();
                     self.lag(Event::FinalLag, live.heard.last.take());
                 }
-                let done = self.on_final(live, &text);
+                let done = self.on_final(live, text.text());
                 // A wake capture's upload ends with this final. An armed submit or task
                 // still waits for its pending ending.
                 let settled_upload = held.is_none()

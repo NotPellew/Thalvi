@@ -156,7 +156,7 @@ async fn dictate(
     let outcome = loop {
         match tokio::time::timeout_at(until, session.next_event()).await {
             Ok(Ok(RecognizerEvent::Partial(text))) => partials.push(text),
-            Ok(Ok(RecognizerEvent::Final(text))) => break Ok(text),
+            Ok(Ok(RecognizerEvent::Final(text))) => break Ok(text.text().to_owned()),
             Ok(Ok(RecognizerEvent::Ended)) => {}
             Ok(Err(error)) => break Err(error),
             Err(_) => {

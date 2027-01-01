@@ -11,8 +11,62 @@ use tokio_tungstenite::tungstenite::{self, Message};
 /// Bounds the whole attempt: reaching the recognizer, the WebSocket upgrade and the session reply.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// A completed transcript and, when the server sent valid ones, one confidence per word.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FinalTranscript {
+    text: String,
+    scores: Option<Box<[f64]>>,
+}
+
+impl FinalTranscript {
+    /// A transcript without word confidence scores.
+    #[must_use]
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            scores: None,
+        }
+    }
+
+    /// A transcript with one confidence per whitespace-separated word of `text`, or `None`
+    /// when the number of scores does not match the number of words.
+    #[must_use]
+    pub fn scored(text: impl Into<String>, scores: impl IntoIterator<Item = f64>) -> Option<Self> {
+        let text = text.into();
+        let scores: Box<[f64]> = scores.into_iter().collect();
+        (scores.len() == text.split_whitespace().count()).then_some(Self {
+            text,
+            scores: Some(scores),
+        })
+    }
+
+    /// The transcript text.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// One confidence per word of the transcript, in order, when the server sent them.
+    #[must_use]
+    pub fn scores(&self) -> Option<&[f64]> {
+        self.scores.as_deref()
+    }
+}
+
+impl From<String> for FinalTranscript {
+    fn from(text: String) -> Self {
+        Self::new(text)
+    }
+}
+
+impl From<&str> for FinalTranscript {
+    fn from(text: &str) -> Self {
+        Self::new(text)
+    }
+}
+
 /// One event from the recognizer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// The user started speaking.
     SpeechStart,
@@ -25,8 +79,8 @@ pub enum Event {
     },
     /// A completed user turn.
     SpeechComplete {
-        /// The completed transcript text.
-        text: String,
+        /// The completed transcript text and its per-word confidences, when valid.
+        transcript: FinalTranscript,
         /// Whether the server cut the transcript short at its length limit.
         length_stop: bool,
     },
@@ -252,10 +306,27 @@ pub fn parse_event(text: &str) -> Option<Result<Event, Error>> {
         Some("speechStart") => Some(Ok(Event::SpeechStart)),
         Some("speechEnd") => Some(Ok(Event::SpeechEnd)),
         Some("transcript") => Some(Ok(Event::Partial { text: transcript() })),
-        Some("speechComplete") => Some(Ok(Event::SpeechComplete {
-            text: transcript(),
-            length_stop: length_stop(&value),
-        })),
+        Some("speechComplete") => {
+            let text = transcript();
+            let transcript = match word_scores(&value, &text) {
+                Ok(Some(scores)) => {
+                    tracing::info!("accepted word confidence scores");
+                    FinalTranscript {
+                        text,
+                        scores: Some(scores),
+                    }
+                }
+                Ok(None) => FinalTranscript::new(text),
+                Err(reason) => {
+                    tracing::warn!("dropped word confidence scores: {reason}");
+                    FinalTranscript::new(text)
+                }
+            };
+            Some(Ok(Event::SpeechComplete {
+                transcript,
+                length_stop: length_stop(&value),
+            }))
+        }
         Some("error") => Some(Ok(Event::Error {
             message: value
                 .get("message")
@@ -265,6 +336,43 @@ pub fn parse_event(text: &str) -> Option<Result<Event, Error>> {
         })),
         _ => None,
     }
+}
+
+/// Reads the optional `words` list of a completed transcript; `Ok(None)` when absent, else the
+/// reason the scores were dropped, naming neither the transcript text nor any score.
+fn word_scores(value: &Value, text: &str) -> Result<Option<Box<[f64]>>, &'static str> {
+    let Some(words) = value.get("words") else {
+        return Ok(None);
+    };
+    let entries = words.as_array().ok_or("the words field was not a list")?;
+    let mut transcript_words = text.split_whitespace();
+    let mut scores = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let entry = entry.as_object().ok_or("a word entry was not an object")?;
+        let word = entry
+            .get("word")
+            .and_then(Value::as_str)
+            .ok_or("a word was missing or not text")?;
+        if transcript_words.next() != Some(word) {
+            return Err("the words did not match the transcript");
+        }
+        let confidence = entry
+            .get("confidence")
+            .ok_or("a confidence was missing")?
+            .as_f64()
+            .ok_or("a confidence was not a number")?;
+        if !confidence.is_finite() {
+            return Err("a confidence was not finite");
+        }
+        if !(0.0..=1.0).contains(&confidence) {
+            return Err("a confidence was outside 0 to 1");
+        }
+        scores.push(confidence);
+    }
+    if transcript_words.next().is_some() {
+        return Err("the words did not match the transcript");
+    }
+    Ok(Some(scores.into_boxed_slice()))
 }
 
 /// Reads the optional `lengthStop` flag; a field of another type is ignored and said once.
@@ -281,7 +389,7 @@ fn length_stop(value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, Event, parse_event};
+    use super::{Error, Event, FinalTranscript, parse_event};
     use serde_json::Value;
 
     #[test]
@@ -301,30 +409,38 @@ mod tests {
             (
                 "speechComplete",
                 Event::SpeechComplete {
-                    text: server["speechComplete"]["transcript"]
-                        .as_str()
-                        .unwrap()
-                        .into(),
+                    transcript: FinalTranscript::new(
+                        server["speechComplete"]["transcript"].as_str().unwrap(),
+                    ),
+                    length_stop: false,
+                },
+            ),
+            (
+                "speechCompleteWords",
+                Event::SpeechComplete {
+                    transcript: FinalTranscript::scored("Hello there.", [0.92, 0.41]).unwrap(),
                     length_stop: false,
                 },
             ),
             (
                 "speechCompleteLengthStop",
                 Event::SpeechComplete {
-                    text: server["speechCompleteLengthStop"]["transcript"]
-                        .as_str()
-                        .unwrap()
-                        .into(),
+                    transcript: FinalTranscript::new(
+                        server["speechCompleteLengthStop"]["transcript"]
+                            .as_str()
+                            .unwrap(),
+                    ),
                     length_stop: true,
                 },
             ),
             (
                 "speechCompleteWrongType",
                 Event::SpeechComplete {
-                    text: server["speechCompleteWrongType"]["transcript"]
-                        .as_str()
-                        .unwrap()
-                        .into(),
+                    transcript: FinalTranscript::new(
+                        server["speechCompleteWrongType"]["transcript"]
+                            .as_str()
+                            .unwrap(),
+                    ),
                     length_stop: false,
                 },
             ),
@@ -349,6 +465,14 @@ mod tests {
             Some(Event::Partial { text: "hel".into() })
         );
         assert_eq!(
+            parse_event(
+                r#"{"type":"transcript","transcript":"hel","words":[{"word":"hel","confidence":0.5}]}"#
+            )
+            .map(Result::unwrap),
+            Some(Event::Partial { text: "hel".into() }),
+            "a words field on a partial is ignored"
+        );
+        assert_eq!(
             parse_event(r#"{"type":"audioProgress"}"#).map(Result::unwrap),
             None
         );
@@ -356,5 +480,53 @@ mod tests {
             matches!(parse_event("{oops"), Some(Err(Error::Protocol(_)))),
             "a frame that is not JSON is a protocol error, not an ignored frame"
         );
+    }
+
+    #[test]
+    fn drops_invalid_word_scores_and_keeps_the_transcript() {
+        let cases = [
+            (
+                "the field has the wrong shape",
+                r#"{"type":"speechComplete","transcript":"Hello there.","words":{"Hello":0.9}}"#,
+            ),
+            (
+                "an entry has the wrong shape",
+                r#"{"type":"speechComplete","transcript":"Hello there.","words":[{"word":"Hello","confidence":0.9},"there."]}"#,
+            ),
+            (
+                "the words differ from the transcript",
+                r#"{"type":"speechComplete","transcript":"Hello there.","words":[{"word":"Hello","confidence":0.9},{"word":"here.","confidence":0.4}]}"#,
+            ),
+            (
+                "the words list is short",
+                r#"{"type":"speechComplete","transcript":"Hello there.","words":[{"word":"Hello","confidence":0.9}]}"#,
+            ),
+            (
+                "a confidence is missing",
+                r#"{"type":"speechComplete","transcript":"Hello there.","words":[{"word":"Hello","confidence":0.9},{"word":"there."}]}"#,
+            ),
+            (
+                "a confidence is not a number",
+                r#"{"type":"speechComplete","transcript":"Hello there.","words":[{"word":"Hello","confidence":"0.9"},{"word":"there.","confidence":0.4}]}"#,
+            ),
+            (
+                "a confidence is outside 0 to 1",
+                r#"{"type":"speechComplete","transcript":"Hello there.","words":[{"word":"Hello","confidence":0.9},{"word":"there.","confidence":1.4}]}"#,
+            ),
+            (
+                "a confidence is negative",
+                r#"{"type":"speechComplete","transcript":"Hello there.","words":[{"word":"Hello","confidence":-0.1},{"word":"there.","confidence":0.4}]}"#,
+            ),
+        ];
+        for (case, frame) in cases {
+            assert_eq!(
+                parse_event(frame).map(Result::unwrap),
+                Some(Event::SpeechComplete {
+                    transcript: FinalTranscript::new("Hello there."),
+                    length_stop: false,
+                }),
+                "{case}"
+            );
+        }
     }
 }

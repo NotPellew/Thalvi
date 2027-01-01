@@ -241,9 +241,10 @@ impl SpeechStream for FakeStream {
         if self.end_fails {
             return Err(RecognizerError::said("The speech model stopped working."));
         }
-        Ok(self.held_back.take().map_or_else(Vec::new, |text| {
-            vec![RecognizerEvent::Final(text.to_owned())]
-        }))
+        Ok(self
+            .held_back
+            .take()
+            .map_or_else(Vec::new, |text| vec![RecognizerEvent::Final(text.into())]))
     }
 }
 
@@ -451,7 +452,7 @@ fn dictation(n: usize) -> Reply {
         1 => Ok(vec![partial("hello")]),
         2 => Ok(vec![partial("hello world")]),
         3 => Ok(vec![
-            RecognizerEvent::Final("hello world".to_owned()),
+            RecognizerEvent::Final("hello world".into()),
             partial("and"),
         ]),
         _ => Ok(vec![]),
@@ -509,9 +510,7 @@ async fn a_released_hold_stays_behind_until_the_model_answers_the_end_of_its_aud
         );
         assert_eq!(
             session.next_event().await,
-            Ok(RecognizerEvent::Final(
-                "reduced our hosting bills".to_owned()
-            ))
+            Ok(RecognizerEvent::Final("reduced our hosting bills".into()))
         );
         assert_eq!(session.next_event().await, Ok(RecognizerEvent::Ended));
     })
@@ -543,7 +542,7 @@ async fn a_batching_stream_drains_queued_frames_together_before_ending_the_input
     tokio::time::timeout(WAIT, async {
         assert_eq!(
             session.next_event().await,
-            Ok(RecognizerEvent::Final("caught up".to_owned()))
+            Ok(RecognizerEvent::Final("caught up".into()))
         );
         assert_eq!(session.next_event().await, Ok(RecognizerEvent::Ended));
     })
@@ -705,7 +704,7 @@ async fn partials_and_finals_arrive_in_order_and_the_recognition_is_reported() {
         [
             partial("hello"),
             partial("hello world"),
-            RecognizerEvent::Final("hello world".to_owned()),
+            RecognizerEvent::Final("hello world".into()),
             partial("and"),
         ]
     );
@@ -1344,7 +1343,7 @@ impl SpeechStream for FusedStream {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(frames.len());
-        Some(Ok(vec![RecognizerEvent::Final("hello world".to_owned())]))
+        Some(Ok(vec![RecognizerEvent::Final("hello world".into())]))
     }
 
     fn end_input(&mut self) -> Reply {
@@ -1401,7 +1400,7 @@ async fn a_queued_end_fuses_with_the_final_batch_when_the_stream_supports_it() {
         tokio::time::timeout(WAIT, session.next_event())
             .await
             .expect("in time"),
-        Ok(RecognizerEvent::Final("hello world".to_owned()))
+        Ok(RecognizerEvent::Final("hello world".into()))
     );
     assert_eq!(
         tokio::time::timeout(WAIT, session.next_event())

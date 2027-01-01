@@ -108,9 +108,12 @@ impl RecognizerSession for RealtimeSession {
         loop {
             match self.connection.next_event().await {
                 Some(Ok(Event::Partial { text })) => return Ok(RecognizerEvent::Partial(text)),
-                Some(Ok(Event::SpeechComplete { text, length_stop })) => {
+                Some(Ok(Event::SpeechComplete {
+                    transcript,
+                    length_stop,
+                })) => {
                     self.length_stop = length_stop;
-                    return Ok(RecognizerEvent::Final(text));
+                    return Ok(RecognizerEvent::Final(transcript));
                 }
                 Some(Ok(Event::SpeechStart | Event::SpeechEnd)) => {}
                 Some(Ok(Event::Error { message })) => {

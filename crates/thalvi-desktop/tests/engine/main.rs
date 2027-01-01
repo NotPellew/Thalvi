@@ -361,8 +361,7 @@ impl Rig {
     }
 
     async fn finals(&self, text: &str) {
-        self.server
-            .emit(Ok(RecognizerEvent::Final(text.to_owned())));
+        self.server.emit(Ok(RecognizerEvent::Final(text.into())));
         settle().await;
     }
 

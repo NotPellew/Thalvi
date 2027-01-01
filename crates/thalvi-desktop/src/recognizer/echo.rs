@@ -183,7 +183,7 @@ impl Voice {
     fn end(&mut self) -> Option<RecognizerEvent> {
         self.open
             .take()
-            .map(|stretch| RecognizerEvent::Final(word(stretch)))
+            .map(|stretch| RecognizerEvent::Final(word(stretch).into()))
     }
 }
 
@@ -280,7 +280,7 @@ impl RecognizerSession for EchoSession {
         self.touched = true;
         self.finals.extend(self.voice.end().map(text_of));
         let text = self.finals.join(" ");
-        self.answer(Some(RecognizerEvent::Final(text)), false);
+        self.answer(Some(RecognizerEvent::Final(text.into())), false);
         std::future::ready(Ok(()))
     }
 
@@ -347,7 +347,8 @@ impl RecognizerSession for EchoSession {
 
 fn text_of(event: RecognizerEvent) -> String {
     match event {
-        RecognizerEvent::Partial(text) | RecognizerEvent::Final(text) => text,
+        RecognizerEvent::Partial(text) => text,
+        RecognizerEvent::Final(text) => text.text().to_owned(),
         RecognizerEvent::Ended => String::new(),
     }
 }

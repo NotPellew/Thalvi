@@ -18,7 +18,7 @@ use tokio::sync::watch;
 
 use crate::chosen::ChosenSession;
 use crate::frame::{FRAME_SAMPLES, Frame};
-use crate::recognizer::{RecognizerError, RecognizerEvent, RecognizerSession};
+use crate::recognizer::{FinalTranscript, RecognizerError, RecognizerEvent, RecognizerSession};
 use crate::whisper::Launcher;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -51,7 +51,7 @@ fn partial(text: &str) -> RecognizerEvent {
 }
 
 fn the_final(text: &str) -> RecognizerEvent {
-    RecognizerEvent::Final(text.to_owned())
+    RecognizerEvent::Final(text.into())
 }
 
 /// What a scripted backend does with its answer.
@@ -70,12 +70,22 @@ enum Says {
     Fails,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scores {
+    Absent,
+    Valid,
+    Mismatch,
+    OutOfRange,
+}
+
 #[derive(Clone, Copy)]
 struct Plan {
     says: Says,
     hold: Hold,
     /// A buffered backend that can show text before the end does so.
     preview: bool,
+    /// What word confidence scores the realtime scripted backend sends with a final.
+    scores: Scores,
 }
 
 impl Plan {
@@ -83,6 +93,7 @@ impl Plan {
         says: Says::Words,
         hold: Hold::No,
         preview: false,
+        scores: Scores::Absent,
     };
     const HELD: Self = Self {
         hold: Hold::Answer,
@@ -229,7 +240,7 @@ impl Voice {
         }
         let text = self.stretch.join(" ");
         self.stretch.clear();
-        vec![RecognizerEvent::Final(text)]
+        vec![RecognizerEvent::Final(text.into())]
     }
 }
 
@@ -311,6 +322,11 @@ trait Adapter {
     fn detected_length_stop() -> bool {
         false
     }
+
+    /// Whether its scripted backend sends word confidence scores with a realtime final.
+    fn scripted_scores() -> bool {
+        false
+    }
 }
 
 /// An adapter whose session `ChosenSession` can wrap.
@@ -334,6 +350,10 @@ impl<A: Wrap> Adapter for Chosen<A> {
 
     fn words(&self) -> Words {
         self.0.words()
+    }
+
+    fn scripted_scores() -> bool {
+        A::scripted_scores()
     }
 
     async fn open(&self, plan: Plan) -> Opened<Self::Session> {
@@ -513,7 +533,15 @@ struct Dictation {
 /// A streaming capture released by the user, or a buffered one ended, with the backend holding its
 /// answer for a while.
 async fn dictate<A: Adapter>(adapter: &A, said: Said) -> Result<Dictation, String> {
-    let mut opened = adapter.open(Plan::HELD).await;
+    dictate_with(adapter, said, Plan::HELD).await
+}
+
+async fn dictate_with<A: Adapter>(
+    adapter: &A,
+    said: Said,
+    plan: Plan,
+) -> Result<Dictation, String> {
+    let mut opened = adapter.open(plan).await;
     let session = &mut opened.session;
     let mut answers = vec![("opened", Answers::of(session))];
     let heard = if said == Said::Words { "SSS" } else { "" };
@@ -787,6 +815,88 @@ async fn the_session_reports_when_its_final_was_cut_short<A: Adapter>(adapter: &
     Ok(())
 }
 
+fn final_text(events: &[RecognizerEvent]) -> Result<&FinalTranscript, String> {
+    events
+        .iter()
+        .find_map(|event| match event {
+            RecognizerEvent::Final(text) => Some(text),
+            _ => None,
+        })
+        .ok_or_else(|| format!("no final came in {events:?}"))
+}
+
+fn scripted_final<A: Adapter>(adapter: &A) -> Result<String, String> {
+    adapter
+        .words()
+        .one_stretch
+        .into_iter()
+        .rev()
+        .find_map(|event| match event {
+            RecognizerEvent::Final(text) => Some(text.text().to_owned()),
+            _ => None,
+        })
+        .ok_or_else(|| format!("{} has no scripted final", adapter.name()))
+}
+
+async fn a_valid_word_score_list_is_carried_with_the_final<A: Adapter>(adapter: &A) -> Check {
+    let planned = Plan {
+        scores: Scores::Valid,
+        ..Plan::HELD
+    };
+    let dictation = dictate_with(adapter, Said::Words, planned).await?;
+    let text = final_text(&dictation.events)?;
+    let expected = scripted_final(adapter)?;
+    ensure!(
+        text.text() == expected,
+        "the final text was {:?}, expected {expected:?}",
+        text.text()
+    );
+    if A::scripted_scores() {
+        ensure!(
+            text.scores() == Some(&[0.9, 0.8, 0.7][..]),
+            "the final carried scores {:?}, expected one score per word",
+            text.scores()
+        );
+    } else {
+        ensure!(
+            text.scores().is_none(),
+            "the final carried scores {:?} from a session that has none",
+            text.scores()
+        );
+    }
+    Ok(())
+}
+
+async fn invalid_word_score_lists_are_dropped<A: Adapter>(adapter: &A) -> Check {
+    if !A::scripted_scores() {
+        return Ok(());
+    }
+    let expected = scripted_final(adapter)?;
+    for (case, scores) in [
+        ("no list", Scores::Absent),
+        ("words that differ", Scores::Mismatch),
+        ("a score outside 0 to 1", Scores::OutOfRange),
+    ] {
+        let planned = Plan {
+            scores,
+            ..Plan::HELD
+        };
+        let dictation = dictate_with(adapter, Said::Words, planned).await?;
+        let text = final_text(&dictation.events)?;
+        ensure!(
+            text.text() == expected,
+            "{case}: the final text was {:?}, expected {expected:?}",
+            text.text()
+        );
+        ensure!(
+            text.scores().is_none(),
+            "{case}: the final carried scores {:?}",
+            text.scores()
+        );
+    }
+    Ok(())
+}
+
 async fn a_release_finishes_what_was_said<A: Adapter>(adapter: &A) -> Check {
     for (said, case, mut expected) in [
         (Said::Words, "words", adapter.words().one_stretch),
@@ -963,6 +1073,20 @@ async fn rows<A: Adapter>(adapter: &A) -> Report {
             Applies::Every,
             "the session reports a cut-short final",
             the_session_reports_when_its_final_was_cut_short(adapter),
+        )
+        .await;
+    report
+        .row(
+            Applies::Every,
+            "a valid word score list is carried with the final",
+            a_valid_word_score_list_is_carried_with_the_final(adapter),
+        )
+        .await;
+    report
+        .row(
+            Applies::Every,
+            "invalid word score lists are dropped",
+            invalid_word_score_lists_are_dropped(adapter),
         )
         .await;
     report

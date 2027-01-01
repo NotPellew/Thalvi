@@ -256,7 +256,7 @@ impl RecognizerSession for OpenAiSession {
                         if let Some(dropped) = cleaned.dropped {
                             whole_clip::record(&metrics, dropped, "openai_upload");
                         }
-                        let _ = sender.send(Ok(RecognizerEvent::Final(cleaned.text)));
+                        let _ = sender.send(Ok(RecognizerEvent::Final(cleaned.text.into())));
                     }
                     Err(error) => {
                         let _ = sender.send(Err(failure(&speech, &error)));
