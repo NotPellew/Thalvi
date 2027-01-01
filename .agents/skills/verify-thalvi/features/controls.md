@@ -4,12 +4,13 @@ The user can pause and resume listening, start a capture with a hold key, and
 cancel any capture; the overlay at the top of the screen shows a capture while
 it runs and hides when Thalvi is idle or paused.
 
-Spec: `.github/scripts/e2e-linux` (Hyprland, `e2e/hyprland/interrupts`) covers pause, a sound server restart while idle, cancel during a hold and while the final is awaited, and a clean quit. Toggle, the Settings switch, Copy audio and Record audio remain manual.
+Spec: `.github/scripts/e2e-linux` (Hyprland, `e2e/hyprland/interrupts`) covers pause, a sound server restart while idle, cancel during a hold and while the final is awaited, and a clean quit. Toggle, the Settings switch, Copy audio and Record audio remain manual. So does everything under [Keys on GNOME](#keys-on-gnome): the shortcut tests in `thalvi-desktop` answer as GNOME's portal does but press no key.
 
 ## Sub-features
 
 - `controls-pause` pause closes the microphone and drops a running capture; resume reopens it; toggle flips between them.
 - `controls-hold` holding the dictate key (F9) captures while it is down; Write has no default key.
+- `controls-gnome-keys` on GNOME the user sets the keys up once in GNOME's dialog; they then work like the keys elsewhere, also after a restart.
 - `controls-audio` the Record audio key (F10) records while held, then pastes a WAV into the window bound at key-down, or only copies it for terminals, skipped apps or with paste off.
 - `controls-cancel` cancel ends a capture without delivering anything.
 - `controls-overlay` the overlay shows the live wave during a capture, a label while loading or working, and **FAILED** or **NOT SENT** with a reason on failure.
@@ -18,6 +19,7 @@ Spec: `.github/scripts/e2e-linux` (Hyprland, `e2e/hyprland/interrupts`) covers p
 
 - Tray: **Pause listening** / **Resume listening**, **Cancel capture**, **Settings…**, **Quit**. The rig has no tray; `ctl` sends the same requests.
 - Default keys: Dictate and Record audio, F9 and F10 on Hyprland, Alt+Z and Alt+X on Windows; Settings → **Listening & keys** → **Keys**.
+- GNOME: the same F9 and F10, after **Set up keys in GNOME…** in that list. GNOME's own Settings changes them under Apps → Thalvi → Global Shortcuts.
 - Settings → **Listening & keys** → **Right now** → **Listening** switch.
 - Spoken ending **never mind** cancels a wake capture.
 
@@ -32,6 +34,25 @@ Preconditions:
 - **Hold.** Take `$H shot $R base`, count `desktop_transcription_ready` in `$MET`, then `$H ctl $R hold-start` and `$H burst $R hold 12 0.03`. Wait under `timeout 10` for a new ready event; `ctl state` shows `capturing`, overlay `listening`, and the frames show the overlay at top centre.
 - **Cancel.** `$H ctl $R cancel` replies `took_effect: true`, then **always** `$H ctl $R hold-end` (it replies `No capture is being taken.` and still releases the simulated key).
 - **Proof.** A new `desktop_capture_flow` with `outcome: cancelled`, `source: microphone`; `$R/out/typed.txt` unchanged; `ctl state` back to `listening`, overlay `hidden`.
+
+### Keys on GNOME
+
+A `$H up "$R" --gnome --offline --size 1280x900 --models ...` run (see [desktop.md](../desktop.md)) with no config, so no key is set up. Start the app with `$H app-start "$R" BIN --hosted --env APPIMAGE=/home/rig/app-bin`: the portal gives keys only to a caller it can identify, and Thalvi writes an app menu entry only for an AppImage. `G` is `$H gnome "$R"`.
+
+- **Before.** `$H ctl "$R" show`, then focus the window with `G down Alt_L`, `G key Tab`, `G up Alt_L`. Tab to **Listening & keys** and on to the **Keys** list. Both rows end in **not set up**, and holding F9 with `G down F9` starts nothing.
+- **Set up.** Press **Set up keys in GNOME…**. `G windows` lists **Add Keyboard Shortcuts** with one line per row. Choose **Add** with `Tab` three times and `Return`. The rows change to **set in GNOME**, and `$R/home/.local/share/applications/thalvi.desktop` exists.
+- **Hold.** Set the clipboard with `G clip-set cleared`. Then `G down F9`, wait for a new `desktop_transcription_ready` in `$MET`, `say` a clip, wait for its `played NAME` in `$R/out/mic.log`, and `G up F9`. `G clip` prints the words. `$MET` has `shortcuts_session`, `shortcuts_bind` and `shortcuts_key` with `outcome: ok`, and one `desktop_hold_end` with `released`.
+- **Restart.** `app-stop`, then `app-start` as before. `G windows` never lists the dialog, and Hold passes again.
+- **Change a row.** Set Key 1 to **Toggle**. GNOME asks again; `Escape` leaves **GNOME gave Thalvi no keys, because its dialog was closed without Add.** and the button. Set up again, then one `G key F9` starts and the next one ends the dictation.
+- **Release with Shift down.** Hold F9, speak, then `G down Shift_L`, `G up F9`, `G up Shift_L`. GNOME reports no release. The words arrive about 3 s after the repeats stopped, `ctl state` leaves `capturing`, and `shortcuts_key` says `lost`. The same goes for the overview: tap `Super_L` during the hold and let F9 go there.
+- **Press again after a lost release.** Release with Shift down again, `$H ctl "$R" cancel` within 3 s, and hold F9 at once. It dictates.
+- **Let the modifier go first.** Add a Hold row on Ctrl+Alt+D and choose **Add**. Hold it, speak, and release Ctrl before D. The words arrive about 1 s later and `shortcuts_key` says `lost`. Tap it for 0.1 s with Ctrl up first: the capture ends about 1.5 s later.
+- **Tap a Toggle twice, modifier first.** Set that row to **Toggle**. Tap it with Ctrl up first, wait 1.2 s and tap it the same way: the second tap ends the dictation.
+- **Stall GNOME Shell.** Hold F9, `say` a clip and, while it plays, pause the shell with `$H hosted "$R" bash -c 'P=$(pgrep -x gnome-shell); kill -STOP $P; sleep .3; kill -CONT $P'`. The late key repeat splits the hold once (known limit): the clipboard has only the words before the pause, the overlay adds **A dictation is already running, so pressing the key started nothing.** to **Copied**, and `$MET` has one `desktop_hold_start` with `ok` and one `refused`. More of them mean that every repeat counts as a press. The overlay state in `ctl state` shows only `delivered`, so take a `shot` right after the pause.
+- **Key repeat off.** `$H hosted "$R" gsettings set org.gnome.desktop.peripherals.keyboard repeat false`. A 5 s F9 hold lasts until its release. After a release with Shift down nothing tells that the key is up, so the hold lasts until the next press, **Cancel** or a capture limit. Set it back to `true`.
+- **Change in GNOME.** **Change in GNOME…** names the page on GNOME 50, which has no dialog for it. Open it with `$H hosted "$R" env -u GSETTINGS_BACKEND gnome-control-center applications thalvi` (with the rig's keyfile backend the page lacks **Global Shortcuts**). A key set or cleared there shows in Thalvi's list at once and works.
+- **Lose the portal.** During a hold, end `/usr/libexec/xdg-desktop-portal` with `$H hosted`. The hold ends, the list says **GNOME stopped reporting Thalvi's keys.** and **Set up keys in GNOME…** brings the keys back without a dialog. Repeat with `xdg-desktop-portal-gnome`.
+- **Lock.** `G lock` during a hold. Nothing is delivered, and after `G unlock` Hold passes again.
 
 ### Record audio
 

@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::Serialize;
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::history::{Entry, Outcome};
-use thalvi_desktop::host::PasteKeys;
+use thalvi_desktop::host::{KeyGrant, PasteKeys};
 use thalvi_desktop::metrics::Dictation;
 
 /// Values that show every form a type can take in a message.
@@ -67,11 +67,23 @@ impl Sample for String {
     }
 }
 
+impl Sample for bool {
+    fn samples() -> Vec<Self> {
+        vec![false, true]
+    }
+}
+
 impl<T: Sample> Sample for Option<T> {
     fn samples() -> Vec<Self> {
         std::iter::once(None)
             .chain(T::samples().into_iter().map(Some))
             .collect()
+    }
+}
+
+impl<T: Sample> Sample for Vec<T> {
+    fn samples() -> Vec<Self> {
+        vec![Self::new(), T::samples()]
     }
 }
 
@@ -83,8 +95,9 @@ impl Sample for Dictation {
 
 sample!(CaptureRoute { Self::Paste, Self::Write, Self::Submit, Self::Task, Self::Control });
 sample!(Outcome { Self::Accepted, Self::Cancelled, Self::Failed });
-sample!(Entry { Self { id, timestamp_ms, text, target, route, outcome, cleanup, corrected, dictation } });
+sample!(Entry { Self { id, timestamp_ms, text, target, route, outcome, cleanup, corrected, length_stop, dictation } });
 sample!(PasteKeys { Self::NotOffered, Self::Offered { problem } });
+sample!(KeyGrant { Self::NotSetUp, Self::Asking, Self::Granted { triggers }, Self::Failed { reason } });
 
 /// The TypeScript that checks the samples of `T` against `name` in `contract.ts`.
 fn typescript<T: Sample + Serialize>(name: &'static str) -> (&'static str, String) {
@@ -104,6 +117,7 @@ fn the_samples_settings_is_checked_against_are_what_the_app_sends() {
     let messages = [
         typescript::<Entry>("HistoryEntry"),
         typescript::<PasteKeys>("PasteKeysState"),
+        typescript::<KeyGrant>("KeyGrant"),
     ];
     let current = messages
         .iter()

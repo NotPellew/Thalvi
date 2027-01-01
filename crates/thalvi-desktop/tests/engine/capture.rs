@@ -57,6 +57,106 @@ async fn the_microphone_level_follows_the_capture_frames_and_is_zero_outside_it(
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_capture_keeps_the_servers_cut_short_mark_until_the_caller_takes_it() {
+    struct Final {
+        marked: bool,
+        text: &'static str,
+    }
+    struct Case {
+        name: &'static str,
+        finals: &'static [Final],
+        delivered: &'static str,
+        marked: bool,
+    }
+    let cases = [
+        Case {
+            name: "unflagged",
+            finals: &[Final {
+                marked: false,
+                text: "live words",
+            }],
+            delivered: "live words",
+            marked: false,
+        },
+        Case {
+            name: "flagged",
+            finals: &[Final {
+                marked: true,
+                text: "live words",
+            }],
+            delivered: "live words",
+            marked: true,
+        },
+        Case {
+            name: "flagged then unflagged",
+            finals: &[
+                Final {
+                    marked: true,
+                    text: "first phrase",
+                },
+                Final {
+                    marked: false,
+                    text: "live words",
+                },
+            ],
+            delivered: "first phrase live words",
+            marked: true,
+        },
+        Case {
+            name: "unflagged then flagged",
+            finals: &[
+                Final {
+                    marked: false,
+                    text: "first phrase",
+                },
+                Final {
+                    marked: true,
+                    text: "live words",
+                },
+            ],
+            delivered: "first phrase live words",
+            marked: true,
+        },
+    ];
+    LocalSet::new()
+        .run_until(async {
+            for Case {
+                name,
+                finals,
+                delivered,
+                marked: expected,
+            } in cases
+            {
+                let (mut rig, mut engine, mut frames) = Rig::new("{}");
+                let task = tokio::task::spawn_local(async move {
+                    assert_eq!(engine.listen(&mut frames).await.unwrap(), WakeTrigger::Key);
+                    let Captured::Finishing(step) = engine.capture(&mut frames, None).await else {
+                        panic!("a paste is finished outside the capture");
+                    };
+                    let Settled { outcome, .. } =
+                        step.finish(frames.locked(), || engine.end_capture()).await;
+                    let marked = engine.take_length_stop();
+                    let again = engine.take_length_stop();
+                    engine.finish().await;
+                    (outcome, marked, again)
+                });
+                rig.hold().await;
+                rig.release(320).await;
+                for (index, final_) in finals.iter().enumerate() {
+                    rig.server.length_stop(final_.marked);
+                    rig.server.behind(index + 1 < finals.len());
+                    rig.finals(final_.text).await;
+                }
+                let (outcome, marked, again) = finished(task).await;
+                assert_eq!(outcome, accepted(CaptureRoute::Paste, delivered), "{name}");
+                assert_eq!(marked, expected, "{name}");
+                assert!(!again, "{name}: the mark is taken once");
+            }
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_buffered_wake_capture_uploads_only_after_enough_voice() {
     // Three 80 ms voiced frames are the 240 ms a whole-clip call needs; quiet speech needs
     // longer for the normal detector to count three frames.

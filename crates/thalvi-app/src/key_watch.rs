@@ -2,20 +2,78 @@
 
 use std::sync::Arc;
 
+use tauri::{AppHandle, Emitter, Manager};
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::Delivery;
-use thalvi_desktop::host::{Desktop, HoldSource, HoldWatch, HostError};
+use thalvi_desktop::host::{
+    Desktop, HoldSource, HoldWatch, HostError, InputCall, KeyReport, KeyRequest,
+};
+use thalvi_desktop::metrics::{Event, RecordKinds, Recorder};
+use thalvi_desktop::sync::locked;
 
+use crate::app::AppState;
 use crate::runner::{Control, EngineLink};
+
+/// Carries a [`KeyGrant`](thalvi_desktop::host::KeyGrant) to the settings window.
+const KEY_GRANT_EVENT: &str = "thalvi://key-grant";
 
 /// What watching the hold keys came to.
 #[derive(Default)]
 pub(crate) struct Held {
     pub(crate) watch: Option<HoldWatch>,
-    /// Why this desktop offers no hold key, for Settings.
-    pub(crate) unavailable: Option<&'static str>,
     /// What the user is told when the desktop refused the keys.
     pub(crate) refusal: Option<String>,
+}
+
+impl AppState {
+    pub(crate) fn watch_keys(
+        &self,
+        config: &DesktopConfig,
+        request: KeyRequest,
+        keeping: bool,
+    ) -> Held {
+        let saves = Arc::clone(&self.saves);
+        watch_hold_keys(
+            config,
+            &self.link,
+            &self.delivery,
+            request,
+            move || saves.config().recordings,
+            keeping,
+        )
+    }
+
+    /// Watches the hold keys of the config in use from now on, in place of any earlier watch, and
+    /// tells the user when the desktop refuses them.
+    pub(crate) fn start_keys(&self, request: KeyRequest) {
+        self.saves.in_use(|config| {
+            let mut watch = locked(&self.hold_watch);
+            let held = self.watch_keys(config, request, false);
+            *watch = held.watch;
+            if let Some(notice) = held.refusal {
+                self.link.send(Control::HoldKeyFailed(notice));
+            }
+        });
+    }
+
+    /// Opens the desktop's own dialog to change the hold keys; false when it has none.
+    pub(crate) fn change_keys(&self) -> bool {
+        locked(&self.hold_watch)
+            .as_ref()
+            .is_some_and(HoldWatch::configure)
+    }
+}
+
+/// Carries what the desktop granted of Thalvi's keys to the settings window.
+pub(crate) fn follow_key_grant(app: &AppHandle) {
+    let mut grants = app.state::<AppState>().link.key_grant.subscribe();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while grants.changed().await.is_ok() {
+            let grant = grants.borrow_and_update().clone();
+            let _ = handle.emit(KEY_GRANT_EVENT, grant);
+        }
+    });
 }
 
 /// Starts watching the changed keys before `write` saves them, so that a desktop that refuses
@@ -86,7 +144,6 @@ fn command_registration(source: Result<HoldSource, HostError>, keeping: bool) ->
             refusal: Some(format!(
                 "Desktop control is unavailable. {reason} The Control key works once that is fixed and the desktop reloads its config."
             )),
-            ..Held::default()
         },
         Ok(HoldSource::Refused { reason, .. }) | Err(reason) => Held {
             refusal: Some(format!("Desktop control is unavailable. {reason}")),
@@ -96,22 +153,28 @@ fn command_registration(source: Result<HoldSource, HostError>, keeping: bool) ->
 }
 
 /// Starts reporting the hold and write keys to the engine where the desktop lets the app see
-/// them, by a hook or binds of its own. Where the desktop offers no hold key, Settings says so and
-/// nothing looks like an error; where the desktop refuses, the refusal says so in plain words, and
-/// the rest of the app goes on. `keeping` says that the keys in use stay when the desktop refuses.
+/// them, by a hook, binds or shortcuts of its own. Where the desktop first needs the user to set
+/// the keys up, Settings says so and nothing looks like an error; where the desktop refuses, the
+/// refusal says so in plain words, and the rest of the app goes on. `keeping` says that the keys in
+/// use stay when the desktop refuses. `recordings` reads which metrics are on now.
 pub(crate) fn watch_hold_keys(
     config: &DesktopConfig,
     link: &EngineLink,
     delivery: &Arc<Delivery<Desktop>>,
+    request: KeyRequest,
+    recordings: impl Fn() -> RecordKinds + Send + Sync + 'static,
     keeping: bool,
 ) -> Held {
     let delivery = Arc::clone(delivery);
     let input = link.hold_input();
     let binds = config.keys.clone();
     let control = link.control.clone();
+    let problems = link.hold_problems();
+    let grants = link.key_grant.clone();
     held(
         Desktop::watch_hold_keys(
             &config.keys,
+            request,
             move |row, change| {
                 if let Some(bind) = binds.get(row) {
                     input.apply(row, bind, change);
@@ -124,10 +187,29 @@ pub(crate) fn watch_hold_keys(
                 let delivery = Arc::clone(&delivery);
                 tauri::async_runtime::spawn(async move { delivery.enter_pressed().await });
             },
-            link.hold_problems(),
+            move |report| match report {
+                KeyReport::Hold(report) => problems(report),
+                KeyReport::Grant(grant) => {
+                    grants.send_replace(Some(grant));
+                }
+                KeyReport::Call(call) => record(recordings(), &call),
+            },
         ),
         keeping,
     )
+}
+
+fn record(kinds: RecordKinds, call: &InputCall) {
+    if kinds.metrics
+        && let Ok(recorder) = Recorder::per_user(kinds)
+    {
+        recorder.metric(
+            Event::HostCall,
+            call.outcome,
+            Some(call.latency),
+            serde_json::json!({"call": call.name}),
+        );
+    }
 }
 
 fn held(source: Result<HoldSource, HostError>, keeping: bool) -> Held {
@@ -138,17 +220,13 @@ fn held(source: Result<HoldSource, HostError>, keeping: bool) -> Held {
         },
         Ok(HoldSource::Unavailable(reason)) => {
             println!("{reason}");
-            Held {
-                unavailable: Some(reason),
-                ..Held::default()
-            }
+            Held::default()
         }
         Ok(HoldSource::Refused { reason, watch }) if !keeping => Held {
             watch: Some(watch),
             refusal: Some(format!(
                 "{reason} The hold keys work once that is fixed and the desktop reloads its config; the wake word still works meanwhile."
             )),
-            ..Held::default()
         },
         Ok(HoldSource::Refused { reason, .. }) => held(Err(reason), keeping),
         Err(error) => Held {
@@ -184,13 +262,12 @@ mod tests {
     #[test]
     fn only_a_refused_hold_key_is_told_as_a_refusal() {
         const RESTART: &str = "Hook refused. Dictating by holding a key does not work until Thalvi is restarted or another key is set; the wake word still works.";
-        // (what the desktop said, whether keys are in use, refusal told, watching, why unavailable)
+        // (what the desktop said, whether keys are in use, refusal told, watching)
         type Case = (
             Result<HoldSource, HostError>,
             bool,
             Option<&'static str>,
             bool,
-            Option<&'static str>,
         );
         let refused = || Err(HostError::Unsupported("Hook refused.".to_owned()));
         assert_eq!(
@@ -205,29 +282,25 @@ mod tests {
                 false,
                 None,
                 true,
-                None,
             ),
             (
                 Ok(HoldSource::Unavailable("No release events.")),
                 false,
                 None,
                 false,
-                Some("No release events."),
             ),
-            (refused(), false, Some(RESTART), false, None),
+            (refused(), false, Some(RESTART), false),
             (
                 refused(),
                 true,
                 Some("Hook refused. The keys that were set before still work."),
                 false,
-                None,
             ),
         ];
-        for (source, keeping, told, watching, unavailable) in cases {
+        for (source, keeping, told, watching) in cases {
             let held = held(source, keeping);
             assert_eq!(held.refusal.as_deref(), told);
             assert_eq!(held.watch.is_some(), watching);
-            assert_eq!(held.unavailable, unavailable);
         }
     }
 
@@ -331,7 +404,6 @@ mod tests {
                             .is_none()
                             .then(|| HoldWatch::new(Named(Arc::clone(&log), "new"))),
                         refusal: refusal.map(str::to_owned),
-                        ..Held::default()
                     }
                 },
                 || {

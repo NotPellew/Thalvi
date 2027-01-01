@@ -2,13 +2,14 @@
 
 use std::future::Future;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use crate::device::{Device, Fallback, Step};
 use crate::frame::Frame;
 use crate::local::{LocalRecognizer, LocalSession, ModelSource, SpeechModel, SpeechStream};
 use crate::metrics::Recorder;
 use crate::recognizer::{Recognizer, RecognizerError, RecognizerEvent, SpeechSource};
+use crate::sync::locked;
 use crate::whisper::ProcessLauncher;
 
 use super::{Adapter, Counters, Hold, Opened, Plan, Says, Voice, Wrap};
@@ -30,9 +31,7 @@ impl ModelSource for Source {
         _step: impl Fn(Step) + Send + Sync,
     ) -> impl Future<Output = Result<Model, RecognizerError>> + Send {
         std::future::ready(
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+            locked(&self.0)
                 .take()
                 .ok_or_else(|| RecognizerError::said("The scripted model loads once.")),
         )

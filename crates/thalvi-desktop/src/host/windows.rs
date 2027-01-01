@@ -15,16 +15,17 @@ mod win32;
 
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::{
     App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, HoldReport, HoldSource, Host,
-    HostError, Linking, MAYBE_PASTED, PasteText, Reference, RequestServer, Restored, ShellCheck,
-    WebUrl, WindowApp,
+    HostError, KeyReport, KeyRequest, Linking, MAYBE_PASTED, PasteText, Reference, RequestServer,
+    Restored, ShellCheck, WebUrl, WindowApp,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
+use crate::sync::locked;
 pub use announce::status_announcer;
 use clipboard::dictation;
 pub(crate) use helper::{memory_held, return_freed_memory, spawn_helper};
@@ -381,10 +382,11 @@ impl Windows {
     /// [`HostError::Unsupported`] when Windows refuses the keyboard hook.
     pub fn watch_hold_keys(
         keys: &[KeyBind],
+        _request: KeyRequest,
         on_change: impl Fn(usize, HoldChange) + Send + 'static,
         on_list_key: impl Fn(ListKey) + Send + 'static,
         on_enter: impl Fn() + Send + 'static,
-        _on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
+        _on_report: impl Fn(KeyReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         win32::watch_hold_keys(
             keys.to_vec(),
@@ -457,7 +459,7 @@ impl<A: Win32> Windows<A> {
     }
 
     fn pending(&self) -> std::sync::MutexGuard<'_, Option<Pending>> {
-        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.pending)
     }
 
     fn set_copy(&self, clips: &[Clip]) -> Result<u32, HostError> {

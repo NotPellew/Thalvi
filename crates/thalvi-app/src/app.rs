@@ -21,12 +21,13 @@ use thalvi_desktop::draft::Drafts;
 use thalvi_desktop::feed::{Clip, FeedEnd};
 use thalvi_desktop::history;
 use thalvi_desktop::hold::{Action, KeyBind};
-use thalvi_desktop::host::{Desktop, HoldWatch, Host, RequestServer, refusal};
+use thalvi_desktop::host::{Desktop, HoldWatch, Host, KeyRequest, RequestServer, refusal};
 use thalvi_desktop::keyring::{self, Keyring};
 use thalvi_desktop::learn::Learning;
 use thalvi_desktop::metrics::{Event, Recorder};
 use thalvi_desktop::models::{CatalogHead, ModelStore, SpeechDownloads};
 use thalvi_desktop::speech_device::SpeechDevices;
+use thalvi_desktop::sync::locked;
 use thalvi_desktop::wake::HeadModel;
 use tokio::sync::watch;
 
@@ -35,7 +36,7 @@ use crate::build::{self, BuildKind};
 use crate::client;
 use crate::commands;
 use crate::exit;
-use crate::key_watch::{replace_command, save_keys, watch_command, watch_hold_keys};
+use crate::key_watch::{follow_key_grant, replace_command, save_keys, watch_command};
 use crate::launch::{Launch, relaunch_shows_settings};
 use crate::menu_entry::{self, MenuEntry};
 use crate::model_switch::ModelSwitch;
@@ -83,14 +84,11 @@ impl SyncedConfig {
     }
 
     pub(crate) fn config(&self) -> DesktopConfig {
-        self.current
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        locked(&self.current).clone()
     }
 
     pub(crate) fn set(&self, config: &DesktopConfig) {
-        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = config.clone();
+        *locked(&self.current) = config.clone();
     }
 
     /// Builds a settings form from the config read under the save lock, then validates, writes and
@@ -107,7 +105,7 @@ impl SyncedConfig {
             &dyn Fn() -> Result<(), String>,
         ) -> Result<(), String>,
     ) -> Result<(T, bool), String> {
-        let _save = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _save = locked(&self.lock);
         let current = self.config();
         let (value, settings) = form(&current)?;
         let Some(settings) = settings else {
@@ -120,8 +118,14 @@ impl SyncedConfig {
         Ok((value, true))
     }
 
+    /// Runs `act` on the config in use, under the save lock, so no save changes it meanwhile.
+    pub(crate) fn in_use(&self, act: impl FnOnce(&DesktopConfig)) {
+        let _save = locked(&self.lock);
+        act(&self.config());
+    }
+
     fn remember(&self, change: impl FnOnce(&mut DesktopConfig)) -> Result<(), String> {
-        let _save = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _save = locked(&self.lock);
         let mut config = self.config();
         change(&mut config);
         self.store.save_switches(&config)?;
@@ -132,7 +136,7 @@ impl SyncedConfig {
     /// Runs `act` on the config saved now, under the save lock, when it selects catalog `head`
     /// for the dictation wake word; a download of a head it does not select acts on nothing.
     pub(crate) fn wake_head_downloaded(&self, head: CatalogHead, act: impl FnOnce(&DesktopConfig)) {
-        let _save = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _save = locked(&self.lock);
         let config = self.config();
         if config.wake.capture().model == HeadModel::Catalog(head) {
             act(&config);
@@ -177,7 +181,7 @@ impl ActiveDownloads {
     ) -> Result<T, Stopped> {
         let mut quitting = self.quitting.subscribe();
         let _guard = {
-            let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut active = locked(&self.active);
             if *quitting.borrow() {
                 return Err(Stopped::Quitting);
             }
@@ -192,10 +196,7 @@ impl ActiveDownloads {
             cancels: &self.cancels,
             name,
         };
-        let mut cancelled = self
-            .cancels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let mut cancelled = locked(&self.cancels)
             .entry(name.to_owned())
             .or_insert_with(|| watch::channel(false).0)
             .subscribe();
@@ -209,16 +210,12 @@ impl ActiveDownloads {
 
     /// Whether any command download is running now.
     pub(crate) fn has_active(&self) -> bool {
-        *self.active.lock().unwrap_or_else(PoisonError::into_inner) > 0
+        *locked(&self.active) > 0
     }
 
     /// Asks every running download called `name` to stop now.
     pub(crate) fn cancel(&self, name: &str) {
-        let cancel = self
-            .cancels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(name);
+        let cancel = locked(&self.cancels).remove(name);
         if let Some(cancel) = cancel {
             cancel.send_replace(true);
         }
@@ -226,13 +223,13 @@ impl ActiveDownloads {
 
     /// Signals every running command download to cancel now.
     fn begin_quit(&self) {
-        let _active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let _active = locked(&self.active);
         self.quitting.send_replace(true);
     }
 
     /// Waits up to `timeout` for every cancelled download future (and its partial file) to drop.
     fn wait_drained(&self, timeout: Duration) {
-        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut active = locked(&self.active);
         let deadline = Instant::now() + timeout;
         while *active > 0 {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
@@ -257,7 +254,7 @@ struct ActiveDownloadGuard<'a> {
 
 impl Drop for ActiveDownloadGuard<'_> {
     fn drop(&mut self) {
-        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut active = locked(self.active);
         *active = active.saturating_sub(1);
         if *active == 0 {
             self.drained.notify_all();
@@ -274,7 +271,7 @@ struct NamedDownloadGuard<'a> {
 
 impl Drop for NamedDownloadGuard<'_> {
     fn drop(&mut self) {
-        let mut cancels = self.cancels.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cancels = locked(self.cancels);
         if cancels
             .get(self.name)
             .is_some_and(|cancel| cancel.receiver_count() == 0)
@@ -287,7 +284,7 @@ impl Drop for NamedDownloadGuard<'_> {
 /// What the commands and the tray menu reach.
 pub struct AppState {
     pub link: EngineLink,
-    saves: SyncedConfig,
+    pub(crate) saves: Arc<SyncedConfig>,
     pub overlay: Overlay,
     pub speech_downloads: SpeechDownloads,
     pub(crate) downloads: Arc<ActiveDownloads>,
@@ -321,9 +318,8 @@ pub struct AppState {
     /// Answers requests from outside, such as status bars and agents, until the app quits.
     request_server: Mutex<Option<RequestServer>>,
     /// Reports the hold key where the app sees the keyboard itself; empty elsewhere.
-    hold_watch: Mutex<Option<HoldWatch>>,
+    pub(crate) hold_watch: Mutex<Option<HoldWatch>>,
     command_watch: Mutex<Option<HoldWatch>>,
-    hold_unavailable: Option<&'static str>,
     /// Asks for update checks and tells what the update is doing.
     pub updates: Updates,
     /// What kind of build this is; a test build guards the menu and login entries.
@@ -422,10 +418,6 @@ impl AppState {
                 },
             },
         )?;
-        let mut held = watch_hold_keys(&config, &link, &delivery, false);
-        if let Some(notice) = held.refusal.take() {
-            link.send(Control::HoldKeyFailed(notice));
-        }
         let mut command_held = watch_command(&config, &link, false);
         if let Some(notice) = command_held.refusal.take() {
             link.send(Control::CommandKeyFailed(notice));
@@ -435,7 +427,7 @@ impl AppState {
         let state = Self {
             command_watch: Mutex::new(command_watch),
             link,
-            saves: SyncedConfig::new(store, config.clone()),
+            saves: Arc::new(SyncedConfig::new(store, config.clone())),
             overlay: Overlay::default(),
             speech_downloads: SpeechDownloads::default(),
             model_switch: ModelSwitch::default(),
@@ -455,8 +447,7 @@ impl AppState {
             login_problem: Mutex::new(None),
             menu_problem: Mutex::new(None),
             request_server: Mutex::new(None),
-            hold_watch: Mutex::new(held.watch),
-            hold_unavailable: held.unavailable,
+            hold_watch: Mutex::new(None),
             updates,
             build: build::kind(running),
             restarting: AtomicBool::new(false),
@@ -477,12 +468,6 @@ impl AppState {
     #[must_use]
     pub fn config(&self) -> DesktopConfig {
         self.saves.config()
-    }
-
-    /// Whether the system theme is dark, for a preview to use the live overlay's palette.
-    #[must_use]
-    pub(crate) fn is_dark(&self) -> bool {
-        self.dark.load(Ordering::SeqCst)
     }
 
     pub(crate) fn set_dark(&self, dark: bool) {
@@ -534,23 +519,17 @@ impl AppState {
             None
         };
         let keys_changed = current.keys != config.keys;
-        let mut watch = self
-            .hold_watch
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut watch = locked(&self.hold_watch);
         save_keys(
             &mut watch,
             keys_changed,
-            |keeping| watch_hold_keys(config, &self.link, &self.delivery, keeping),
+            |keeping| self.watch_keys(config, KeyRequest::Changed, keeping),
             write,
         )?;
         drop(watch);
         if let Some(next) = command {
             replace_command(
-                &mut self
-                    .command_watch
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner),
+                &mut locked(&self.command_watch),
                 next,
                 &self.link,
                 config.desktop_control,
@@ -562,16 +541,7 @@ impl AppState {
 
     fn unregister_command(&self) {
         self.link.command.enable(false);
-        self.command_watch
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-    }
-
-    /// Why this desktop offers no hold key; `None` where it does.
-    #[must_use]
-    pub fn hold_key_unavailable(&self) -> Option<&'static str> {
-        self.hold_unavailable
+        locked(&self.command_watch).take();
     }
 
     #[must_use]
@@ -585,38 +555,26 @@ impl AppState {
         let problem = startup::restore(registration, self.config().start_at_login, self.build)
             .err()
             .map(|error| error.to_string());
-        *self
-            .login_problem
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = problem;
+        *locked(&self.login_problem) = problem;
     }
 
     /// Why the entry could not be put back on start, if it could not.
     #[must_use]
     pub fn login_problem(&self) -> Option<String> {
-        self.login_problem
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        locked(&self.login_problem).clone()
     }
 
     /// Rewrites the app menu entry if the user wants Thalvi in the menu. A test build never rewrites
     /// the entry, so its start leaves it alone.
     fn restore_menu_entry(&self, entry: &impl MenuEntry) {
         let problem = menu_entry::restore(entry, self.config().show_in_menu, self.build).err();
-        *self
-            .menu_problem
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = problem;
+        *locked(&self.menu_problem) = problem;
     }
 
     /// Why the entry could not be rewritten on start, if it could not.
     #[must_use]
     pub fn menu_problem(&self) -> Option<String> {
-        self.menu_problem
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        locked(&self.menu_problem).clone()
     }
 
     /// Saves the user's choice to start at login. It is written apart from the settings form,
@@ -626,10 +584,7 @@ impl AppState {
     /// Why the config file could not be written.
     pub fn remember_login(&self, on: bool) -> Result<(), String> {
         self.remember(|config| config.start_at_login = on)?;
-        *self
-            .login_problem
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
+        *locked(&self.login_problem) = None;
         Ok(())
     }
 
@@ -639,10 +594,7 @@ impl AppState {
     /// Why the config file could not be written.
     pub fn remember_menu_entry(&self, on: bool) -> Result<(), String> {
         self.remember(|config| config.show_in_menu = on)?;
-        *self
-            .menu_problem
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
+        *locked(&self.menu_problem) = None;
         Ok(())
     }
 
@@ -740,7 +692,6 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
             commands::get_unloaded,
             commands::get_settings,
             commands::set_dark,
-            commands::preview_overlay,
             commands::settings_ready,
             commands::save_settings,
             commands::set_listening,
@@ -748,7 +699,9 @@ fn start(login: bool, config: Option<std::path::PathBuf>) -> Result<(), String> 
             commands::copy_report,
             commands::list_microphones,
             commands::open_recordings,
-            commands::get_hold_key_unavailable,
+            commands::get_key_grant,
+            commands::set_up_keys,
+            commands::change_keys,
             commands::get_app_styles_unavailable,
             commands::get_current_app,
             commands::get_key_defaults,
@@ -836,6 +789,8 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
     } = AppState::start(config, &app.package_info().version, whisper_helpers)?;
     state.restore_login(app);
     state.restore_menu_entry(&menu_entry::System::from_env());
+    // GNOME gives keys only to an app whose menu entry is there and names the program that runs.
+    state.start_keys(KeyRequest::Start);
     start_overlay(app, &state);
     let learning = Arc::clone(&state.learning);
     let handle = app.clone();
@@ -870,6 +825,7 @@ fn setup(app: &AppHandle, config: Option<std::path::PathBuf>) -> Result<(), Stri
             .show(drop);
     }
     follow_engine(app).map_err(|error| error.to_string())?;
+    follow_key_grant(app);
     follow_updates(app);
     run_updates(app, inbox, arrival);
     Ok(())
@@ -955,20 +911,8 @@ impl Restarter for AppRestarter {
             let _ = tauri::async_runtime::spawn_blocking(move || {
                 let state = app.state::<AppState>();
                 // As a quit does: bars read "not running", and Hyprland keeps no binds of ours.
-                drop(
-                    state
-                        .request_server
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take(),
-                );
-                drop(
-                    state
-                        .hold_watch
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take(),
-                );
+                drop(locked(&state.request_server).take());
+                drop(locked(&state.hold_watch).take());
                 state.unregister_command();
                 state.link.wait_stopped();
             })
@@ -999,16 +943,13 @@ fn serve_requests(app: &AppHandle) {
     });
     match listening {
         Ok(requests) => {
-            *app.state::<AppState>()
-                .request_server
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(requests);
+            *locked(&app.state::<AppState>().request_server) = Some(requests);
         }
         Err(error) => println!("{error} The status bar module and the agent commands stay off."),
     }
 }
 
-pub(crate) fn overlay_style(config: &DesktopConfig) -> Arc<thalvi_desktop::theme::Style> {
+fn overlay_style(config: &DesktopConfig) -> Arc<thalvi_desktop::theme::Style> {
     Arc::new(thalvi_desktop::theme::Style::of(config.look).with_color_scheme(config.color_scheme))
 }
 
@@ -1457,21 +1398,9 @@ fn quit(app: &AppHandle) {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         // Bars read "not running" while the microphone and the recognizer close.
-        drop(
-            state
-                .request_server
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
-        );
+        drop(locked(&state.request_server).take());
         // Exiting never drops managed state, and Hyprland keeps binds the app added.
-        drop(
-            state
-                .hold_watch
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
-        );
+        drop(locked(&state.hold_watch).take());
         state.unregister_command();
         state.downloads.begin_quit();
         state.link.quit();

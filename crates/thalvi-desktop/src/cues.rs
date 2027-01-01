@@ -13,6 +13,7 @@ use cpal::{
 };
 
 use crate::audio::InputGate;
+use crate::sync::locked;
 
 /// Peak level of every cue.
 const AMPLITUDE: f64 = 0.15;
@@ -194,7 +195,7 @@ impl Playback {
     }
 
     fn phase(&self) -> MutexGuard<'_, Phase> {
-        self.phase.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.phase)
     }
 
     fn set(&self, next: Phase) {
@@ -259,8 +260,8 @@ impl CueEngine {
 
     /// Attempts to prepare a paused output; a failure is retried by the next cue.
     pub(crate) fn warm_up(&self) {
-        let _turn = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut cache = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let _turn = locked(&self.serial);
+        let mut cache = locked(&self.kept);
         if cache.is_none()
             && let Ok(kept) = self.output.build()
         {
@@ -270,7 +271,7 @@ impl CueEngine {
 
     /// Replaces the kept output, which may have died unnoticed while it was paused.
     pub(crate) fn renew(&self) {
-        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *locked(&self.kept) = None;
         self.warm_up();
     }
 
@@ -285,11 +286,11 @@ impl CueEngine {
     ///
     /// Why the cue could not be played.
     pub fn play(&self, cue: Cue, mic: Mic, called: Instant) -> Result<Option<CueTiming>, CueError> {
-        let _turn = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
+        let _turn = locked(&self.serial);
         let playback = Arc::new(Playback::new(called));
-        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&playback));
+        *locked(&self.last) = Some(Arc::clone(&playback));
         let id = self.output.default_device()?;
-        let mut cache = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cache = locked(&self.kept);
         let (kept, rebuilt) = match cache.take() {
             Some(kept) if kept.id == id && !kept.state.broken.load(Ordering::Acquire) => {
                 (kept, false)
@@ -302,11 +303,7 @@ impl CueEngine {
         }
         let _muted = (mic == Mic::Muted).then(|| Muted::new(&self.gate));
         let rate = kept.speaker.rate();
-        *kept
-            .state
-            .voice
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Voice {
+        *locked(&kept.state.voice) = Some(Voice {
             samples: synthesize(cue, rate),
             position: 0,
             channels: kept.channels,
@@ -321,11 +318,7 @@ impl CueEngine {
         if result.is_err() || paused.is_err() {
             kept.state.broken.store(true, Ordering::Release);
         }
-        *kept
-            .state
-            .voice
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
+        *locked(&kept.state.voice) = None;
         let timing = playback
             .first_sample
             .get()
@@ -341,7 +334,7 @@ impl CueEngine {
 
     /// The most recent cue's first sample, if that cue was called at or after `since`.
     pub(crate) fn timing_since(&self, since: Instant) -> Option<CueTiming> {
-        let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let last = locked(&self.last);
         let playback = last.as_ref()?;
         let &(at, output, rebuilt) = playback.first_sample.get()?;
         (playback.called >= since).then_some(CueTiming {
@@ -353,12 +346,7 @@ impl CueEngine {
 
     /// Cuts the cue that is playing short; `play` then returns `Ok`.
     pub fn stop(&self) {
-        if let Some(playback) = self
-            .last
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-        {
+        if let Some(playback) = locked(&self.last).as_ref() {
             playback.set(Phase::Cancelled);
         }
     }
@@ -483,7 +471,7 @@ where
     device.build_output_stream(
         config,
         move |data: &mut [T], info: &OutputCallbackInfo| {
-            let mut voice = state.voice.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut voice = locked(&state.voice);
             if let Some(voice) = voice.as_mut() {
                 voice.fill(data, info);
             } else {
@@ -492,12 +480,7 @@ where
         },
         move |error| {
             errors.broken.store(true, Ordering::Release);
-            if let Some(voice) = errors
-                .voice
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_ref()
-            {
+            if let Some(voice) = locked(&errors.voice).as_ref() {
                 voice.playback.set(Phase::Failed(error));
             }
         },

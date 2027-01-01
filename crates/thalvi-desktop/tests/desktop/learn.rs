@@ -8,6 +8,7 @@ use thalvi_desktop::learn::{
     Field, FieldEnd, FieldLimit, Learned, Spans, Suggestion, suggestions, watch,
 };
 use thalvi_desktop::metrics::{Event, RecordKinds, Recorder};
+use thalvi_desktop::sync::locked;
 use tokio::sync::{oneshot, watch as tokio_watch};
 
 fn dir(test: &str) -> PathBuf {
@@ -42,10 +43,7 @@ impl FakeField {
 
 impl Field for FakeField {
     fn text(&mut self) -> Result<String, FieldEnd> {
-        let mut shared = self
-            .shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut shared = locked(&self.shared);
         let read = shared.reads.get(shared.taken).cloned();
         shared.taken += 1;
         match read {
@@ -57,10 +55,7 @@ impl Field for FakeField {
 }
 
 fn reads(shared: &Arc<Mutex<Shared>>) -> usize {
-    shared
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .taken
+    locked(shared).taken
 }
 
 struct SpanCase {

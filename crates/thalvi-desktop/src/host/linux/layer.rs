@@ -2,9 +2,10 @@
 //! from shared memory and kept mapped while hidden.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 use crate::host::OverlayEvent;
+use crate::sync::locked;
 
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, Region};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
@@ -139,9 +140,7 @@ impl Layer {
 
     pub fn place(&mut self) {
         self.target = hyprland::focused().and_then(|name| {
-            self.outputs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+            locked(&self.outputs)
                 .iter()
                 .find(|(known, _)| *known == name)
                 .map(|(_, output)| output.clone())
@@ -257,10 +256,7 @@ impl Layer {
     }
 
     fn drain(&mut self) {
-        let guard = self
-            .configures
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let guard = locked(&self.configures);
         for (id, change) in guard.try_iter() {
             if let Some(surface) = self
                 .surfaces
@@ -291,7 +287,7 @@ struct Events {
 
 impl Events {
     fn refresh_outputs(&self, removing: Option<&wl_output::WlOutput>) {
-        *self.outputs.lock().unwrap_or_else(PoisonError::into_inner) = self
+        *locked(&self.outputs) = self
             .output
             .outputs()
             .filter(|output| Some(output) != removing)

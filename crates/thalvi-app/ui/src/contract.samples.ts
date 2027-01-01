@@ -19,6 +19,7 @@ export const HistoryEntry = [
     "outcome": "cancelled",
     "cleanup": "",
     "corrected": "",
+    "length_stop": true,
     "dictation": "2026-12-27/04-21-00"
   },
   {
@@ -38,6 +39,7 @@ export const HistoryEntry = [
     "target": null,
     "route": "submit",
     "outcome": "accepted",
+    "length_stop": true,
     "dictation": "2026-12-27/04-21-00"
   },
   {
@@ -59,6 +61,7 @@ export const HistoryEntry = [
     "outcome": "failed",
     "cleanup": "text",
     "corrected": "text",
+    "length_stop": true,
     "dictation": "2026-12-27/04-21-00"
   }
 ] satisfies Contract.HistoryEntry[];
@@ -80,3 +83,32 @@ export const PasteKeysState = [
     "problem": "text"
   }
 ] satisfies Contract.PasteKeysState[];
+
+export const KeyGrant = [
+  {
+    "kind": "not_set_up"
+  },
+  {
+    "kind": "asking"
+  },
+  {
+    "kind": "granted",
+    "triggers": []
+  },
+  {
+    "kind": "granted",
+    "triggers": [
+      null,
+      "",
+      "text"
+    ]
+  },
+  {
+    "kind": "failed",
+    "reason": ""
+  },
+  {
+    "kind": "failed",
+    "reason": "text"
+  }
+] satisfies Contract.KeyGrant[];

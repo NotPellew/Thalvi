@@ -2,7 +2,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ use crate::engine::{AudioClip, Screen};
 use crate::host::{AudioDelivery, CopyKind, Host, HostError, Restored};
 use crate::metrics::{Event, Metrics, RECORDING_RATE, Recorder, wav};
 use crate::private;
+use crate::sync::locked;
 use tokio::sync::watch;
 
 const LIFETIME: Duration = Duration::from_secs(300);
@@ -182,11 +183,7 @@ impl<H: Host + 'static> Delivery<H> {
                 }
             }
         });
-        let earlier = self
-            .restore
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(restore);
+        let earlier = locked(&self.restore).replace(restore);
         if let Some(earlier) = earlier {
             earlier.abort();
         }

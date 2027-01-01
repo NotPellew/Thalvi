@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ::windows::Win32::Foundation::HWND;
@@ -28,6 +28,7 @@ use ::windows::core::{BOOL, IUnknown, Interface};
 use super::{Hwnd, Win32};
 use crate::host::plain_breaks;
 use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
+use crate::sync::locked;
 
 /// The wait for a focused element after the paste, kept off the paste path.
 const WAIT: Duration = Duration::from_secs(1);
@@ -115,16 +116,13 @@ impl Client {
 static CLIENT: Mutex<Option<Client>> = Mutex::new(None);
 
 fn client() -> Option<Client> {
-    CLIENT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    locked(&CLIENT).clone()
 }
 
 /// Starts or stops the UI Automation thread when learning switches. Only the spawn or the message
 /// happens here; COM and every UI Automation call belong to the thread.
 pub(super) fn listen(on: bool) {
-    let mut slot = CLIENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut slot = locked(&CLIENT);
     if on {
         if slot.is_some() {
             return;

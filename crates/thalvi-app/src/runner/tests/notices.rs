@@ -22,30 +22,16 @@ use crate::status::{Failure, FailureKind, Mode, Status};
 fn notice_runner() -> (EngineLink, Arc<Publisher>, Runner<NoticeRig>) {
     let config = DesktopConfig::from_json_str("{}").unwrap();
     let (link, ends, _) = EngineLink::wire(&config, false);
-    let publisher = ends.publisher;
+    let publisher = Arc::clone(&ends.publisher);
     publisher.mode(Mode::Idle);
     let runner = Runner::new(
+        ends,
         config,
+        false,
+        NoticeRig,
         Arc::new(Delivery::new(TestHost::default())),
-        ends.control,
-        Arc::clone(&publisher),
-        ends.level,
-        ends.audio,
-        Shared {
-            rig: NoticeRig,
-            key: ends.key,
-            screen: ends.screen,
-            quitting: ends.quitting,
-            history: Arc::new(History::at("unused-history")),
-            drafts: Arc::new(Drafts::default()),
-            feeding: ends.feeding,
-            paused: false,
-            last_writing_window: ends.last_writing_window,
-            learning: ends.learning,
-            watch_enabled: ends.watch_enabled,
-            learn_fields: ends.learn_fields,
-            paste_keys: ends.paste_keys,
-        },
+        Arc::new(History::at("unused-history")),
+        Arc::new(Drafts::default()),
     );
     (link, publisher, runner)
 }
@@ -451,6 +437,152 @@ async fn an_idle_tap_is_told_once_and_leaves_the_next_wake_capture_alone() {
                 }
                 script.stop().await;
             }
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_final_cut_short_by_the_speech_server_says_so_in_the_done_notice() {
+    use thalvi_desktop::capture::CaptureRoute;
+    use thalvi_desktop::frame::FRAME_SAMPLES;
+    use thalvi_desktop::recognizer::RecognizerEvent;
+    use thalvi_desktop::wake::WakeEvent;
+
+    LocalSet::new()
+        .run_until(async {
+            for (cut_short, expected) in [
+                (
+                    true,
+                    "Delivered. Cut short: the recognizer repeated itself.",
+                ),
+                (false, "Delivered."),
+            ] {
+                let mut script = FedRun::start(false, false);
+                yield_until("listening did not start", || {
+                    matches!(&*script.status.borrow(), Status::Listening)
+                })
+                .await;
+                script.server.ready();
+                script.server.length_stop(cut_short);
+                script.wake.fire(WakeEvent::Capture);
+                let mut heard = [0_i16; FRAME_SAMPLES];
+                heard[1] = 1_500;
+                script.send_frame(&heard);
+                status_until(
+                    &mut script.status,
+                    "the wake dictation did not start",
+                    |status| matches!(status, Status::Capturing { .. }),
+                )
+                .await;
+                script
+                    .server
+                    .emit(Ok(RecognizerEvent::Final("Hello paste that".to_owned())));
+                pump_until("the dictation was not pasted", || {
+                    script.pasted() == ["Hello"]
+                })
+                .await;
+                status_until(
+                    &mut script.status,
+                    "the dictation result was not shown",
+                    |status| {
+                        matches!(
+                            status,
+                            Status::Done {
+                                route: CaptureRoute::Paste,
+                                notice,
+                                ..
+                            } if notice == expected
+                        )
+                    },
+                )
+                .await;
+                script.stop().await;
+            }
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cut_short_final_after_the_microphone_fails_marks_the_notice_and_history() {
+    use thalvi_desktop::audio::AudioError;
+    use thalvi_desktop::history::Outcome;
+    use thalvi_desktop::recognizer::RecognizerEvent;
+    use thalvi_desktop::wake::WakeEvent;
+
+    LocalSet::new()
+        .run_until(async {
+            let dir = std::env::temp_dir().join(format!(
+                "thalvi-notice-cut-short-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let history = Arc::new(History::at(dir.join("history.json")));
+            let config = DesktopConfig::from_json_str(
+                r#"{"ending_pause":{"paste":0},"history":{"enabled":true}}"#,
+            )
+            .unwrap();
+            let mut script = FedRun::configured(
+                false,
+                false,
+                FedOptions {
+                    config,
+                    history: Arc::clone(&history),
+                    ..Default::default()
+                },
+            );
+            yield_until("listening did not start", || {
+                matches!(&*script.status.borrow(), Status::Listening)
+            })
+            .await;
+            script.server.ready();
+            script.server.buffer_audio();
+            script.server.length_stop(true);
+            script.wake.fire(WakeEvent::Capture);
+            let voice = super::fed::spoken_clip().into_frames();
+            script.send_frame(&voice[0]);
+            status_until(
+                &mut script.status,
+                "the wake dictation did not start",
+                |status| matches!(status, Status::Capturing { .. }),
+            )
+            .await;
+            for frame in &voice[..3] {
+                script.send_frame(frame);
+            }
+            for _ in 0..4 {
+                tokio::task::yield_now().await;
+            }
+            script.fail_microphone(AudioError::DeviceLost);
+            for _ in 0..4 {
+                tokio::task::yield_now().await;
+            }
+            script
+                .server
+                .emit(Ok(RecognizerEvent::Final("Third line cut.".to_owned())));
+            let expected = "The microphone was disconnected. What you said so far is on the clipboard. Cut short: the recognizer repeated itself.";
+            status_until(
+                &mut script.status,
+                "the interrupted dictation did not show the cut-short failure",
+                |status| matches!(status, Status::Failed { notice, .. } if notice == expected),
+            )
+            .await;
+            let entries = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let entries = history.list().unwrap();
+                    if !entries.is_empty() {
+                        return entries;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the interrupted dictation was not kept in history");
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].text, "Third line cut.");
+            assert_eq!(entries[0].outcome, Outcome::Failed);
+            assert!(entries[0].length_stop);
+            script.stop().await;
+            let _ = std::fs::remove_dir_all(&dir);
         })
         .await;
 }

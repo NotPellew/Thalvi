@@ -19,6 +19,7 @@ use crate::metrics::{Event, Metrics};
 use crate::recognizer::{
     Observation, RELEASE_LIMIT, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
 };
+use crate::sync::locked;
 
 /// How far behind the microphone the model may fall before the capture stops.
 const KEEP_UP: Duration = Duration::from_secs(3);
@@ -48,14 +49,11 @@ impl Backlog {
     /// Stamps the next frame, or refuses it when the oldest unprocessed one is older than [`KEEP_UP`].
     fn send(&self, model: &str) -> Result<(), RecognizerError> {
         let now = Sent::now();
-        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut waiting = locked(&self.waiting);
         if let Some(oldest) = waiting.front() {
             let lag = now.saturating_duration_since(*oldest);
             if lag > KEEP_UP {
-                *self
-                    .fell_behind
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Some(lag);
+                *locked(&self.fell_behind) = Some(lag);
                 return Err(RecognizerError::Behind {
                     model: model.to_owned(),
                     lag,
@@ -74,7 +72,7 @@ impl Backlog {
 
     /// The model finished the oldest `count` frames it had not processed.
     fn took_many(&self, count: usize) {
-        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut waiting = locked(&self.waiting);
         let count = count.min(waiting.len());
         waiting.drain(..count);
     }
@@ -94,19 +92,12 @@ impl Backlog {
     fn behind(&self) -> bool {
         self.ending.load(Ordering::Relaxed)
             && ((self.holds_text_for_end && !self.ended.load(Ordering::Relaxed))
-                || !self
-                    .waiting
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .is_empty())
+                || !locked(&self.waiting).is_empty())
     }
 
     /// The lag this recognition stopped at, once the model fell further behind than a capture may.
     fn lag_stop(&self) -> Option<Duration> {
-        *self
-            .fell_behind
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        *locked(&self.fell_behind)
     }
 }
 
@@ -258,27 +249,16 @@ impl<S: ModelSource> LocalRecognizer<S> {
 
     /// The load in progress, started now unless one is: a task of its own, which goes on when nobody waits for it.
     fn begin(&self) -> watch::Receiver<Outcome<S::Model>> {
-        let mut running = self
-            .shared
-            .running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut running = locked(&self.shared.running);
         running
             .get_or_insert_with(|| {
                 let (done, outcome) = watch::channel(None);
                 let shared = Arc::clone(&self.shared);
-                self.loads
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .spawn(async move {
-                        let loaded = shared.load().await;
-                        shared
-                            .running
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .take();
-                        done.send_replace(Some(loaded));
-                    });
+                locked(&self.loads).spawn(async move {
+                    let loaded = shared.load().await;
+                    locked(&shared.running).take();
+                    done.send_replace(Some(loaded));
+                });
                 outcome
             })
             .clone()
@@ -351,7 +331,7 @@ impl<S: ModelSource> Preload for LocalRecognizer<S> {
 
 impl<S: ModelSource> Shared<S> {
     fn held(&self) -> MutexGuard<'_, Held<S::Model>> {
-        self.model.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.model)
     }
 
     fn loaded(&self) -> Option<Arc<S::Model>> {
@@ -379,7 +359,7 @@ impl<S: ModelSource> Shared<S> {
             .source
             .load(|step| {
                 if step == Step::Reading {
-                    *reading.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+                    *locked(&reading) = Instant::now();
                 }
                 self.tell(step);
             })
@@ -436,7 +416,7 @@ impl<S: ModelSource> LocalRecognizer<S> {
             name: self.shared.name.clone(),
             metrics: self.shared.metrics.clone(),
             forget: Box::new(move || {
-                *cache.lock().unwrap_or_else(PoisonError::into_inner) = Held::Nothing;
+                *locked(&cache) = Held::Nothing;
             }),
         };
         std::thread::Builder::new()

@@ -4,7 +4,7 @@ The user says the wake phrase, dictates, and ends with a spoken ending such as
 **Finish dictation**; Thalvi recognizes the words and delivers them, without
 the ending, into the window that had focus when the capture began.
 
-Spec: `.github/scripts/e2e/gnome/spoken-endings` covers spoken endings in the packaged app. `.github/scripts/e2e-linux` covers Hyprland keybind dictation and recovery after recognizer failures. The exact file-to-victim journey and timing below remain manual, and so does the GNOME permission dialog.
+Spec: `.github/scripts/e2e/gnome/appimage-smoke` with `THALVI_SPOKEN_ENDINGS_OUT` covers spoken endings in the packaged app. `.github/scripts/e2e-linux` covers Hyprland keybind dictation and recovery after recognizer failures. The exact file-to-victim journey and timing below remain manual, and so does the GNOME permission dialog.
 
 ## Sub-features
 
@@ -12,6 +12,7 @@ Spec: `.github/scripts/e2e/gnome/spoken-endings` covers spoken endings in the pa
 - `dictation-recognize` the on-device model turns speech into text as it arrives.
 - `dictation-ending` **Finish dictation** ends the capture after a short quiet and is removed from the text.
 - `dictation-deliver` the text is pasted into the focused window (GNOME by default: copied, with **Copied — press Ctrl+V to paste**).
+- `dictation-cut-short` a speech server reply marked `lengthStop` pastes the text and adds **Cut short: the recognizer repeated itself.** to the done notice.
 - `dictation-gnome-permission` with pasting on, GNOME asks for permission; a dialog nobody answers goes away after a minute, and the next paste asks again.
 
 ## How to get to it (user POV)

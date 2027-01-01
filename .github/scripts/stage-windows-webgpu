@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Copies the Windows WebGPU runtime DLLs beside the app for the installer build.
+set -euo pipefail
+
+target_dir=${CARGO_TARGET_DIR:-$PWD/target}
+out=crates/thalvi-app/helpers/webgpu
+mkdir -p "$out"
+for dll in webgpu_dawn.dll dxcompiler.dll; do
+  src="$target_dir/release/$dll"
+  if [[ ! -f $src && -n ${LOCALAPPDATA:-} ]]; then
+    src=$(find "$LOCALAPPDATA/ort.pyke.io" -name "$dll" -type f 2>/dev/null | head -n 1 || true)
+  fi
+  if [[ ! -f $src ]]; then
+    echo "gates: missing Windows WebGPU runtime $dll in $target_dir/release" >&2
+    exit 1
+  fi
+  cp "$src" "$out/$dll"
+done

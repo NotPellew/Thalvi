@@ -10,7 +10,7 @@ use crate::switch::Unavailable;
 const ICON: &[u8] = include_bytes!("../../icons/icon.png");
 /// The side of the bundled icon; a test checks it against the PNG header.
 const ICON_SIZE: u32 = 128;
-const NAME: &str = "thalvi";
+const NAME: &str = thalvi_desktop::host::APP_ID;
 
 /// The current user's menu entry, written when Thalvi runs from an `AppImage`.
 pub struct System {

@@ -15,12 +15,13 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+pub use super::gnome::APP_ID;
 use super::gnome::{Gnome, Target as GnomeTarget};
 use super::hyprland::{Hyprland, Window};
 use super::{
     App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, HoldReport, HoldSource, Host,
-    HostError, InputCall, Linking, OverlayEvent, OverlayFrame, PasteKeys, PasteText, Reference,
-    RequestServer, Restored, WebUrl, WindowApp, channel,
+    HostError, InputCall, KeyReport, KeyRequest, Linking, OverlayEvent, OverlayFrame, PasteKeys,
+    PasteText, Reference, RequestServer, Restored, WebUrl, WindowApp, channel,
 };
 use crate::hold::{HoldChange, KeyBind, KeyName, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
@@ -214,7 +215,7 @@ impl Desktop {
     }
 
     /// The keys a config without hold keys gets on this desktop: the dictate key, then the audio key.
-    /// GNOME offers no hold key, so these are Hyprland's.
+    /// GNOME suggests Hyprland's keys to the user.
     #[must_use]
     pub fn default_hold_keys() -> (KeyName, KeyName) {
         Hyprland::default_hold_keys()
@@ -237,27 +238,28 @@ impl Desktop {
         }
     }
 
-    /// Reports the hold keys as the desktop allows: through binds Thalvi adds to Hyprland, not at
-    /// all on GNOME. `on_enter` hears each press of Enter that reaches an app. Problems found after
-    /// this returns go to `on_problem`.
+    /// Reports the hold keys as the desktop allows: through binds Thalvi adds to Hyprland, or the
+    /// shortcuts GNOME's user granted. `on_enter` hears each press of Enter that reaches an app. What
+    /// is found after this returns goes to `on_report`.
     ///
     /// # Errors
     /// [`HostError::Unsupported`] when this desktop cannot detect a key's release, or is none
     /// Thalvi supports.
     pub fn watch_hold_keys(
         keys: &[KeyBind],
+        request: KeyRequest,
         on_change: impl Fn(usize, HoldChange) + Send + 'static,
         on_list_key: impl Fn(ListKey) + Send + 'static,
         on_enter: impl Fn() + Send + 'static,
-        on_problem: impl Fn(HoldReport) + Send + Sync + 'static,
+        on_report: impl Fn(KeyReport) + Send + Sync + 'static,
     ) -> Result<HoldSource, HostError> {
         match Session::detect()? {
             Session::Hyprland => {
-                Hyprland::watch_hold_keys(keys, on_change, on_list_key, on_enter, on_problem)
+                Hyprland::watch_hold_keys(keys, on_change, on_list_key, on_enter, move |report| {
+                    on_report(KeyReport::Hold(report));
+                })
             }
-            Session::Gnome => {
-                Gnome::watch_hold_keys(keys, on_change, on_list_key, on_enter, on_problem)
-            }
+            Session::Gnome => Gnome::watch_hold_keys(keys, request, on_change, on_report),
         }
     }
 

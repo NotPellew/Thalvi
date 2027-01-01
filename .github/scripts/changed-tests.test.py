@@ -2,10 +2,10 @@
 """Exercise changed-tests against throwaway repositories with a base and a head commit."""
 
 import subprocess
-import sys
-import tempfile
 import unittest
 from pathlib import Path
+
+import throwaway_repo
 
 SCRIPT = Path(__file__).resolve().with_name("changed-tests")
 
@@ -29,6 +29,11 @@ mod tests {
         assert_eq!(add(0, 2), 2);
     }
 }
+
+const SAMPLE: &str = r#"
+#[test]
+fn fake_in_string() {}
+"#;
 """
 
 TARGET = """#[test]
@@ -47,37 +52,8 @@ BASE = {
 }
 
 
-def git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
-
-
-def commit(root: Path, files: dict[str, str | None]) -> None:
-    for name, text in files.items():
-        path = root / name
-        if text is None:
-            path.unlink()
-            continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    git(root, "add", "-A")
-    git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "c")
-
-
-def run(change: dict[str, str | None], renames: dict[str, str] | None = None, body: str | None = None):
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        git(root, "init", "-q", "-b", "main")
-        commit(root, BASE)
-        git(root, "branch", "base")
-        for old, new in (renames or {}).items():
-            (root / new).parent.mkdir(parents=True, exist_ok=True)
-            git(root, "mv", old, new)
-        commit(root, change)
-        args = [sys.executable, str(SCRIPT)]
-        if body is not None:
-            (root / "body.md").write_text(body, encoding="utf-8")
-            args += ["--body", str(root / "body.md")]
-        return subprocess.run([*args, "base", "HEAD"], cwd=root, capture_output=True, text=True)
+def run(change, renames=None, body=None):
+    return throwaway_repo.run(SCRIPT, BASE, change, renames, body)
 
 
 def listed(result: subprocess.CompletedProcess[str]) -> list[str]:
@@ -109,6 +85,17 @@ class Listing(unittest.TestCase):
             (
                 "a change to code outside tests",
                 {"crates/demo/src/lib.rs": LIB.replace("a + b", "b + a")},
+                None,
+                [],
+            ),
+            (
+                "an edit inside a raw string that contains test-like code",
+                {
+                    "crates/demo/src/lib.rs": LIB.replace(
+                        "#[test]\nfn fake_in_string() {}",
+                        "#[test]\nfn fake_in_string() { let x = 1; }",
+                    )
+                },
                 None,
                 [],
             ),

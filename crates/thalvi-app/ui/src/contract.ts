@@ -70,9 +70,6 @@ export type ScriptActionKind = "open_url" | "focus_app";
 export type OpenAiRequest = "transcriptions" | "chat";
 export type Look = "plain" | "gunmetal" | "holo" | "neon";
 export type ColorScheme = "system" | "light" | "dark";
-/** An overlay state the renderer can draw a preview for. */
-export type OverlayPreviewState = "live" | "quiet" | "working" | "pending" | "done" | "failed";
-export const OVERLAY_PREVIEW_STATES: readonly OverlayPreviewState[] = ["live", "quiet", "working", "pending", "done", "failed"];
 /** Which builds Thalvi keeps itself updated to. */
 export type UpdateChannel = "stable" | "development";
 
@@ -261,6 +258,8 @@ export interface HistoryEntry {
   cleanup?: string;
   /** The user's cleanup of the pasted span; absent when none was kept. */
   corrected?: string;
+  /** Whether the speech server cut the transcript short at its length limit. */
+  length_stop?: boolean;
   /** The capture it came from, which names its recordings; absent in older entries. */
   dictation?: string;
 }
@@ -402,8 +401,6 @@ export interface Backend {
   setDark(dark: boolean): Promise<void>;
   /** Reports the system colour scheme now and whenever it changes. */
   onThemeChanged(listener: (dark: boolean) => void): void;
-  /** Straight-alpha RGBA of one overlay state: width and height as u32 LE, then width * height * 4 bytes. */
-  previewOverlay(state: OverlayPreviewState, scale: number): Promise<ArrayBuffer>;
   /** Says this window has its styles, so a show asked for meanwhile can happen. */
   settingsReady(): Promise<void>;
   /** Applies a merge patch of the settings that changed: it is merged into the config the desktop holds when it runs, so it can't undo a change saved since. Rejects with the plain reason it was refused. */
@@ -438,8 +435,13 @@ export interface Backend {
   deleteDraft(id: number): Promise<void>;
   /** The tray asked for the settings page with this id. */
   onOpenPage(listener: (page: string) => void): void;
-  /** Why this desktop offers no hold key to dictate with, or null where it does. */
-  getHoldKeyUnavailable(): Promise<string | null>;
+  /** What a desktop that hands out keys itself, as GNOME does, has given Thalvi; null where Thalvi binds the keys. */
+  getKeyGrant(): Promise<KeyGrant | null>;
+  onKeyGrant(listener: (grant: KeyGrant) => void): void;
+  /** Asks that desktop for the keys, which opens its dialog; the answer arrives as the grant changes. */
+  setUpKeys(): Promise<void>;
+  /** Opens that desktop's own dialog to change the keys; false when it has none. */
+  changeKeys(): Promise<boolean>;
   /** Why this desktop cannot match app styles, or null where it can. */
   getAppStylesUnavailable(): Promise<string | null>;
   /** The app focused before Settings, or the last bound target; null when neither is known. */
@@ -501,6 +503,14 @@ export interface Backend {
   /** Opens the release page of the update being fetched or waiting; rejects with the plain reason it could not. */
   openReleaseNotes(): Promise<void>;
 }
+
+/** Where a desktop that hands out keys itself is with Thalvi's. */
+export type KeyGrant =
+  | { kind: "not_set_up" }
+  | { kind: "asking" }
+  /** What to press for each row, in the desktop's words, or null when the user left it empty. */
+  | { kind: "granted"; triggers: (string | null)[] }
+  | { kind: "failed"; reason: string };
 
 /** The key rows a desktop starts with, named as in `Settings`. */
 export interface KeyDefaults {

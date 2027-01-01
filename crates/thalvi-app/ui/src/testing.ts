@@ -1,7 +1,7 @@
 // Test doubles shared by the page tests.
 
 import { vi } from "vitest";
-import { OVERLAY_PREVIEW_STATES, type AudioStatus, type PasteKeysState, type Backend, type BuildInfo, type ChatBuild, type ChatModelInfo, type CurrentApp, type Draft, type HistoryEntry, type KeyDefaults, type Learning, type LiveEntry, type OverlayPreviewState, type PendingModel, type SpeechEntry, type SwitchState, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
+import { type AudioStatus, type PasteKeysState, type Backend, type BuildInfo, type ChatBuild, type ChatModelInfo, type CurrentApp, type Draft, type HistoryEntry, type KeyDefaults, type KeyGrant, type Learning, type LiveEntry, type PendingModel, type SpeechEntry, type SwitchState, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
 import { applyPatch } from "./fake.ts";
 import type { SettingsPatch } from "./patch.ts";
 
@@ -54,24 +54,6 @@ export const WAKE_MODELS_INFO: WakeModelInfo[] = [
   { name: "hey_mycroft", title: "Hey Mycroft", size: 857_691, cached: false, threshold: 0.5 },
   { name: "hey_jarvis", title: "Hey Jarvis", size: 1_271_370, cached: false, threshold: 0.5 },
 ];
-
-/** A tiny image whose pixels differ per state, so a preview can be checked byte for byte. */
-export function previewBuffer(state: OverlayPreviewState): ArrayBuffer {
-  const width = 2;
-  const height = 2;
-  const bytes = new Uint8ClampedArray(8 + width * height * 4);
-  const view = new DataView(bytes.buffer);
-  view.setUint32(0, width, true);
-  view.setUint32(4, height, true);
-  const shade = OVERLAY_PREVIEW_STATES.indexOf(state) + 1;
-  for (let at = 8; at < bytes.length; at += 4) {
-    bytes[at] = shade * 40;
-    bytes[at + 1] = 255 - shade * 40;
-    bytes[at + 2] = shade * 20;
-    bytes[at + 3] = 255;
-  }
-  return bytes.buffer;
-}
 
 const UNIFIED_LANGUAGES = [
   "Bulgarian",
@@ -189,7 +171,6 @@ export function stubBackend(settings: Settings = SETTINGS, initial: Status = { s
       schemeListeners.push(listener);
       listener(dark);
     }),
-    previewOverlay: vi.fn<(state: OverlayPreviewState, scale: number) => Promise<ArrayBuffer>>((state) => Promise.resolve(previewBuffer(state))),
     settingsReady: vi.fn(() => Promise.resolve()),
     saveSettings: vi.fn<(patch: SettingsPatch) => Promise<void>>((patch) => {
       held = Object.assign({ writing: null, microphone: null }, applyPatch(held, patch));
@@ -223,7 +204,10 @@ export function stubBackend(settings: Settings = SETTINGS, initial: Status = { s
     copyText: vi.fn<(text: string) => Promise<void>>(() => Promise.resolve()),
     deleteDraft: vi.fn<(id: number) => Promise<void>>(() => Promise.resolve()),
     onOpenPage: vi.fn((listener: (page: string) => void) => pageListeners.push(listener)),
-    getHoldKeyUnavailable: vi.fn<() => Promise<string | null>>(() => Promise.resolve(null)),
+    getKeyGrant: vi.fn<() => Promise<KeyGrant | null>>(() => Promise.resolve(null)),
+    onKeyGrant: vi.fn<(listener: (grant: KeyGrant) => void) => void>(),
+    setUpKeys: vi.fn<() => Promise<void>>(() => Promise.resolve()),
+    changeKeys: vi.fn<() => Promise<boolean>>(() => Promise.resolve(false)),
     getAppStylesUnavailable: vi.fn<() => Promise<string | null>>(() => Promise.resolve(null)),
     getCurrentApp: vi.fn<() => Promise<CurrentApp | null>>(() => Promise.resolve(null)),
     getKeyDefaults: vi.fn<() => Promise<KeyDefaults>>(() =>

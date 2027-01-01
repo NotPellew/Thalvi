@@ -31,6 +31,7 @@ fn request(route: CaptureRoute, text: &str) -> CaptureOutcome {
 async fn settled(
     outcome: &CaptureOutcome,
     ended: bool,
+    length_stop: bool,
     expected_entries: usize,
     cleanup: Option<&(String, Option<String>)>,
 ) -> (
@@ -39,10 +40,12 @@ async fn settled(
     Vec<thalvi_desktop::history::Entry>,
     Option<thalvi_desktop::draft::DraftView>,
 ) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "thalvi-runner-test-{}-{}",
+        "thalvi-runner-test-{}-{}-{}",
         std::process::id(),
-        ended
+        ended,
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let _ = std::fs::remove_dir_all(&dir);
     let host = TestHost::default();
@@ -64,6 +67,7 @@ async fn settled(
         config: &config,
         recorder: &recorder,
         dictation: Some(recorder.begin()),
+        length_stop,
         learning: &learning,
         watch_enabled: &watch_enabled,
         watch_cancel: &mut watch_cancel,
@@ -117,6 +121,7 @@ async fn settle_watching(
         config: &config,
         recorder: &Recorder::disabled(),
         dictation: None,
+        length_stop: false,
         learning: &learning,
         watch_enabled: &enabled,
         watch_cancel: &mut cancel,
@@ -459,30 +464,16 @@ impl GatedWatch {
         let (link, ends, _) = EngineLink::wire(&on, false);
         let history = Arc::new(History::at(dir.join("history.json")));
         let drafts = Arc::new(Drafts::default());
-        let learning = Arc::new(Learning::default());
+        let learning = Arc::clone(&ends.learning);
         let changed = learning.changed();
         let mut runner = Runner::new(
+            ends,
             on.clone(),
+            true,
+            NoticeRig,
             Arc::clone(&delivery),
-            ends.control,
-            ends.publisher,
-            ends.level,
-            ends.audio,
-            Shared {
-                rig: NoticeRig,
-                key: ends.key,
-                screen: ends.screen,
-                quitting: ends.quitting,
-                history: Arc::clone(&history),
-                drafts: Arc::clone(&drafts),
-                feeding: ends.feeding,
-                paused: true,
-                last_writing_window: ends.last_writing_window,
-                learning: Arc::clone(&learning),
-                watch_enabled: ends.watch_enabled,
-                learn_fields: ends.learn_fields,
-                paste_keys: ends.paste_keys,
-            },
+            Arc::clone(&history),
+            Arc::clone(&drafts),
         );
         runner.set_learning(true);
         Self {
@@ -566,6 +557,7 @@ async fn turning_learning_off_and_on_ends_a_blocked_watch_but_a_settings_change_
             config: &watch.runner.config,
             recorder: &watch.recorder,
             dictation: None,
+            length_stop: false,
             learning: &watch.learning,
             watch_enabled: &watch.runner.watch_enabled,
             watch_cancel: &mut watch.runner.watch_cancel,
@@ -724,7 +716,7 @@ async fn a_capture_with_text_is_kept_once_and_reaches_no_host_when_a_control_end
     ];
     for (case, (outcome, ended, calls, history, window, draft)) in cases.into_iter().enumerate() {
         let label = format!("case {case}: {outcome:?}, ended {ended}");
-        let (finished, seen, entries, view) = settled(&outcome, ended, 1, None).await;
+        let (finished, seen, entries, view) = settled(&outcome, ended, false, 1, None).await;
         assert_eq!(finished.is_some(), !ended, "{label}");
         assert_eq!(seen, calls, "{label}");
         assert_eq!(entries.len(), 1, "{label}");
@@ -739,6 +731,15 @@ async fn a_capture_with_text_is_kept_once_and_reaches_no_host_when_a_control_end
             assert_eq!(view.id, 1, "{label}: offered once");
             assert_eq!(view.original, "hello world", "{label}");
         }
+    }
+}
+
+#[tokio::test]
+async fn a_capture_the_speech_server_cut_short_is_kept_as_cut_short_in_history() {
+    for length_stop in [true, false] {
+        let outcome = request(CaptureRoute::Paste, "hello world");
+        let (_, _, entries, _) = settled(&outcome, false, length_stop, 1, None).await;
+        assert_eq!(entries[0].length_stop, length_stop);
     }
 }
 
@@ -764,6 +765,7 @@ async fn a_draft_keeps_the_words_before_cleanup_only_when_they_are_given() {
         let cleanup = how.map(|how| (how.to_owned(), raw.map(str::to_owned)));
         let (_, _, entries, view) = settled(
             &request(CaptureRoute::Paste, "cleaned text"),
+            false,
             false,
             1,
             cleanup.as_ref(),

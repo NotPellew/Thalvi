@@ -272,9 +272,10 @@ mod provider {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Mutex, PoisonError};
+    use std::sync::Mutex;
 
     use super::*;
+    use crate::sync::locked;
 
     /// UI Automation with or without a client listening, recording what it was asked to raise.
     struct Fake {
@@ -288,10 +289,7 @@ mod tests {
         }
 
         fn notify(&self, text: &str) {
-            self.raised
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(text.to_owned());
+            locked(&self.raised).push(text.to_owned());
         }
     }
 

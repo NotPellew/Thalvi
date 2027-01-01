@@ -3,7 +3,7 @@
 use std::cell::{OnceCell, RefCell};
 use std::future::Future;
 use std::pin::pin;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
@@ -20,6 +20,7 @@ use thalvi_desktop::host::{AudioDelivery, Host};
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
 use thalvi_desktop::metrics::{Dictation, Recorder};
 use thalvi_desktop::recognizer::RecognizerError;
+use thalvi_desktop::sync::locked;
 use tokio::sync::{oneshot, watch};
 
 use super::lock::{Stopped, withheld};
@@ -46,16 +47,13 @@ impl<S: Rig> Runner<S> {
         };
         let window = self.delivery.writing_target(&bound);
         if let Some(window) = &window {
-            *self
-                .last_writing_window
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(window.clone());
+            *locked(&self.last_writing_window) = Some(window.clone());
         }
         self.publisher
             .woke(bound.window(), self.delivery.copies_only());
         let mut requests;
         let mut silent = false;
-        let (mut finished, route, ignored, note, undelivered, behind) = {
+        let (mut finished, route, ignored, note, undelivered, behind, length_stop) = {
             let Self {
                 session,
                 control,
@@ -127,7 +125,15 @@ impl<S: Rig> Runner<S> {
                     // The control that ended it never reached the cancel callback.
                     gate.set_enabled(true);
                     feeder.cancel();
-                    (None, None, ignored, None, FailureKind::Delivery, false)
+                    (
+                        None,
+                        None,
+                        ignored,
+                        None,
+                        FailureKind::Delivery,
+                        false,
+                        false,
+                    )
                 }
                 Some(outcome) => {
                     let locked = !requests.ended && frames.stopped();
@@ -151,6 +157,7 @@ impl<S: Rig> Runner<S> {
                     }
                     let refused = RefCell::new(Vec::new());
                     let dictation = engine.take_dictation();
+                    let length_stop = engine.take_length_stop();
                     let finished = Settling {
                         delivery,
                         history,
@@ -158,6 +165,7 @@ impl<S: Rig> Runner<S> {
                         config,
                         recorder: engine.recorder(),
                         dictation,
+                        length_stop,
                         learning,
                         watch_enabled,
                         watch_cancel,
@@ -189,10 +197,14 @@ impl<S: Rig> Runner<S> {
                         note,
                         undelivered(&outcome),
                         behind,
+                        length_stop,
                     )
                 }
             }
         };
+        if length_stop && let Some(finished) = finished.as_mut() {
+            cut_short_notice(&mut finished.notice);
+        }
         let lighter = if behind {
             lighter_model(&self.config)
         } else {
@@ -349,6 +361,7 @@ pub(super) struct Settling<'a, H: Host + 'static> {
     pub(super) recorder: &'a Recorder,
     /// The capture's name, which ties its history entry, draft and recordings together.
     pub(super) dictation: Option<Dictation>,
+    pub(super) length_stop: bool,
     pub(super) learning: &'a Arc<Learning>,
     pub(super) watch_enabled: &'a watch::Sender<bool>,
     pub(super) watch_cancel: &'a mut Option<oneshot::Sender<()>>,
@@ -493,6 +506,7 @@ impl<H: Host + 'static> Settling<'_, H> {
                 capture.cleanup = Some(how.clone());
             }
             capture.dictation.clone_from(&self.dictation);
+            capture.length_stop = self.length_stop;
             self.history
                 .record_in_background(self.config.history, capture)
         });
@@ -565,6 +579,21 @@ pub(super) fn noted(mode: Mode, note: Option<String>) -> Mode {
 
 /// What the notice says when the model in use cannot keep up and no lighter one is offered.
 const SERVER_RECOGNIZER_HINT: &str = "Pick a server recognizer in Settings → Speech & spelling.";
+
+const CUT_SHORT_NOTE: &str = "Cut short: the recognizer repeated itself.";
+
+/// Adds the cut-short note to a delivery notice, ending its own sentence first if it has none.
+fn cut_short_notice(notice: &mut String) {
+    if notice
+        .chars()
+        .last()
+        .is_none_or(|last| !matches!(last, '.' | '!' | '?'))
+    {
+        notice.push('.');
+    }
+    notice.push(' ');
+    notice.push_str(CUT_SHORT_NOTE);
+}
 
 /// Copies the recording `clip`, pastes it into `target` if there is one, and says how that went.
 pub(super) async fn copy_recording<H: Host + 'static>(

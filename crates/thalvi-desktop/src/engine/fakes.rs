@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -13,6 +13,7 @@ use super::{CuePlayer, FrameSource, WakeDetector};
 use crate::audio::{AudioError, InputGate};
 use crate::cues::{Cue, CueError, CueTiming, Mic, Muted};
 use crate::frame::{Frame, Queued};
+use crate::sync::locked;
 use crate::wake::{self, WakeError, WakeEvent, WakeFrame};
 
 /// Microphone frames a test feeds in, dropped while the gate is off or from before it changed,
@@ -84,13 +85,7 @@ impl FrameFeed {
     /// Delivers a frame captured now; lost when the gate is off.
     pub fn send(&self, frame: Frame) {
         let (enabled, epoch) = self.gate.state();
-        if !enabled
-            || self
-                .failure
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_some()
-        {
+        if !enabled || locked(&self.failure).is_some() {
             return;
         }
         if let Some(cap) = &self.cap {
@@ -110,10 +105,7 @@ impl FrameFeed {
     /// Fails the microphone.
     pub fn fail(&self, error: AudioError) {
         let (_, epoch) = self.gate.state();
-        self.failure
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert_with(|| error.clone());
+        locked(&self.failure).get_or_insert_with(|| error.clone());
         let _ = self.frames.send((epoch, Err(error)));
     }
 }
@@ -140,16 +132,12 @@ impl FrameSource for FakeFrames {
     }
 
     fn failure(&mut self) -> Option<AudioError> {
-        self.failure
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .or_else(|| {
-                self.cap
-                    .as_ref()
-                    .is_some_and(|cap| cap.overrun.load(Ordering::Acquire))
-                    .then_some(AudioError::Dropped)
-            })
+        locked(&self.failure).clone().or_else(|| {
+            self.cap
+                .as_ref()
+                .is_some_and(|cap| cap.overrun.load(Ordering::Acquire))
+                .then_some(AudioError::Dropped)
+        })
     }
 }
 

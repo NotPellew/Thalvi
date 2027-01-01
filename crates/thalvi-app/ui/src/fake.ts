@@ -2,7 +2,7 @@
 // `lists` puts at least two items in each Settings list, and `fail` and `slow` take comma-separated Settings operations.
 
 import { DownloadFailure } from "./contract.ts";
-import { OVERLAY_PREVIEW_STATES, type AudioStatus, type Backend, type BuildInfo, type ChatModelInfo, type Draft, type HistoryEntry, type Learning, type OverlayPreviewState, type PendingModel, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
+import { type AudioStatus, type Backend, type BuildInfo, type ChatModelInfo, type Draft, type HistoryEntry, type KeyGrant, type Learning, type PendingModel, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
 import { LOOKS } from "./look.ts";
 import type { SettingsPatch } from "./patch.ts";
 
@@ -327,7 +327,7 @@ export function fakeBackend(params: URLSearchParams): Backend {
 
   const now = Date.now();
   let history: HistoryEntry[] = [
-    { id: 3, timestamp_ms: now - 60_000, text: text("Remind me to call the dentist tomorow morning."), target: text("Slack"), outcome: "accepted", corrected: text("Remind me to call the dentist tomorrow morning.") },
+    { id: 3, timestamp_ms: now - 60_000, text: text("Remind me to call the dentist tomorow morning."), target: text("Slack"), outcome: "accepted", corrected: text("Remind me to call the dentist tomorrow morning."), length_stop: true },
     { id: 2, timestamp_ms: now - 3_600_000, text: text("Thalvi could not reach the window that was open when you started."), target: null, outcome: "failed" },
     { id: 1, timestamp_ms: now - 86_400_000, text: text("Hey, I'm running a few minutes late"), target: text("Firefox"), outcome: "cancelled" },
   ];
@@ -362,6 +362,16 @@ export function fakeBackend(params: URLSearchParams): Backend {
     update = next;
     for (const listener of updateListeners) listener(structuredClone(next));
   };
+  let keyGrant: KeyGrant | null = !params.has("gnome")
+    ? null
+    : params.has("gnome-problem")
+      ? { kind: "failed", reason: text("GNOME gave Thalvi no keys, because its dialog was closed without Add.") }
+      : { kind: "not_set_up" };
+  const keyGrantListeners: ((grant: KeyGrant) => void)[] = [];
+  const tellKeys = (next: KeyGrant): void => {
+    keyGrant = next;
+    for (const listener of keyGrantListeners) listener(next);
+  };
   const hyprland = params.has("hyprland");
   const installer = params.has("installer");
   const base = params.has("lists") ? fillLists(SETTINGS) : SETTINGS;
@@ -380,23 +390,6 @@ export function fakeBackend(params: URLSearchParams): Backend {
     getSettings: () => Promise.resolve(structuredClone(saved)),
     setDark: () => Promise.resolve(),
     onThemeChanged: () => undefined,
-    previewOverlay: (state: OverlayPreviewState, scale: number) => {
-      const ratio = Math.round(scale);
-      const width = 460 * ratio;
-      const height = 200 * ratio;
-      const bytes = new Uint8ClampedArray(8 + width * height * 4);
-      const view = new DataView(bytes.buffer);
-      view.setUint32(0, width, true);
-      view.setUint32(4, height, true);
-      const shade = OVERLAY_PREVIEW_STATES.indexOf(state) + 1;
-      for (let at = 8; at < bytes.length; at += 4) {
-        bytes[at] = shade * 40;
-        bytes[at + 1] = 255 - shade * 40;
-        bytes[at + 2] = shade * 20;
-        bytes[at + 3] = 255;
-      }
-      return Promise.resolve(bytes.buffer);
-    },
     settingsReady: () => Promise.resolve(),
     saveSettings: (patch) => complete("save", () => {
       if (fail.has("save")) return Promise.reject(new Error(text("The settings could not be saved: permission denied.")));
@@ -454,7 +447,16 @@ export function fakeBackend(params: URLSearchParams): Backend {
       return Promise.resolve();
     },
     onOpenPage: () => undefined,
-    getHoldKeyUnavailable: () => Promise.resolve(null),
+    getKeyGrant: () => Promise.resolve(keyGrant),
+    onKeyGrant: (listener) => keyGrantListeners.push(listener),
+    setUpKeys: () => {
+      tellKeys({ kind: "asking" });
+      setTimeout(() => {
+        tellKeys({ kind: "granted", triggers: saved.keys.map((bind) => `Press ${bind.key}`) });
+      }, 1500);
+      return Promise.resolve();
+    },
+    changeKeys: () => Promise.resolve(false),
     getAppStylesUnavailable: () => Promise.resolve(null),
     getCurrentApp: () => Promise.resolve({ app: text("firefox"), title: text("Gmail") }),
     getKeyDefaults: () =>

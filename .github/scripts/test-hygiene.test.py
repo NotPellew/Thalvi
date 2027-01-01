@@ -35,6 +35,17 @@ def rust(*tests: str) -> str:
 
 
 class TestHygiene(unittest.TestCase):
+    def assert_check(self, label, files, finding, single_line=False):
+        with self.subTest(label):
+            result = run_check(files)
+            if finding is None:
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            else:
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(finding, result.stdout)
+                if single_line:
+                    self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
+
     def test_a_test_file_must_be_named_elsewhere_or_sit_where_a_runner_collects_it(self):
         for files, finding in (
             ({"a/x.test.sh": "true\n"}, "a/x.test.sh:1"),
@@ -46,13 +57,7 @@ class TestHygiene(unittest.TestCase):
             ({"speech/asr/test_x.py": "\n"}, None),
             ({"speech/other/test_x.py": "\n"}, "speech/other/test_x.py:1"),
         ):
-            with self.subTest(files=files):
-                result = run_check(files)
-                if finding is None:
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                else:
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertIn(finding, result.stdout)
+            self.assert_check(files, files, finding)
 
     def test_a_rust_test_must_not_skip_itself_with_return(self):
         skip = 'if !available() { eprintln!("skipped"); return; }'
@@ -65,13 +70,7 @@ class TestHygiene(unittest.TestCase):
             ('// return;\nlet s = "if x { return; }";', None),
             ("if child() {\n    assert!(works());\n    return;\n}\nrun();", None),
         ):
-            with self.subTest(body=body):
-                result = run_check({"crates/a.rs": rust(body)})
-                if finding is None:
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                else:
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertIn(finding, result.stdout)
+            self.assert_check(body, {"crates/a.rs": rust(body)}, finding)
 
     def test_no_two_test_bodies_are_identical(self):
         for files, finding in (
@@ -80,13 +79,7 @@ class TestHygiene(unittest.TestCase):
             ({f"{UI}/a.test.ts": 'it("one", () => {\n  run(1); // c\n});\ntest("two", async () => { run(1); });\n'}, f"{UI}/a.test.ts:4: same body as {UI}/a.test.ts:1 one"),
             ({f"{UI}/a.test.ts": 'it("one", () => { run("a"); });\nit("two", () => { run("b"); });\n'}, None),
         ):
-            with self.subTest(files=files):
-                result = run_check(files)
-                if finding is None:
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                else:
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertIn(finding, result.stdout)
+            self.assert_check(files, files, finding)
 
     def test_fixed_sleeps_are_rejected_unless_paused_or_polling(self):
         for files, finding in (
@@ -146,15 +139,7 @@ class TestHygiene(unittest.TestCase):
                 'const x = d++ / 2 + "/".length;',
             )),
         ):
-            with self.subTest(files=files):
-                result = run_check(files)
-                if finding is None:
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                else:
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertIn(finding, result.stdout)
-
-                    self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
+            self.assert_check(files, files, finding, single_line=True)
 
     def test_forbidden_artifacts_and_paid_api_urls_are_rejected(self):
         for files, finding in (
@@ -177,13 +162,7 @@ class TestHygiene(unittest.TestCase):
             ({"crates/a.rs": rust(f"// see {ANTHROPIC}/v1\nlet x = 1;")}, None),
             ({".github/workflows/ci.yml": f"# see {OPENAI}/docs\nrun: echo hi\n"}, None),
         ):
-            with self.subTest(files=files):
-                result = run_check(files)
-                if finding is None:
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                else:
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertIn(finding, result.stdout)
+            self.assert_check(files, files, finding)
 
     def test_a_paid_url_in_a_rust_test_is_reported_once(self):
         result = run_check({"crates/tests/x.rs": rust(f'let _ = "{OPENAI}/v1/audio";')})
@@ -195,13 +174,7 @@ class TestHygiene(unittest.TestCase):
             ({"STABLE_FEED,": ""}, "STABLE_FEED,:1: empty tracked file"),
             ({"README.md": "content\n"}, None),
         ):
-            with self.subTest(files=files):
-                result = run_check(files)
-                if finding is None:
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                else:
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertIn(finding, result.stdout)
+            self.assert_check(files, files, finding)
 
 
 if __name__ == "__main__":

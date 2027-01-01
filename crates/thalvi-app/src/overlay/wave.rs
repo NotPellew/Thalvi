@@ -6,7 +6,7 @@ use thalvi_desktop::theme::overlay::WAVE_H;
 
 pub(super) const HISTORY: usize = 40;
 const SAMPLE_S: f64 = 0.08;
-pub(super) const TRAIL: usize = 32;
+const TRAIL: usize = 32;
 const TRAIL_S: f32 = 0.05;
 const QUIET_FLOOR: f32 = 0.06;
 const SPEECH_CURVE: f32 = 0.85;
@@ -22,7 +22,7 @@ fn fraction(delta: f64, period: f64) -> f32 {
 }
 
 /// Maps logarithmic mic loudness (`-60..=-10 dBFS`) into calm silence and expressive speech height.
-pub(super) fn speech_energy(level: f32) -> f32 {
+fn speech_energy(level: f32) -> f32 {
     let active = ((level - QUIET_FLOOR) / (1.0 - QUIET_FLOOR)).clamp(0.0, 1.0);
     active.powf(SPEECH_CURVE)
 }

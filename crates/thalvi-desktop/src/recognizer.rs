@@ -6,7 +6,7 @@ pub mod prefix;
 use std::{
     future::Future,
     sync::{
-        Arc, LazyLock, Mutex, PoisonError,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -21,6 +21,7 @@ use crate::frame::{FRAME_SAMPLES, Frame};
 use crate::models::ModelError;
 use crate::report::UserError;
 use crate::secondary::Language;
+use crate::sync::locked;
 
 /// Samples in one frame after upsampling to 24 kHz.
 pub const UPSAMPLED_SAMPLES: usize = FRAME_SAMPLES / 2 * 3;
@@ -388,6 +389,11 @@ pub trait RecognizerSession: Send {
         None
     }
 
+    /// Whether the latest final transcript was cut short at the server's length limit.
+    fn length_stop(&self) -> bool {
+        false
+    }
+
     /// Abandons the capture and releases the stream; best effort. The backend gets no further frame
     /// or request, and a request in flight is abandoned.
     fn cancel(self) -> impl Future<Output = ()> + Send;
@@ -529,6 +535,7 @@ struct FakeState {
     release_limit_ms: AtomicU64,
     behind: AtomicBool,
     language: Mutex<Option<Language>>,
+    length_stop: AtomicBool,
 }
 
 /// A scripted recognizer for tests; [`FakeControl`] drives it.
@@ -588,6 +595,7 @@ impl FakeRecognizer {
             ),
             behind: AtomicBool::new(false),
             language: Mutex::new(None),
+            length_stop: AtomicBool::new(false),
         });
         (
             Self {
@@ -605,7 +613,7 @@ impl FakeRecognizer {
 }
 
 fn take<T>(slot: &Mutex<Option<T>>) -> Option<T> {
-    slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+    locked(slot).take()
 }
 
 fn fake_dropped() -> RecognizerError {
@@ -656,16 +664,8 @@ impl FakeControl {
     pub fn connect_again(&mut self) {
         let (ready_tx, ready_rx) = oneshot::channel();
         let (events_tx, events_rx) = mpsc::unbounded_channel();
-        *self
-            .state
-            .ready
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(ready_rx);
-        *self
-            .state
-            .events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(events_rx);
+        *locked(&self.state.ready) = Some(ready_rx);
+        *locked(&self.state.events) = Some(events_rx);
         self.ready = Some(ready_tx);
         self.events = events_tx;
     }
@@ -695,11 +695,12 @@ impl FakeControl {
 
     /// The language the session reports for the capture, as a recognizer that detects one does.
     pub fn heard_language(&self, language: Option<Language>) {
-        *self
-            .state
-            .language
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = language;
+        *locked(&self.state.language) = language;
+    }
+
+    /// Whether the session reports that the speech server cut its latest final short.
+    pub fn length_stop(&self, length_stop: bool) {
+        self.state.length_stop.store(length_stop, Ordering::Relaxed);
     }
 
     /// From now on frames are accepted but never finish sending, as when the server stops reading.
@@ -742,21 +743,13 @@ impl FakeControl {
 
     /// Everything the session was asked to do so far.
     pub fn calls(&self) -> Vec<FakeCall> {
-        self.state
-            .calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        locked(&self.state.calls).clone()
     }
 }
 
 impl FakeSession {
     fn record(&self, call: FakeCall) {
-        self.state
-            .calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(call);
+        locked(&self.state.calls).push(call);
     }
 }
 
@@ -786,11 +779,11 @@ impl RecognizerSession for FakeSession {
     }
 
     fn language(&self) -> Option<Language> {
-        *self
-            .state
-            .language
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        *locked(&self.state.language)
+    }
+
+    fn length_stop(&self) -> bool {
+        self.state.length_stop.load(Ordering::Relaxed)
     }
 
     #[expect(

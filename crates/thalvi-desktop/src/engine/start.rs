@@ -253,6 +253,7 @@ where
         window: Option<crate::host::WindowApp>,
     ) -> Captured<C> {
         self.writing_window = window;
+        self.length_stop = super::LengthStop::No;
         self.ended.set(false);
         self.cancel.borrow_and_update();
         // An adapted detector hears quiet noise as speech; each capture's voice gate starts fresh.

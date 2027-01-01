@@ -4,6 +4,7 @@ use std::{fmt, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
+use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -30,6 +31,34 @@ pub(crate) fn base_url(url: &str) -> Option<String> {
         && parsed.query().is_none()
         && parsed.fragment().is_none())
     .then(|| parsed.as_str().trim_end_matches('/').to_string())
+}
+
+/// Whether `to` is on the server that answered for `from`: the same host and port, or its `https`
+/// side. [`reqwest::Url::port`] is `None` for a scheme's own port, so 80 to 443 counts as the same.
+fn same_server(from: &reqwest::Url, to: &reqwest::Url) -> bool {
+    from.host() == to.host()
+        && from.port() == to.port()
+        && (from.scheme() == to.scheme() || to.scheme() == "https")
+}
+
+/// The client that sends captures and words to the servers named in Settings. It follows a redirect
+/// only on the same server; any other redirect is the answer, and fails by its status.
+///
+/// # Errors
+/// The system's TLS or resolver setup could not be loaded.
+pub fn provider_client() -> reqwest::Result<reqwest::Client> {
+    let policy = Policy::custom(|attempt| {
+        let stays = attempt
+            .previous()
+            .last()
+            .is_some_and(|from| same_server(from, attempt.url()));
+        if stays {
+            Policy::default().redirect(attempt)
+        } else {
+            attempt.stop()
+        }
+    });
+    reqwest::Client::builder().redirect(policy).build()
 }
 
 /// Why a speech server's settings were refused.
@@ -255,11 +284,12 @@ impl fmt::Display for Language {
     }
 }
 
-/// A transcription's text, and the language the endpoint reported for it.
+/// A transcription's text, the language the endpoint reported for it, and whether it was cut short.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transcript {
     pub text: String,
     pub language: Option<Language>,
+    pub length_stop: bool,
 }
 
 /// How a live OpenAI-compatible entry sends the capture.
@@ -332,6 +362,21 @@ fn detected_language(answer: &Value) -> Option<Language> {
         .get("language")
         .and_then(Value::as_str)
         .and_then(Language::detected)
+}
+
+/// Reads the optional `lengthStop` flag; another type is ignored and said once.
+fn length_stop_flag(answer: &Value, warned: &mut bool) -> bool {
+    match answer.get("lengthStop") {
+        None => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => {
+            if !*warned {
+                *warned = true;
+                tracing::warn!("ignored a lengthStop field that was not a boolean");
+            }
+            false
+        }
+    }
 }
 
 /// Sends the capture as the entry's request kind. A transcriptions request streams: it emits
@@ -421,15 +466,19 @@ async fn read_transcription(
             .and_then(Value::as_str)
             .ok_or(SecondaryError::BadResponse)?
             .to_owned();
+        let mut warned = false;
         return Ok(Transcript {
             text,
             language: detected_language(&answer),
+            length_stop: length_stop_flag(&answer, &mut warned),
         });
     }
     let mut stream = response.bytes_stream();
     let mut pending = Vec::new();
     let mut transcript = String::new();
     let mut language = None;
+    let mut length_stop = false;
+    let mut length_stop_warned = false;
     while let Some(chunk) = stream.next().await {
         pending.extend_from_slice(&chunk.map_err(|error| SecondaryError::connection(&error))?);
         while let Some(newline) = pending.iter().position(|byte| *byte == b'\n') {
@@ -442,6 +491,7 @@ async fn read_transcription(
                     return Ok(Transcript {
                         text: transcript,
                         language,
+                        length_stop,
                     });
                 }
                 let value: Value =
@@ -454,6 +504,7 @@ async fn read_transcription(
                 if let Some(detected) = detected_language(&value) {
                     language = Some(detected);
                 }
+                length_stop |= length_stop_flag(&value, &mut length_stop_warned);
                 match value.get("type").and_then(Value::as_str) {
                     Some("transcript.text.delta") => {
                         if let Some(delta) = value.get("delta").and_then(Value::as_str) {
@@ -468,6 +519,7 @@ async fn read_transcription(
                             return Ok(Transcript {
                                 text: text.to_owned(),
                                 language,
+                                length_stop,
                             });
                         }
                     }
@@ -493,6 +545,7 @@ async fn read_transcription(
     Ok(Transcript {
         text: transcript,
         language,
+        length_stop,
     })
 }
 
@@ -542,12 +595,40 @@ async fn transcribe_chat(
             .and_then(Value::as_str)
             .ok_or(SecondaryError::BadResponse)?
             .to_owned();
+        let mut warned = false;
         Ok(Transcript {
             text,
             language: detected_language(&answer),
+            length_stop: length_stop_flag(&answer, &mut warned),
         })
     };
     tokio::time::timeout(request_timeout(frames.len()), exchange)
         .await
         .map_err(|_| SecondaryError::Timeout)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_server;
+
+    #[test]
+    fn a_redirect_stays_only_on_the_same_host_and_port_and_never_leaves_https() {
+        let rows = [
+            ("http://nas:8000/v1/a", "http://nas:8000/b", true),
+            ("https://nas/v1/a", "https://NAS:443/v1/a/", true),
+            ("http://nas/v1/a", "https://nas/v1/a", true),
+            ("http://nas:8000/v1/a", "https://nas:8000/v1/a", true),
+            ("https://nas/v1/a", "http://nas/v1/a", false),
+            ("https://nas:8000/v1/a", "http://nas:8000/v1/a", false),
+            ("http://nas:8000/v1/a", "http://nas:9000/v1/a", false),
+            ("http://nas:8000/v1/a", "https://nas/v1/a", false),
+            ("https://api.example/v1/a", "https://example/v1/a", false),
+            ("https://api.example/v1/a", "https://127.0.0.1/v1/a", false),
+            ("http://localhost:8000/a", "http://127.0.0.1:8000/a", false),
+        ];
+        for (from, to, stays) in rows {
+            let url = |text| reqwest::Url::parse(text).expect("a URL");
+            assert_eq!(same_server(&url(from), &url(to)), stays, "{from} to {to}");
+        }
+    }
 }

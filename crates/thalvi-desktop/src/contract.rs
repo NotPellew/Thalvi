@@ -19,6 +19,7 @@ use tokio::sync::watch;
 use crate::chosen::ChosenSession;
 use crate::frame::{FRAME_SAMPLES, Frame};
 use crate::recognizer::{RecognizerError, RecognizerEvent, RecognizerSession};
+use crate::sync::locked;
 use crate::whisper::Launcher;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -119,14 +120,14 @@ impl Gate {
     }
 
     fn release(&self) {
-        *self.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        *locked(&self.open) = true;
         self.changed.notify_all();
         self.now_open.send_replace(true);
     }
 
     /// For a backend on a thread of its own; gives up after [`GATE_LIMIT`] so a failed test ends.
     fn wait_blocking(&self) {
-        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let open = locked(&self.open);
         drop(
             self.changed
                 .wait_timeout_while(open, GATE_LIMIT, |open| !*open)
@@ -306,6 +307,11 @@ trait Adapter {
     fn detected_language() -> Option<&'static str> {
         None
     }
+
+    /// Whether the scripted backend marks its final as cut short.
+    fn detected_length_stop() -> bool {
+        false
+    }
 }
 
 /// An adapter whose session `ChosenSession` can wrap.
@@ -455,6 +461,12 @@ async fn send<S: RecognizerSession>(session: &mut S, pattern: &str) -> Check {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CutShort {
+    No,
+    Yes,
+}
+
 /// What a session answers about itself.
 #[derive(Debug, PartialEq, Eq)]
 struct Answers {
@@ -464,6 +476,7 @@ struct Answers {
     behind: bool,
     needs_release_silence: bool,
     language: Option<String>,
+    length_stop: CutShort,
 }
 
 impl Answers {
@@ -475,6 +488,11 @@ impl Answers {
             behind: session.behind(),
             needs_release_silence: session.needs_release_silence(),
             language: session.language().map(|language| language.to_string()),
+            length_stop: if session.length_stop() {
+                CutShort::Yes
+            } else {
+                CutShort::No
+            },
         }
     }
 }
@@ -754,6 +772,22 @@ async fn the_session_reports_the_detected_language<A: Adapter>(adapter: &A) -> C
     Ok(())
 }
 
+async fn the_session_reports_when_its_final_was_cut_short<A: Adapter>(adapter: &A) -> Check {
+    if !A::detected_length_stop() {
+        return Ok(());
+    }
+    let dictation = dictate(adapter, Said::Words).await?;
+    let (_, answers) = dictation
+        .answers
+        .last()
+        .expect("a dictation records its answers");
+    ensure!(
+        answers.length_stop == CutShort::Yes,
+        "after the answer, length_stop() was false, expected true"
+    );
+    Ok(())
+}
+
 async fn a_release_finishes_what_was_said<A: Adapter>(adapter: &A) -> Check {
     for (said, case, mut expected) in [
         (Said::Words, "words", adapter.words().one_stretch),
@@ -892,6 +926,12 @@ async fn rows<A: Adapter>(adapter: &A) -> Report {
         .row(
             "the session reports the detected language",
             the_session_reports_the_detected_language(adapter),
+        )
+        .await;
+    report
+        .row(
+            "the session reports a cut-short final",
+            the_session_reports_when_its_final_was_cut_short(adapter),
         )
         .await;
     if A::BUFFERED {

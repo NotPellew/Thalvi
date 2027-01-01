@@ -30,18 +30,17 @@ PLAIN_PIXELS = 100_000
 # Both Windows builds bake in this feed address and a later step serves it, so it cannot be a port picked at run
 # time; it is below Windows' ephemeral range, so no outgoing connection takes it in between.
 WINDOWS_FEED_PORT = 47391
-PALETTE_SOURCES = (Path("palette.json"), Path("src/look-plain.css"))
+PALETTE = Path("palette.json")
 HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 
 
 def palette_source():
-    """Find the shared palette or Plain stylesheet, either in the checkout or copied into the rig."""
+    """Find the shared palette in the checkout or copied into the rig."""
     here = Path(__file__).resolve().parent
-    sources = [here / source.name for source in PALETTE_SOURCES]
+    candidates = [here / PALETTE.name]
     if len(here.parents) > 2:
-        ui = here.parents[2] / "crates/thalvi-app/ui"
-        sources.extend(ui / source for source in PALETTE_SOURCES)
-    for source in sources:
+        candidates.append(here.parents[2] / "crates/thalvi-app/ui" / PALETTE)
+    for source in candidates:
         if source.is_file():
             return source
     raise RuntimeError(f"No Plain palette found beside {here} or in the app checkout")
@@ -49,13 +48,8 @@ def palette_source():
 
 def plain_background(source):
     """Read the Plain Settings background for the light and dark schemes."""
-    text = source.read_text(encoding="utf-8")
-    if source.name == "palette.json":
-        plain = json.loads(text)["plain"]
-        colours = [plain[scheme]["background"] for scheme in ("light", "dark")]
-    else:
-        declaration = re.search(r"^\s*--bg\s*:\s*([^;]+);", text, re.MULTILINE)
-        colours = re.findall(r"#[0-9a-fA-F]+", declaration[1]) if declaration else []
+    plain = json.loads(source.read_text(encoding="utf-8"))["plain"]
+    colours = [plain[scheme]["background"] for scheme in ("light", "dark")]
     require(len(colours) == 2 and all(HEX_COLOR.fullmatch(colour) for colour in colours),
             f"Expected Plain's light and dark background colors in {source}")
     return colours

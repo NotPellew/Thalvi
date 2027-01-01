@@ -7,7 +7,6 @@ Only the issue number, author login/type/association and label names are read.
 Usage:
   issue-hold event PAYLOAD   plan from one issues event payload
   issue-hold sweep           plan from open issues JSON on stdin
-  issue-hold classify        report each open issue and its sweep changes
 Plan lines are TAB-separated: NUMBER add|remove LABEL.
 """
 
@@ -70,30 +69,6 @@ def emit(changes: list[tuple[int, str, str]]) -> None:
         print(f"{number}\t{action}\t{label}")
 
 
-def classify(issues: list[dict]) -> int:
-    open_issues = [issue for issue in issues if not is_pull_request(issue)]
-    changing = 0
-    for issue in open_issues:
-        user = issue.get("user") if isinstance(issue.get("user"), dict) else {}
-        login = user.get("login", "")
-        kind = user.get("type", "")
-        association = issue.get("author_association", "")
-        changes = issue_changes(issue, add_hold=True)
-        if changes:
-            changing += 1
-            detail = ", ".join(f"{action} {label}" for _, action, label in changes)
-            outcome = f"would {detail}"
-        elif is_trusted(issue):
-            outcome = "trusted, no change"
-        elif issue["number"] in LEGACY_GHOST:
-            outcome = "legacy ghost, no change"
-        else:
-            outcome = "no change"
-        print(f"#{issue['number']} {login} ({kind}, {association}): {outcome}")
-    print(f"classified {len(open_issues)} open issues; {changing} would change")
-    return 0
-
-
 def main(argv: list[str]) -> int:
     if len(argv) == 2 and argv[0] == "event":
         payload = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
@@ -102,9 +77,7 @@ def main(argv: list[str]) -> int:
     if len(argv) == 1 and argv[0] == "sweep":
         emit(sweep_plan(json.load(sys.stdin)))
         return 0
-    if len(argv) == 1 and argv[0] == "classify":
-        return classify(json.load(sys.stdin))
-    print("usage: issue-hold event PAYLOAD | sweep | classify", file=sys.stderr)
+    print("usage: issue-hold event PAYLOAD | sweep", file=sys.stderr)
     return 2
 
 

@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ort::session::Session;
@@ -22,6 +22,7 @@ use crate::phrases::WordList;
 use crate::recognizer::{RELEASE_LIMIT, REPLAYED_RELEASE_LIMIT, RecognizerError, RecognizerEvent};
 use crate::runtime;
 use crate::segments::{FrameDecoder, Revising, Segments, SnapshotDecoder};
+use crate::sync::locked;
 use crate::tdt::{DURATIONS, tdt_greedy};
 use crate::whisper::WhisperBackend;
 
@@ -900,7 +901,7 @@ impl FrameDecoder for TransducerStream {
         let sessions = Arc::clone(&self.sessions);
         let mut emitted = Vec::new();
         while self.features.len() >= self.cache.window {
-            let mut sessions = sessions.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut sessions = locked(&sessions);
             let (encoded, frames) = self.run_encoder(&mut sessions)?;
             emitted.extend(self.decode(&mut sessions, &encoded, frames)?);
         }
@@ -955,7 +956,7 @@ pub struct OnnxBackend {
 
 impl Backend for OnnxBackend {
     fn encode(&mut self, features: Vec<f32>, valid: usize) -> Result<Encoding, RecognizerError> {
-        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut sessions = locked(&self.sessions);
         encode_window(&mut sessions, features, valid, self.prompt)
     }
 
@@ -966,7 +967,7 @@ impl Backend for OnnxBackend {
         range: std::ops::Range<usize>,
         carried: &mut Decoding,
     ) -> Result<Vec<Vec<usize>>, RecognizerError> {
-        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut sessions = locked(&self.sessions);
         decode(
             &mut sessions,
             &self.shape,

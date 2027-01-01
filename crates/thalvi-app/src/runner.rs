@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -15,12 +15,13 @@ use thalvi_desktop::feed::{Clip, Feed, FeedEnd};
 use thalvi_desktop::history::Store as History;
 use thalvi_desktop::hold::{HoldInput, KeyState, ListKey, Presses, Refusal};
 use thalvi_desktop::host::{
-    Desktop, HoldReport, HostError, StatusAnnouncer, WindowApp, status_announcer,
+    Desktop, HoldReport, HostError, KeyGrant, StatusAnnouncer, WindowApp, status_announcer,
 };
 use thalvi_desktop::learn::{FieldLimit, Learning};
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::models::ListedSpeech;
 use thalvi_desktop::speech_device::SpeechDevices;
+use thalvi_desktop::sync::locked;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::LocalSet;
 
@@ -30,7 +31,7 @@ use crate::update::Stop;
 pub(crate) use apply::needs_rebuild;
 use publisher::Publisher;
 use rig::{DesktopRig, Rig};
-use run::{Runner, Shared};
+use run::Runner;
 
 mod apply;
 mod command;
@@ -159,6 +160,8 @@ pub struct EngineLink {
     feeding: watch::Receiver<bool>,
     stopped: Mutex<std_mpsc::Receiver<()>>,
     key: HoldInput,
+    /// What a desktop that hands out keys itself has given; `None` where Thalvi binds them.
+    pub(crate) key_grant: watch::Sender<Option<KeyGrant>>,
     screen: watch::Sender<Screen>,
     pub last_writing_window: Arc<Mutex<Option<WindowApp>>>,
 }
@@ -200,9 +203,16 @@ impl EngineLink {
                         return;
                     }
                 };
+                let http = match thalvi_desktop::secondary::provider_client() {
+                    Ok(http) => http,
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(format!("Thalvi could not start: {error}")));
+                        return;
+                    }
+                };
                 let _ = ready_tx.send(Ok(()));
                 let rig = DesktopRig {
-                    http: reqwest::Client::new(),
+                    http,
                     devices,
                     whisper_helpers,
                 };
@@ -258,7 +268,6 @@ impl EngineLink {
             problem: None,
         });
         let (feeding_tx, feeding) = watch::channel(false);
-        let (watch_enabled, watch_enabled_rx) = watch::channel(config.stt.learn_from_corrections);
         let (quitting, quitting_rx) = watch::channel(false);
         let (key, key_state) = HoldInput::new();
         let (screen, screen_state) = watch::channel(Screen::default());
@@ -274,6 +283,7 @@ impl EngineLink {
             feeding,
             stopped: Mutex::new(stopped),
             key,
+            key_grant: watch::Sender::new(None),
             screen,
             last_writing_window: Arc::clone(&last_writing_window),
         };
@@ -288,8 +298,7 @@ impl EngineLink {
             quitting: quitting_rx,
             last_writing_window,
             learning,
-            watch_enabled,
-            watch_enabled_rx,
+            watch_enabled: watch::Sender::new(config.stt.learn_from_corrections),
             learn_fields: switches.learn_fields,
             paste_keys: switches.paste_keys,
         };
@@ -436,24 +445,26 @@ impl EngineLink {
 
     /// Waits until the engine has closed the microphone and the recognizer, for at most a few seconds.
     pub fn wait_stopped(&self) {
-        let stopped = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
+        let stopped = locked(&self.stopped);
         let _ = stopped.recv_timeout(QUIT_TIMEOUT);
     }
 }
 
+/// The runner's side of an [`EngineLink`].
 struct RunnerEnds {
     control: mpsc::UnboundedReceiver<Control>,
     publisher: Arc<Publisher>,
     level: Arc<watch::Sender<f32>>,
     audio: watch::Sender<AudioStatus>,
+    /// Whether a file's audio is being fed in place of the microphone's.
     feeding: Arc<watch::Sender<bool>>,
+    /// Whether the hold key is down.
     key: watch::Receiver<KeyState>,
     screen: watch::Receiver<Screen>,
     quitting: watch::Receiver<bool>,
     last_writing_window: Arc<Mutex<Option<WindowApp>>>,
     learning: Arc<Learning>,
     watch_enabled: watch::Sender<bool>,
-    watch_enabled_rx: watch::Receiver<bool>,
     learn_fields: LearnFields,
     paste_keys: SetPasteKeys,
 }
@@ -468,32 +479,9 @@ impl RunnerEnds {
         history: Arc<History>,
         drafts: Arc<Drafts>,
     ) {
-        let _watch_guard = self.watch_enabled_rx;
-        Runner::new(
-            config,
-            delivery,
-            self.control,
-            self.publisher,
-            self.level,
-            self.audio,
-            Shared {
-                rig,
-                key: self.key,
-                screen: self.screen,
-                quitting: self.quitting,
-                history,
-                drafts,
-                feeding: self.feeding,
-                paused,
-                last_writing_window: self.last_writing_window,
-                learning: self.learning,
-                watch_enabled: self.watch_enabled,
-                learn_fields: self.learn_fields,
-                paste_keys: self.paste_keys,
-            },
-        )
-        .run()
-        .await;
+        Runner::new(self, config, paused, rig, delivery, history, drafts)
+            .run()
+            .await;
     }
 }
 

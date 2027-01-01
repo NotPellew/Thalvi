@@ -8,7 +8,7 @@ use super::{
     run::{Flow, Runner},
 };
 use crate::status::Mode;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::control::{
     CommandCapture, CommandInput, Focus, Intent, Permit, StopEpoch, command_input,
@@ -17,6 +17,7 @@ use thalvi_desktop::history::{Capture, Outcome};
 use thalvi_desktop::hold::HoldInput;
 use thalvi_desktop::host::Host;
 use thalvi_desktop::metrics::Event;
+use thalvi_desktop::sync::locked;
 use tokio::sync::{mpsc, oneshot};
 
 #[derive(Default)]
@@ -49,25 +50,22 @@ impl Toggle {
     }
 
     pub(crate) fn enable(&self, on: bool) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = locked(&self.state);
         state.enabled = on;
         if !on && let Some(active) = state.active.as_mut() {
             self.revoke(active);
         }
     }
 
-    pub(super) fn set_locked(&self, locked: bool) {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .locked = locked;
-        if locked {
+    pub(super) fn set_locked(&self, on: bool) {
+        locked(&self.state).locked = on;
+        if on {
             self.stop();
         }
     }
 
     pub(crate) fn press(&self) -> Result<(), &'static str> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = locked(&self.state);
         if !state.enabled {
             return Err("Desktop control is off or its shortcut is unavailable.");
         }
@@ -111,7 +109,7 @@ impl Toggle {
     }
 
     pub(super) fn stop(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = locked(&self.state);
         let Some(active) = state.active.as_mut() else {
             return;
         };
@@ -122,7 +120,7 @@ impl Toggle {
 struct Lease(Arc<Mutex<State>>);
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).active = None;
+        locked(&self.0).active = None;
     }
 }
 
@@ -185,7 +183,7 @@ async fn run_service<H: Host + 'static>(
 }
 
 impl<S: Rig> Runner<S> {
-    fn record_command(&mut self, text: Option<String>, outcome: Outcome) {
+    fn record_command(&mut self, text: Option<String>, outcome: Outcome, length_stop: bool) {
         let dictation = self
             .session
             .as_mut()
@@ -200,6 +198,7 @@ impl<S: Rig> Runner<S> {
                     outcome,
                     cleanup: None,
                     dictation,
+                    length_stop,
                 },
             );
         }
@@ -291,8 +290,9 @@ impl<S: Rig> Runner<S> {
             }
         };
         drop(lease);
+        let length_stop = engine.take_length_stop();
         let (history, notice) = result.finish(cancelled || permit.stopped());
-        self.record_command(text, history);
+        self.record_command(text, history, length_stop);
         self.after_capture(
             requests,
             Mode::Done {
