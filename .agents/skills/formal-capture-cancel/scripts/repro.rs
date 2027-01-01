@@ -94,6 +94,28 @@ struct ReloadRunner {
     publisher: ReloadPublisher,
 }
 impl ReloadRunner {
+    /// A running engine that has seen every press so far, and no rebuild to wait for.
+    fn new(config: DesktopConfig, key: watch::Receiver<KeyState>) -> Self {
+        let mut presses = Presses::new(key.clone());
+        presses.skip();
+        Self {
+            config,
+            session: Some(ReloadSession {
+                engine: ReloadEngine { presses },
+                frames: Some(()),
+            }),
+            paused: false,
+            stopping: false,
+            learning: None,
+            learn_fields: RefCell::default(),
+            key_state: key,
+            refused: RefCell::default(),
+            entered: None,
+            release: None,
+            publisher: ReloadPublisher,
+        }
+    }
+
     // INSERT_RELOAD_SOURCE
 
     fn set_learning(&mut self, on: bool) {
@@ -127,25 +149,12 @@ async fn settings_apply_reports_presses_during_successful_and_failed_rebuilds() 
     for rebuilt in [true, false] {
         for (tapped, before_apply) in [(true, false), (false, false), (true, true), (false, true)] {
             let (input, key) = HoldInput::new();
-            let mut presses = Presses::new(key.clone());
-            presses.skip();
             let (entered, started) = oneshot::channel();
             let (finish, release) = oneshot::channel();
             let mut runner = ReloadRunner {
-                config: config.clone(),
-                session: Some(ReloadSession {
-                    engine: ReloadEngine { presses },
-                    frames: Some(()),
-                }),
-                paused: false,
-                stopping: false,
-                learning: None,
-                learn_fields: RefCell::default(),
-                key_state: key,
-                refused: RefCell::default(),
                 entered: Some(entered),
                 release: Some(release),
-                publisher: ReloadPublisher,
+                ..ReloadRunner::new(config.clone(), key)
             };
             if before_apply {
                 input.set(true);
@@ -192,6 +201,33 @@ async fn settings_apply_reports_presses_during_successful_and_failed_rebuilds() 
             );
             assert_eq!(engine.presses.take_lost(), 0);
         }
+    }
+}
+
+#[tokio::test]
+async fn settings_apply_without_a_rebuild_leaves_waiting_presses_to_the_engine() {
+    let config = DesktopConfig::from_json_str("{}").unwrap();
+    let mut next = config.clone();
+    next.recordings.metrics = !next.recordings.metrics;
+    for tapped in [true, false] {
+        let (input, key) = HoldInput::new();
+        let mut runner = ReloadRunner::new(config.clone(), key);
+        input.set(true);
+        if tapped {
+            input.set(false);
+        }
+        runner.apply_engine(next.clone()).await;
+        assert_eq!(runner.config, next);
+        assert!(
+            runner.refused.borrow().is_empty(),
+            "RELOAD_PRESS_SILENTLY_DROPPED: retuned, tapped={tapped}"
+        );
+        let engine = &mut runner.session.as_mut().unwrap().engine;
+        assert_eq!(
+            pressed(&mut engine.presses),
+            1,
+            "RELOAD_PRESS_SILENTLY_DROPPED: retuned, tapped={tapped}"
+        );
     }
 }
 
@@ -419,4 +455,3 @@ async fn closing_capture_local(cancel: bool) {
         Some("keep me".to_owned())
     );
 }
-

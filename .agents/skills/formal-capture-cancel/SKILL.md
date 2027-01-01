@@ -161,7 +161,8 @@ the hold key while close is pending, and checks one refusal and successful deliv
 The settings replay extracts `Runner::apply_engine` and `refuse_unheard` the same way,
 gates a fake rebuild, and checks one refusal for a tap or held press just before
 Apply or during the rebuild, through both
-success and failure. It checks engine retune/rebuild handoffs, not the outer `Runner::apply` microphone
+success and failure. A settings change without a rebuild must leave a waiting press
+to the engine, unrefused. It checks engine retune/rebuild handoffs, not the outer `Runner::apply` microphone
 switch, model loading or native input. A warm replay takes about 5 s.
 The replay respects an existing `TMPDIR` and `CARGO_TARGET_DIR` for managed jobs.
 
