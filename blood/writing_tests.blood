@@ -51,6 +51,13 @@ priv fn FakeChat.body(f: FakeChat) -> Option<str> {
     } catch { _ => .None }
 }
 
+/// Whether all of the request is here: a whole JSON body, or a form with its last line.
+priv fn FakeChat.has_request(f: FakeChat) -> bool {
+    let end = "--\r\n"
+    let bytes = f.request.view_of()
+    f.body() is .Some(_) || (bytes.len() > 4 && std.text.from_utf8_lossy(bytes[bytes.len() - end.len()..bytes.len()]) == end)
+}
+
 priv fn FakeChat.accept(mut f: FakeChat) needs { std.sys.Net } fails { std.sys.IoError } {
     let fd = std.sys.Net.accept_nonblocking(f.listener)?
     f.client.push_linear(move fd)
@@ -69,7 +76,7 @@ pub fn FakeChat.turn(mut f: FakeChat, progress: Progress) -> bool needs { std.sy
     if f.turns > 1_000 { return false }
     if f.client.len_linear() == 0 {
         try { f.accept()? } catch { _ => () }
-    } else if f.body() is .None {
+    } else if !f.has_request() {
         for fd in f.client { let _ = std.sys.Net.recv_upto(fd, mut f.request, 65_536) ?? 0 }
     } else if f.sent < f.script.len() {
         let (wait, piece) = f.script[f.sent].clone()

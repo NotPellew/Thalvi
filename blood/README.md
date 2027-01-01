@@ -34,6 +34,11 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   a fast processor. On Linux, a 9800X3D works 0.35 s (Nemotron) to 0.55 s (Unified) for each second of speech, and Blood uses
   about 0.8 GB with a model loaded. An i7-10510U keeps up with Nemotron while
   little else runs.
+- **Speech servers that take uploads** (`open_ai`, OpenAI's interface or a chat model that hears): the dictation is kept until the key comes up, then sent
+  as one WAV, and its words show as they arrive (`uploads.blood`, `Clip` in `hearing.blood`). After the wake word, the pause before "paste that" ends it, because
+  no words tell sooner; "submit" and tasks still count down after that. Without 240 ms of a voice nothing is sent. Cancel works
+  while the server writes. Where Thalvi drops a dictation that got too long, this one is sent and the text copied, and one that the
+  screen lock ends is kept for after the unlock.
 - **Chat model on this computer:** `thalvi chat install` downloads Thalvi's llama.cpp and Qwen3 4B. When the settings choose it, it
   starts with the first use and ends with Blood (`local_chat.blood`).
 - **Text rules:** replacements, spoken formatting and symbols, numbers as digits, and the style, all from Thalvi's settings
@@ -187,8 +192,8 @@ to an `extern service` changes both C files, and a change that was tried on only
 - Calls on Windows that play to its default *communications* device when that is not the default device: only the latter is recorded. And
   `thalvi quit`, which the installer uses, waits for a running recording and then says that Thalvi still runs; on Linux it leaves one alone.
 - Whisper Turbo, and the graphics card for speech models.
-- Speech servers with OpenAI's upload interface (`open_ai`), for dictating: only calls use them. With one chosen, `thalvi` does not start. The
-  same goes for a speech model in a folder of the user's own.
+- A speech model in a folder of the user's own.
+- The language that an upload server says it heard: numbers and style follow only the one in its settings.
 - Words while a recording that will be pasted as a file is taken, and the offer of a lighter model when this computer cannot keep up.
 - A proxy from `HTTPS_PROXY` and the like, for speech servers, chat servers and downloads.
 - The settings `desktop_control` and `control_key`: Blood has no Control key, and refuses `control-toggle`.
@@ -196,8 +201,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 - What a screen reader says about a dictation, and the overlay's Cancel button: clicks pass through.
 - The report of the last error, in the tray and as `copy-error`, which is refused.
 - `thalvi watch`, the live view in a terminal.
-- In the recordings: the device's part of a sound's delay and the stage at which a microphone failed (both `null`); and the metrics `desktop_live_stt`, `desktop_live_stt_first_text`,
-  `desktop_live_stt_delta`, `desktop_recognition_skipped`, `desktop_interrupted_wait`, `desktop_word_list` and `desktop_update`,
+- In the recordings: the device's part of a sound's delay and the stage at which a microphone failed (both `null`); and the metrics `desktop_interrupted_wait`, `desktop_word_list` and `desktop_update`,
   because Blood does none of that. A microphone that does not open is told once, not at every try.
 - In the overlay, variable fonts: Fedora and openSUSE install Noto Sans CJK as such, so Chinese, Japanese and Korean show boxes
   there. On Fedora the package `google-noto-sans-cjk-fonts` brings the kind that works.

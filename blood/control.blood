@@ -49,6 +49,8 @@ pub struct Facts {
     /// The recognizer's name in the settings, and the model when it runs on this computer.
     entry: str = ""
     model: Option<str> = .None
+    /// Its kind in the settings.
+    kind: str = "realtime"
     /// The user's key rows.
     keys: Vec<(Action, KeyMode)> = []
     /// The longest a dictation may take.

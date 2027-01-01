@@ -353,7 +353,6 @@ pub fn answer_request(path: str, line: str, busy: bool) -> str needs { std.sys.F
             let entry = lookup(request, ["entry"]) ?? .Null
             try {
                 check_server(entry)?
-                if text_at(entry, ["kind"], "") == "open_ai" { fail Refused { reason: "Thalvi in Blood cannot dictate with this kind of speech server yet." } }
                 replied(true, "", [("ready", flag_value(true))])
             } catch { Refused { reason } => replied(false, without_keys(reason, Store.open(path), entry), [("ready", flag_value(false))]) }
         }

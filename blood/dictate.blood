@@ -695,6 +695,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 if settings.endings.find(said) is .Some((ending, before)) && ending != .Task { said = before.clone() }
                 withhold(settings, start, said, mut last, mut capture, mut overlay)
             }
+            Abandoned {} => { let _ = dropped(settings, start, settings.endings.corrected(transcript.text()), transcript, mut capture, mut overlay) ?? .Nowhere }
             MicError { code } => rescue(settings, start, "The microphone failed.", "error $code", "audio", mut transcript, mut capture, mut overlay)
             MicStalled {} => rescue(settings, start, "The microphone failed.", "it stopped delivering audio", "audio", mut transcript, mut capture, mut overlay)
             _ => ?
@@ -715,7 +716,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
 priv fn Settings.facts(s: Settings) -> Facts {
     let rows: Vec<(Action, KeyMode)> = []
     for k in s.keys { rows.push((k.action, k.mode)) }
-    Facts { entry: s.entry.clone(), model: if s.recognizer.local() is .Some(l) { .Some(l.model.key()) } else { .None }, keys: rows, max_ms: s.endings.max_ms }
+    Facts { entry: s.entry.clone(), model: if s.recognizer.local() is .Some(l) { .Some(l.model.key()) } else { .None }, kind: s.recognizer.kind(), keys: rows, max_ms: s.endings.max_ms }
 }
 
 /// What the user is told when a server's key does not come out of the store.
@@ -1039,6 +1040,10 @@ priv enum Landed {
     Copied
 }
 
+/// The user cancelled while the last words were awaited.
+@derive(Copy)
+priv struct Abandoned {}
+
 /// What happens once the words so far have stood through enough quiet.
 pub enum Due {
     Nothing
@@ -1065,7 +1070,7 @@ priv fn slipped(words: str, silent_ms: u64) -> bool { silent_ms >= SLIP_MS && !h
 priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: LocalChat, start: Start, keys: Keys, mut capture: Capture, mut learning: Learning, mut last: str, mut transcript: Transcript, mut source: Source, mut packet: Vec<f32>,
     mut overlay: Overlay, mut pasted: Option<u64>) -> Landed
     needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, CueSys, Recording, LiveSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc }
-    fails { SpeechError, MicError, MicStalled, ScreenLocked, std.sys.IoError } {
+    fails { SpeechError, MicError, MicStalled, ScreenLocked, Abandoned, std.sys.IoError } {
     let screen = Unlocked.now()
     let endings = settings.endings
     let called = start.key is .None
@@ -1081,6 +1086,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
     let look = file.watch_look()
     let session = Hearing.open(settings.recognizer, speech)?
     defer Hearing.close(move session)
+    if called { session.clip.follow_call() }
     if session.is_ready() { capture.ready() }
     let opened = since_ms(pressed)
     std.sys.Stdio.write_out("Listening...\n")?
@@ -1098,6 +1104,8 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
     let ended = pressed
     let complete = true
     let due = Due.Nothing
+    // When the words came of a dictation that was sent as a whole. Only the quiet before its action is left then.
+    let answered: Option<u64> = .None
     // The text that a waiting "submit" will send, which the overlay shows meanwhile.
     let ready: Option<Prepared> = .None
     let ready_at = pressed
@@ -1105,7 +1113,11 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
     let keyless = Lack.Keys.reason() is .Some(_)
     if hands_free { overlay.show(if keyless { .Listening } else { .HandsFree }, transcript) }
     while true {
-        if screen.over() { fail ScreenLocked {} }
+        if screen.over() {
+            // What was said is kept for the time after the unlock.
+            rest_of(answered, mut session, mut framer, mut transcript, mut capture, mut overlay, screen, keys)?
+            fail ScreenLocked {}
+        }
         let (released, tapped, ends) = (false, false, false)
         let let_go_at = pressed
         while keys.next() is .Some(event) {
@@ -1116,7 +1128,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
                 // Without its time, a key that came up while the server was connecting could have been down for all of that.
                 tapped = if first_look && !event.exact && !again { opened < UNSEEN_TAP_MS } else { event.since(down_at) < TAP_MS * 1_000_000 }
             }
-            if event.down && holds && event.row == row && retakes(hands_free || released && tapped, transcript.text()) {
+            if event.down && holds && event.row == row && !session.spoke() && retakes(hands_free || released && tapped, transcript.text()) {
                 hands_free = false
                 released = false
                 again = true
@@ -1136,10 +1148,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
                 capture.let_go("released", let_go_at)
                 ended = std.sys.Clock.now()
                 catch_up(mut session, mut framer, mut capture, source.rest(mut packet, let_go_at)?)?
-                complete = try { finish(mut session, mut framer, mut transcript, mut capture, mut overlay, screen, keys, ended)? } catch {
-                    FinishCancelled {} => return dropped(settings, start, endings.corrected(transcript.text()), transcript, mut capture, mut overlay)?
-                    _ => ?
-                }
+                complete = finish(mut session, mut framer, mut transcript, mut capture, mut overlay, screen, keys, ended)?
                 break
             }
             hands_free = true
@@ -1148,18 +1157,28 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
         first_look = false
         if hands_free {
             give_back(mut pasted)
+            if ends && answered is .Some(_) { due = settings.due(transcript.text()); break }
             if ends {
                 ended = std.sys.Clock.now()
                 // While it is deaf, the rest holds the sound that answers the wake word.
                 if !deaf { catch_up(mut session, mut framer, mut capture, source.rest(mut packet, let_go_at)?)? }
-                complete = try { finish(mut session, mut framer, mut transcript, mut capture, mut overlay, screen, keys, ended)? } catch {
-                    FinishCancelled {} => return dropped(settings, start, endings.corrected(transcript.text()), transcript, mut capture, mut overlay)?
-                    _ => ?
-                }
+                complete = finish(mut session, mut framer, mut transcript, mut capture, mut overlay, screen, keys, ended)?
                 if endings.find(transcript.text()) is .Some((ending, _)) { due = .Phrase(ending) }
                 break
             }
+            // No words tell when a dictation is over that is sent as a whole, so after the wake word a pause does.
+            if called && session.keeps() && answered is .None && session.clip.quiet_ms() >= (if session.spoke() { endings.pause_ms } else { SLIP_MS }) {
+                ended = std.sys.Clock.now()
+                complete = finish(mut session, mut framer, mut transcript, mut capture, mut overlay, screen, keys, ended)?
+                due = settings.due(transcript.text())
+                if !(due is .Phrase(.Submit) | .Phrase(.Task) | .Whole(_)) { break }
+                // The user can still stop these, as with words that come at once.
+                answered = .Some(std.sys.Clock.now())
+                overlay.show(if keyless { .Listening } else { .HandsFree }, transcript)
+                continue
+            }
             let still = quiet.ms()
+            if answered is .Some(at) { still = std.num.min(still, since_ms(at)) }
             if still < endings.pause_ms { asked = false }
             due = if still < std.num.min(ANNOUNCE_MS, endings.pause_ms) { .Nothing } else { settings.due(transcript.text()) }
             capture.waits(due, still >= std.num.min(ANNOUNCE_MS, endings.pause_ms), transcript.is_open())
@@ -1203,27 +1222,32 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
                 let stage = Stage.Pending("$action$to IN ${std.num.max((wait - still) / 1_000, 1)} s")
                 if ready is .Some(p) { overlay.note(move stage, Transcript.of(p.text)) } else { overlay.note(move stage, transcript) }
             }
-            if holds && slipped(transcript.text(), std.num.min(since_ms(down_at), still)) {
+            if holds && !session.spoke() && slipped(transcript.text(), std.num.min(since_ms(down_at), still)) {
                 settings.cues.play(.Cancelled)
                 capture.fail_as("hold_empty", "Nothing was said after a tap of the key.")
                 overlay.clear()
                 std.sys.Stdio.write_out("Nothing was said after the tap.\n")?
                 return .Nowhere
             }
-            let limit = if since_ms(last_words) >= endings.idle_ms { "${endings.idle_ms / 1_000} seconds without words" }
+            let limit = if !session.keeps() && since_ms(last_words) >= endings.idle_ms { "${endings.idle_ms / 1_000} seconds without words" }
                 else if since_ms(pressed) >= endings.max_ms { "${endings.max_ms / 1_000} seconds" }
                 else { "" }
             if !limit.is_empty() {
                 settings.cues.play(.Cancelled)
+                rest_of(answered, mut session, mut framer, mut transcript, mut capture, mut overlay, screen, keys)?
                 capture.read_rest(transcript)
-                let kind = if since_ms(last_words) < endings.idle_ms { "too_long" } else if called || words.is_empty() { "no_ending" } else { "held_silence" }
+                let kind = if session.keeps() || since_ms(last_words) < endings.idle_ms { "too_long" } else if called || words.is_empty() { "no_ending" } else { "held_silence" }
                 capture.fail_as(kind, "Stopped after $limit.")
                 stop_forgotten(limit, endings, capture, transcript, mut overlay)?
                 keep(settings.history, capture, endings.corrected(transcript.text()), start.name, .Cancelled)
                 return .Nowhere
             }
         }
-        let got = source.read(mut packet)?
+        let got = try { source.read(mut packet)? } catch {
+            // What was said before still gets its words.
+            MicError { code } => { rest_of(answered, mut session, mut framer, mut transcript, mut capture, mut overlay, screen, keys)?; fail MicError { code } }
+            MicStalled {} => { rest_of(answered, mut session, mut framer, mut transcript, mut capture, mut overlay, screen, keys)?; fail MicStalled {} }
+        }
         let muted: u64 = 0
         if deaf {
             // The microphone may hand out what it heard a while ago, so this goes by the place in the audio.
@@ -1549,21 +1573,47 @@ priv fn catch_up(mut session: Hearing, mut framer: Framer, mut capture: Capture,
     session.send(pcm)?
 }
 
-/// Someone cancelled the dictation while its last words were awaited.
-@derive(Copy)
-priv struct FinishCancelled {}
+/// Has the words written of a dictation that ends in the middle, if its server gets it only as a whole and has not had it yet.
+priv fn rest_of(answered: Option<u64>, mut session: Hearing, mut framer: Framer, mut transcript: Transcript, mut capture: Capture, mut overlay: Overlay, screen: Unlocked, keys: Keys)
+    needs { Network, ScreenSys, OverlaySys, TraySys, Control, Recording, std.sys.Fs } fails { SpeechError, ScreenLocked, Abandoned } {
+    if session.keeps() && answered is .None { let _ = finish(mut session, mut framer, mut transcript, mut capture, mut overlay, screen, keys, std.sys.Clock.now())? }
+}
 
 /// Waits for the text of everything said before `released`; false when the server never finished it.
 priv fn finish(mut session: Hearing, mut framer: Framer, mut transcript: Transcript, mut capture: Capture, mut overlay: Overlay, screen: Unlocked, keys: Keys, released: u64) -> bool
-    needs { Network, ScreenSys, OverlaySys, TraySys, Control, Recording, std.sys.Fs } fails { SpeechError, ScreenLocked, FinishCancelled } {
+    needs { Network, ScreenSys, OverlaySys, TraySys, Control, Recording, std.sys.Fs } fails { SpeechError, ScreenLocked, Abandoned } {
     capture.flush()
-    let complete = last_words(mut session, mut framer, mut transcript, mut capture, mut overlay, screen, keys, released)?
+    let complete = if session.keeps() { upload_words(mut session, mut framer, mut transcript, mut capture, mut overlay, keys)? } else { last_words(mut session, mut framer, mut transcript, mut capture, mut overlay, screen, keys, released)? }
     capture.waited(released, complete, !transcript.text().is_empty())
     complete
 }
 
+/// Sends all of the dictation, if somebody spoke, and takes its text. A screen lock meanwhile ends nothing: it was said before.
+priv fn upload_words(mut session: Hearing, mut framer: Framer, mut transcript: Transcript, mut capture: Capture, mut overlay: Overlay, keys: Keys) -> bool
+    needs { Network, OverlaySys, TraySys, Control, Recording, std.sys.Fs } fails { SpeechError, Abandoned } {
+    let pcm: Vec<i16> = []
+    framer.flush() { frame => for s in frame { pcm.push(s) } }
+    session.send(pcm)?
+    let .Some(server) = session.uploads else { return true }
+    if !session.clip.spoke() {
+        metric(.RecognitionSkipped, "silence", .None, [])
+        return true
+    }
+    overlay.show(.Finishing, transcript)
+    let heard = try {
+        server.hear(session.clip.pcm) { words =>
+            overlay.tick(Transcript.of(words))
+            !keys.cancelled()
+        }?
+    } catch { e => fail SpeechError { reason: server.trouble(e) } }
+    let .Some(text) = heard else { fail Abandoned {} }
+    transcript.apply(.Final(text))
+    capture.read(mut transcript)
+    true
+}
+
 priv fn last_words(mut session: Hearing, mut framer: Framer, mut transcript: Transcript, mut capture: Capture, mut overlay: Overlay, screen: Unlocked, keys: Keys, released: u64) -> bool
-    needs { Network, ScreenSys, OverlaySys, TraySys, Control, Recording, std.sys.Fs } fails { SpeechError, ScreenLocked, FinishCancelled } {
+    needs { Network, ScreenSys, OverlaySys, TraySys, Control, Recording, std.sys.Fs } fails { SpeechError, ScreenLocked, Abandoned } {
     let pcm: Vec<i16> = []
     framer.flush() { frame => for s in frame { pcm.push(s) } }
     session.send(pcm)?
@@ -1576,7 +1626,7 @@ priv fn last_words(mut session: Hearing, mut framer: Framer, mut transcript: Tra
     let limit = if session.is_done() is .Some(_) { LOCAL_FINISH_MS } else { FINISH_MS }
     while since_ms(released) < limit {
         if screen.over() { fail ScreenLocked {} }
-        if keys.cancelled() { fail FinishCancelled {} }
+        if keys.cancelled() { fail Abandoned {} }
         if session.hear(mut transcript, 20)? {
             last = std.sys.Clock.now()
             capture.read(mut transcript)

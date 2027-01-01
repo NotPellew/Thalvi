@@ -58,6 +58,19 @@ test "the lists that both files share change in the word list file" {
     assert !done[4].contains("Servitor") && done[5].contains("Servitor") && done[5].contains("Gemini")
 }
 
+test "a speech server is checked by its entry alone" {
+    // The kind, the address, what else it has, and what is wrong with it.
+    let cases: [(str, str, str, str); 5] = [
+        ("realtime", "wss://x.lan", "", ""), ("open_ai", "https://x.lan/v1", "", ""), ("open_ai", "http://x.lan/v1", ", \"request\": \"chat\", \"language\": \"de\"", "")
+        ("open_ai", "ws://x.lan", "", "the address must be an http or https URL"), ("open_ai", "http://x.lan/v1", ", \"language\": \"german\"", "two-letter ISO 639-1 code")
+    ]
+    for (kind, address, more, wrong) in cases {
+        let line = "{\"command\": \"speech-check\", \"entry\": {\"kind\": \"$kind\", \"id\": \"x\", \"name\": \"Den\", \"address\": \"$address\", \"model\": \"m\"$more}}"
+        let got = std.json.Value.parse((provide { std.sys.Random.Live } { answers("{}", [line])? })[0])?
+        assert flag_at(got, ["ready"], false) == wrong.is_empty() && text_at(got, ["error"], "").contains(wrong)
+    }
+}
+
 test "a refused change says why, without a key, and changes nothing" {
     let server = r#"{"kind": "realtime", "id": "x", "name": "SECRET-2", "active": true, "address": "nowhere", "model": "m", "api_key": "SECRET-2"}"#
     let cases: [(str, str); 8] = [

@@ -123,7 +123,7 @@ test "a file is heard to its end unless someone cancels it" {
 
 test "the state tells what goes on and nothing that was said" {
     provide { std.sys.Clock.Test, std.sys.MemFs, Control.Live } {
-        Control.tell(Facts { entry: "Den", model: .Some("nemotron_160ms"), unloaded: true })
+        Control.tell(Facts { entry: "Den", model: .Some("nemotron_160ms"), kind: "on_device", unloaded: true })
         // What is shown, the state, the overlay and the word for a status bar.
         let cases: [(Phase, Mood, bool, str, str, str); 7] = [
             (.Rest, .Listening, true, "listening", "hidden", "listening"), (.Rest, .Keyboard, true, "keyboard", "hidden", "keyboard"), (.Rest, .Error, true, "failed", "hidden", "error")

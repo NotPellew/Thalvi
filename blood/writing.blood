@@ -385,40 +385,46 @@ priv struct ChatRequest { model: str, messages: Vec<ChatMessage>, stream: bool }
 /// Sends the request and reads the streamed answer until it is complete, `deadline` passes or `turn` returns false.
 priv fn Endpoint.ask(e: Endpoint, system: str, user: str, deadline: u64, turn: |Progress| -> bool) -> Option<str>
     needs { Network } fails { WritingError } {
-    // The limits of the request itself stay off: `deadline` covers all of it.
-    let config = client_config()
-    let core = try { http.ClientReactorCore.open(config)? } catch { _ => fail .Unreachable }
-    defer http.ClientReactorCore.shutdown(move core)
-    let prepared = e.prepare(config, system, user)?
-    let _ = try { core.submit_open(move prepared, std.sys.Clock.now())? } catch { _ => fail .Unreachable }
-    let answer = Answer {}
-    let .Some(opened) = open_answer(mut core, answer, deadline, turn)? else { return .None }
-    let (status, _, body) = http.OpenedResponse.into_parts(move opened)
-    let heard = try { Result<bool, WritingError>.Ok(read_answer(mut core, body, status, mut answer, deadline, turn)?) } catch { err => Result<bool, WritingError>.Err(err) }
-    let _ = try { let _ = core.submit_close(move body, .Abort, std.sys.Clock.now())?; true } catch { _ => false }
-    match heard {
-        .Err(err) => fail err
-        .Ok(false) => return .None
-        .Ok(true) => ()
-    }
+    let .Some(answer) = converse(e.request(system, user)?, .Chat, deadline, turn)? else { return .None }
     let text = trimmed(answer.text)
     if text.is_empty() { fail .Empty }
     .Some(text)
 }
 
-priv fn Endpoint.prepare(e: Endpoint, config: http.ClientReactorConfig, system: str, user: str) -> http.PreparedOpen
-    needs { std.sys.TlsRoots, http.HostLookup } fails { WritingError } {
+/// Sends `request` and reads its answer to the end, unless `deadline` passes or `turn` returns false, which gives `.None`.
+priv fn converse(move request: http.ClientRequest, form: AnswerForm, deadline: u64, turn: |Progress| -> bool) -> Option<Answer>
+    needs { Network } fails { WritingError } {
+    let config = client_config()
+    let core = try { http.ClientReactorCore.open(config)? } catch { _ => fail .Unreachable }
+    defer http.ClientReactorCore.shutdown(move core)
+    try {
+        let secure = http.parse_url(request.url)?.scheme is http.Scheme.Https
+        // The limits of the request itself stay off: `deadline` covers all of it.
+        let whole = request.with_timeout(http.ClientTimeout { connect_ms: 0, headers_ms: 0, total_ms: 0, idle_ms: 0 })
+        let _ = core.submit_open(config.resolve_request(move whole, if secure { .Some(tls.TrustStore.system()?) } else { .None })?, std.sys.Clock.now())?
+    } catch { _ => fail .Unreachable }
+    let answer = Answer { form }
+    let .Some(opened) = open_answer(mut core, answer, deadline, turn)? else { return .None }
+    let (status, headers, body) = http.OpenedResponse.into_parts(move opened)
+    if form == .Transcription && !(headers.get("Content-Type") ?? "").contains("text/event-stream") { answer.form = .Whole }
+    let heard = try { Result<bool, WritingError>.Ok(read_answer(mut core, body, status, mut answer, deadline, turn)?) } catch { err => Result<bool, WritingError>.Err(err) }
+    let _ = try { let _ = core.submit_close(move body, .Abort, std.sys.Clock.now())?; true } catch { _ => false }
+    match heard {
+        .Err(err) => fail err
+        .Ok(false) => .None
+        .Ok(true) => .Some(move answer)
+    }
+}
+
+priv fn Endpoint.request(e: Endpoint, system: str, user: str) -> http.ClientRequest fails { WritingError } {
     let body = ChatRequest {
         model: e.model.clone()
         messages: [ChatMessage { role: "system", content: system.clone() }, ChatMessage { role: "user", content: user.clone() }]
         stream: true
     }
-    let limits = http.ClientTimeout { connect_ms: 0, headers_ms: 0, total_ms: 0, idle_ms: 0 }
     try {
-        let request = http.ClientRequest.post("${e.url}/chat/completions").with_header("Accept", "text/event-stream")?.with_json(body).with_timeout(limits)
-        if !e.key.is_empty() { request = request.with_bearer(e.key)? }
-        let secure = http.parse_url(e.url)?.scheme is http.Scheme.Https
-        config.resolve_request(move request, if secure { .Some(tls.TrustStore.system()?) } else { .None })?
+        let request = http.ClientRequest.post("${e.url}/chat/completions").with_header("Accept", "text/event-stream")?.with_json(body)
+        if e.key.is_empty() { request } else { request.with_bearer(e.key)? }
     } catch { _ => fail .Unreachable }
 }
 
@@ -523,8 +529,20 @@ priv fn failure(err: http.ClientError) -> WritingError {
     .Unreachable
 }
 
-/// What has arrived of a streamed answer.
+/// How an answer comes.
+@derive(Copy, Eq)
+priv enum AnswerForm {
+    /// A chat model's, in events.
+    Chat
+    /// A transcription's, in events.
+    Transcription
+    /// All at once.
+    Whole
+}
+
+/// What has arrived of an answer.
 priv struct Answer {
+    form: AnswerForm = .Chat
     /// Bytes that do not yet end a line.
     pending: Vec<u8> = []
     text: str = ""
@@ -538,6 +556,11 @@ priv fn Answer.progress(a: Answer) -> Progress {
 
 /// Reads the lines that `bytes` complete.
 priv fn Answer.take(mut a: Answer, bytes: [u8]) fails { WritingError } {
+    if a.form == .Whole {
+        if a.pending.len() + bytes.len() > ANSWER_BYTES { fail .BadResponse }
+        for b in bytes { a.pending.push(b) }
+        return
+    }
     for b in bytes {
         if a.over { return }
         if b != '\n' { a.pending.push(b); continue }
@@ -551,6 +574,10 @@ priv fn Answer.read_line(mut a: Answer, line: str) fails { WritingError } {
     if !line.starts_with("data:") { return }
     let data = trimmed(line[5..line.len()])
     if data == "[DONE]" { a.over = true; return }
+    if a.form == .Transcription {
+        try { a.over = add_heard(mut a.text, data)? } catch { _ => fail .BadResponse }
+        return
+    }
     let piece = try { std.json.Value.parse(data)? } catch { _ => fail .BadResponse }
     if piece.get_view("error") is .Some(_) { fail .BadResponse }
     let .Some(choices) = piece.get_view("choices") else { return }
