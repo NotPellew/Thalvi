@@ -243,7 +243,8 @@ silence, run `ctl write-start` while the silence plays, and `ctl write-end` once
 
 ## Paste with a held modifier (Hyprland, issue #780)
 
-The script runs the whole proof: it brings the hosted rig up offline with the on-device model,
+`.github/scripts/e2e/hyprland/held-modifier`, whose header gives the usage and exit codes, runs the
+whole proof: it brings the hosted rig up offline with the on-device model,
 proves isolation, checks that keyboard input reaches both test targets, then feeds the committed
 `dictation-feed.wav` (wake word, the dictation, "paste that") into a focused GTK 4 text field
 (`e2e/hyprland/gtk-field.py`, which logs every buffer change and clears on SIGUSR1) and into the
