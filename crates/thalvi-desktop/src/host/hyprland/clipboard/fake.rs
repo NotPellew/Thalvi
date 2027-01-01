@@ -1,10 +1,12 @@
 //! A clipboard a test holds, reads and replaces, standing in for the data-control protocols.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::{Format, Offer, Raw, Set, Why};
+
+use crate::sync::locked;
 
 /// A clipboard with a fake desktop behind it.
 #[derive(Clone)]
@@ -107,7 +109,7 @@ impl FakeClipboard {
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.state)
     }
 }
 

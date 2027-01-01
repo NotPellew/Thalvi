@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::keyring::{ApiKey, Items, Keyring, KeyringError};
+use thalvi_desktop::sync::locked;
 
 use super::Store;
 
@@ -52,7 +53,7 @@ impl FakeKeyring {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.0)
     }
 }
 

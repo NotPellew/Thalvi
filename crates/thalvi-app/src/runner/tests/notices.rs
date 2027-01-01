@@ -22,30 +22,16 @@ use crate::status::{Failure, FailureKind, Mode, Status};
 fn notice_runner() -> (EngineLink, Arc<Publisher>, Runner<NoticeRig>) {
     let config = DesktopConfig::from_json_str("{}").unwrap();
     let (link, ends, _) = EngineLink::wire(&config, false);
-    let publisher = ends.publisher;
+    let publisher = Arc::clone(&ends.publisher);
     publisher.mode(Mode::Idle);
     let runner = Runner::new(
+        ends,
         config,
+        false,
+        NoticeRig,
         Arc::new(Delivery::new(TestHost::default())),
-        ends.control,
-        Arc::clone(&publisher),
-        ends.level,
-        ends.audio,
-        Shared {
-            rig: NoticeRig,
-            key: ends.key,
-            screen: ends.screen,
-            quitting: ends.quitting,
-            history: Arc::new(History::at("unused-history")),
-            drafts: Arc::new(Drafts::default()),
-            feeding: ends.feeding,
-            paused: false,
-            last_writing_window: ends.last_writing_window,
-            learning: ends.learning,
-            watch_enabled: ends.watch_enabled,
-            learn_fields: ends.learn_fields,
-            paste_keys: ends.paste_keys,
-        },
+        Arc::new(History::at("unused-history")),
+        Arc::new(Drafts::default()),
     );
     (link, publisher, runner)
 }

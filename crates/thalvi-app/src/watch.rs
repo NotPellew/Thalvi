@@ -1,6 +1,6 @@
 //! A live terminal view of the running app, drawn from the replies `state` and `metrics-summary` already give.
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
@@ -22,43 +22,10 @@ const POLL_WAIT: Duration = Duration::from_millis(400);
 
 const WAITING: &str = "Thalvi is not running. Waiting for it…";
 
-/// Where `thalvi watch` writes, and whether that place is a terminal.
-pub trait Out {
-    /// Whether the view is redrawn in place.
-    fn is_terminal(&self) -> bool;
-    /// Appends `text` and shows it.
-    ///
-    /// # Errors
-    /// When the place can no longer be written.
-    fn write(&mut self, text: &str) -> io::Result<()>;
-}
-
-impl<T: Write> Out for T {
-    fn is_terminal(&self) -> bool {
-        false
-    }
-
-    fn write(&mut self, text: &str) -> io::Result<()> {
-        self.write_all(text.as_bytes())?;
-        self.flush()
-    }
-}
-
-/// Standard output, redrawn in place when it is a terminal.
-struct Stdout {
-    terminal: bool,
-}
-
-impl Out for Stdout {
-    fn is_terminal(&self) -> bool {
-        self.terminal
-    }
-
-    fn write(&mut self, text: &str) -> io::Result<()> {
-        let mut out = io::stdout().lock();
-        out.write_all(text.as_bytes())?;
-        out.flush()
-    }
+/// Writes `text` and shows it at once.
+fn print(out: &mut impl Write, text: &str) -> io::Result<()> {
+    out.write_all(text.as_bytes())?;
+    out.flush()
 }
 
 /// What one poll of the running app found.
@@ -176,7 +143,7 @@ impl Watch {
     }
 
     /// One poll.
-    fn step<O: Out>(&mut self, poll: Poll, out: &mut O) -> io::Result<()> {
+    fn step(&mut self, poll: Poll, out: &mut impl Write) -> io::Result<()> {
         match poll {
             Poll::Running { state, metrics } => {
                 if let Some(metrics) = metrics {
@@ -194,7 +161,7 @@ impl Watch {
         }
     }
 
-    fn absent<O: Out>(&mut self, out: &mut O) -> io::Result<()> {
+    fn absent(&mut self, out: &mut impl Write) -> io::Result<()> {
         if self
             .shown
             .as_ref()
@@ -207,7 +174,7 @@ impl Watch {
             Style::Line => format!("{WAITING}\n"),
             Style::Terminal => frame(WAITING, self.shown.as_ref().map_or(0, |shown| shown.lines)),
         };
-        out.write(&text)?;
+        print(out, &text)?;
         self.shown = Some(Shown {
             state: Value::Null,
             metrics: json!({}),
@@ -218,7 +185,7 @@ impl Watch {
         Ok(())
     }
 
-    fn show<O: Out>(&mut self, state: Value, metrics: Value, out: &mut O) -> io::Result<()> {
+    fn show(&mut self, state: Value, metrics: Value, out: &mut impl Write) -> io::Result<()> {
         let picture = picture(&state, &metrics);
         let lines = picture.lines().count();
         // JSON follows the reply. The other views follow what they draw, so a field they leave
@@ -238,7 +205,7 @@ impl Watch {
             Style::Json | Style::Line => format!("{rendered}\n"),
             Style::Terminal => frame(&picture, self.shown.as_ref().map_or(0, |shown| shown.lines)),
         };
-        out.write(&text)?;
+        print(out, &text)?;
         self.shown = Some(Shown {
             state,
             metrics,
@@ -440,10 +407,10 @@ impl Clock for Sleeper {
 ///
 /// # Errors
 /// When the view can no longer be written.
-fn follow_with<O: Out>(
+fn follow_with(
     watch: &mut Watch,
     source: &mut impl Source,
-    out: &mut O,
+    out: &mut impl Write,
     clock: &mut impl Clock,
 ) -> io::Result<()> {
     loop {
@@ -467,17 +434,13 @@ pub fn run(json: bool) -> ExitCode {
     if !Desktop::attach_terminal() {
         return ExitCode::FAILURE;
     }
-    let mut out = Stdout {
-        terminal: io::IsTerminal::is_terminal(&io::stdout()),
-    };
-    if out.is_terminal() {
+    let mut out = io::stdout();
+    let terminal = out.is_terminal();
+    if terminal {
         Desktop::keep_terminal();
     }
-    let mut watch = Watch::new(out.is_terminal(), json);
-    let mut clock = Sleeper {
-        terminal: out.is_terminal(),
-    };
-    match follow_with(&mut watch, &mut Socket, &mut out, &mut clock) {
+    let mut watch = Watch::new(terminal, json);
+    match follow_with(&mut watch, &mut Socket, &mut out, &mut Sleeper { terminal }) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             println!(
@@ -492,22 +455,6 @@ pub fn run(json: bool) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct Memory {
-        terminal: bool,
-        text: String,
-    }
-
-    impl Out for Memory {
-        fn is_terminal(&self) -> bool {
-            self.terminal
-        }
-
-        fn write(&mut self, text: &str) -> io::Result<()> {
-            self.text.push_str(text);
-            Ok(())
-        }
-    }
 
     /// Replies in order. `None` is an app that is not running.
     struct Script {
@@ -588,10 +535,7 @@ mod tests {
             replies,
             asked_metrics: Vec::new(),
         };
-        let mut out = Memory {
-            terminal,
-            text: String::new(),
-        };
+        let mut out = Vec::new();
         let mut watch = Watch::new(terminal, json);
         for _ in 0..source.replies.len() {
             watch
@@ -605,7 +549,7 @@ mod tests {
                 watch.since_metrics = watch.since_metrics.saturating_add(STATE_EVERY);
             }
         }
-        (out.text, source.asked_metrics)
+        (String::from_utf8(out).unwrap(), source.asked_metrics)
     }
 
     #[test]
@@ -754,10 +698,7 @@ Metrics: off",
             "a watch line never carries dictated text"
         );
 
-        let mut out = Memory {
-            terminal: false,
-            text: String::new(),
-        };
+        let mut out = Vec::new();
         let mut watch = Watch::new(false, true);
         for line in ["false", "null", "[]", "\"ok\"", "not json"] {
             let Asked::Failed(error) = asked(Ok(Some(line.to_owned()))) else {
@@ -772,7 +713,10 @@ Metrics: off",
         watch.step(up, &mut out).unwrap();
         let error = "Thalvi answered with something that is not a reply.";
         let failed = json!({"ok": false, "error": error});
-        assert_eq!(out.text, format!("{failed}\n{}\n", state("listening")));
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{failed}\n{}\n", state("listening"))
+        );
     }
 
     #[test]
@@ -818,10 +762,7 @@ Metrics: off",
             asked_metrics: Vec::new(),
         };
         source.replies.reverse();
-        let mut out = Memory {
-            terminal: false,
-            text: String::new(),
-        };
+        let mut out = Vec::new();
         let mut watch = Watch::new(false, false);
         let mut clock = Steps {
             left: 1,
@@ -829,10 +770,8 @@ Metrics: off",
         };
         follow_with(&mut watch, &mut source, &mut out, &mut clock).unwrap();
         assert_eq!(clock.waited, STATE_EVERY);
-        assert!(out.text.contains("Thalvi: Listening"));
-        assert!(
-            !out.text.contains("Capturing"),
-            "the second poll never runs"
-        );
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("Thalvi: Listening"));
+        assert!(!text.contains("Capturing"), "the second poll never runs");
     }
 }

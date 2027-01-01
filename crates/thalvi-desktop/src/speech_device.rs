@@ -1,10 +1,11 @@
 //! Owns what Settings says about the hardware the catalog speech models run on.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use crate::chosen::Preload;
 use crate::device::{Adapter, Adapters, Device, Export, Fallback};
 use crate::models::{CatalogSpeech, ModelStore};
+use crate::sync::locked;
 use crate::whisper::WhisperBackend;
 
 /// The recognizer whose model the engine runs: its name, and where the model runs now.
@@ -36,7 +37,7 @@ impl SpeechDevices {
 
     /// Names the recognizer whose model Settings reports as the one running; `None` when the engine has none.
     pub fn use_recognizer<P: Preload + ?Sized + 'static>(&self, local: Option<Arc<P>>) {
-        *self.active.lock().unwrap_or_else(PoisonError::into_inner) = local.map(|local| Active {
+        *locked(&self.active) = local.map(|local| Active {
             name: local.name().to_owned(),
             device: Box::new(move || local.device()),
         });
@@ -55,9 +56,7 @@ impl SpeechDevices {
     /// Where the engine has `model` loaded, when it has a model of that name loaded.
     #[must_use]
     pub fn loaded(&self, model: CatalogSpeech) -> Option<Device> {
-        self.active
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        locked(&self.active)
             .as_ref()
             .filter(|active| active.name == model.name())
             .and_then(|active| (active.device)())
@@ -77,10 +76,7 @@ impl SpeechDevices {
     /// The Settings line for a Whisper entry: where its helper runs if the engine has it loaded, else what it will use.
     #[must_use]
     pub fn whisper_line(&self, backend: WhisperBackend) -> String {
-        let loaded = self
-            .active
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let loaded = locked(&self.active)
             .as_ref()
             .filter(|active| active.name == backend.name())
             .and_then(|active| (active.device)());

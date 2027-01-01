@@ -1072,15 +1072,16 @@ async fn metrics_summary(running: &impl Running) -> String {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     #[cfg(target_os = "linux")]
-    use std::sync::mpsc;
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{PoisonError, mpsc};
 
     use thalvi_desktop::config::Look;
     use thalvi_desktop::feed::{Clip, FeedEnd};
     use thalvi_desktop::hold::{HoldInput, Presses};
     #[cfg(target_os = "linux")]
     use thalvi_desktop::host::RequestServer;
+    use thalvi_desktop::sync::locked;
     use thalvi_desktop::writing::DEFAULT_PROMPT;
 
     use super::*;
@@ -1101,10 +1102,6 @@ mod tests {
         entered: mpsc::Sender<()>,
         release: mpsc::Receiver<()>,
         cleaned: mpsc::Sender<()>,
-    }
-
-    fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-        mutex.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The engine and the app around it, as far as the commands see them. The engine answers a
@@ -1212,7 +1209,7 @@ mod tests {
         }
 
         fn sent(&self) -> Vec<String> {
-            lock(&self.sent).clone()
+            locked(&self.sent).clone()
         }
 
         fn pause_audio(&self, paused: bool) {
@@ -1257,11 +1254,11 @@ mod tests {
         }
 
         fn last_error(&self) -> Option<Failure> {
-            lock(&self.failure).clone()
+            locked(&self.failure).clone()
         }
 
         fn control(&self, control: Control) {
-            lock(&self.sent).push(format!("{control:?}"));
+            locked(&self.sent).push(format!("{control:?}"));
             if self.ignoring.load(Ordering::SeqCst) {
                 return;
             }
@@ -1272,7 +1269,7 @@ mod tests {
                 Control::Cancel => {
                     self.set_status(Status::Listening);
                     self.feeding.send_replace(false);
-                    if let Some(release) = lock(&self.feed_release).take() {
+                    if let Some(release) = locked(&self.feed_release).take() {
                         let _ = release.send(FeedEnd::Cancelled);
                     }
                 }
@@ -1281,7 +1278,7 @@ mod tests {
         }
 
         fn key(&self, row: usize, down: bool) -> Result<KeyBind, String> {
-            lock(&self.sent).push(format!("key {row} {}", if down { "down" } else { "up" }));
+            locked(&self.sent).push(format!("key {row} {}", if down { "down" } else { "up" }));
             let config = self.config();
             let Some(bind) = config.keys.get(row) else {
                 return Err(format!(
@@ -1310,14 +1307,14 @@ mod tests {
                 Action::Dictate => "hold",
                 Action::Write | Action::Audio | Action::PasteLast => kind.name(),
             };
-            lock(&self.sent).push(format!("{key} {down}"));
+            locked(&self.sent).push(format!("{key} {down}"));
             self.keys.set_action(kind, down);
             if self.ignoring.load(Ordering::SeqCst) {
                 return;
             }
             match (down, self.current()) {
                 (true, Status::Listening) if kind == Action::PasteLast => {
-                    let failure = lock(&self.paste_failure).take();
+                    let failure = locked(&self.paste_failure).take();
                     self.set_status(failure.unwrap_or(Status::Done {
                         target: Some("kitty".to_owned()),
                         route: CaptureRoute::Paste,
@@ -1356,7 +1353,7 @@ mod tests {
 
         fn show_settings(&self, page: Option<&str>) {
             self.shown.fetch_add(1, Ordering::SeqCst);
-            lock(&self.pages).extend(page.map(str::to_owned));
+            locked(&self.pages).extend(page.map(str::to_owned));
         }
 
         fn copy_error(&self) -> impl Future<Output = Result<(), String>> {
@@ -1375,7 +1372,7 @@ mod tests {
             &self,
             form: impl FnOnce(&DesktopConfig) -> Result<(T, Option<Value>), String>,
         ) -> Result<T, String> {
-            let settings_save = lock(&self.settings_save_first).take();
+            let settings_save = locked(&self.settings_save_first).take();
             if let Some(settings) = settings_save {
                 self.saves.save_form(
                     |_| Ok(((), Some(settings))),
@@ -1396,7 +1393,7 @@ mod tests {
         }
 
         fn set_switch(&self, switch: Switch, on: bool) -> Result<(), String> {
-            lock(&self.switches).push((switch, on));
+            locked(&self.switches).push((switch, on));
             let mut config = self.saves.config();
             config.start_at_login = on;
             self.saves.set(&config);
@@ -1412,12 +1409,12 @@ mod tests {
         }
 
         async fn feed(&self, clip: Clip) -> FeedEnd {
-            lock(&self.fed).push(format!("{clip:?}"));
+            locked(&self.fed).push(format!("{clip:?}"));
             if !self.holding.swap(false, Ordering::SeqCst) {
-                return *lock(&self.feed_ending);
+                return *locked(&self.feed_ending);
             }
             let (release, ended) = tokio::sync::oneshot::channel();
-            *lock(&self.feed_release) = Some(release);
+            *locked(&self.feed_release) = Some(release);
             self.feeding.send_replace(true);
             let end = ended.await.unwrap_or(FeedEnd::Cancelled);
             self.feeding.send_replace(false);
@@ -1464,7 +1461,7 @@ mod tests {
                     "nope is not a speech model Thalvi can download.".to_owned()
                 ));
             }
-            lock(&self.downloaded).push((kind, name.to_owned()));
+            locked(&self.downloaded).push((kind, name.to_owned()));
             std::future::ready(Ok(()))
         }
 
@@ -1474,7 +1471,7 @@ mod tests {
 
         fn quit(&self) {
             #[cfg(target_os = "linux")]
-            if let Some(gate) = lock(&self.quit_gate).as_ref() {
+            if let Some(gate) = locked(&self.quit_gate).as_ref() {
                 gate.entered.send(()).unwrap();
                 gate.release.recv_timeout(TEARDOWN_WAIT).unwrap();
             }
@@ -2108,7 +2105,7 @@ mod tests {
         assert_eq!(rig.ask(&Request::Pause)["ok"], true);
         let mut form = settings_json(&rig.fake.config()).unwrap();
         form["look"] = json!("holo");
-        *lock(&rig.fake.settings_save_first) = Some(form);
+        *locked(&rig.fake.settings_save_first) = Some(form);
 
         let set = rig.set(json!({"microphone": "USB Mic"}));
 
@@ -2194,7 +2191,7 @@ mod tests {
             ask(Request::CopyError),
             missed("Thalvi has shown no error to copy.", "listening")
         );
-        *lock(&rig.fake.failure) = Some(Failure {
+        *locked(&rig.fake.failure) = Some(Failure {
             notice: "No.".to_owned(),
             headline: "No".to_owned(),
             causes: Vec::new(),
@@ -2332,8 +2329,8 @@ mod tests {
             rig.ask(&Request::Key { row: 1, down: true })["took_effect"],
             true
         );
-        assert_eq!(*lock(&rig.fake.sent), ["key 1 down"]);
-        let press = lock(&rig.fake.presses).take().expect("a press");
+        assert_eq!(*locked(&rig.fake.sent), ["key 1 down"]);
+        let press = locked(&rig.fake.presses).take().expect("a press");
         assert_eq!(press.row, 1);
         assert_eq!(press.action, Action::Audio);
         let refused = rig.ask(&Request::Key { row: 9, down: true });
@@ -2342,7 +2339,7 @@ mod tests {
             refused["error"],
             "There is no key row 9; Settings → Listening & keys → Keys has 2 rows, numbered from 0."
         );
-        assert!(lock(&rig.fake.presses).take().is_none());
+        assert!(locked(&rig.fake.presses).take().is_none());
 
         let keys = r#"{"keys": [{"action": "paste_last", "mode": "start", "key": "F8"}]}"#;
         let rig = Rig::new("key-row-paste-last", keys);
@@ -2367,8 +2364,8 @@ mod tests {
             reply,
             json!({"ok": true, "took_effect": true, "state": "listening", "notice": "Delivered."})
         );
-        assert_eq!(*lock(&rig.fake.sent), ["paste_last true"]);
-        let press = lock(&rig.fake.presses).take().expect("a press");
+        assert_eq!(*locked(&rig.fake.sent), ["paste_last true"]);
+        let press = locked(&rig.fake.presses).take().expect("a press");
         assert_eq!(
             (press.action, press.mode),
             (Action::PasteLast, KeyMode::Start)
@@ -2379,7 +2376,7 @@ mod tests {
         assert_eq!(refused["took_effect"], false);
         assert_eq!(refused["error"], "A capture is already running.");
         assert!(
-            lock(&rig.fake.presses).take().is_none(),
+            locked(&rig.fake.presses).take().is_none(),
             "a refused paste presses nothing"
         );
     }
@@ -2387,7 +2384,7 @@ mod tests {
     #[test]
     fn a_paste_last_that_fails_never_replies_with_the_dictated_text() {
         let rig = Rig::new("paste-last-fails", "{}");
-        *lock(&rig.fake.paste_failure) = Some(Status::Failed {
+        *locked(&rig.fake.paste_failure) = Some(Status::Failed {
             notice: "Nothing was delivered. Clipboard recovery failed: No clipboard. Your text follows:\nmy password is hunter2".to_owned(),
             headline: "Clipboard failed — text in Settings".to_owned(),
             causes: Vec::new(),
@@ -2409,7 +2406,7 @@ mod tests {
         let rig = Rig::new("write-control", "{}");
         assert_eq!(rig.ask(&Request::WriteStart)["took_effect"], true);
         assert_eq!(rig.ask(&Request::WriteEnd)["took_effect"], true);
-        assert_eq!(*lock(&rig.fake.sent), ["write true", "write false"]);
+        assert_eq!(*locked(&rig.fake.sent), ["write true", "write false"]);
         rig.fake.set_status(Status::Writing {
             target: None,
             text: "private words".to_owned(),
@@ -2434,7 +2431,7 @@ mod tests {
             };
             let rig = Rig::new("cross-hold", "{}");
             assert_eq!(rig.ask(&first)["took_effect"], true, "{name}");
-            assert!(lock(&rig.fake.presses).take().is_some(), "{name}");
+            assert!(locked(&rig.fake.presses).take().is_some(), "{name}");
             let refused = rig.ask(&second);
             assert_eq!(
                 refused["error"], "A capture is already running.",
@@ -2445,13 +2442,13 @@ mod tests {
             rig.fake.set_status(Status::Listening);
             let again = rig.ask(&second);
             assert_eq!(again["took_effect"], true, "{name}: {again}");
-            let press = lock(&rig.fake.presses).take();
+            let press = locked(&rig.fake.presses).take();
             assert_eq!(
                 press.map(|press| press.action),
                 Some(expected),
                 "{name}: the pressed key holds"
             );
-            assert_eq!(lock(&rig.fake.presses).take_lost(), 0, "{name}");
+            assert_eq!(locked(&rig.fake.presses).take_lost(), 0, "{name}");
         }
     }
 
@@ -2465,7 +2462,7 @@ mod tests {
         let (entered, request_entered) = mpsc::channel();
         let (release, may_finish) = mpsc::channel();
         let (cleaned, old_folder_cleaned) = mpsc::channel();
-        *lock(&first.fake.quit_gate) = Some(QuitGate {
+        *locked(&first.fake.quit_gate) = Some(QuitGate {
             entered,
             release: may_finish,
             cleaned,
@@ -2903,11 +2900,11 @@ mod tests {
         let rig = Rig::new("switch", "{}");
         let on = rig.set(json!({"start_at_login": true}));
         assert_eq!(on, json!({"ok": true, "changed": true}));
-        assert_eq!(*lock(&rig.fake.switches), [(Switch::StartAtLogin, true)]);
+        assert_eq!(*locked(&rig.fake.switches), [(Switch::StartAtLogin, true)]);
         let again = rig.set(json!({"start_at_login": true}));
         assert_eq!(again, json!({"ok": true, "changed": false}));
         assert_eq!(
-            lock(&rig.fake.switches).len(),
+            locked(&rig.fake.switches).len(),
             1,
             "the system is not asked twice"
         );
@@ -3087,7 +3084,7 @@ mod tests {
             assert_eq!(rig.ask(&request), expected, "{case}");
         }
         assert_eq!(
-            *lock(&rig.fake.fed),
+            *locked(&rig.fake.fed),
             ["Clip(2 frames)"],
             "only the good file"
         );
@@ -3134,7 +3131,7 @@ mod tests {
             assert_eq!(rig.ask(&request), expected, "{case}");
         }
         assert_eq!(
-            *lock(&rig.fake.fed),
+            *locked(&rig.fake.fed),
             ["Clip(750 frames)"],
             "only the good file"
         );
@@ -3159,7 +3156,7 @@ mod tests {
                 "Thalvi is not listening.",
             ),
         ] {
-            *lock(&rig.fake.feed_ending) = end;
+            *locked(&rig.fake.feed_ending) = end;
             assert_eq!(
                 rig.ask(&feed(&two_frames)),
                 missed(error, "listening"),
@@ -3253,7 +3250,7 @@ mod tests {
             assert_eq!(reply, json!({"ok": true, "downloaded": true}));
         }
         assert_eq!(
-            *lock(&rig.fake.downloaded),
+            *locked(&rig.fake.downloaded),
             [
                 (Catalog::Speech, "nemotron_160ms".to_owned()),
                 (Catalog::Wake, "hey_thalvi".to_owned())
@@ -3267,7 +3264,7 @@ mod tests {
             unknown,
             json!({"ok": false, "downloaded": false, "error": "nope is not a speech model Thalvi can download."})
         );
-        assert_eq!(lock(&rig.fake.downloaded).len(), 2);
+        assert_eq!(locked(&rig.fake.downloaded).len(), 2);
     }
 
     #[test]
@@ -3319,7 +3316,7 @@ mod tests {
             json!({"ok": true, "took_effect": true})
         );
         assert_eq!(show(None), json!({"ok": true, "took_effect": true}));
-        assert_eq!(*lock(&rig.fake.pages), ["providers", "formatting"]);
+        assert_eq!(*locked(&rig.fake.pages), ["providers", "formatting"]);
         let unknown = show(Some("wake"));
         assert_eq!(
             unknown,
@@ -3416,7 +3413,7 @@ mod tests {
             })
             .collect();
         assert_eq!(named, COMMANDS, "every command is asked");
-        *lock(&rig.fake.failure) = Some(Failure {
+        *locked(&rig.fake.failure) = Some(Failure {
             notice: "Could not paste my password is hunter2.".to_owned(),
             headline: "Paste failed".to_owned(),
             causes: Vec::new(),

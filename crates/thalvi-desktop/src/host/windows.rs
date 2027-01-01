@@ -15,7 +15,7 @@ mod win32;
 
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::{
@@ -25,6 +25,7 @@ use super::{
 };
 use crate::hold::{HoldChange, KeyBind, KeyName, ListKey};
 use crate::learn::{FieldLimit, FieldProbe};
+use crate::sync::locked;
 pub use announce::status_announcer;
 use clipboard::dictation;
 pub(crate) use helper::{memory_held, return_freed_memory, spawn_helper};
@@ -458,7 +459,7 @@ impl<A: Win32> Windows<A> {
     }
 
     fn pending(&self) -> std::sync::MutexGuard<'_, Option<Pending>> {
-        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.pending)
     }
 
     fn set_copy(&self, clips: &[Clip]) -> Result<u32, HostError> {

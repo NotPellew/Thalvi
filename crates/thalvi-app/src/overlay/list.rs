@@ -1,6 +1,6 @@
 //! The list of recent dictations: a title and one line per dictation, inside the look's own panel.
 
-use thalvi_desktop::theme::overlay::{CONFIRMATION, DRAFT, Measures, TARGET};
+use thalvi_desktop::theme::overlay::{CONFIRMATION, DRAFT, TARGET};
 
 use super::paint::{Canvas, Fill, Layout, Rgba, Style, Text};
 use crate::status::PickRow;
@@ -31,21 +31,15 @@ pub(super) fn height(rows: &[PickRow]) -> f32 {
 pub(super) fn draw(
     canvas: &mut Canvas,
     text: &mut Text,
-    measures: Measures,
     colors: &Colors,
     (rows, selected): (&[PickRow], usize),
     (left, top, width): (f32, f32, f32),
 ) {
-    let (title, body, side) = (
-        measures.text(CONFIRMATION),
-        measures.text(DRAFT),
-        measures.text(TARGET),
-    );
     let mut line = |canvas: &mut Canvas, y, height, indent, (words, style), color, note| {
         let right = put_right(
             canvas,
             text,
-            (note, side, colors.muted),
+            (note, TARGET, colors.muted),
             (left + width, y, height),
         );
         let start = left + indent;
@@ -65,7 +59,7 @@ pub(super) fn draw(
         top + PAD,
         TITLE_H,
         0.0,
-        (TITLE, title),
+        (TITLE, CONFIRMATION),
         colors.muted,
         KEYS,
     );
@@ -79,7 +73,7 @@ pub(super) fn draw(
             y,
             ROW_H,
             MARK.1,
-            (&row.text, body),
+            (&row.text, DRAFT),
             colors.text,
             &row.age,
         );

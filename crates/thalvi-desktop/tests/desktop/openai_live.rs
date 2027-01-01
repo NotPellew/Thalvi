@@ -18,13 +18,16 @@ use thalvi_desktop::phrases::WordList;
 use thalvi_desktop::recognizer::{
     Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, TranscriptionFailure,
 };
-use thalvi_desktop::secondary::{Language, LiveRequest, OpenAiLive, SecondaryStt};
+use thalvi_desktop::secondary::{Language, LiveRequest, OpenAiLive, SecondaryStt, provider_client};
+use thalvi_desktop::writing::{Endpoint, WritingError};
 use tokio::net::TcpListener;
 
 /// What the fake server answers.
 #[derive(Clone)]
 enum Reply {
     Answer(u16, &'static str, String),
+    /// Sends every request but one for `/v1/moved` to this location with this status.
+    Redirect(u16, String),
     /// Answers with JSON after a delay on the fake clock.
     Late(std::time::Duration, &'static str),
     /// Takes the request and never answers.
@@ -67,6 +70,7 @@ async fn answer(
         (header(header::AUTHORIZATION), header(header::ACCEPT))
     };
     let path = request.uri().path().to_owned();
+    let moved = path == "/v1/moved";
     let body = to_bytes(request.into_body(), usize::MAX)
         .await
         .expect("body");
@@ -78,6 +82,14 @@ async fn answer(
     });
     let (status, content_type, body) = match reply {
         Reply::Answer(status, content_type, body) => (status, content_type, body),
+        Reply::Redirect(..) if moved => (200, JSON, r#"{"text": "Hi."}"#.to_owned()),
+        Reply::Redirect(status, location) => {
+            return Response::builder()
+                .status(StatusCode::from_u16(status).expect("status"))
+                .header(header::LOCATION, location)
+                .body(Body::empty())
+                .expect("response");
+        }
         Reply::Late(delay, body) => {
             tokio::time::sleep(delay).await;
             (200, JSON, body.to_owned())
@@ -139,7 +151,7 @@ async fn dictate(
     let recognizer = OpenAiRecognizer::new(
         "Cloud",
         entry,
-        reqwest::Client::new(),
+        provider_client().expect("client"),
         recorder.metrics(),
         &words,
     );
@@ -637,6 +649,47 @@ async fn a_failed_upload_tells_the_user_what_to_check_and_every_call_records_its
     assert_eq!(call[0]["request"], "transcriptions");
     assert_eq!(call[0]["deltas"], 2);
     assert!(call[0]["duration_ms"].is_number());
+}
+
+#[tokio::test]
+async fn a_redirect_takes_the_capture_and_the_words_to_no_other_server() {
+    for status in [302, 307, 308] {
+        let (other, mut reached) =
+            serve(Reply::Answer(200, JSON, r#"{"text": "Hi."}"#.to_owned())).await;
+        let (address, _asked) = serve(Reply::Redirect(status, format!("{other}/moved"))).await;
+        for request in [LiveRequest::Transcriptions, LiveRequest::Chat] {
+            let entry = live(&address, request, "sk-secret", "");
+            let (heard, _) = dictate(entry, &[], 1, &scratch("redirect")).await;
+            let Err(RecognizerError::Transcription { message, .. }) = heard.outcome else {
+                panic!("{status}, {request:?}: expected a transcription failure");
+            };
+            assert!(message.contains(&format!("HTTP {status}")), "{message}");
+        }
+        let writing = Endpoint {
+            url: address,
+            model: "m".to_owned(),
+            key: "sk-secret".to_owned().into(),
+        };
+        let client = provider_client().expect("client");
+        assert_eq!(
+            writing.ask(&client, "system", "words").await.err(),
+            Some(WritingError::Status(status))
+        );
+        assert!(
+            reached.try_recv().is_err(),
+            "{status}: the other server was asked"
+        );
+    }
+
+    let (address, mut asked) = serve(Reply::Redirect(307, "/v1/moved".to_owned())).await;
+    let entry = live(&address, LiveRequest::Transcriptions, "sk-secret", "");
+    let (heard, _) = dictate(entry, &[], 1, &scratch("redirect")).await;
+    assert_eq!(heard.outcome.expect("heard"), "Hi.");
+    let (first, second) = (asked.recv().await, asked.recv().await);
+    let (first, second) = (first.expect("asked"), second.expect("asked again"));
+    assert_eq!(second.path, "/v1/moved");
+    assert_eq!(second.body, first.body, "the same server gets the capture");
+    assert_eq!(second.authorization, first.authorization);
 }
 
 /// Each frame is 80 ms; the request timeout is 10 s plus the capture's length.

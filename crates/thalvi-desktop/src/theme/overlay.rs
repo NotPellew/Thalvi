@@ -1,6 +1,6 @@
 //! The overlay's built-in artwork and the fixed values the four looks draw it with.
 
-use super::{Color, Scheme, Style};
+use super::{Color, Style};
 use crate::config::Look;
 
 /// A colour with straight alpha.
@@ -46,7 +46,6 @@ pub struct TextStyle {
     pub size: f32,
     pub line_height: f32,
     pub weight: u16,
-    pub variable_weight: bool,
     pub mono: bool,
     pub tracking: f32,
 }
@@ -56,7 +55,6 @@ const fn text(size: f32, line_height: f32, weight: u16, mono: bool, tracking: f3
         size,
         line_height,
         weight,
-        variable_weight: false,
         mono,
         tracking,
     }
@@ -70,39 +68,6 @@ pub const DRAFT: TextStyle = text(13.0, 13.0 * 1.45, 400, false, 0.0);
 pub const LABEL: TextStyle = text(11.0, 14.0, 700, true, 1.32);
 pub const TARGET: TextStyle = text(12.0, 15.0, 400, true, 0.0);
 pub const NEON_CANCEL: TextStyle = text(16.0, 20.0, 400, false, 0.0);
-
-/// One look's typography and border width, used to place the artwork.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Measures {
-    pub font_scale: f32,
-    pub spacing: f32,
-    pub border: f32,
-}
-
-impl Measures {
-    fn of(scheme: &Scheme) -> Self {
-        Self {
-            font_scale: scheme.font_scale,
-            spacing: scheme.spacing,
-            border: f32::from(scheme.border_width),
-        }
-    }
-
-    #[must_use]
-    pub fn text(self, base: TextStyle) -> TextStyle {
-        TextStyle {
-            size: base.size * self.font_scale,
-            line_height: base.line_height * self.font_scale,
-            tracking: base.tracking * self.font_scale,
-            ..base
-        }
-    }
-
-    #[must_use]
-    pub fn label(self, base: TextStyle) -> TextStyle {
-        self.text(base)
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StateColors {
@@ -144,10 +109,9 @@ const BUTTON: Gradient<2> = [
     (1.0, Rgba::rgb(0x3a, 0x3a, 0x3d)),
 ];
 
-/// Colours and measures for Gunmetal and Holo's shared module.
+/// Colours for Gunmetal and Holo's shared module.
 #[derive(Debug)]
 pub struct Module {
-    pub measures: Measures,
     pub state: StateColors,
     pub accent: Rgba,
     pub text: Rgba,
@@ -163,9 +127,6 @@ pub struct Module {
     pub button_outline: Rgba,
     pub button_glyph: Rgba,
     pub mesh: f32,
-    pub scanlines: bool,
-    pub corners: bool,
-    pub shine: bool,
 }
 
 impl Module {
@@ -176,7 +137,6 @@ impl Module {
         let palette = scheme.palette;
         let quiet = Rgba::from(palette.quiet);
         Self {
-            measures: Measures::of(scheme),
             state: StateColors {
                 live: palette.live.into(),
                 quiet,
@@ -206,20 +166,16 @@ impl Module {
             } else {
                 Rgba::rgb(0xe1, 0xe4, 0xe7)
             },
-            mesh: if holo { 0.042 } else { scheme.mesh },
-            scanlines: scheme.scanlines,
-            corners: scheme.corners,
-            shine: scheme.shine,
+            mesh: if holo { 0.042 } else { 0.06 },
         }
     }
 }
 
-/// Colours and measures for Neon and Plain in the requested system scheme.
+/// Colours for Neon and Plain in the requested system scheme.
 #[derive(Debug, PartialEq)]
 pub struct Neon {
     pub recording: [Rgba; 4],
     pub dictation: [Rgba; 4],
-    pub measures: Measures,
     pub state: StateColors,
     pub glass: Rgba,
     pub card: Rgba,
@@ -250,7 +206,6 @@ impl Neon {
             } else {
                 neon::BLUE_LIGHT
             },
-            measures: Measures::of(scheme),
             state: StateColors {
                 live: scheme.palette.live.into(),
                 quiet: scheme.palette.quiet.into(),
@@ -366,8 +321,6 @@ pub mod module {
         [(0.0, 0.0), (0.18, 0.6), (0.5, 1.0), (0.82, 0.6), (1.0, 0.0)];
     pub const TAG_STROKE: f32 = 1.5;
     pub const TAG_RADIUS: f32 = 1.0;
-    pub const TICKER_TRAVEL: f32 = 6.0;
-    pub const TICKER_BOTTOM: f32 = 1.0;
     pub const CARET_INSETS: (f32, f32) = (1.0, 4.0);
     pub const CARET_WIDTH: f32 = 2.0;
     pub const BUTTON_RIM: (f32, f32) = (1.0, 3.0);

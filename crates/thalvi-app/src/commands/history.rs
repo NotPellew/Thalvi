@@ -8,6 +8,7 @@ use thalvi_desktop::history::forget::{ForgetError, Traces};
 use thalvi_desktop::history::{Entry, HistoryError, Store as History};
 use thalvi_desktop::metrics::Recorder;
 
+use super::blocking;
 use crate::app::AppState;
 
 /// Runs one history operation off the UI thread; errors reach the UI as plain strings.
@@ -16,11 +17,10 @@ async fn with_history<T: Send + 'static>(
     operation: impl FnOnce(&History) -> Result<T, HistoryError> + Send + 'static,
 ) -> Result<T, String> {
     let history = Arc::clone(&state.history);
-    tauri::async_runtime::spawn_blocking(move || {
-        operation(&history).map_err(|error| error.to_string())
+    blocking("The history could not be reached", move || {
+        operation(&history)
     })
     .await
-    .map_err(|error| format!("The history could not be reached: {error}"))?
 }
 
 /// The kept dictations, newest first.
@@ -39,11 +39,10 @@ async fn forget(
         drafts: Arc::clone(&state.drafts),
         recordings: Recorder::dir().map_err(|error| error.to_string())?,
     };
-    tauri::async_runtime::spawn_blocking(move || {
-        operation(&traces).map_err(|error| error.to_string())
+    blocking("The dictation could not be deleted", move || {
+        operation(&traces)
     })
     .await
-    .map_err(|error| format!("The dictation could not be deleted: {error}"))?
 }
 
 /// Deletes one entry with its recordings and draft.

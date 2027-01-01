@@ -8,7 +8,7 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Child, ChildStderr, Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle as Thread;
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,7 @@ use crate::recognizer::{
     TranscriptionFailure,
 };
 use crate::secondary::Language;
+use crate::sync::locked;
 use crate::whole_clip;
 
 /// How long the helper has to load the model and answer its health check.
@@ -365,10 +366,6 @@ impl Drop for HelperProcess {
     fn drop(&mut self) {
         self.kill();
     }
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A helper that has answered, and the device it reported.
