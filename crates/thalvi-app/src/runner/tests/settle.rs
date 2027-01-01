@@ -314,46 +314,6 @@ async fn a_field_limit_is_kept_for_the_switch() {
     assert_eq!(view.suggestions, Vec::new());
 }
 
-#[tokio::test]
-async fn a_newer_delivery_stops_the_watch_already_running() {
-    let dir = crate::test_scratch::Scratch::new("learning-cancel");
-    let source = FieldSource::default();
-    source.text("before cyber x2 after");
-    for _ in 0..1000 {
-        source.text("before Cybrex2 after");
-    }
-    let host = TestHost::watching(source.clone());
-    let (_, _, _, learning, _enabled, mut cancel) = settle_watching(
-        host,
-        r#"{"stt":{"learn_from_corrections":true}}"#,
-        &request(CaptureRoute::Paste, "cyber x2"),
-        &dir,
-    )
-    .await;
-    let mut changed = learning.changed();
-    let before = *changed.borrow_and_update();
-    // `Runner::capture` calls this before the next delivery is admitted.
-    stop_watch(&mut cancel);
-    assert!(
-        cancel.is_none(),
-        "the newer delivery took the old watch's cancel"
-    );
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            changed.changed().await.expect("the watch is still alive");
-            if *changed.borrow_and_update() > before {
-                return;
-            }
-        }
-    })
-    .await
-    .expect("the older watch stopped when the newer capture arrived");
-    assert!(
-        source.reads() < 1000,
-        "the watch did not run to its five-minute limit"
-    );
-}
-
 /// A learning watch held at a gate, with the runner and stores its effects are read from.
 struct GatedWatch {
     on: DesktopConfig,

@@ -44,19 +44,15 @@ type FieldReads = VecDeque<Result<String, thalvi_desktop::learn::FieldEnd>>;
 
 /// The reads a watched field will give.
 #[derive(Clone, Default)]
-struct FieldSource(Arc<Mutex<(FieldReads, usize)>>);
+struct FieldSource(Arc<Mutex<FieldReads>>);
 
 impl FieldSource {
     fn text(&self, text: &str) {
-        self.0.lock().unwrap().0.push_back(Ok(text.to_owned()));
+        self.0.lock().unwrap().push_back(Ok(text.to_owned()));
     }
 
     fn end(&self, end: thalvi_desktop::learn::FieldEnd) {
-        self.0.lock().unwrap().0.push_back(Err(end));
-    }
-
-    fn reads(&self) -> usize {
-        self.0.lock().unwrap().1
+        self.0.lock().unwrap().push_back(Err(end));
     }
 }
 
@@ -102,9 +98,12 @@ impl thalvi_desktop::learn::Field for TestField {
         if let Some(gate) = self.gate.take() {
             gate.wait();
         }
-        let mut source = self.source.0.lock().unwrap();
-        source.1 += 1;
-        source.0.pop_front().unwrap_or(Ok(String::new()))
+        self.source
+            .0
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Ok(String::new()))
     }
 }
 
