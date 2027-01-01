@@ -1,0 +1,202 @@
+/// What the task that answers other programs (`commands.blood`) and the thread that hears the user know of each other.
+namespace thalvi
+
+/// What the overlay shows, without a word of it.
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    /// Nothing goes on.
+    Rest
+    Listening
+    Finishing
+    Cleaning
+    /// The chat model on this computer starts.
+    Loading
+    Writing
+    Thinking
+    /// The desktop asks the user whether Thalvi may paste.
+    Delivering
+    /// An ending waits for quiet. `sends` when it presses Enter, which the user alone confirms.
+    Counting { sends: bool }
+    Picking
+    Done
+    Failed
+}
+
+/// What only changes with the settings or with a command.
+@derive(Eq)
+pub struct Facts {
+    paused: bool = false
+    /// Whether the speech model's memory was freed and nothing has loaded it again.
+    unloaded: bool = false
+    /// The recognizer's name in the settings, and the model when it runs on this computer.
+    entry: str = ""
+    model: Option<str> = .None
+    /// The user's key rows.
+    keys: Vec<(Action, KeyMode)> = []
+    /// The longest a dictation may take.
+    max_ms: u64 = 300_000
+    /// Until when a file plays in place of the microphone; 0 when none does.
+    fed_until: u64 = 0
+}
+
+/// What goes on now. It holds no dictated text.
+pub struct Doings {
+    facts: Facts
+    phase: Phase = .Rest
+    /// What the tray shows while nothing goes on.
+    rest: Mood = .Listening
+    /// Whether the overlay is switched on.
+    overlay: bool = true
+    /// What the last failure and the last result said. A result can name a task, so only who asked for it may hear it.
+    failure: str = ""
+    result: str = ""
+    /// How many recordings began and how many failures and results were shown so far.
+    begun: u64 = 0
+    failures: u64 = 0
+    results: u64 = 0
+    /// The model that another program has downloaded now, as `KIND NAME`, and how much of it is here in percent.
+    fetching: Option<(str, u64)> = .None
+}
+
+/// A key that another program presses or releases.
+@derive(Copy, Eq)
+pub enum PressedKey {
+    /// A row of the settings, from 0.
+    Row(u64)
+    /// A key of its own for an action, held like a real one.
+    Of(Action)
+}
+
+@derive(Copy, Eq)
+pub struct Press { key: PressedKey, down: bool, at: u64 }
+
+/// What another program wants of the thread that hears the user.
+pub enum Wanted {
+    Pause(bool)
+    /// The settings window, at a page unless that is empty.
+    Window(str)
+    /// To hear this in place of the microphone.
+    Feed(audio.WavClip)
+    StopFeed
+    /// To look for the wake word's models again.
+    Wake
+    Quit
+}
+
+pub shareable service Control {
+    fn doings() -> Doings;
+    fn tell(facts: Facts);
+    /// `text` is what a result or a failure says.
+    fn show(phase: Phase, rest: Mood, overlay: bool, text: str);
+    /// Only what the tray shows while nothing goes on.
+    fn rest(mood: Mood, overlay: bool);
+    /// Says something else about the last failure, whose own text may hold what was said.
+    fn veil(failure: str);
+    fn fetching(what: Option<(str, u64)>);
+    fn press(key: PressedKey, down: bool);
+    fn pressed() -> Option<Press>;
+    fn want(move what: Wanted);
+    fn wanted() -> Option<Wanted>;
+}
+
+priv struct Shared {
+    now: Doings = Doings { facts: Facts {} }
+    presses: std.VecDeque<Press> = std.VecDeque.new<Press>()
+    wishes: std.VecDeque<Wanted> = std.VecDeque.new<Wanted>()
+}
+
+priv fn nothing_shared() -> std.sync.Mutex<Shared> { std.sync.Mutex.new(Shared {}) }
+
+priv fn drop_shared(move held: std.sync.Mutex<Shared>) { let _ = std.sync.Mutex.into_inner(move held) }
+
+pub layer Control.Live: Control needs { std.sys.Clock } {
+    let held: std.sync.Mutex<Shared> = nothing_shared()
+    defer drop_shared(move held)
+    fn doings() -> Doings { held.with { mut s => s.now.clone() } }
+    fn tell(facts: Facts) { held.with { mut s => s.now.facts = facts.clone() } }
+    fn show(phase: Phase, rest: Mood, overlay: bool, text: str) {
+        held.with { mut s =>
+            let d = s.now.clone()
+            if phase == .Listening && !is_recording(d.phase) { d.begun += 1 }
+            if phase == .Failed { d.failures += 1; d.failure = text.clone() }
+            if phase == .Done { d.results += 1; d.result = text.clone() }
+            s.now = Doings { phase, rest, overlay, ..d }
+        }
+    }
+    fn rest(mood: Mood, overlay: bool) { held.with { mut s => s.now.rest = mood; s.now.overlay = overlay } }
+    fn veil(failure: str) { held.with { mut s => s.now.failure = failure.clone() } }
+    fn fetching(what: Option<(str, u64)>) { held.with { mut s => s.now.fetching = what.clone() } }
+    fn press(key: PressedKey, down: bool) {
+        let at = std.sys.Clock.now()
+        held.with { mut s => s.presses.push_back(Press { key, down, at }) }
+    }
+    fn pressed() -> Option<Press> { held.with { mut s => s.presses.pop_front() } }
+    fn want(move what: Wanted) { held.with { mut s => s.wishes.push_back(move what) } }
+    fn wanted() -> Option<Wanted> { held.with { mut s => s.wishes.pop_front() } }
+}
+
+/// Nobody asks.
+pub layer Control.Off: Control {
+    fn doings() -> Doings { Doings { facts: Facts {} } }
+    fn tell(facts: Facts) { let _ = facts }
+    fn show(phase: Phase, rest: Mood, overlay: bool, text: str) { let _ = (phase, rest, overlay, text.clone()) }
+    fn rest(mood: Mood, overlay: bool) { let _ = (mood, overlay) }
+    fn veil(failure: str) { let _ = failure }
+    fn fetching(what: Option<(str, u64)>) { let _ = what.clone() }
+    fn press(key: PressedKey, down: bool) { let _ = (key, down) }
+    fn pressed() -> Option<Press> { .None }
+    fn want(move what: Wanted) { let _ = move what }
+    fn wanted() -> Option<Wanted> { .None }
+}
+
+/// Whether the user's speech is taken in.
+pub fn is_recording(p: Phase) -> bool { p == .Listening }
+
+/// Whether something goes on that can still be cancelled.
+pub fn is_busy(p: Phase) -> bool { !(p is .Rest | .Delivering | .Picking | .Done | .Failed) }
+
+pub fn Doings.is_fed(d: Doings, now: u64) -> bool { now < d.facts.fed_until }
+
+/// What goes on, in the words of Thalvi's `state`.
+pub fn Doings.state(d: Doings) -> str {
+    match d.phase {
+        .Listening => "capturing"
+        .Finishing => "transcribing"
+        .Cleaning => "cleaning"
+        .Loading | .Writing | .Thinking => "writing"
+        .Delivering => "delivering"
+        .Counting { .. } => "pending"
+        .Picking => "picking"
+        .Rest | .Done | .Failed => if d.rest == .Paused { "paused" } else if d.phase == .Failed || d.rest == .Error { "failed" } else if d.rest == .Keyboard { "keyboard" } else { "listening" }
+    }
+}
+
+/// The same as the tray shows it, for a status bar.
+pub fn Doings.word(d: Doings) -> str {
+    match d.phase {
+        .Listening => "capturing"
+        .Counting { .. } => "pending"
+        .Finishing | .Cleaning | .Loading | .Writing | .Thinking | .Delivering => "working"
+        .Rest | .Done | .Failed | .Picking => if d.state() == "failed" { "error" } else if d.phase == .Picking { "listening" } else { d.state() }
+    }
+}
+
+/// What the overlay shows.
+pub fn Doings.card(d: Doings) -> str {
+    // The user answers the list, so it shows even when the overlay is switched off.
+    if !d.overlay && d.phase != .Picking { return "hidden" }
+    match d.phase {
+        .Rest => "hidden"
+        .Listening => "listening"
+        .Finishing => "finishing"
+        .Cleaning => "cleaning"
+        .Loading => "loading"
+        .Writing => "writing"
+        .Thinking => "thinking"
+        .Delivering => "working"
+        .Counting { .. } => "countdown"
+        .Picking => "list"
+        .Done => "delivered"
+        .Failed => "error"
+    }
+}

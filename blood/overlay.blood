@@ -28,14 +28,41 @@ pub enum Stage {
     Finishing
     /// Recording audio, not words.
     Recording
-    /// The chat model is at it.
-    Working(str)
+    /// The chat model is at it, or the desktop.
+    Working(Work)
     /// An action that waits for quiet, with what it is and when it comes.
     Pending(str)
     Done(str)
     Failed(str)
     /// The list of recent dictations, with the place of the one to paste.
     Picking { rows: Vec<RecentText>, selected: u64 }
+}
+
+@derive(Copy, Eq)
+pub enum Work { Cleaning, Starting, Restarting, Writing, Thinking, Asking }
+
+pub fn Work.label(w: Work) -> str {
+    match w {
+        .Cleaning => "CLEANING UP…"
+        .Starting => "STARTING MODEL…"
+        .Restarting => "RESTARTING MODEL…"
+        .Writing => "WRITING…"
+        .Thinking => "THINKING…"
+        .Asking => "ANSWER YOUR DESKTOP'S QUESTION…"
+    }
+}
+
+/// The same for other programs.
+pub fn Stage.phase(s: Stage) -> Phase {
+    match s {
+        .Listening | .HandsFree | .Recording => .Listening
+        .Finishing => .Finishing
+        .Working(work) => match work { .Cleaning => .Cleaning, .Starting | .Restarting => .Loading, .Writing => .Writing, .Thinking => .Thinking, .Asking => .Delivering }
+        .Pending(_) => .Counting { sends: s.sends() }
+        .Done(text) => if text.is_empty() { .Rest } else { .Done }
+        .Failed(_) => .Failed
+        .Picking { .. } => .Picking
+    }
 }
 
 /// Whether the dictation still goes on.
@@ -61,7 +88,8 @@ pub fn Stage.label(s: Stage) -> str {
         .Finishing => "FINISHING…"
         .Done(text) => "✓ $text"
         .Picking { .. } => ""
-        .Working(text) | .Pending(text) | .Failed(text) => text.clone()
+        .Working(work) => work.label()
+        .Pending(text) | .Failed(text) => text.clone()
     }
 }
 
@@ -102,6 +130,8 @@ pub struct Overlay {
     /// When the countdown started, if one runs.
     priv counting: u64
     priv used: bool
+    /// The same as other programs know it.
+    priv told_used: bool
     priv words_shown: bool
 }
 
@@ -128,6 +158,7 @@ pub fn Overlay.new() -> Overlay needs { std.sys.Fs } {
         changed: 0
         counting: 0
         used: true
+        told_used: true
         words_shown: true
     }
 }
@@ -174,7 +205,7 @@ priv fn Overlay.dress(mut o: Overlay) {
 }
 
 /// Shows a new stage at once.
-pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, Recording, std.sys.Fs, std.sys.Clock } {
+pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, Control, Recording, std.sys.Fs, std.sys.Clock } {
     let asked = std.sys.Clock.now()
     let hidden = !o.visible
     if stage is .Listening { o.ripple = Ripple {} }
@@ -183,6 +214,7 @@ pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) n
     if stage is .Pending(_) && !(o.stage is .Pending(_)) { o.counting = std.sys.Clock.now() }
     o.stage = move stage
     o.tray.show(o.stage.mood(o.rest), o.can_copy, o.calls)
+    o.tell(if o.stage is .Done(text) | .Failed(text) { text.clone() } else { "" })
     o.changed = std.sys.Clock.now()
     o.drawn = o.changed
     o.draw(transcript)
@@ -192,8 +224,11 @@ pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) n
     o.failed = !o.visible
 }
 
+/// Tells other programs what goes on.
+priv fn Overlay.tell(o: Overlay, text: str) needs { Control } { Control.show(o.stage.phase(), o.rest, o.used, text) }
+
 /// Changes what the pill says while the dictation goes on.
-pub fn Overlay.note(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, Recording, std.sys.Fs, std.sys.Clock } {
+pub fn Overlay.note(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, Control, Recording, std.sys.Fs, std.sys.Clock } {
     if o.stage != stage { o.show(move stage, transcript) }
 }
 
@@ -210,9 +245,13 @@ pub fn Overlay.tick(mut o: Overlay, transcript: Transcript) needs { OverlaySys, 
 }
 
 /// What the tray shows while nothing goes on.
-pub fn Overlay.rest_as(mut o: Overlay, mood: Mood) needs { TraySys } {
+pub fn Overlay.rest_as(mut o: Overlay, mood: Mood) needs { TraySys, Control } {
+    let known = o.rest == mood && o.told_used == o.used
     o.rest = mood
+    o.told_used = o.used
     o.tray.show(o.stage.mood(mood), o.can_copy, o.calls)
+    // This comes with every packet of the microphone.
+    if !known { Control.rest(mood, o.used) }
 }
 
 priv fn Stage.mood(s: Stage, rest: Mood) -> Mood {
@@ -226,7 +265,7 @@ priv fn Stage.mood(s: Stage, rest: Mood) -> Mood {
 }
 
 /// Hides a result that was shown long enough.
-pub fn Overlay.expire(mut o: Overlay) needs { OverlaySys, TraySys, std.sys.Clock } {
+pub fn Overlay.expire(mut o: Overlay) needs { OverlaySys, TraySys, Control, std.sys.Clock } {
     let shown = match o.stage {
         .Done(_) => DONE_MS
         .Failed(_) => FAILED_MS
@@ -236,10 +275,11 @@ pub fn Overlay.expire(mut o: Overlay) needs { OverlaySys, TraySys, std.sys.Clock
 }
 
 /// Goes back to rest, with nothing shown. A failure is over with its message.
-pub fn Overlay.clear(mut o: Overlay) needs { OverlaySys, TraySys } {
+pub fn Overlay.clear(mut o: Overlay) needs { OverlaySys, TraySys, Control } {
     if o.visible { o.hide() }
     o.stage = .Done("")
     o.tray.show(o.rest, o.can_copy, o.calls)
+    o.tell("")
 }
 
 pub fn Overlay.hide(mut o: Overlay) needs { OverlaySys, TraySys } {

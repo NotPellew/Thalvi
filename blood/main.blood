@@ -27,6 +27,23 @@ const USAGE: str = """
     thalvi quit                     have the copy that runs from the same folder quit
     thalvi running                  succeed when Thalvi in Blood runs and has its keys
     thalvi version
+
+    These ask the copy that runs, and print its reply as JSON:
+    thalvi state                    what it is doing; `thalvi status` is a line for Waybar
+    thalvi toggle | pause | resume  whether it listens
+    thalvi hold-start | hold-end    hold and release the key that dictates; write-start and write-end the one that writes
+    thalvi key ROW down | up        press or release a key row of the settings, counted from 0
+    thalvi cancel                   drop the dictation, or stop the file that plays
+    thalvi paste-last               paste the last dictation again
+    thalvi feed FILE.wav            hear a file instead of the microphone
+    thalvi show [PAGE]              open the settings window
+    thalvi settings get             the settings without their keys
+    thalvi settings check JSON      whether a change would be accepted; - reads it from the input
+    thalvi settings set JSON        change what the JSON names
+    thalvi speech-check JSON        try a speech server
+    thalvi models                   the models that run on this computer
+    thalvi model-download KIND NAME download one: wake, speech or chat
+    thalvi metrics summary          how fast dictations were in the last day
     """
 
 @derive(Copy)
@@ -84,7 +101,7 @@ priv fn print_scores(mut wake: Wake, clip: audio.WavClip) needs { std.sys.Clock,
 pub fn main() -> u8 {
     let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
     defer std.sync.Channel.release(move notes)
-    provide { std.sys.Host, std.os.Libc, http.DnsLookup, tls.Unaudited, MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, AppSys, OnnxSys, FieldSys, LiveSys, TapeSys, ScreenSys, SecretSys, Secrets.System, Fields.Live, Recording.Queued(notes.sink()), Pasting.Live, StartSys, LoginSys, LoginEntry.System } {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, http.DnsLookup, tls.Unaudited, MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, AppSys, OnnxSys, FieldSys, LiveSys, TapeSys, ScreenSys, SecretSys, PortSys, Control.Live, Secrets.System, Fields.Live, Recording.Queued(notes.sink()), Pasting.Live, StartSys, LoginSys, LoginEntry.System } {
         // A download tells how it went too, but has nobody to write that meanwhile.
         defer {
             std.sync.Channel.close(notes)
@@ -97,6 +114,7 @@ pub fn main() -> u8 {
         try {
             let config = std.path.parent(settings_path()) ?? ""
             if run_command(args, config)? is .Some(status) { return status }
+            if ask_running(args, data_folder(), std.sys.cwd()?)? is .Some(status) { return status }
             if args.len() == 3 && args[0] == "record" {
                 let pcm = record(std.num.parse_u64(args[1])?)?
                 std.sys.Fs.write(args[2], audio.encode_wav_pcm16(pcm, SAMPLE_RATE, 1)?)?

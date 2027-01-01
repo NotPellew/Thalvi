@@ -1,0 +1,649 @@
+/// What other programs of the same user can ask the running program for: one JSON line each way, with the commands and replies of
+/// Thalvi's `agent.rs`. A reply never holds dictated text or a key. C carries the lines (`port/`, `win/port_win.c`,
+/// `linux/port_linux.c`), `Reception` answers what concerns the dictation, and two tasks of their own do what takes long.
+namespace thalvi
+
+pub shareable extern service PortSys {
+    /// Takes requests for the app that runs with this data folder; nonzero when that is not possible.
+    fn port_open(folder: [u8]) -> i32 = "thalvi_port_open"
+    /// Waits at most `ms` for the next request and returns its number, or 0. `length` gets its bytes.
+    fn port_next(ms: i32, mut length: u64) -> u64 = "thalvi_port_next"
+    fn port_take(id: u64, mut out: [u8]) = "thalvi_port_take"
+    fn port_answer(id: u64, reply: [u8]) = "thalvi_port_answer"
+    /// Takes no more requests, and waits a moment for the last replies to be written.
+    fn port_close() = "thalvi_port_close"
+    /// Asks the app that runs with this data folder and returns the length of its reply, or why there is none (`port.c`).
+    fn port_ask(folder: [u8], request: [u8], ms: i32, mut out: [u8]) -> i64 = "thalvi_port_ask"
+}
+
+/// The commands a refusal lists.
+priv const COMMANDS: str = "status, state, pause, resume, toggle, cancel, hold-start, hold-end, write-start, write-end, copy-error, show, settings-get, settings-check, settings-set, metrics-summary, key, paste-last, control-toggle, feed, models, model-download, speech-check, quit"
+/// The pages of the settings window, by the names that it gives them.
+priv const PAGES: str = "listening, recognition, commands, providers, chat, formatting, overlay, history, app"
+
+/// Why a request cannot be carried out, in plain words and without what it held.
+@derive(Eq)
+pub struct Refusal { reason: str }
+
+@derive(Eq)
+pub enum Request {
+    Status
+    State
+    Pause
+    Resume
+    Toggle
+    Cancel
+    Hold { action: Action, down: bool }
+    Key { row: u64, down: bool }
+    PasteLast
+    ControlToggle
+    CopyError
+    /// A page, or empty for the one that was open.
+    Show(str)
+    Feed(str)
+    Models
+    Download { kind: str, name: str }
+    Metrics
+    /// `settings-get`, `settings-check`, `settings-set` or `speech-check`, for the settings program, which has the rules.
+    Settings(str)
+    Quit
+}
+
+priv fn text_in(v: std.json.Value, field: str) -> Option<str> { if w_lookup(v, field) is .Some(found) { found.as_str() } else { .None } }
+priv fn flag_in(v: std.json.Value, field: str) -> Option<bool> { if w_lookup(v, field) is .Some(found) { found.as_bool() } else { .None } }
+
+/// The fields that `command` takes besides its name; `.None` when nobody knows it.
+priv fn fields_of(command: str) -> Option<Vec<str>> {
+    if !COMMANDS.split(", ").contains(command) { return .None }
+    let fields: Vec<str> = match command {
+        "key" => ["row", "down"]
+        "show" => ["page"]
+        "settings-check" | "settings-set" => ["settings"]
+        "feed" => ["path"]
+        "model-download" => ["kind", "name"]
+        "speech-check" => ["entry"]
+        _ => []
+    }
+    .Some(move fields)
+}
+
+pub fn Request.parse(line: str) -> Request fails { Refusal } {
+    let root = try { std.json.Value.parse(line)? } catch { _ => fail Refusal { reason: "That request is not JSON." } }
+    let .Some(command) = text_in(root, "command") else { fail Refusal { reason: "That request names no command." } }
+    let .Some(fields) = fields_of(command) else { fail Refusal { reason: "Thalvi does not know that command. The commands are $COMMANDS." } }
+    let unclear = Refusal { reason: "The command $command was sent without the details it needs." }
+    if root is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            if keys[i] == "command" || fields.contains(keys[i]) { continue }
+            fail if fields.is_empty() { Refusal { reason: "The command $command takes no other details." } } else { unclear }
+        }
+    }
+    match command {
+        "status" => .Status
+        "state" => .State
+        "pause" => .Pause
+        "resume" => .Resume
+        "toggle" => .Toggle
+        "cancel" => .Cancel
+        "hold-start" => .Hold { action: .Dictate, down: true }
+        "hold-end" => .Hold { action: .Dictate, down: false }
+        "write-start" => .Hold { action: .Write, down: true }
+        "write-end" => .Hold { action: .Write, down: false }
+        "key" => {
+            let row: Option<u64> = if w_lookup(root, "row") is .Some(n) { n.as_u64() } else { .None }
+            let .Some(number) = row else { fail unclear }
+            let .Some(down) = flag_in(root, "down") else { fail unclear }
+            .Key { row: number, down }
+        }
+        "paste-last" => .PasteLast
+        "control-toggle" => .ControlToggle
+        "copy-error" => .CopyError
+        "show" => {
+            let page = text_in(root, "page")
+            if page is .None && w_lookup(root, "page") is .Some(given) && !given.is_null() { fail unclear }
+            .Show(page ?? "")
+        }
+        "feed" => { let .Some(path) = text_in(root, "path") else { fail unclear }; .Feed(path) }
+        "models" => .Models
+        "model-download" => {
+            let .Some(kind) = text_in(root, "kind") else { fail unclear }
+            let .Some(name) = text_in(root, "name") else { fail unclear }
+            if kind != "wake" && kind != "speech" && kind != "chat" { fail unclear }
+            .Download { kind, name }
+        }
+        "metrics-summary" => .Metrics
+        "quit" => .Quit
+        "settings-get" => .Settings(line.clone())
+        _ => {
+            if w_lookup(root, if command == "speech-check" { "entry" } else { "settings" }) is .None { fail unclear }
+            .Settings(line.clone())
+        }
+    }
+}
+
+priv fn reply_of(ok: bool, error: str, fields: [(str, std.json.Value)]) -> str {
+    let out = std.json.object()
+    out.push("ok", .Bool { value: ok })
+    if !error.is_empty() { out.push("error", w_text_value(error)) }
+    for (name, value) in fields { out.push(name, value.clone()) }
+    (move out).finish().encode()
+}
+
+pub fn granted(fields: [(str, std.json.Value)]) -> str { reply_of(true, "", fields) }
+pub fn declined(why: str, fields: [(str, std.json.Value)] = []) -> str { reply_of(false, why, fields) }
+
+priv fn yes_no(on: bool) -> std.json.Value { .Bool { value: on } }
+
+priv fn took_effect(d: Doings) -> str { granted([("took_effect", yes_no(true)), ("state", w_text_value(d.state()))]) }
+priv fn no_effect(d: Doings, why: str) -> str { declined(why, [("took_effect", yes_no(false)), ("state", w_text_value(d.state()))]) }
+
+/// What goes on, without anything that was said.
+priv fn Doings.report(d: Doings, now: u64) -> str {
+    let state = d.state()
+    let card = std.json.object()
+    card.push("state", w_text_value(d.card()))
+    let failed = d.phase == .Failed && state == "failed"
+    if failed && d.overlay { card.push("headline", w_text_value(d.failure)) }
+    let recognizer = std.json.object()
+    recognizer.push("name", w_text_value(d.facts.entry))
+    recognizer.push("kind", w_text_value(if d.facts.model is .Some(_) { "on_device" } else { "realtime" }))
+    recognizer.push("status", w_text_value(if state == "paused" { "paused" } else if d.facts.unloaded { "unloaded" } else { "ready" }))
+    if d.facts.model is .Some(model) { recognizer.push("model", w_text_value(model)) }
+    let fields: Vec<(str, std.json.Value)> = [
+        ("state", w_text_value(state)), ("paused", yes_no(d.facts.paused)), ("copy_error", yes_no(false)), ("feeding", yes_no(d.is_fed(now)))
+        ("overlay", (move card).finish()), ("recognizer", (move recognizer).finish()),
+    ]
+    if state == "failed" {
+        let failure = std.json.object()
+        failure.push("headline", w_text_value(if failed { d.failure } else { "The microphone could not be opened" }))
+        fields.push(("failure", (move failure).finish()))
+    }
+    // That presses Enter in another program, so the user alone confirms it.
+    if d.phase is .Counting { sends } && sends { fields.push(("awaiting_confirmation", yes_no(true))) }
+    granted(fields)
+}
+
+/// What an open request waits for.
+@derive(Copy)
+priv enum Awaited {
+    Paused(bool)
+    /// That what went on is over.
+    Cancelled
+    /// That a recording began after so many, or something failed.
+    Begun { begun: u64, failures: u64 }
+    /// That the recording is over.
+    Ended
+    /// How a paste went.
+    Pasted { results: u64, failures: u64 }
+    /// That a file of so many milliseconds plays, and then that it is over.
+    FeedStarts { ms: u64 }
+    Fed { until: u64 }
+}
+
+@derive(Copy)
+priv struct OpenRequest { id: u64, awaited: Awaited, until: u64 }
+
+/// Answers what concerns the dictation. Some replies wait for what the command does to show.
+pub struct Reception { priv open: Vec<OpenRequest> = [] }
+
+/// How long a command is given to show before it is said to have had no effect, as with Thalvi.
+priv const EFFECT_MS: u64 = 3_000
+/// A file that ended this close to its end was played.
+priv const END_MS: u64 = 250
+
+priv const PAUSED_FIRST: str = "Thalvi is paused. Resume it first."
+priv const ALREADY: str = "A capture is already running."
+priv const DELIVERING: str = "The last text is still being delivered."
+
+/// Why no dictation can begin; empty when one can.
+priv fn Doings.occupied(d: Doings) -> str {
+    if d.facts.paused { PAUSED_FIRST.clone() } else if is_busy(d.phase) { ALREADY.clone() } else if d.phase == .Delivering { DELIVERING.clone() } else { "" }
+}
+
+priv fn Reception.awaits(mut r: Reception, id: u64, awaited: Awaited, now: u64) -> Option<str> {
+    r.open.push(OpenRequest { id, awaited, until: now + EFFECT_MS * 1_000_000 })
+    .None
+}
+
+/// Carries out the request with the number `id`. Returns the reply, unless `look` has it later.
+pub fn Reception.take(mut r: Reception, id: u64, request: Request) -> Option<str> needs { Control, std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let d = Control.doings()
+    match request {
+        .Status => .Some(granted([("state", w_text_value(d.word())), ("copy_error", yes_no(false))]))
+        .State => .Some(d.report(now))
+        .Pause => {
+            if d.facts.paused { return .Some(no_effect(d, "Thalvi is already paused.")) }
+            r.set_paused(id, true, d, now)
+        }
+        .Resume => {
+            if !d.facts.paused { return .Some(no_effect(d, "Thalvi is already listening.")) }
+            r.set_paused(id, false, d, now)
+        }
+        .Toggle => r.set_paused(id, !d.facts.paused, d, now)
+        .Cancel => {
+            if d.phase == .Delivering { return .Some(no_effect(d, "The text is being delivered, which cannot be cancelled.")) }
+            if !is_busy(d.phase) && !d.is_fed(now) { return .Some(no_effect(d, "There is no capture to cancel.")) }
+            if is_busy(d.phase) { Control.press(.Of(.Cancel), true) }
+            if d.is_fed(now) { Control.want(.StopFeed) }
+            r.awaits(id, .Cancelled, now)
+        }
+        .Hold { action, down } => r.press(id, .Of(action), .Hold, down, d, now)
+        .Key { row, down } => {
+            if row >= d.facts.keys.len() {
+                return .Some(declined("There is no key row $row; Settings → Listening & keys → Keys has ${d.facts.keys.len()} rows, numbered from 0.", [("took_effect", yes_no(false))]))
+            }
+            let (action, mode) = d.facts.keys[row]
+            if action == .PasteLast {
+                Control.press(.Row(row), down)
+                return .Some(if d.occupied().is_empty() { took_effect(d) } else { no_effect(d, d.occupied()) })
+            }
+            r.press(id, .Row(row), mode, down, d, now)
+        }
+        .PasteLast => {
+            if !d.occupied().is_empty() { return .Some(no_effect(d, d.occupied())) }
+            if d.phase == .Picking { return .Some(no_effect(d, "The list of recent dictations is open.")) }
+            // Let go at once: held, the key opens the list.
+            Control.press(.Of(.PasteLast), true)
+            Control.press(.Of(.PasteLast), false)
+            r.awaits(id, .Pasted { results: d.results, failures: d.failures }, now)
+        }
+        .ControlToggle => .Some(declined("Thalvi in Blood cannot control the desktop by voice yet."))
+        .CopyError => .Some(no_effect(d, "Thalvi in Blood has no error reports to copy yet."))
+        .Show(page) => {
+            if !page.is_empty() && !PAGES.split(", ").contains(page) {
+                return .Some(declined("That is not a settings page. The pages are $PAGES.", [("took_effect", yes_no(false))]))
+            }
+            Control.want(.Window(page.clone()))
+            .Some(granted([("took_effect", yes_no(true))]))
+        }
+        .Feed(path) => {
+            let why = if d.facts.paused { "Thalvi is paused." } else if is_busy(d.phase) { "A capture is running." } else if d.is_fed(now) { "A file is already being fed." } else { d.occupied() }
+            if !why.is_empty() { return .Some(no_effect(d, why)) }
+            let clip = try { clip_at(path, d.facts.max_ms)? } catch { Refusal { reason } => return .Some(no_effect(d, reason)) }
+            let ms = clip.samples.len() * 1_000 / clip.sample_rate.to_u64()
+            Control.want(.Feed(clip))
+            r.awaits(id, .FeedStarts { ms }, now)
+        }
+        .Quit => {
+            if is_busy(d.phase) { Control.press(.Of(.Cancel), true) }
+            Control.want(.Quit)
+            .Some(granted([("took_effect", yes_no(true))]))
+        }
+        .Models | .Download { .. } | .Metrics | .Settings(_) => .Some(declined("Thalvi is busy. Try again in a moment."))
+    }
+}
+
+priv fn Reception.set_paused(mut r: Reception, id: u64, paused: bool, d: Doings, now: u64) -> Option<str> needs { Control } {
+    if paused && is_busy(d.phase) { Control.press(.Of(.Cancel), true) }
+    Control.want(.Pause(paused))
+    r.awaits(id, .Paused(paused), now)
+}
+
+/// A key that dictates goes down or comes up. Every press gets to the keys, also one that is refused here, because it may end what
+/// goes on.
+priv fn Reception.press(mut r: Reception, id: u64, key: PressedKey, mode: KeyMode, down: bool, d: Doings, now: u64) -> Option<str> needs { Control } {
+    Control.press(key, down)
+    if !down && mode != .Hold { return .Some(no_effect(d, "This keybind acts when pressed.")) }
+    if !down || mode == .Stop || (mode == .Toggle && is_recording(d.phase)) {
+        if !is_recording(d.phase) { return .Some(no_effect(d, "No capture is being taken.")) }
+        return r.awaits(id, .Ended, now)
+    }
+    if !d.occupied().is_empty() { return .Some(no_effect(d, d.occupied())) }
+    r.awaits(id, .Begun { begun: d.begun, failures: d.failures }, now)
+}
+
+/// The reply to `o` once what it waits for has shown, or once it took too long.
+priv fn Reception.settle(o: OpenRequest, d: Doings, now: u64) -> Option<str> {
+    let late = now >= o.until
+    match o.awaited {
+        .Paused(paused) => {
+            // The tray's state follows a moment after the microphone.
+            if d.facts.paused == paused && (paused || d.state() != "paused") { return .Some(took_effect(d)) }
+            if late { .Some(no_effect(d, if paused { "Thalvi did not pause." } else { "Thalvi did not resume." })) } else { .None }
+        }
+        .Cancelled => {
+            if !is_busy(d.phase) && !d.is_fed(now) { return .Some(took_effect(d)) }
+            if late { .Some(no_effect(d, "The capture did not stop.")) } else { .None }
+        }
+        .Begun { begun, failures } => {
+            if d.begun > begun { return .Some(took_effect(d)) }
+            if late || d.failures > failures { .Some(no_effect(d, "Thalvi did not start a capture.")) } else { .None }
+        }
+        .Ended => {
+            if !is_recording(d.phase) { return .Some(took_effect(d)) }
+            if late { .Some(no_effect(d, "The capture did not end.")) } else { .None }
+        }
+        .Pasted { results, failures } => {
+            if d.results > results { return .Some(granted([("took_effect", yes_no(true)), ("state", w_text_value(d.state())), ("notice", w_text_value(d.result))])) }
+            if d.failures > failures { return .Some(no_effect(d, d.failure)) }
+            if late { .Some(no_effect(d, "Thalvi did not paste the last dictation.")) } else { .None }
+        }
+        .FeedStarts { .. } => if late { .Some(no_effect(d, "Thalvi was busy. Try again in a moment.")) } else { .None }
+        .Fed { until } => {
+            if now + END_MS * 1_000_000 >= until && (now >= until || d.facts.fed_until != until) { return .Some(took_effect(d)) }
+            if d.facts.fed_until != until { .Some(no_effect(d, "The file was not fed to the end: it was cancelled.")) } else { .None }
+        }
+    }
+}
+
+/// The replies that are due by now, with the numbers of their requests.
+pub fn Reception.look(mut r: Reception) -> Vec<(u64, str)> needs { Control, std.sys.Clock } {
+    let out: Vec<(u64, str)> = []
+    if r.open.is_empty() { return out }
+    let now = std.sys.Clock.now()
+    let d = Control.doings()
+    let left: Vec<OpenRequest> = []
+    for o in r.open {
+        if o.awaited is .FeedStarts { .. } && d.facts.fed_until > 0 { left.push(OpenRequest { awaited: .Fed { until: d.facts.fed_until }, ..o }); continue }
+        if Reception.settle(o, d, now) is .Some(reply) { out.push((o.id, reply.clone())) } else { left.push(o) }
+    }
+    r.open = move left
+    out
+}
+
+/// More bytes than `max_ms` of any sound that is accepted.
+priv fn most_bytes(max_ms: u64) -> u64 { max_ms * 192 * 4 + 1_048_576 }
+
+/// A WAV file to hear in place of the microphone.
+priv fn clip_at(path: str, max_ms: u64) -> audio.WavClip needs { std.sys.Fs } fails { Refusal } {
+    if !std.path.is_abs_in(std.path.host_flavor(), path) { fail Refusal { reason: "The path of the audio file must be absolute." } }
+    let too_long = Refusal { reason: "The audio is longer than the ${max_ms / 1_000} seconds a capture may take." }
+    let bytes = try {
+        if std.sys.Fs.stat(path)?.len > most_bytes(max_ms) { fail too_long }
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Refusal { reason: if kind is .NotFound { "There is no audio file at $path." } else { "The audio file could not be read: ${kind.message()}." } }
+        Refusal { reason } => fail Refusal { reason }
+    }
+    let riff = bytes.len() >= 12 && std.bytes.of_str("RIFF") == bytes[0..4] && std.bytes.of_str("WAVE") == bytes[8..12]
+    if !riff { fail Refusal { reason: "The file is not a WAV file." } }
+    let clip = try { audio.decode_wav_mono(bytes)? } catch { _ => fail Refusal { reason: "Only mono or stereo PCM WAV files at 8 to 192 kHz can be fed." } }
+    if clip.sample_rate < 8_000 || clip.sample_rate > 192_000 { fail Refusal { reason: "Only mono or stereo PCM WAV files at 8 to 192 kHz can be fed." } }
+    if clip.samples.is_empty() { fail Refusal { reason: "The audio file holds no audio." } }
+    if clip.samples.len() > max_ms * clip.sample_rate.to_u64() / 1_000 { fail too_long }
+    clip
+}
+
+/// A request that takes long, and whether a dictation went on when it came.
+pub struct Errand { id: u64, request: Request, busy: bool }
+
+/// Answers other programs until `listen` ends. Each of the two queues has a task that runs `run_errands`, so that a download holds
+/// up neither a question about the settings nor anything else.
+pub fn serve(quick: std.sync.Channel<Errand>, downloads: std.sync.Channel<Errand>, over: std.sync.Atomic<bool>) needs { PortSys, Control, std.sys.Fs, std.sys.Clock } {
+    let reception = Reception {}
+    while !over.load(.Acquire) {
+        let length: u64 = 0
+        let id = PortSys.port_next(if reception.open.is_empty() { PORT_IDLE_MS } else { PORT_LOOK_MS }, mut length)
+        if id != 0 {
+            let bytes: Vec<u8> = Vec.filled(length, 0u8)
+            PortSys.port_take(id, mut bytes)
+            let reply: Option<str> = try {
+                let line = try { std.text.from_utf8(bytes)? } catch { _ => fail Refusal { reason: "That request is not text." } }
+                let request = Request.parse(line)?
+                let busy = is_busy(Control.doings().phase)
+                match request {
+                    .Download { .. } => handed(downloads, Errand { id, request: request.clone(), busy })?
+                    .Models | .Metrics | .Settings(_) => handed(quick, Errand { id, request: request.clone(), busy })?
+                    _ => reception.take(id, request)
+                }
+            } catch { Refusal { reason } => .Some(declined(reason)) }
+            if reply is .Some(text) { PortSys.port_answer(id, text) }
+        }
+        for (asked, text) in reception.look() { PortSys.port_answer(asked, text) }
+    }
+}
+
+/// How often `serve` looks whether the program ends, and whether what an open request waits for has shown.
+priv const PORT_IDLE_MS: i32 = 50
+priv const PORT_LOOK_MS: i32 = 10
+
+priv fn handed(errands: std.sync.Channel<Errand>, move errand: Errand) -> Option<str> fails { Refusal } {
+    if errands.try_send(move errand) is .Err(_) { fail Refusal { reason: "Thalvi is busy. Try again in a moment." } }
+    .None
+}
+
+/// Where the program keeps what an errand needs.
+pub struct ErrandPlaces { settings: str, data: str, tar: str }
+
+/// Does what takes long, one after the other, until the queue closes.
+pub fn run_errands(errands: std.sync.Channel<Errand>, chat: LocalChat, places: ErrandPlaces)
+    needs { PortSys, Control, ChatRuntime, Recording, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    while true {
+        let next: Option<Errand> = try { .Some(errands.recv()?) } catch { _ => .None }
+        let .Some(errand) = next.take() else { return }
+        let reply = match errand.request {
+            .Settings(line) => ask_settings(line, errand.busy)
+            .Metrics => metrics_reply(places)
+            .Models => models_reply(chat, places)
+            .Download { kind, name } => {
+                let failed = try { download(chat, kind, name, places)?; "" } catch { Refusal { reason } => reason }
+                if failed.is_empty() { granted([("downloaded", yes_no(true))]) } else { declined(failed, [("downloaded", yes_no(false))]) }
+            }
+            _ => declined("Thalvi is busy. Try again in a moment.")
+        }
+        PortSys.port_answer(errand.id, reply)
+    }
+}
+
+/// How long the settings program may take. The system may ask the user to unlock its store of keys.
+priv const SETTINGS_NS: u64 = 90_000_000_000
+
+/// Has the settings program, which is beside this one or in `settings` where both are built, answer `line`.
+priv fn ask_settings(line: str, busy: bool) -> str needs { std.sys.Process, std.sys.Fs } {
+    let .Some(program) = settings_program() else { return declined("The settings program of Thalvi in Blood is not beside it, so other programs cannot read or change its settings.") }
+    let command = std.sys.command(program)
+    command.args = ["answer", if busy { "busy" } else { "idle" }]
+    command.timeout_ns = SETTINGS_NS
+    try {
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: false })?
+        // One that ended already says so below.
+        child.write_all("$line\n") ?? ()
+        child.close_stdin()
+        let output = std.sys.IoChild.close(move child)?
+        let reply = output.stdout.trim()
+        if output.status is .Code { code: 0 } && reply.starts_with("{") { return reply }
+        declined("The settings program of Thalvi in Blood gave no answer.")
+    } catch { std.sys.IoError { kind, .. } => declined("The settings program of Thalvi in Blood could not be asked: ${kind.message()}.") }
+}
+
+priv fn settings_program() -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let own = std.sys.Process.self_path() ?? return .None
+    let folder = std.path.parent(own.replace("\\", "/")) ?? return .None
+    let name = if std.os.target() is .Windows { "thalvi-settings.exe" } else { "thalvi-settings" }
+    for place in ["$folder/$name", "$folder/settings/$name"] { if std.sys.Fs.exists(place) ?? false { return .Some(place.clone()) } }
+    .None
+}
+
+priv fn wake_title(name: str) -> str { match name { "hey_thalvi" => "Hey Thalvi", "hey_mycroft" => "Hey Mycroft", _ => "Hey Jarvis" } }
+priv fn speech_title(name: str) -> str { match name { "nemotron_160ms" => "Nemotron Streaming", "unified_160ms" => "Nemotron Unified", _ => "Parakeet TDT v3" } }
+
+priv fn models_reply(chat: LocalChat, places: ErrandPlaces) -> str needs { Control, std.sys.Fs } {
+    let ready = downloaded(chat, places.data)
+    let fetching = Control.doings().fetching
+    let rows = std.buf.new<std.json.Value>()
+    for name in WAKE_NAMES { rows.push(model_row(fetching, "wake", name, wake_title(name), size_of(files_named("wake", name) ?? []), ready.contains("wake $name"), "")) }
+    for name in SPEECH_NAMES { rows.push(model_row(fetching, "speech", name, speech_title(name), size_of(files_named("speech", name) ?? []), ready.contains("speech $name"), "Runs on the CPU")) }
+    let build = chosen_build(places)
+    let files = if build == .Cpu { chat.cpu.clone() } else { chat.vulkan.clone() }
+    rows.push(model_row(fetching, "chat", "chat", "Qwen3 4B · Q4_K_M", files.model.size + files.runtime.size, ready.contains("chat ${build.key()}"), if build == .Cpu { "CPU" } else { "Vulkan" }))
+    granted([("models", .List { items: move rows })])
+}
+
+priv fn model_row(fetching: Option<(str, u64)>, kind: str, name: str, title: str, size: u64, there: bool, runs_on: str) -> std.json.Value {
+    let out = std.json.object()
+    out.push("kind", w_text_value(kind))
+    out.push("name", w_text_value(name))
+    out.push("title", w_text_value(title))
+    out.push("size", std.json.Value.from_u64(size))
+    out.push("downloaded", yes_no(there))
+    if fetching is .Some((what, percent)) && what == "$kind $name" { out.push("progress_percent", std.json.Value.from_u64(percent)) }
+    if !runs_on.is_empty() { out.push("runs_on", w_text_value(runs_on)) }
+    (move out).finish()
+}
+
+priv fn size_of(files: Vec<ModelFile>) -> u64 {
+    let all: u64 = 0
+    for f in files { all += f.size }
+    all
+}
+
+/// The llama.cpp that the settings choose.
+priv fn chosen_build(places: ErrandPlaces) -> ChatBuild needs { std.sys.Fs } {
+    let writer: Option<Writer> = try { Writer.from_settings(std.sys.Fs.read_text(places.settings) ?? "{}")? } catch { _ => .None }
+    if writer is .Some(w) && w.here is .Some(build) { build ?? .Vulkan } else { .Vulkan }
+}
+
+/// Downloads a model as the settings window does.
+priv fn download(chat: LocalChat, kind: str, name: str, places: ErrandPlaces)
+    needs { Control, ChatRuntime, Recording, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refusal } {
+    let what = "$kind $name"
+    defer Control.fetching(.None)
+    try {
+        if kind == "chat" {
+            if name != "chat" { fail Refusal { reason: "The local chat model is named chat." } }
+            chat.install(.Some(chosen_build(places))) { percent => Control.fetching(.Some((what.clone(), percent))) }?
+        } else if kind == "speech" {
+            let .Some(model) = speech_named(name) else { fail Refusal { reason: if name.starts_with("whisper") { "$name does not run in Thalvi in Blood yet." } else { "$name is not a speech model Thalvi can download." } } }
+            install_speech(model, places.data, places.tar) { percent => Control.fetching(.Some((what.clone(), percent))) }?
+        } else {
+            let .Some(files) = files_named(kind, name) else { fail Refusal { reason: "$name is not a wake model Thalvi can download." } }
+            fetch_models(files, places.data) { percent => Control.fetching(.Some((what.clone(), percent))) }?
+            Control.want(.Wake)
+        }
+    } catch {
+        Refusal { reason } => fail Refusal { reason }
+        e => fail Refusal { reason: e.message() }
+    }
+}
+
+// --- The command line.
+
+/// What `args` ask the running program for, as the line to send and how many milliseconds the reply may take. `.None` when they are
+/// no command for it. `folder` is where a relative path starts.
+pub fn request_line(args: [str], folder: str) -> Option<(str, u64)> needs { std.sys.Stdio } fails { Refusal } {
+    let fields: Vec<(str, std.json.Value)> = []
+    let command = if args.is_empty() { "" } else { args[0].clone() }
+    let wait = COMMAND_MS
+    match command {
+        "status" | "state" | "pause" | "resume" | "toggle" | "cancel" | "hold-start" | "hold-end" | "write-start" | "write-end" | "control-toggle" | "paste-last" | "copy-error" | "models" => if args.len() != 1 { return .None }
+        "show" => {
+            if args.len() > 2 { return .None }
+            if args.len() == 2 { fields.push(("page", w_text_value(args[1]))) }
+        }
+        "key" => {
+            if args.len() != 3 || args[2] != "down" && args[2] != "up" { return .None }
+            let row = std.num.parse_u64(args[1]) ?? return .None
+            fields = [("row", std.json.Value.from_u64(row)), ("down", yes_no(args[2] == "down"))]
+        }
+        "feed" => {
+            if args.len() != 2 { return .None }
+            // The running program has a folder of its own.
+            fields.push(("path", w_text_value(if std.path.is_abs_in(std.path.host_flavor(), args[1]) { args[1].clone() } else { std.path.join_in(std.path.host_flavor(), folder, args[1]) })))
+            wait = FEED_MS
+        }
+        "model-download" => {
+            if args.len() != 3 || args[1] != "wake" && args[1] != "speech" && args[1] != "chat" { return .None }
+            fields = [("kind", w_text_value(args[1])), ("name", w_text_value(args[2]))]
+            wait = DOWNLOAD_MS_ASKED
+        }
+        "speech-check" => {
+            if args.len() != 2 { return .None }
+            fields.push(("entry", given_json(args[1])?))
+            wait = SETTINGS_NS / 1_000_000
+        }
+        "metrics" => {
+            if args.len() != 2 || args[1] != "summary" { return .None }
+            command = "metrics-summary"
+        }
+        "settings" => {
+            wait = SETTINGS_NS / 1_000_000
+            if args.len() == 2 && args[1] == "get" { command = "settings-get" }
+                else if args.len() == 3 && (args[1] == "check" || args[1] == "set") {
+                    command = "settings-${args[1]}"
+                    fields.push(("settings", given_json(args[2])?))
+                } else { return .None }
+        }
+        _ => return .None
+    }
+    let line = std.json.object()
+    line.push("command", w_text_value(command))
+    for (name, value) in fields { line.push(name, value.clone()) }
+    .Some(((move line).finish().encode(), wait))
+}
+
+/// How long the reply to most commands may take, and to those that play a file or download. A status bar does not wait.
+priv const COMMAND_MS: u64 = 10_000
+priv const FEED_MS: u64 = 3_610_000
+priv const DOWNLOAD_MS_ASKED: u64 = 3_600_000
+priv const BAR_MS: u64 = 500
+
+/// As much as the running program reads.
+priv const MOST_GIVEN: u64 = 2_097_152
+priv const MOST_REPLY: u64 = 1_048_576
+
+/// The JSON of an argument, or of the input for `-`.
+priv fn given_json(argument: str) -> std.json.Value needs { std.sys.Stdio } fails { Refusal } {
+    let text = if argument == "-" {
+        try { std.sys.Stdio.read_all_bytes(MOST_GIVEN)?.to_str()? } catch { _ => fail Refusal { reason: "The settings change could not be read." } }
+    } else { argument.clone() }
+    try { std.json.Value.parse(text)? } catch { _ => fail Refusal { reason: "The settings change is not valid JSON." } }
+}
+
+/// Has the program that runs with the data folder `data` do what `args` say, and prints its reply. The exit status is 0 when it did.
+/// `.None` when `args` are no command for it.
+pub fn ask_running(args: [str], data: str, folder: str) -> Option<u8> needs { PortSys, std.sys.Stdio } fails { std.sys.IoError } {
+    let asked = try { request_line(args, folder)? } catch { Refusal { reason } => {
+        std.sys.Stdio.eprintln(reason)
+        return .Some(2)
+    } }
+    let .Some((line, wait)) = asked else { return .None }
+    let bar = args[0] == "status"
+    let room: Vec<u8> = Vec.filled(MOST_REPLY, 0u8)
+    let length = PortSys.port_ask(data, line, (if bar { BAR_MS } else { wait }).to_i32(), mut room)
+    let reply = if length > 0 { std.text.from_utf8_lossy(room[0..length.to_u64()]) } else { "" }
+    if bar {
+        std.sys.Stdio.write_out("${bar_line(length, reply)}\n")?
+        return .Some(0)
+    }
+    std.sys.Stdio.write_out("${if length > 0 { reply } else { declined(no_reply(length)) }}\n")?
+    let done = length > 0 && (std.json.Cursor.new(reply).bool_or("ok", false) ?? false)
+    .Some(if done { 0 } else { 1 })
+}
+
+/// Why `port_ask` returned no reply.
+priv fn no_reply(length: i64) -> str {
+    match length {
+        -1 => "Thalvi in Blood is not running, so there is nothing to control. Start it first."
+        -3 => "Another user's program answers in place of Thalvi in Blood, so the request was not sent."
+        -4 => "Thalvi in Blood did not answer in time."
+        -5 => "Thalvi in Blood closed the connection without answering."
+        -6 => "Thalvi in Blood answered with something that is not a reply."
+        _ => "Thalvi in Blood could not be asked."
+    }
+}
+
+/// The line that a custom module of Waybar reads, with the words of Thalvi: `alt` picks the icon and `class` the style.
+pub fn bar_line(length: i64, reply: str) -> str {
+    let (word, tip) = if length == -1 { ("unavailable", "Thalvi in Blood is not running.") }
+        else if length <= 0 { ("unavailable", no_reply(length)) }
+        else {
+            let state = std.json.Cursor.new(reply).str_or("state", "") ?? ""
+            match state {
+                "paused" => (state.clone(), "Thalvi is paused. Click to resume.")
+                "listening" => (state.clone(), "Thalvi is listening. Click to pause.")
+                "keyboard" => (state.clone(), "Thalvi is listening for the hold keys only. Click to pause.")
+                "capturing" => (state.clone(), "Thalvi is taking dictation. Click to cancel it and pause.")
+                "pending" => (state.clone(), "Thalvi is about to finish a dictation. Click to cancel it and pause.")
+                "working" => (state.clone(), "Thalvi is working. Click to pause.")
+                "error" => (state.clone(), "Thalvi hit a problem. Click to toggle listening.")
+                _ => ("unavailable", "Thalvi answered with a state this version does not know.")
+            }
+        }
+    let out = std.json.object()
+    out.push("text", w_text_value(""))
+    out.push("alt", w_text_value(word))
+    out.push("class", w_text_value(word))
+    out.push("tooltip", w_text_value(tip))
+    (move out).finish().encode()
+}

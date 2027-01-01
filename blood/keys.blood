@@ -216,8 +216,26 @@ pub struct KeyEvent {
 /// can seem to be the earlier.
 pub fn KeyEvent.since(e: KeyEvent, start: u64) -> u64 { e.at - std.num.min(start, e.at) }
 
+/// What another program pressed, as if it were a key. A key that is no row of the settings gets a number of its own.
+priv fn Keys.pressed_elsewhere(k: Keys) -> Option<KeyEvent> needs { Control } {
+    while Control.pressed() is .Some(p) {
+        match p.key {
+            .Row(row) => if row < k.binds.len() { return .Some(KeyEvent { row, down: p.down, action: k.binds[row].action, mode: k.binds[row].mode, at: p.at, exact: true }) }
+            .Of(action) => {
+                let row = ELSEWHERE + match action { .Dictate => 0u64, .Write => 1, .PasteLast => 2, _ => 3 }
+                return .Some(KeyEvent { row, down: p.down, action, mode: if action == .PasteLast { .Start } else { .Hold }, at: p.at, exact: true })
+            }
+        }
+    }
+    .None
+}
+
+/// More than any row has.
+priv const ELSEWHERE: u64 = 1_000
+
 /// The oldest event nobody asked for yet.
-pub fn Keys.next(k: Keys) -> Option<KeyEvent> needs { KeySys, TraySys, std.sys.Clock } {
+pub fn Keys.next(k: Keys) -> Option<KeyEvent> needs { KeySys, TraySys, Control, std.sys.Clock } {
+    if k.pressed_elsewhere() is .Some(event) { return .Some(event) }
     if TrayItem.Cancel.clicked() {
         return .Some(KeyEvent { row: k.binds.len(), down: true, action: .Cancel, mode: .Stop, at: std.sys.Clock.now(), exact: true })
     }

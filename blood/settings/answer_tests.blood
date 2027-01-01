@@ -1,0 +1,75 @@
+namespace thalvi_settings
+
+/// A login entry that is off and that nothing can switch on.
+layer LoginAsk.Stuck: LoginAsk { fn ask(change: Option<bool>) -> LoginSwitch { LoginSwitch { problem: if change is .Some(_) { "The system said no." } else { "" } } } }
+
+priv const KEPT: str = r#"{"future": 1, "cues": {"wake": false}, "stt": {"entries": [
+    {"kind": "realtime", "id": "den", "name": "Den", "active": true, "address": "ws://10.0.0.2:8012", "model": "m", "api_key": "SECRET-1"}]}}"#
+priv const KEPT_WORDS: str = r#"{"version": 1, "device": "0123456789abcdef0123456789abcdef", "records": []}"#
+
+/// The replies to `lines`, one after the other, then the settings file and the word list file.
+priv fn answers(file: str, lines: Vec<str>, busy: bool = false) -> Vec<str> needs { std.sys.Random } fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Secrets.Test, LoginAsk.Stuck } {
+        std.sys.Fs.make_dir_all("/c")?
+        std.sys.Fs.write("/c/desktop.json", std.bytes.of_str(file))?
+        std.sys.Fs.write(words_path_for("/c/desktop.json"), std.bytes.of_str(KEPT_WORDS))?
+        let out: Vec<str> = []
+        for line in lines { out.push(answer_request("/c/desktop.json", line, busy)) }
+        out.push(std.sys.Fs.read_text("/c/desktop.json")?)
+        out.push(std.sys.Fs.read_text(words_path_for("/c/desktop.json"))?)
+        out
+    }
+}
+
+priv fn setting(change: str) -> str { "{\"command\": \"settings-set\", \"settings\": $change}" }
+
+test "another program reads the settings in effect, without a key" {
+    let got = std.json.Value.parse((provide { std.sys.Random.Live } { answers(KEPT, [r#"{"command": "settings-get"}"#])? })[0])?
+    assert !got.encode().contains("SECRET")
+    let cases: [(str, str); 9] = [
+        ("cues.wake", "false"), ("cues.error", "true"), ("wake.capture.threshold", "0.7"), ("stt.entries.0.has_key", "true"), ("look", "\"plain\"")
+        ("history.limit", "200"), ("endings.submit", "\"submit\""), ("writing", "null"), ("start_at_login", "false"),
+    ]
+    for (path, value) in cases { std.test.assert_eq(path, (lookup(got, at("settings.$path")) ?? .Null).encode(), value.clone()) }
+    assert text_at(got, at("settings.writing_default_prompt"), "") == DEFAULT_PROMPT
+}
+
+test "a change keeps what it does not name, and a key that it does not replace" {
+    let renamed = r#"{"stt": {"entries": [{"kind": "realtime", "id": "den", "name": "Büro", "active": true, "address": "ws://10.0.0.2:8012", "model": "m", "has_key": true}]}}"#
+    let done = provide { std.sys.Random.Live } { answers(KEPT, [setting(r#"{"look": "neon"}"#), setting(r#"{"look": "neon"}"#), setting(renamed)], true)? }
+    assert done[0] == r#"{"ok":true,"changed":true,"applies":"now"}"#
+    assert done[1] == r#"{"ok":true,"changed":false}"#
+    assert done[2] == r#"{"ok":true,"changed":true,"applies":"next_capture"}"#
+    let file = std.json.Value.parse(done[3])?
+    assert keys_at(file, []) == ["future", "cues", "stt", "look"]
+    assert lookup(file, ["cues"]) == lookup(std.json.Value.parse(KEPT)?, ["cues"])
+    assert text_at(file, at("stt.entries.0.name"), "") == "Büro"
+    assert text_at(file, at("stt.entries.0.api_key"), "") == "SECRET-1"
+}
+
+test "the lists that both files share change in the word list file" {
+    let first = setting(r#"{"apps": {"T3": {"classes": ["t3"]}}, "stt": {"phrases": ["Cybrex2", "Thalvi"], "replacements": [{"heard": "get hub", "written": "GitHub"}, {"heard": "neon", "written": "Gemini", "app": "T3"}]}}"#)
+    let done = provide { std.sys.Random.Live } { answers("{}", [first, setting(r#"{"stt": {"phrases": ["Thalvi", "Servitor"]}}"#), r#"{"command": "settings-get"}"#, setting(r#"{"apps": {"T3": null}}"#)])? }
+    assert done[0].contains(r#""changed":true"#) && done[1].contains(r#""changed":true"#)
+    let stt = lookup(std.json.Value.parse(done[2])?, at("settings.stt")) ?? .Null
+    assert texts_at(stt, ["phrases"]) == ["Thalvi", "Servitor"]
+    assert items_at(stt, ["replacements"]).len() == 2
+    assert done[3].contains("still uses T3")
+    assert !done[4].contains("Servitor") && done[5].contains("Servitor") && done[5].contains("Gemini")
+}
+
+test "a refused change says why, without a key, and changes nothing" {
+    let server = r#"{"kind": "realtime", "id": "x", "name": "SECRET-2", "active": true, "address": "nowhere", "model": "m", "api_key": "SECRET-2"}"#
+    let cases: [(str, str); 8] = [
+        ("7", "The settings change must be a JSON object."), (r#"{"colour": 1}"#, "unknown field `colour`"), (r#"{"look": "pink"}"#, "look")
+        (r#"{"start_at_login": 1}"#, "start_at_login must be true or false."), (r#"{"show_in_menu": true}"#, "yet")
+        (r#"{"start_at_login": true}"#, "The system said no."), (r#"{"wake": {"capture": {"model": "/gone.onnx"}}}"#, "There is no file at /gone.onnx.")
+        ("{\"stt\": {\"entries\": [$server]}}", "\"(a key)\": the address must be a ws or wss URL"),
+    ]
+    for (change, why) in cases {
+        let done = provide { std.sys.Random.Live } { answers(KEPT, [setting(change)])? }
+        let error = text_at(std.json.Value.parse(done[0])?, ["error"], "")
+        if !error.contains(why) { std.test.assert_eq(change, error, why.clone()) }
+        assert done[0].contains(r#""changed":false"#) && done[1] == KEPT && done[2] == KEPT_WORDS
+    }
+}

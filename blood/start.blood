@@ -46,6 +46,6 @@ pub fn give_up(why: str) -> u8 needs { StartSys, std.sys.Stdio } {
 /// Another Blood has the lock. Whoever starts it once more from the menu wants to see something; the login does not.
 pub fn already_running(login: bool, heard: bool) -> u8 needs { StartSys, AppSys, std.sys.Stdio } {
     if login { return 0 }
-    if !heard && AppSys.app_settings() == 0 { return 0 }
+    if !heard && AppSys.app_settings("") == 0 { return 0 }
     give_up("Thalvi in Blood is running already")
 }

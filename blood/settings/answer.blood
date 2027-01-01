@@ -1,0 +1,379 @@
+/// What `thalvi` asks for another program that wants to read or change the settings (`../commands.blood`): one JSON line in and
+/// one out, without a window. A change is checked and saved as one made in the window, and no reply holds a key.
+namespace thalvi_settings
+
+/// The switch for starting at login, which belongs to the system.
+pub service LoginAsk { fn ask(change: Option<bool>) -> LoginSwitch }
+
+pub layer LoginAsk.System: LoginAsk needs { std.sys.Process, std.sys.Fs } { fn ask(change: Option<bool>) -> LoginSwitch { login_switch(change) } }
+
+/// What is used where the file says nothing. Its lists of defaults are in `defaults.blood`.
+priv const UNSAID: str = r#"{"wake": {"capture": {"model": "hey_thalvi"}, "enabled": true},
+    "cues": {"wake": true, "provisional": true, "cancelled": true, "accepted": true, "error": true},
+    "ending_pause": {"paste": 0.7, "submit": 2.5, "task": 2.5}, "capture_limits": {"idle": 60, "max": 300}, "endings": {},
+    "stt": {"entries": [], "learn_from_corrections": false}, "apps": {}, "scripts": [], "overlay": {"show": true, "draft": true},
+    "microphone": null, "look": "plain", "color_scheme": "system", "update_channel": "stable",
+    "recordings": {"metrics": false, "text": false, "audio": false}, "history": {"enabled": true, "limit": 200},
+    "keys": [], "desktop_control": false, "audio": {"paste": true, "skip": []}, "writing": null, "gnome_paste": false}"#
+
+/// Changes that a dictation which goes on shows at once.
+priv const AT_ONCE: str = "overlay look color_scheme"
+
+priv fn replied(ok: bool, error: str, fields: [(str, std.json.Value)]) -> str {
+    let out = std.json.object()
+    out.push("ok", flag_value(ok))
+    if !error.is_empty() { out.push("error", text_value(error)) }
+    for (name, value) in fields { out.push(name, value.clone()) }
+    (move out).finish().encode()
+}
+
+/// `target` after the JSON merge patch `patch` (RFC 7386): objects merge, null removes, and anything else replaces.
+priv fn patched(target: std.json.Value, patch: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = patch else { return patch.clone() }
+    let out = if target is .Object { .. } { target.clone() } else { known_json("{}") }
+    for i in 0..keys.len() {
+        let path: Vec<str> = [keys[i].clone()]
+        out = edited(out, if values[i] is .Null { removal(path) } else { set_to(path.clone(), patched(lookup(out, path) ?? .Null, values[i])) })
+    }
+    out
+}
+
+/// `said` with what it leaves out as in `unsaid`.
+priv fn filled(unsaid: std.json.Value, said: std.json.Value) -> std.json.Value {
+    if said is .Null { return unsaid.clone() }
+    if !(unsaid is .Object { .. } && said is .Object { .. }) { return said.clone() }
+    let out = unsaid.clone()
+    for key in keys_at(said, []) {
+        let there = lookup(said, [key.clone()]) ?? .Null
+        out = edited(out, set_to([key.clone()], if lookup(unsaid, [key.clone()]) is .Some(otherwise) { filled(otherwise, there) } else { there }))
+    }
+    out
+}
+
+/// A server or the writing settings with whether there is a key in place of the key.
+priv fn masked(holder: std.json.Value) -> std.json.Value {
+    let out = edited(edited(holder, removal(["api_key"])), removal(["key"]))
+    out = edited(out, set_to(["has_key"], flag_value(has_key(holder))))
+    let warning = key_warning(holder)
+    if warning.is_empty() { out } else { edited(out, set_to(["key_warning"], text_value(warning))) }
+}
+
+/// The opposite: without a new key, `holder` keeps the one that `saved` has.
+priv fn unmasked(holder: std.json.Value, saved: std.json.Value, keyed: bool) -> std.json.Value {
+    let out = holder.clone()
+    for shown in ["has_key", "key_warning", "key"] { out = edited(out, removal([shown.clone()])) }
+    if !keyed || lookup(out, ["api_key"]) is .Some(_) { return out }
+    for name in ["api_key", "key"] { if lookup(saved, [name.clone()]) is .Some(v) { out = edited(out, set_to([name.clone()], v)) } }
+    out
+}
+
+priv fn replacement_value(r: Record) -> std.json.Value {
+    let out = std.json.object()
+    out.push("heard", text_value(r.heard))
+    out.push("written", text_value(r.written))
+    if !r.app.is_empty() { out.push("app", text_value(r.app)) }
+    (move out).finish()
+}
+
+/// The settings in effect, as other programs see and change them.
+priv fn form_of(used: std.json.Value, book: Option<Book>) -> std.json.Value {
+    let out = filled(known_json(UNSAID), used)
+    for elsewhere in ["start_at_login", "show_in_menu"] { out = edited(out, removal([elsewhere.clone()])) }
+    if lookup(out, at("wake.capture.threshold")) is .None {
+        out = edited(out, set_to(at("wake.capture.threshold"), known_json(default_threshold(text_at(out, at("wake.capture.model"), "")))))
+    }
+    if lookup(out, ["control_key"]) is .None { out = edited(out, set_to(["control_key"], text_value(default_control_key()))) }
+    let entries = std.buf.new<std.json.Value>()
+    for entry in items_at(out, at("stt.entries")) { entries.push(if text_at(entry, ["kind"], "") == "on_device" { entry.clone() } else { masked(entry) }) }
+    out = edited(out, set_to(at("stt.entries"), .List { items: move entries }))
+    if book is .Some(b) {
+        let words = used_words(b)
+        out = edited(out, if words.is_empty() { removal(at("stt.phrases")) } else { set_to(at("stt.phrases"), texts_value(words)) })
+        let rules = std.buf.new<std.json.Value>()
+        for r in used_replacements(b) { rules.push(replacement_value(r)) }
+        out = edited(out, if rules.len() == 0 { removal(at("stt.replacements")) } else { set_to(at("stt.replacements"), .List { items: move rules }) })
+    }
+    if lookup(out, ["writing"]) is .Some(writing) && writing is .Object { .. } {
+        out = edited(out, set_to(["writing"], masked(writing)))
+        if lookup(writing, ["prompt"]) is .None { out = edited(out, set_to(at("writing.prompt"), text_value(DEFAULT_PROMPT))) }
+        if lookup(writing, ["numbers_as_digits"]) is .None { out = edited(out, set_to(at("writing.numbers_as_digits"), flag_value(true))) }
+    }
+    edited(out, set_to(["writing_default_prompt"], text_value(DEFAULT_PROMPT)))
+}
+
+/// `form` with the keys that it does not show, and without what it only shows.
+priv fn file_form(form: std.json.Value, used: std.json.Value, listed_apart: bool) -> std.json.Value {
+    let out = edited(form, removal(["writing_default_prompt"]))
+    if listed_apart { for list in ["stt.phrases", "stt.replacements"] { out = edited(out, removal(at(list))) } }
+    let saved = items_at(used, at("stt.entries"))
+    let entries = items_at(form, at("stt.entries"))
+    for i in 0..entries.len() {
+        let (id, known) = (text_at(entries[i], ["id"], ""), std.json.Value.Null)
+        for s in saved { if text_at(s, ["id"], "") == id { known = s.clone() } }
+        out = edited(out, set_to(at("stt.entries.$i"), unmasked(entries[i], known, listed("realtime open_ai", text_at(entries[i], ["kind"], "")))))
+    }
+    if lookup(form, ["writing"]) is .Some(writing) && writing is .Object { .. } {
+        // A key belongs to a server, so it goes when only the rules of this computer are left.
+        let keyed = has_endpoint(form)
+        out = edited(out, set_to(["writing"], unmasked(writing, lookup(used, ["writing"]) ?? .Null, keyed)))
+    }
+    out
+}
+
+/// What the file says once `old` became `new`. What did not change stays as it is written there, or stays out of it.
+priv fn carried(file: std.json.Value, old: std.json.Value, new: std.json.Value) -> std.json.Value {
+    if !(file is .Object { .. } && old is .Object { .. } && new is .Object { .. }) { return new.clone() }
+    let out = file.clone()
+    let names = keys_at(new, [])
+    for key in keys_at(old, []) { if !names.contains(key) { names.push(key.clone()) } }
+    for key in names {
+        let path: Vec<str> = [key.clone()]
+        let .Some(now) = lookup(new, path) else { out = edited(out, removal(path)); continue }
+        let before = lookup(old, path)
+        if before is .Some(b) && b.encode() == now.encode() { continue }
+        let kept = lookup(file, path)
+        out = edited(out, set_to(path, if kept is .Some(k) && before is .Some(b) { carried(k, b, now) } else { now.clone() }))
+    }
+    out
+}
+
+/// A change that was understood and checked, but is not saved yet.
+priv struct Planned {
+    edits: Vec<Edit>
+    /// The word list file after the change, when that changes it.
+    book: Option<Book>
+    login: Option<bool>
+}
+
+/// The word list as it is saved, and its text; `.None` while it is still in the settings file.
+priv fn saved_book(path: str) -> Option<(Book, str)> needs { std.sys.Fs } fails { Refused } {
+    try {
+        let text = std.sys.Fs.read_text(path)?
+        .Some((parse(text)?, text))
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None
+        BadWords { reason } => fail Refused { reason: "The word list file was not used: $reason." }
+        _ => fail Refused { reason: "The word list file could not be read." }
+    }
+}
+
+priv fn names_gone(old: Vec<str>, new: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in old { if !new.any({ kept => same_app(kept.trim(), name.trim()) }) { out.push(name.trim().clone()) } }
+    out
+}
+
+/// `book` after the lists and the apps of `old` became those of `new`.
+priv fn changed_book(book: Book, old: std.json.Value, new: std.json.Value) -> Book needs { std.sys.Clock, std.sys.Random } fails { Refused } {
+    let out = book.clone()
+    let now = now_ms()
+    try {
+        let names = keys_at(new, ["apps"])
+        for name in keys_at(old, ["apps"]) { if !names.contains(name) { names.push(name.clone()) } }
+        for name in names {
+            let (was, is) = (lookup(old, at_in("apps", name)) ?? .Null, lookup(new, at_in("apps", name)) ?? .Null)
+            if was.encode() == is.encode() { continue }
+            let (classes, executables) = (texts_at(is, ["classes"]), texts_at(is, ["executables"]))
+            out = sync_app_names(out, name, classes, executables, now)?
+            out = drop_app_names(out, name, names_gone(texts_at(was, ["classes"]), classes), names_gone(texts_at(was, ["executables"]), executables), now)
+        }
+        let lists = std.json.object()
+        for list in ["phrases", "replacements"] { if lookup(new, at_in("stt", list)) is .Some(v) { lists.push(list, v) } }
+        let apps = known_json(r#"{"apps": {}}"#)
+        for name in app_choices(out, new) { apps = edited(apps, set_to(at_in("apps", name), .Null)) }
+        check_speech((move lists).finish(), apps)?
+        let said: Vec<str> = []
+        for word in texts_at(new, at("stt.phrases")) { said.push(word.trim().clone()) }
+        let known: Vec<str> = []
+        for r in words_of(out) { if said.contains(r.word.trim()) { known.push(r.word.trim().clone()) } }
+        for word in used_words(book) { if !said.contains(word) { for r in words_of(out) { if r.word.trim() == word { out = delete_record(out, r.id, now) } } } }
+        // The oldest come first, so what is new follows in its order.
+        let latest = now
+        for r in book.records { latest = std.num.max(latest, r.created + 1) }
+        for word in said { if !known.contains(word) { out = add_word(out, word, latest)?; known.push(word.clone()); latest += 1 } }
+        let wanted: Vec<str> = []
+        for rule in items_at(new, at("stt.replacements")) { wanted.push(replacement_value(Record { id: "", created: 0, changed: 0, deleted: false, kind: .Replacement, heard: text_at(rule, ["heard"], ""), written: text_at(rule, ["written"], ""), app: text_at(rule, ["app"], "") }).encode()) }
+        let there: Set<str> = Set.new()
+        for r in used_replacements(book) {
+            let rule = replacement_value(r).encode()
+            if wanted.contains(rule) { let _ = there.insert(rule) } else { out = delete_record(out, r.id, now) }
+        }
+        for rule in wanted {
+            if !there.insert(rule.clone()) { continue }
+            let v = known_json(rule)
+            out = add_replacement(out, text_at(v, ["heard"], ""), text_at(v, ["written"], ""), text_at(v, ["app"], ""), latest)?
+            latest += 1
+        }
+    } catch {
+        BadWords { reason } => fail Refused { reason }
+        Refused { reason } => fail Refused { reason }
+        std.os.Errno { .. } => fail Refused { reason: "A word could not be given an id." }
+    }
+    out
+}
+
+/// What of the settings the word list file has or depends on.
+priv fn lists_in(form: std.json.Value) -> str {
+    let out = ""
+    for path in ["stt.phrases", "stt.replacements", "apps"] { out.push((lookup(form, at(path)) ?? .Null).encode()) }
+    out
+}
+
+/// Checks `change` as the window checks what is entered there.
+priv fn planned(store: Store, book: Option<Book>, change: std.json.Value) -> Planned needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    if !(change is .Object { .. }) { fail Refused { reason: "The settings change must be a JSON object." } }
+    if !store.problem.is_empty() { fail Refused { reason: store.problem.clone() } }
+    let patch = change.clone()
+    let login: Option<bool> = .None
+    for key in ["start_at_login", "show_in_menu"] {
+        let .Some(v) = lookup(change, [key.clone()]) else { continue }
+        let .Bool { value } = v else { fail Refused { reason: "$key must be true or false." } }
+        if key == "show_in_menu" { fail Refused { reason: "Thalvi in Blood cannot change show_in_menu yet." } }
+        login = .Some(value)
+        patch = edited(patch, removal([key.clone()]))
+    }
+    for key in keys_at(patch, []) { if key != "writing_default_prompt" && !listed(KEYS, key) { fail Refused { reason: "unknown field `$key`" } } }
+    let form = form_of(store.used, book)
+    let merged = patched(form, patch)
+    let old = file_form(form, store.used, book is .Some(_))
+    let new = file_form(merged, store.used, book is .Some(_))
+    let root = carried(store.root, old, new)
+    let edits: Vec<Edit> = []
+    for key in KEYS.split(" ") {
+        let path: Vec<str> = [key.clone()]
+        let (was, is) = (lookup(store.root, path), lookup(root, path))
+        let same = match is { .Some(v) => if was is .Some(w) { w.encode() == v.encode() } else { false }, .None => was is .None }
+        if !same { edits.push(Edit { path, value: is.clone() }) }
+    }
+    let _ = store.judged(edits)?
+    let before: Vec<str> = []
+    for entry in items_at(old, at("stt.entries")) { before.push(text_at(entry, ["model"], "")) }
+    for entry in items_at(new, at("stt.entries")) {
+        let model = text_at(entry, ["model"], "")
+        if text_at(entry, ["kind"], "") == "on_device" && (model.contains("/") || model.contains("\\")) && !before.contains(model) { need_model(model)? }
+    }
+    let wake = text_at(new, at("wake.capture.model"), "")
+    if wake != text_at(old, at("wake.capture.model"), "") && !listed("hey_thalvi hey_mycroft hey_jarvis", wake) { need_file(wake)? }
+    let next: Option<Book> = .None
+    if book is .Some(b) {
+        if lists_in(form) != lists_in(merged) {
+            let changed = changed_book(b, form, merged)?
+            if encode(changed) != encode(b) { next = .Some(changed) }
+        }
+    }
+    Planned { edits, book: next, login }
+}
+
+/// Every key in `v`.
+priv fn keys_in(v: std.json.Value, mut out: Vec<str>) {
+    match v {
+        .Object { keys, values } => for i in 0..keys.len() {
+            if keys[i] == "api_key" && values[i] is .Str { value } && !value.is_empty() { out.push(value.clone()) } else { keys_in(values[i], mut out) }
+        }
+        .List { items } => for i in 0..items.len() { keys_in(items[i], mut out) }
+        _ => ()
+    }
+}
+
+/// `text` without the keys of the settings or of the request.
+priv fn without_keys(text: str, store: Store, request: std.json.Value) -> str {
+    let found: Vec<str> = []
+    keys_in(store.root, mut found)
+    keys_in(request, mut found)
+    found.sort_by { (a: str, b: str) -> std.Ordering => if a.len() > b.len() { .Less } else if a.len() < b.len() { .Greater } else { .Equal } }
+    let out = text.clone()
+    for key in found { out = out.replace(key, "(a key)") }
+    out
+}
+
+/// Saves `next` as the word list, unless another program changed that since it was `text`.
+priv fn save_book(path: str, text: str, next: Book) needs { std.sys.Fs } fails { Refused } {
+    let problem = try {
+        std.sys.Fs.with_lock(lock_path_for(path), .Exclusive) { if (std.sys.Fs.read_text(path) ?? "") != text { "The word list changed meanwhile. Make the change again." } else { write_words_file(path, "${encode(next)}\n") } }?
+    } catch { std.sys.IoError { kind, .. } => "The word list file $path could not be locked ($kind)." }
+    if !problem.is_empty() { fail Refused { reason: problem } }
+}
+
+priv fn save_change(path: str, change: std.json.Value, busy: bool) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Secrets, LoginAsk } {
+    let store = Store.open(path)
+    let words = words_path_for(path)
+    // What was saved before something failed.
+    let (saved, changed) = (false, false)
+    try {
+        let book = saved_book(words)?
+        let plan = planned(store, if book is .Some((b, _)) { .Some(b.clone()) } else { .None }, change)?
+        let waits = plan.book is .Some(_)
+        for e in plan.edits { if !listed(AT_ONCE, e.path[0]) { waits = true } }
+        if !plan.edits.is_empty() {
+            store.apply(plan.edits)?
+            saved = true
+        }
+        if plan.book is .Some(next) && book is .Some((_, text)) {
+            save_book(words, text, next)?
+            saved = true
+        }
+        changed = saved
+        if plan.login is .Some(on) && LoginAsk.ask(.None).on != on {
+            let now = LoginAsk.ask(.Some(on))
+            if now.on != on { fail Refused { reason: if now.problem.is_empty() { "Thalvi in Blood could not change whether it starts at login." } else { now.problem.clone() } } }
+            changed = true
+        }
+        let fields: Vec<(str, std.json.Value)> = [("changed", flag_value(changed))]
+        if saved { fields.push(("applies", text_value(if busy && waits { "next_capture" } else { "now" }))) }
+        replied(true, "", fields)
+    } catch { Refused { reason } => {
+        let fields: Vec<(str, std.json.Value)> = [("changed", flag_value(saved))]
+        if saved { fields.push(("saved", flag_value(true))) }
+        replied(false, without_keys(reason, store, change), fields)
+    } }
+}
+
+/// The reply to `line` for the settings at `path`. `busy` says that a dictation goes on.
+pub fn answer_request(path: str, line: str, busy: bool) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Secrets, LoginAsk } {
+    let request = std.json.Value.parse(line) ?? .Null
+    let change = lookup(request, ["settings"]) ?? .Null
+    match text_at(request, ["command"], "") {
+        "settings-set" => save_change(path, change, busy)
+        "settings-get" => {
+            let store = Store.open(path)
+            if !store.problem.is_empty() { return replied(false, store.problem, []) }
+            let book = try { saved_book(words_path_for(path))? } catch { Refused { reason } => return replied(false, reason, []) }
+            let form = form_of(store.used, if book is .Some((b, _)) { .Some(b.clone()) } else { .None })
+            replied(true, "", [("settings", edited(form, set_to(["start_at_login"], flag_value(LoginAsk.ask(.None).on))))])
+        }
+        "settings-check" => {
+            let store = Store.open(path)
+            try {
+                let book = saved_book(words_path_for(path))?
+                let _ = planned(store, if book is .Some((b, _)) { .Some(b.clone()) } else { .None }, change)?
+                replied(true, "", [("valid", flag_value(true))])
+            } catch { Refused { reason } => replied(false, without_keys(reason, store, change), [("valid", flag_value(false))]) }
+        }
+        "speech-check" => {
+            let entry = lookup(request, ["entry"]) ?? .Null
+            try {
+                check_server(entry)?
+                if text_at(entry, ["kind"], "") == "open_ai" { fail Refused { reason: "Thalvi in Blood cannot dictate with this kind of speech server yet." } }
+                replied(true, "", [("ready", flag_value(true))])
+            } catch { Refused { reason } => replied(false, without_keys(reason, Store.open(path), entry), [("ready", flag_value(false))]) }
+        }
+        _ => replied(false, "The settings program does not know that request.", [])
+    }
+}
+
+/// More than the running program passes on.
+priv const MOST_ASKED: u64 = 4_194_304
+
+/// Answers the line in the input, then shares a changed word list. `busy` is `busy` or `idle`.
+pub fn answer_once(busy: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, Secrets, LoginAsk } {
+    let path = std.path.join(config_folder(), "desktop.json")
+    let words = words_path_for(path)
+    let before = std.sys.Fs.read_text(words) ?? ""
+    try {
+        let line = std.sys.Stdio.read_all_bytes(MOST_ASKED)?.to_str()?
+        std.sys.Stdio.write_out("${answer_request(path, line, busy == "busy")}\n")?
+    } catch { _ => return 1 }
+    let folder = text_at(Store.open(path).used, at("stt.words_folder"), "").trim().clone()
+    if !folder.is_empty() && (std.sys.Fs.read_text(words) ?? "") != before { let _ = start_words_worker(path, words, folder, "") }
+    0
+}
