@@ -14,14 +14,14 @@ Turning speech into text: on-device models, speech servers and the word list.
 - **Experimental Whisper Turbo in an app-owned whisper.cpp helper.** Separate CPU and Vulkan loopback binaries restart on cancelled requests. Both carry `whisper-helper.patch` for timestamp jumps (#723). Only Vulkan shows previews; the final reuses the capture's latest language or detects its own.
   Why: missing Vulkan driver affects only Vulkan, per-call VAD keeps silence empty, reuse avoids a second encoder pass.
   Rejected: linking whisper.cpp, one binary for both backends, a device picker, locking language from first preview or across captures.
-- **Whole-clip recognizers get no call without voice.** A buffered capture sends no frames until three 80 ms frames (240 ms) pass the WebRTC voice detector, fresh per capture, keeping 2 s of leading silence; a subset of a two-entry word list after folding case, punctuation, separators and a fixed credit is dropped, recorded without the text.
+- **Whole-clip recognizers get no call without voice.** A buffered capture sends no frames until three 80 ms frames (240 ms) pass the WebRTC voice detector, fresh per capture, keeping 2 s of leading silence; a subset of a two-entry word list (folding case, punctuation, separators) and a trailing credit are dropped, recorded without the text.
   Why: a silent hold could paste "Thank you." or the word list.
   Rejected: the strict detector, an unbounded silent lead, filtering only after the call.
 - **Self-hosted recognition speaks Meta's ASR protocol.** `speech/asr` serves Nemotron unified ASR
   0.6B (NeMo, buffered, 0.56 s lookahead, detects language) as a realtime entry. Why: the app speaks it; it fits an 8 GB GPU. Rejected: Voxtral 4B Realtime (too big), Nemotron 3.5 streaming, Qwen3-ASR.
 - **Realtime finals may carry per-word confidence.** `speechComplete` takes an optional `words` list of
   `{word, confidence}` per whitespace word; a mismatch or score outside 0–1 is dropped, keeping the text.
-  Why: mark least sure words (#1044). Rejected: a handshake flag, a fixed cut-off.
+  Why: mark least sure words (#1044). Rejected: handshake flag or cut-off.
 - **The desktop connects to its recognizer itself, from a list of speech servers.** `stt.entries` holds realtime
   ASR, OpenAI-compatible buffered transcription and on-device entries.
   Why: switch recognizers with one click, no restart. Rejected: one setting per recognizer, a silent fallback, several live entries, first-answer-wins races.
@@ -40,7 +40,7 @@ Turning speech into text: on-device models, speech servers and the word list.
   `webgpu_dawn.dll` + `dxcompiler.dll` beside it on Windows (in NSIS). Why: one way to provide it.
   Rejected: a system or bundled dynamic ONNX Runtime (a version and a file per OS).
 - **WebGPU for on-device recognition.** Nemotron Unified's fp16 encoder runs on
-  discrete GPUs and AMD Strix Halo (`0x1002:0x1586`, Radeon 8050S/8060S) with `shader-f16`, one intra-op thread, `session.intra_op.allow_spinning=0`, else CPU (reason in Settings), also until its 1.3 GB download; queued encoder steps coalesce, tail frames fuse with end, mid-pause checks reuse the last right context; tiny decoder/joiner stay on CPU.
+  discrete GPUs and AMD Strix Halo (`0x1002:0x1586`, Radeon 8050S/8060S) with `shader-f16`, one intra-op thread, `session.intra_op.allow_spinning=0`, else CPU (reason in Settings), also until its 1.3 GB download; queued encoder steps coalesce, tail frames fuse with end, mid-pause checks reuse the last right context on CPU; tiny decoder/joiner stay on CPU.
   Why: WebGPU cut encoder lag, many spinning threads cost the shared TDP, and the decoder/joiner run faster on CPU.
   Rejected: CUDA (NVIDIA only), DirectML (corrupt fp16 on Radeon), ordinary integrated GPUs, GPUs without `shader-f16`.
 - **Model files checked once, on download.** A pinned model file must match its SHA-256;

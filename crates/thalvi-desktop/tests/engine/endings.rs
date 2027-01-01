@@ -542,9 +542,6 @@ async fn a_recognizer_that_keeps_up_submits_when_the_pause_ends_and_audio_is_hel
     fn final_event(text: String) -> RecognizerEvent {
         Final(text.into())
     }
-    fn partial_event(text: String) -> RecognizerEvent {
-        Partial(text)
-    }
     LocalSet::new()
         .run_until(async {
             // A voice until 800 is heard as speech up to the last frame before the final. A partial
@@ -552,7 +549,7 @@ async fn a_recognizer_that_keeps_up_submits_when_the_pause_ends_and_audio_is_hel
             for (event, voice, holds, commit) in [
                 (final_event as fn(String) -> _, 500, true, 3500),
                 (final_event, 800, true, 3540),
-                (partial_event, 500, false, 3700),
+                (Partial, 500, false, 3700),
             ] {
                 let (mut rig, engine, frames) = Rig::new("{}");
                 let _previews = rig.show_live_submit_previews();

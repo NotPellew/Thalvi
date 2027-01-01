@@ -361,9 +361,6 @@ fn word_scores(value: &Value, text: &str) -> Result<Option<Box<[f64]>>, &'static
             .ok_or("a confidence was missing")?
             .as_f64()
             .ok_or("a confidence was not a number")?;
-        if !confidence.is_finite() {
-            return Err("a confidence was not finite");
-        }
         if !(0.0..=1.0).contains(&confidence) {
             return Err("a confidence was outside 0 to 1");
         }

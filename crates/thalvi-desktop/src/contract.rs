@@ -825,19 +825,6 @@ fn final_text(events: &[RecognizerEvent]) -> Result<&FinalTranscript, String> {
         .ok_or_else(|| format!("no final came in {events:?}"))
 }
 
-fn scripted_final<A: Adapter>(adapter: &A) -> Result<String, String> {
-    adapter
-        .words()
-        .one_stretch
-        .into_iter()
-        .rev()
-        .find_map(|event| match event {
-            RecognizerEvent::Final(text) => Some(text.text().to_owned()),
-            _ => None,
-        })
-        .ok_or_else(|| format!("{} has no scripted final", adapter.name()))
-}
-
 async fn a_valid_word_score_list_is_carried_with_the_final<A: Adapter>(adapter: &A) -> Check {
     let planned = Plan {
         scores: Scores::Valid,
@@ -845,7 +832,8 @@ async fn a_valid_word_score_list_is_carried_with_the_final<A: Adapter>(adapter: 
     };
     let dictation = dictate_with(adapter, Said::Words, planned).await?;
     let text = final_text(&dictation.events)?;
-    let expected = scripted_final(adapter)?;
+    let words = adapter.words().one_stretch;
+    let expected = final_text(&words)?.text();
     ensure!(
         text.text() == expected,
         "the final text was {:?}, expected {expected:?}",
@@ -871,7 +859,8 @@ async fn invalid_word_score_lists_are_dropped<A: Adapter>(adapter: &A) -> Check 
     if !A::scripted_scores() {
         return Ok(());
     }
-    let expected = scripted_final(adapter)?;
+    let words = adapter.words().one_stretch;
+    let expected = final_text(&words)?.text();
     for (case, scores) in [
         ("no list", Scores::Absent),
         ("words that differ", Scores::Mismatch),
