@@ -63,6 +63,7 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   reaches Thalvi, or a Blood that runs with other folders; Thalvi's own `thalvi` never reaches Blood. A reply holds neither keys nor what was said, except that
   the settings have the user's phrases and a failure may name what failed. `settings` and `speech-check` are answered by
   `thalvi-settings answer` (`settings/answer.blood`), which has the rules. `feed` plays a file in place of the microphone, and `cancel` ends it.
+  `cancel` and `pause` drop a dictation until its text is delivered, and a press that is answered with a refusal never starts one later.
 - **Cut short:** when the speech server ended a text early because it repeated itself, the overlay and the history say so.
 - **Tray icon:** Thalvi's seven shapes, and a menu to pause, cancel, copy the last dictation, open the settings window and quit.
   Pausing closes the microphone (`tray.blood`).

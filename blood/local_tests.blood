@@ -135,7 +135,7 @@ test "words from before the quiet are owed until the model has heard past them" 
 }
 
 test "a session is told in plain words why there is no model" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, OnnxSys, Recording.Off } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, OnnxSys, Control.Off, Recording.Off } {
         let speech = LocalSpeech.new()
         let settings = NEMOTRON_SETTINGS
         let orders = speech.orders

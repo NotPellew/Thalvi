@@ -206,6 +206,11 @@ priv fn Overlay.dress(mut o: Overlay) {
 
 /// Shows a new stage at once.
 pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, Control, Recording, std.sys.Fs, std.sys.Clock } {
+    o.show_as(move stage, transcript, Told { kind: .Other })
+}
+
+/// The same, where other programs hear `told` of it.
+pub fn Overlay.show_as(mut o: Overlay, move stage: Stage, transcript: Transcript, told: Told) needs { OverlaySys, TraySys, Control, Recording, std.sys.Fs, std.sys.Clock } {
     let asked = std.sys.Clock.now()
     let hidden = !o.visible
     if stage is .Listening { o.ripple = Ripple {} }
@@ -214,7 +219,7 @@ pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) n
     if stage is .Pending(_) && !(o.stage is .Pending(_)) { o.counting = std.sys.Clock.now() }
     o.stage = move stage
     o.tray.show(o.stage.mood(o.rest), o.can_copy, o.calls)
-    o.tell(if o.stage is .Done(text) | .Failed(text) { text.clone() } else { "" })
+    o.tell(if !told.text.is_empty() { told.text.clone() } else if o.stage is .Done(text) | .Failed(text) { text.clone() } else { "" }, told.kind)
     o.changed = std.sys.Clock.now()
     o.drawn = o.changed
     o.draw(transcript)
@@ -225,7 +230,7 @@ pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) n
 }
 
 /// Tells other programs what goes on.
-priv fn Overlay.tell(o: Overlay, text: str) needs { Control } { Control.show(o.stage.phase(), o.rest, o.used, text) }
+priv fn Overlay.tell(o: Overlay, text: str, kind: FailureKind) needs { Control } { Control.show(o.stage.phase(), o.rest, o.used, text, kind) }
 
 /// Changes what the pill says while the dictation goes on.
 pub fn Overlay.note(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, Control, Recording, std.sys.Fs, std.sys.Clock } {
@@ -279,7 +284,7 @@ pub fn Overlay.clear(mut o: Overlay) needs { OverlaySys, TraySys, Control } {
     if o.visible { o.hide() }
     o.stage = .Done("")
     o.tray.show(o.rest, o.can_copy, o.calls)
-    o.tell("")
+    o.tell("", .Other)
 }
 
 pub fn Overlay.hide(mut o: Overlay) needs { OverlaySys, TraySys } {

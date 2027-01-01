@@ -22,10 +22,28 @@ pub enum Phase {
     Failed
 }
 
-/// What only changes with the settings or with a command.
+/// What a failure stopped. As with Thalvi, only the last kind is told with a reason.
+@derive(Copy, Eq)
+pub enum FailureKind {
+    /// A text did not get where it should.
+    Delivery
+    /// The speech server or model.
+    Recognizer
+    Other
+}
+
+/// What other programs hear of a failure in place of what the user reads, which may hold what was said.
+pub struct Told { kind: FailureKind, text: str = "" }
+
+/// The speech model on this computer.
+@derive(Copy, Eq)
+pub enum ModelState { Ready, Loading, Failed }
+
+/// What only changes with the settings, with a command or with the screen lock.
 @derive(Eq)
 pub struct Facts {
     paused: bool = false
+    locked: bool = false
     /// Whether the speech model's memory was freed and nothing has loaded it again.
     unloaded: bool = false
     /// The recognizer's name in the settings, and the model when it runs on this computer.
@@ -54,6 +72,10 @@ pub struct Doings {
     begun: u64 = 0
     failures: u64 = 0
     results: u64 = 0
+    /// How many dictations were dropped because someone cancelled them.
+    drops: u64 = 0
+    kind: FailureKind = .Other
+    model: ModelState = .Ready
     /// The model that another program has downloaded now, as `KIND NAME`, and how much of it is here in percent.
     fetching: Option<(str, u64)> = .None
 }
@@ -63,7 +85,7 @@ pub struct Doings {
 pub enum PressedKey {
     /// A row of the settings, from 0.
     Row(u64)
-    /// A key of its own for an action, held like a real one.
+    /// A key of its own for an action, held like a real one. A cancel is no key: see `Control.cancel`.
     Of(Action)
 }
 
@@ -75,34 +97,51 @@ pub enum Wanted {
     Pause(bool)
     /// The settings window, at a page unless that is empty.
     Window(str)
-    /// To hear this in place of the microphone.
-    Feed(audio.WavClip)
+    /// To hear this in place of the microphone, unless it is later than `until`: then the asker was told that it will not be.
+    Feed { clip: audio.WavClip, until: u64 }
     StopFeed
     /// To look for the wake word's models again.
     Wake
     Quit
 }
 
+/// What came of reading the file that the request `id` named.
+pub struct ClipNews { id: u64, clip: Result<audio.WavClip, str> }
+
 pub shareable service Control {
     fn doings() -> Doings;
     fn tell(facts: Facts);
     /// `text` is what a result or a failure says.
-    fn show(phase: Phase, rest: Mood, overlay: bool, text: str);
+    fn show(phase: Phase, rest: Mood, overlay: bool, text: str, kind: FailureKind);
     /// Only what the tray shows while nothing goes on.
     fn rest(mood: Mood, overlay: bool);
-    /// Says something else about the last failure, whose own text may hold what was said.
-    fn veil(failure: str);
+    fn model(state: ModelState);
+    /// Asks for the end of what goes on now; false when nothing does that can still be cancelled.
+    fn cancel() -> bool;
+    /// Whether that was asked of what goes on now, since the last call.
+    fn cancelled() -> bool;
+    /// From here on the text is delivered and no cancel counts; false when one came first.
+    fn commit() -> bool;
+    /// Counts a dictation that a cancel ended.
+    fn dropped();
     fn fetching(what: Option<(str, u64)>);
     fn press(key: PressedKey, down: bool);
     fn pressed() -> Option<Press>;
     fn want(move what: Wanted);
     fn wanted() -> Option<Wanted>;
+    /// Whether a wish waits that must not wait for the open list.
+    fn presses_on() -> bool;
+    fn read(move news: ClipNews);
+    fn clip() -> Option<ClipNews>;
 }
 
 priv struct Shared {
     now: Doings = Doings { facts: Facts {} }
     presses: std.VecDeque<Press> = std.VecDeque.new<Press>()
     wishes: std.VecDeque<Wanted> = std.VecDeque.new<Wanted>()
+    clips: std.VecDeque<ClipNews> = std.VecDeque.new<ClipNews>()
+    /// Which recording is to be cancelled, by its number.
+    cancel: Option<u64> = .None
 }
 
 priv fn nothing_shared() -> std.sync.Mutex<Shared> { std.sync.Mutex.new(Shared {}) }
@@ -114,17 +153,41 @@ pub layer Control.Live: Control needs { std.sys.Clock } {
     defer drop_shared(move held)
     fn doings() -> Doings { held.with { mut s => s.now.clone() } }
     fn tell(facts: Facts) { held.with { mut s => s.now.facts = facts.clone() } }
-    fn show(phase: Phase, rest: Mood, overlay: bool, text: str) {
+    fn show(phase: Phase, rest: Mood, overlay: bool, text: str, kind: FailureKind) {
         held.with { mut s =>
             let d = s.now.clone()
             if phase == .Listening && !is_recording(d.phase) { d.begun += 1 }
-            if phase == .Failed { d.failures += 1; d.failure = text.clone() }
+            if phase == .Failed { d.failures += 1; d.failure = text.clone(); d.kind = kind }
             if phase == .Done { d.results += 1; d.result = text.clone() }
+            // What is over cannot be cancelled any more, nor what comes after it by the same wish.
+            if !is_busy(phase) { s.cancel = .None }
             s.now = Doings { phase, rest, overlay, ..d }
         }
     }
     fn rest(mood: Mood, overlay: bool) { held.with { mut s => s.now.rest = mood; s.now.overlay = overlay } }
-    fn veil(failure: str) { held.with { mut s => s.now.failure = failure.clone() } }
+    fn model(state: ModelState) { held.with { mut s => s.now.model = state } }
+    fn cancel() -> bool {
+        held.with { mut s =>
+            if !is_busy(s.now.phase) { return false }
+            s.cancel = .Some(s.now.begun)
+            true
+        }
+    }
+    fn cancelled() -> bool {
+        held.with { mut s =>
+            let asked = s.cancel == .Some(s.now.begun)
+            s.cancel = .None
+            asked
+        }
+    }
+    fn commit() -> bool {
+        held.with { mut s =>
+            if s.cancel == .Some(s.now.begun) { return false }
+            s.now.phase = .Delivering
+            true
+        }
+    }
+    fn dropped() { held.with { mut s => s.now.drops += 1 } }
     fn fetching(what: Option<(str, u64)>) { held.with { mut s => s.now.fetching = what.clone() } }
     fn press(key: PressedKey, down: bool) {
         let at = std.sys.Clock.now()
@@ -133,20 +196,30 @@ pub layer Control.Live: Control needs { std.sys.Clock } {
     fn pressed() -> Option<Press> { held.with { mut s => s.presses.pop_front() } }
     fn want(move what: Wanted) { held.with { mut s => s.wishes.push_back(move what) } }
     fn wanted() -> Option<Wanted> { held.with { mut s => s.wishes.pop_front() } }
+    fn presses_on() -> bool { held.with { mut s => for i in 0..s.wishes.len() { if s.wishes.get(i) is .Some(.Pause(true) | .Quit) { return true } }; false } }
+    fn read(move news: ClipNews) { held.with { mut s => s.clips.push_back(move news) } }
+    fn clip() -> Option<ClipNews> { held.with { mut s => s.clips.pop_front() } }
 }
 
 /// Nobody asks.
 pub layer Control.Off: Control {
     fn doings() -> Doings { Doings { facts: Facts {} } }
     fn tell(facts: Facts) { let _ = facts }
-    fn show(phase: Phase, rest: Mood, overlay: bool, text: str) { let _ = (phase, rest, overlay, text.clone()) }
+    fn show(phase: Phase, rest: Mood, overlay: bool, text: str, kind: FailureKind) { let _ = (phase, rest, overlay, text.clone(), kind) }
     fn rest(mood: Mood, overlay: bool) { let _ = (mood, overlay) }
-    fn veil(failure: str) { let _ = failure }
+    fn model(state: ModelState) { let _ = state }
+    fn cancel() -> bool { false }
+    fn cancelled() -> bool { false }
+    fn commit() -> bool { true }
+    fn dropped() {}
     fn fetching(what: Option<(str, u64)>) { let _ = what.clone() }
     fn press(key: PressedKey, down: bool) { let _ = (key, down) }
     fn pressed() -> Option<Press> { .None }
     fn want(move what: Wanted) { let _ = move what }
     fn wanted() -> Option<Wanted> { .None }
+    fn presses_on() -> bool { false }
+    fn read(move news: ClipNews) { let _ = move news }
+    fn clip() -> Option<ClipNews> { .None }
 }
 
 /// Whether the user's speech is taken in.
@@ -157,8 +230,12 @@ pub fn is_busy(p: Phase) -> bool { !(p is .Rest | .Delivering | .Picking | .Done
 
 pub fn Doings.is_fed(d: Doings, now: u64) -> bool { now < d.facts.fed_until }
 
+/// Whether the speech model on this computer, which the settings choose, is being loaded.
+pub fn Doings.loads(d: Doings) -> bool { d.facts.model is .Some(_) && d.model == .Loading }
+
 /// What goes on, in the words of Thalvi's `state`.
 pub fn Doings.state(d: Doings) -> str {
+    if d.loads() && (d.phase == .Listening || d.phase is .Rest | .Done && d.rest is .Listening | .Keyboard) { return "loading" }
     match d.phase {
         .Listening => "capturing"
         .Finishing => "transcribing"
@@ -173,6 +250,7 @@ pub fn Doings.state(d: Doings) -> str {
 
 /// The same as the tray shows it, for a status bar.
 pub fn Doings.word(d: Doings) -> str {
+    if d.state() == "loading" { return "loading" }
     match d.phase {
         .Listening => "capturing"
         .Counting { .. } => "pending"
@@ -187,7 +265,7 @@ pub fn Doings.card(d: Doings) -> str {
     if !d.overlay && d.phase != .Picking { return "hidden" }
     match d.phase {
         .Rest => "hidden"
-        .Listening => "listening"
+        .Listening => if d.loads() { "loading" } else { "listening" }
         .Finishing => "finishing"
         .Cleaning => "cleaning"
         .Loading => "loading"

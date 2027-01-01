@@ -10,6 +10,10 @@ pub shareable extern service PortSys {
     fn port_next(ms: i32, mut length: u64) -> u64 = "thalvi_port_next"
     fn port_take(id: u64, mut out: [u8]) = "thalvi_port_take"
     fn port_answer(id: u64, reply: [u8]) = "thalvi_port_answer"
+    /// Reads a regular file of at most `most` bytes, for at most `ms` or until the app ends. Its length for `port_file_take`, or why
+    /// it cannot be had (`port.c`).
+    fn port_file(path: [u8], most: u64, ms: i32) -> i64 = "thalvi_port_file"
+    fn port_file_take(mut out: [u8]) = "thalvi_port_file_take"
     /// Takes no more requests, and waits a moment for the last replies to be written.
     fn port_close() = "thalvi_port_close"
     /// Asks the app that runs with this data folder and returns the length of its reply, or why there is none (`port.c`).
@@ -143,11 +147,12 @@ priv fn Doings.report(d: Doings, now: u64) -> str {
     let card = std.json.object()
     card.push("state", w_text_value(d.card()))
     let failed = d.phase == .Failed && state == "failed"
+    let recognizes = !(failed && d.kind == .Recognizer || d.facts.model is .Some(_) && d.model == .Failed)
     if failed && d.overlay { card.push("headline", w_text_value(d.failure)) }
     let recognizer = std.json.object()
     recognizer.push("name", w_text_value(d.facts.entry))
     recognizer.push("kind", w_text_value(if d.facts.model is .Some(_) { "on_device" } else { "realtime" }))
-    recognizer.push("status", w_text_value(if state == "paused" { "paused" } else if d.facts.unloaded { "unloaded" } else { "ready" }))
+    recognizer.push("status", w_text_value(if state == "paused" { "paused" } else if d.loads() { "loading" } else if !recognizes { "failed" } else if d.facts.unloaded { "unloaded" } else { "ready" }))
     if d.facts.model is .Some(model) { recognizer.push("model", w_text_value(model)) }
     let fields: Vec<(str, std.json.Value)> = [
         ("state", w_text_value(state)), ("paused", yes_no(d.facts.paused)), ("copy_error", yes_no(false)), ("feeding", yes_no(d.is_fed(now)))
@@ -155,7 +160,10 @@ priv fn Doings.report(d: Doings, now: u64) -> str {
     ]
     if state == "failed" {
         let failure = std.json.object()
-        failure.push("headline", w_text_value(if failed { d.failure } else { "The microphone could not be opened" }))
+        let headline = if failed { d.failure.clone() } else { "The microphone could not be opened" }
+        failure.push("headline", w_text_value(headline))
+        if !failed { failure.push("reason", w_text_value("$headline. Thalvi tries again until it works.")) }
+            else if d.kind == .Other { failure.push("reason", w_text_value(headline)) }
         fields.push(("failure", (move failure).finish()))
     }
     // That presses Enter in another program, so the user alone confirms it.
@@ -167,16 +175,17 @@ priv fn Doings.report(d: Doings, now: u64) -> str {
 @derive(Copy)
 priv enum Awaited {
     Paused(bool)
-    /// That what went on is over.
-    Cancelled
+    /// That what went on was dropped, when `stops` something, and that no file plays. So many were dropped before.
+    Cancelled { stops: bool, drops: u64 }
     /// That a recording began after so many, or something failed.
     Begun { begun: u64, failures: u64 }
     /// That the recording is over.
     Ended
     /// How a paste went.
     Pasted { results: u64, failures: u64 }
-    /// That a file of so many milliseconds plays, and then that it is over.
-    FeedStarts { ms: u64 }
+    /// That a file is read, that it plays, and then that it is over.
+    FileRead
+    FeedStarts
     Fed { until: u64 }
 }
 
@@ -184,7 +193,11 @@ priv enum Awaited {
 priv struct OpenRequest { id: u64, awaited: Awaited, until: u64 }
 
 /// Answers what concerns the dictation. Some replies wait for what the command does to show.
-pub struct Reception { priv open: Vec<OpenRequest> = [] }
+pub struct Reception {
+    priv open: Vec<OpenRequest> = []
+    /// Whether the file that is being read is no longer wanted.
+    priv unread: bool = false
+}
 
 /// How long a command is given to show before it is said to have had no effect, as with Thalvi.
 priv const EFFECT_MS: u64 = 3_000
@@ -195,10 +208,22 @@ priv const PAUSED_FIRST: str = "Thalvi is paused. Resume it first."
 priv const ALREADY: str = "A capture is already running."
 priv const DELIVERING: str = "The last text is still being delivered."
 
+priv const LOCKED: str = "The screen is locked."
+priv const LIST_OPEN: str = "The list of recent dictations is open."
+priv const FEEDING: str = "A file is already being fed."
+priv const UNFED: str = "The file was not fed to the end: it was cancelled."
+
 /// Why no dictation can begin; empty when one can.
 priv fn Doings.occupied(d: Doings) -> str {
-    if d.facts.paused { PAUSED_FIRST.clone() } else if is_busy(d.phase) { ALREADY.clone() } else if d.phase == .Delivering { DELIVERING.clone() } else { "" }
+    if d.facts.paused { PAUSED_FIRST.clone() } else if d.facts.locked { LOCKED.clone() } else if is_busy(d.phase) { ALREADY.clone() } else if d.phase == .Delivering { DELIVERING.clone() } else { "" }
 }
+
+/// The same for a file that is to be heard.
+priv fn Doings.unfeedable(d: Doings, now: u64) -> str {
+    if d.facts.paused { "Thalvi is paused." } else if is_busy(d.phase) { "A capture is running." } else if d.is_fed(now) { FEEDING.clone() } else if d.phase == .Picking { LIST_OPEN.clone() } else { d.occupied() }
+}
+
+priv fn Reception.reads(r: Reception) -> bool { r.open.any({ o => o.awaited is .FileRead }) }
 
 priv fn Reception.awaits(mut r: Reception, id: u64, awaited: Awaited, now: u64) -> Option<str> {
     r.open.push(OpenRequest { id, awaited, until: now + EFFECT_MS * 1_000_000 })
@@ -206,7 +231,7 @@ priv fn Reception.awaits(mut r: Reception, id: u64, awaited: Awaited, now: u64) 
 }
 
 /// Carries out the request with the number `id`. Returns the reply, unless `look` has it later.
-pub fn Reception.take(mut r: Reception, id: u64, request: Request) -> Option<str> needs { Control, std.sys.Fs, std.sys.Clock } {
+pub fn Reception.take(mut r: Reception, id: u64, request: Request) -> Option<str> needs { Control, std.sys.Clock } {
     let now = std.sys.Clock.now()
     let d = Control.doings()
     match request {
@@ -223,10 +248,13 @@ pub fn Reception.take(mut r: Reception, id: u64, request: Request) -> Option<str
         .Toggle => r.set_paused(id, !d.facts.paused, d, now)
         .Cancel => {
             if d.phase == .Delivering { return .Some(no_effect(d, "The text is being delivered, which cannot be cancelled.")) }
-            if !is_busy(d.phase) && !d.is_fed(now) { return .Some(no_effect(d, "There is no capture to cancel.")) }
-            if is_busy(d.phase) { Control.press(.Of(.Cancel), true) }
+            let stops = Control.cancel()
+            let unread = r.reads()
+            if !stops && !unread && !d.is_fed(now) { return .Some(no_effect(d, "There is no capture to cancel.")) }
+            // Its asker is told by `look`, where the file is no longer expected then.
+            if unread { r.unread = true }
             if d.is_fed(now) { Control.want(.StopFeed) }
-            r.awaits(id, .Cancelled, now)
+            r.awaits(id, .Cancelled { stops, drops: d.drops }, now)
         }
         .Hold { action, down } => r.press(id, .Of(action), .Hold, down, d, now)
         .Key { row, down } => {
@@ -235,14 +263,15 @@ pub fn Reception.take(mut r: Reception, id: u64, request: Request) -> Option<str
             }
             let (action, mode) = d.facts.keys[row]
             if action == .PasteLast {
+                if down && !d.occupied().is_empty() { return .Some(no_effect(d, d.occupied())) }
                 Control.press(.Row(row), down)
-                return .Some(if d.occupied().is_empty() { took_effect(d) } else { no_effect(d, d.occupied()) })
+                return .Some(took_effect(d))
             }
             r.press(id, .Row(row), mode, down, d, now)
         }
         .PasteLast => {
             if !d.occupied().is_empty() { return .Some(no_effect(d, d.occupied())) }
-            if d.phase == .Picking { return .Some(no_effect(d, "The list of recent dictations is open.")) }
+            if d.phase == .Picking { return .Some(no_effect(d, LIST_OPEN)) }
             // Let go at once: held, the key opens the list.
             Control.press(.Of(.PasteLast), true)
             Control.press(.Of(.PasteLast), false)
@@ -258,15 +287,13 @@ pub fn Reception.take(mut r: Reception, id: u64, request: Request) -> Option<str
             .Some(granted([("took_effect", yes_no(true))]))
         }
         .Feed(path) => {
-            let why = if d.facts.paused { "Thalvi is paused." } else if is_busy(d.phase) { "A capture is running." } else if d.is_fed(now) { "A file is already being fed." } else { d.occupied() }
+            let why = if r.reads() { FEEDING.clone() } else { d.unfeedable(now) }
             if !why.is_empty() { return .Some(no_effect(d, why)) }
-            let clip = try { clip_at(path, d.facts.max_ms)? } catch { Refusal { reason } => return .Some(no_effect(d, reason)) }
-            let ms = clip.samples.len() * 1_000 / clip.sample_rate.to_u64()
-            Control.want(.Feed(clip))
-            r.awaits(id, .FeedStarts { ms }, now)
+            if !std.path.is_abs_in(std.path.host_flavor(), path) { return .Some(no_effect(d, "The path of the audio file must be absolute.")) }
+            r.awaits(id, .FileRead, now)
         }
         .Quit => {
-            if is_busy(d.phase) { Control.press(.Of(.Cancel), true) }
+            let _ = Control.cancel()
             Control.want(.Quit)
             .Some(granted([("took_effect", yes_no(true))]))
         }
@@ -275,21 +302,24 @@ pub fn Reception.take(mut r: Reception, id: u64, request: Request) -> Option<str
 }
 
 priv fn Reception.set_paused(mut r: Reception, id: u64, paused: bool, d: Doings, now: u64) -> Option<str> needs { Control } {
-    if paused && is_busy(d.phase) { Control.press(.Of(.Cancel), true) }
+    if paused { let _ = Control.cancel() }
     Control.want(.Pause(paused))
     r.awaits(id, .Paused(paused), now)
 }
 
-/// A key that dictates goes down or comes up. Every press gets to the keys, also one that is refused here, because it may end what
-/// goes on.
+/// A key that dictates goes down or comes up. The keys never hear of a press that is refused here: they would take it up later, when
+/// nobody expects that any more.
 priv fn Reception.press(mut r: Reception, id: u64, key: PressedKey, mode: KeyMode, down: bool, d: Doings, now: u64) -> Option<str> needs { Control } {
-    Control.press(key, down)
     if !down && mode != .Hold { return .Some(no_effect(d, "This keybind acts when pressed.")) }
     if !down || mode == .Stop || (mode == .Toggle && is_recording(d.phase)) {
+        // The release belongs to a press that may still wait for its turn.
+        if !down { Control.press(key, false) }
         if !is_recording(d.phase) { return .Some(no_effect(d, "No capture is being taken.")) }
+        if down { Control.press(key, true) }
         return r.awaits(id, .Ended, now)
     }
     if !d.occupied().is_empty() { return .Some(no_effect(d, d.occupied())) }
+    Control.press(key, true)
     r.awaits(id, .Begun { begun: d.begun, failures: d.failures }, now)
 }
 
@@ -302,8 +332,9 @@ priv fn Reception.settle(o: OpenRequest, d: Doings, now: u64) -> Option<str> {
             if d.facts.paused == paused && (paused || d.state() != "paused") { return .Some(took_effect(d)) }
             if late { .Some(no_effect(d, if paused { "Thalvi did not pause." } else { "Thalvi did not resume." })) } else { .None }
         }
-        .Cancelled => {
-            if !is_busy(d.phase) && !d.is_fed(now) { return .Some(took_effect(d)) }
+        .Cancelled { stops, drops } => {
+            if (!stops || d.drops > drops) && !d.is_fed(now) { return .Some(took_effect(d)) }
+            if stops && !is_busy(d.phase) && d.drops == drops { return .Some(no_effect(d, "The capture was over before it could be cancelled.")) }
             if late { .Some(no_effect(d, "The capture did not stop.")) } else { .None }
         }
         .Begun { begun, failures } => {
@@ -319,10 +350,11 @@ priv fn Reception.settle(o: OpenRequest, d: Doings, now: u64) -> Option<str> {
             if d.failures > failures { return .Some(no_effect(d, d.failure)) }
             if late { .Some(no_effect(d, "Thalvi did not paste the last dictation.")) } else { .None }
         }
-        .FeedStarts { .. } => if late { .Some(no_effect(d, "Thalvi was busy. Try again in a moment.")) } else { .None }
+        .FileRead => .None
+        .FeedStarts => if late { .Some(no_effect(d, "Thalvi was busy. Try again in a moment.")) } else { .None }
         .Fed { until } => {
             if now + END_MS * 1_000_000 >= until && (now >= until || d.facts.fed_until != until) { return .Some(took_effect(d)) }
-            if d.facts.fed_until != until { .Some(no_effect(d, "The file was not fed to the end: it was cancelled.")) } else { .None }
+            if d.facts.fed_until != until { .Some(no_effect(d, UNFED)) } else { .None }
         }
     }
 }
@@ -334,8 +366,25 @@ pub fn Reception.look(mut r: Reception) -> Vec<(u64, str)> needs { Control, std.
     let now = std.sys.Clock.now()
     let d = Control.doings()
     let left: Vec<OpenRequest> = []
+    while Control.clip() is .Some(news) {
+        let why = if r.unread { UNFED.clone() } else { match news.clip {
+            .Err(reason) => reason.clone()
+            .Ok(clip) => {
+                let why = d.unfeedable(now)
+                if why.is_empty() { Control.want(.Feed { clip: clip.clone(), until: now + PRESS_MS * 1_000_000 }) }
+                why
+            }
+        } }
+        r.unread = false
+        for i in 0..r.open.len() {
+            if r.open[i].id != news.id { continue }
+            if why.is_empty() { r.open[i] = OpenRequest { awaited: .FeedStarts, until: now + EFFECT_MS * 1_000_000, ..r.open[i] } }
+                else { out.push((news.id, no_effect(d, why))); let _ = r.open.remove(i) ?? r.open[i] }
+            break
+        }
+    }
     for o in r.open {
-        if o.awaited is .FeedStarts { .. } && d.facts.fed_until > 0 { left.push(OpenRequest { awaited: .Fed { until: d.facts.fed_until }, ..o }); continue }
+        if o.awaited is .FeedStarts && d.facts.fed_until > 0 { left.push(OpenRequest { awaited: .Fed { until: d.facts.fed_until }, ..o }); continue }
         if Reception.settle(o, d, now) is .Some(reply) { out.push((o.id, reply.clone())) } else { left.push(o) }
     }
     r.open = move left
@@ -345,32 +394,54 @@ pub fn Reception.look(mut r: Reception) -> Vec<(u64, str)> needs { Control, std.
 /// More bytes than `max_ms` of any sound that is accepted.
 priv fn most_bytes(max_ms: u64) -> u64 { max_ms * 192 * 4 + 1_048_576 }
 
+/// How long reading it may take.
+priv const FILE_MS: i32 = 10_000
+
+priv fn too_long(max_ms: u64) -> Refusal { Refusal { reason: "The audio is longer than the ${max_ms / 1_000} seconds a capture may take." } }
+
 /// A WAV file to hear in place of the microphone.
-priv fn clip_at(path: str, max_ms: u64) -> audio.WavClip needs { std.sys.Fs } fails { Refusal } {
-    if !std.path.is_abs_in(std.path.host_flavor(), path) { fail Refusal { reason: "The path of the audio file must be absolute." } }
-    let too_long = Refusal { reason: "The audio is longer than the ${max_ms / 1_000} seconds a capture may take." }
-    let bytes = try {
-        if std.sys.Fs.stat(path)?.len > most_bytes(max_ms) { fail too_long }
-        std.sys.Fs.read(path)?
-    } catch {
-        std.sys.IoError { kind, .. } => fail Refusal { reason: if kind is .NotFound { "There is no audio file at $path." } else { "The audio file could not be read: ${kind.message()}." } }
-        Refusal { reason } => fail Refusal { reason }
-    }
+priv fn clip_at(path: str, max_ms: u64) -> audio.WavClip needs { PortSys } fails { Refusal } {
+    let length = PortSys.port_file(path, most_bytes(max_ms), FILE_MS)
+    if length == -5 { fail too_long(max_ms) }
+    if length < 0 { fail Refusal { reason: match length {
+        -1 => "There is no audio file at $path."
+        -3 => "The path does not name a regular file."
+        -4 => "The audio file could not be read within ${FILE_MS / 1_000} seconds."
+        -6 => "Other audio files are still being read. Try again later."
+        _ => "The audio file could not be read."
+    } } }
+    let bytes: Vec<u8> = Vec.filled(length.to_u64(), 0u8)
+    PortSys.port_file_take(mut bytes)
+    clip_in(bytes, max_ms)?
+}
+
+/// The sound in a WAV file's bytes.
+priv fn clip_in(bytes: Vec<u8>, max_ms: u64) -> audio.WavClip fails { Refusal } {
     let riff = bytes.len() >= 12 && std.bytes.of_str("RIFF") == bytes[0..4] && std.bytes.of_str("WAVE") == bytes[8..12]
     if !riff { fail Refusal { reason: "The file is not a WAV file." } }
     let clip = try { audio.decode_wav_mono(bytes)? } catch { _ => fail Refusal { reason: "Only mono or stereo PCM WAV files at 8 to 192 kHz can be fed." } }
     if clip.sample_rate < 8_000 || clip.sample_rate > 192_000 { fail Refusal { reason: "Only mono or stereo PCM WAV files at 8 to 192 kHz can be fed." } }
     if clip.samples.is_empty() { fail Refusal { reason: "The audio file holds no audio." } }
-    if clip.samples.len() > max_ms * clip.sample_rate.to_u64() / 1_000 { fail too_long }
+    if clip.samples.len() > max_ms * clip.sample_rate.to_u64() / 1_000 { fail too_long(max_ms) }
     clip
+}
+
+/// Reads the files of `feed` until the queue closes: a server that is gone must hold up nothing else.
+pub fn read_clips(files: std.sync.Channel<Errand>) needs { PortSys, Control } {
+    while true {
+        let next: Option<Errand> = try { .Some(files.recv()?) } catch { _ => .None }
+        let .Some(errand) = next.take() else { return }
+        let .Feed(path) = errand.request else { continue }
+        Control.read(ClipNews { id: errand.id, clip: try { .Ok(clip_at(path, Control.doings().facts.max_ms)?) } catch { Refusal { reason } => .Err(reason) } })
+    }
 }
 
 /// A request that takes long, and whether a dictation went on when it came.
 pub struct Errand { id: u64, request: Request, busy: bool }
 
 /// Answers other programs until `listen` ends. Each of the two queues has a task that runs `run_errands`, so that a download holds
-/// up neither a question about the settings nor anything else.
-pub fn serve(quick: std.sync.Channel<Errand>, downloads: std.sync.Channel<Errand>, over: std.sync.Atomic<bool>) needs { PortSys, Control, std.sys.Fs, std.sys.Clock } {
+/// up neither a question about the settings nor anything else. `read_clips` has a third.
+pub fn serve(quick: std.sync.Channel<Errand>, downloads: std.sync.Channel<Errand>, files: std.sync.Channel<Errand>, over: std.sync.Atomic<bool>) needs { PortSys, Control, std.sys.Clock } {
     let reception = Reception {}
     while !over.load(.Acquire) {
         let length: u64 = 0
@@ -385,6 +456,12 @@ pub fn serve(quick: std.sync.Channel<Errand>, downloads: std.sync.Channel<Errand
                 match request {
                     .Download { .. } => handed(downloads, Errand { id, request: request.clone(), busy })?
                     .Models | .Metrics | .Settings(_) => handed(quick, Errand { id, request: request.clone(), busy })?
+                    .Feed(_) => {
+                        let refusal = reception.take(id, request)
+                        // One is read at a time, so there is room.
+                        if refusal is .None { let _ = files.try_send(Errand { id, request: request.clone(), busy }) }
+                        refusal
+                    }
                     _ => reception.take(id, request)
                 }
             } catch { Refusal { reason } => .Some(declined(reason)) }
@@ -406,14 +483,14 @@ priv fn handed(errands: std.sync.Channel<Errand>, move errand: Errand) -> Option
 /// Where the program keeps what an errand needs.
 pub struct ErrandPlaces { settings: str, data: str, tar: str }
 
-/// Does what takes long, one after the other, until the queue closes.
-pub fn run_errands(errands: std.sync.Channel<Errand>, chat: LocalChat, places: ErrandPlaces)
+/// Does what takes long, one after the other, until the queue closes. `over` says that the program ends.
+pub fn run_errands(errands: std.sync.Channel<Errand>, chat: LocalChat, places: ErrandPlaces, over: std.sync.Atomic<bool>)
     needs { PortSys, Control, ChatRuntime, Recording, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     while true {
         let next: Option<Errand> = try { .Some(errands.recv()?) } catch { _ => .None }
         let .Some(errand) = next.take() else { return }
         let reply = match errand.request {
-            .Settings(line) => ask_settings(line, errand.busy)
+            .Settings(line) => ask_settings(line, errand.busy, over)
             .Metrics => metrics_reply(places)
             .Models => models_reply(chat, places)
             .Download { kind, name } => {
@@ -428,23 +505,50 @@ pub fn run_errands(errands: std.sync.Channel<Errand>, chat: LocalChat, places: E
 
 /// How long the settings program may take. The system may ask the user to unlock its store of keys.
 priv const SETTINGS_NS: u64 = 90_000_000_000
+/// How often it is looked whether this program ends meanwhile, and how much is written to that one between two looks.
+priv const SETTINGS_LOOK_NS: u64 = 50_000_000
+priv const SETTINGS_PIECE: u64 = 4_096
 
-/// Has the settings program, which is beside this one or in `settings` where both are built, answer `line`.
-priv fn ask_settings(line: str, busy: bool) -> str needs { std.sys.Process, std.sys.Fs } {
+/// Has the settings program, which is beside this one or in `settings` where both are built, answer `line`. When this program ends
+/// first, that one is left to finish: it may be in the middle of saving.
+priv fn ask_settings(line: str, busy: bool, over: std.sync.Atomic<bool>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let .Some(program) = settings_program() else { return declined("The settings program of Thalvi in Blood is not beside it, so other programs cannot read or change its settings.") }
     let command = std.sys.command(program)
     command.args = ["answer", if busy { "busy" } else { "idle" }]
-    command.timeout_ns = SETTINGS_NS
-    try {
-        let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: false })?
-        // One that ended already says so below.
-        child.write_all("$line\n") ?? ()
-        child.close_stdin()
-        let output = std.sys.IoChild.close(move child)?
-        let reply = output.stdout.trim()
-        if output.status is .Code { code: 0 } && reply.starts_with("{") { return reply }
-        declined("The settings program of Thalvi in Blood gave no answer.")
-    } catch { std.sys.IoError { kind, .. } => declined("The settings program of Thalvi in Blood could not be asked: ${kind.message()}.") }
+    let child = try {
+        std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: false, detached: true })?
+    } catch { std.sys.IoError { kind, .. } => return declined("The settings program of Thalvi in Blood could not be asked: ${kind.message()}.") }
+    let until = std.sys.Clock.now() + SETTINGS_NS
+    let asked = "$line\n"
+    let request = std.bytes.of_str(asked)
+    let (sent, heard): (u64, bool) = (0, false)
+    let got = std.bytes.Bytes.new()
+    let exit: Option<std.sys.Exit> = .None
+    while exit is .None {
+        if over.load(.Acquire) {
+            match std.sys.IoChild.detach(move child) {
+                .Ok(_) => ()
+                .Err(kept) => { let std.sys.IoDetachError { child: left, .. } = move kept; std.sys.IoChild.abort(move left) }
+            }
+            return declined("Thalvi is quitting.")
+        }
+        if std.sys.Clock.now() >= until { break }
+        if sent < request.len() {
+            // One that ended already says so below.
+            sent += child.write_some(request[sent..std.num.min(sent + SETTINGS_PIECE, request.len())]) ?? request.len()
+            if sent >= request.len() { child.close_stdin() }
+            continue
+        }
+        if !heard {
+            heard = try { child.read_stdout_within(mut got, SETTINGS_LOOK_NS)? == 0 } catch { std.sys.IoError { kind: .TimedOut, .. } => false, _ => true }
+            continue
+        }
+        exit = try { child.wait_within(SETTINGS_LOOK_NS)? } catch { _ => break }
+    }
+    let done = exit is .Some(.Code { code: 0 })
+    std.sys.IoChild.abort(move child)
+    let reply = std.text.from_utf8_lossy(got.view_of()).trim().clone()
+    if done && reply.starts_with("{") { reply } else { declined("The settings program of Thalvi in Blood gave no answer.") }
 }
 
 priv fn settings_program() -> Option<str> needs { std.sys.Process, std.sys.Fs } {
@@ -630,6 +734,7 @@ pub fn bar_line(length: i64, reply: str) -> str {
         else {
             let state = std.json.Cursor.new(reply).str_or("state", "") ?? ""
             match state {
+                "loading" => (state.clone(), "Thalvi is starting. Click to pause.")
                 "paused" => (state.clone(), "Thalvi is paused. Click to resume.")
                 "listening" => (state.clone(), "Thalvi is listening. Click to pause.")
                 "keyboard" => (state.clone(), "Thalvi is listening for the hold keys only. Click to pause.")

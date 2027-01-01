@@ -23,7 +23,7 @@ test "a request is understood, or refused with what is wrong with it" {
 priv const MS: u64 = 1_000_000
 
 /// The reply to `request` once what `then` tells has happened and `ms` have gone by.
-priv fn reply_to(request: Request, ms: i64, then: ||) -> str needs { Control, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs } {
+priv fn reply_to(request: Request, ms: i64, then: ||) -> str needs { Control, std.sys.Clock, std.sys.Clock.TestControl } {
     let reception = Reception {}
     if reception.take(7, request) is .Some(reply) { return reply.clone() }
     then()
@@ -43,39 +43,75 @@ test "a command is answered once it took effect, or once it did not" {
         assert reply_to(.Cancel, 0) { => } == missed("There is no capture to cancel.", "listening")
         assert reply_to(.Hold { action: .Dictate, down: true }, 100) { => } == "nothing yet"
         assert reply_to(.Hold { action: .Dictate, down: true }, 3_000) { => } == missed("Thalvi did not start a capture.", "listening")
-        // The keys hear of each, also where nothing came of it.
+        // The keys hear of each that was not refused, also where nothing came of it.
         assert Control.pressed() is .Some(p) && p.key == .Of(.Dictate) && p.down
-        assert reply_to(.Key { row: 1, down: true }, 0) { => Control.show(.Listening, .Listening, true, "") } == took("capturing")
+        assert reply_to(.Key { row: 1, down: true }, 0) { => Control.show(.Listening, .Listening, true, "", .Other) } == took("capturing")
         assert reply_to(.Key { row: 0, down: true }, 0) { => } == missed("A capture is already running.", "capturing")
         assert reply_to(.Key { row: 1, down: false }, 0) { => } == missed("This keybind acts when pressed.", "capturing")
         assert reply_to(.Key { row: 2, down: true }, 0) { => }.contains("There is no key row 2")
         assert reply_to(.PasteLast, 0) { => } == missed("A capture is already running.", "capturing")
-        assert reply_to(.Hold { action: .Dictate, down: false }, 0) { => Control.show(.Finishing, .Listening, true, "") } == took("transcribing")
-        assert reply_to(.Cancel, 0) { => Control.show(.Done, .Listening, true, "Dropped") } == took("listening")
-        assert reply_to(.PasteLast, 0) { => Control.show(.Failed, .Listening, true, "No dictation to paste yet") } == missed("No dictation to paste yet", "failed")
-        assert reply_to(.PasteLast, 0) { => Control.show(.Done, .Listening, true, "Pasted") }.contains("\"notice\":\"Pasted\"")
+        assert reply_to(.Hold { action: .Dictate, down: false }, 0) { => Control.show(.Finishing, .Listening, true, "", .Other) } == took("transcribing")
+        assert reply_to(.Cancel, 0) { => { Control.dropped(); Control.show(.Done, .Listening, true, "Dropped", .Other) } } == took("listening")
+        // The text was there first.
+        Control.show(.Cleaning, .Listening, true, "", .Other)
+        assert reply_to(.Cancel, 0) { => Control.show(.Done, .Listening, true, "Pasted", .Delivery) } == missed("The capture was over before it could be cancelled.", "listening")
+        assert reply_to(.PasteLast, 0) { => Control.show(.Failed, .Listening, true, "No dictation to paste yet", .Other) } == missed("No dictation to paste yet", "failed")
+        assert reply_to(.PasteLast, 0) { => Control.show(.Done, .Listening, true, "Pasted", .Other) }.contains("\"notice\":\"Pasted\"")
         assert reply_to(.Toggle, 0) { => { Control.tell(two_keys(true)); Control.rest(.Paused, true) } } == took("paused")
         assert reply_to(.Hold { action: .Write, down: true }, 0) { => } == missed("Thalvi is paused. Resume it first.", "paused")
+        Control.tell(Facts { locked: true, ..two_keys(false) })
+        Control.rest(.Listening, true)
+        for request in [Request.Feed("/a.wav"), .PasteLast, .Hold { action: .Write, down: true }] { assert reply_to(request, 0) { => } == missed("The screen is locked.", "listening") }
+    }
+}
+
+test "only a WAV file that a dictation may be as long as is heard" {
+    let sound = audio.encode_wav_pcm16(Vec.filled(16_000, 0i16), 16_000, 1)?
+    let cases: Vec<(Vec<u8>, u64, str)> = [(sound.clone(), 1_000, ""), (sound, 500, "longer than"), (std.bytes.of_str("RIFF")[0..].to_vec(), 1_000, "not a WAV file")]
+    for (bytes, max_ms, why) in cases {
+        let got = try { let _ = clip_in(bytes, max_ms)?; "" } catch { Refusal { reason } => reason }
+        assert got.contains(why) && got.is_empty() == why.is_empty()
+    }
+}
+
+test "a file that is fed must be a regular one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, PortSys } {
+        let dir = std.r#test.TempDir.with_prefix("blood-feed")?
+        defer std.r#test.TempDir.close(move dir)?
+        let sound = std.path.join(dir.path(), "one.wav")
+        std.sys.Fs.write(sound, audio.encode_wav_pcm16(Vec.filled(16_000, 0i16), 16_000, 1)?)?
+        assert PortSys.port_open(dir.path()) == 0
+        defer PortSys.port_close()
+        let device = if std.os.target() is .Windows { "\\\\.\\NUL" } else { "/dev/zero" }
+        for (path, why) in [(sound, ""), (dir.path(), "regular file"), (device, "regular file"), (std.path.join(dir.path(), "two.wav"), "There is no audio file")] {
+            let got = try { let _ = clip_at(path, 1_000)?; "" } catch { Refusal { reason } => reason }
+            if !got.contains(why) || got.is_empty() != why.is_empty() { std.test.assert_eq(path, got, why.clone()) }
+        }
     }
 }
 
 test "a file is heard to its end unless someone cancels it" {
-    provide { std.sys.Clock.Test, std.sys.MemFs, Control.Live } {
+    provide { std.sys.Clock.Test, Control.Live } {
         std.sys.Clock.TestControl.advance(std.time.millis(5_000))
         Control.tell(Facts {})
-        let wav = audio.encode_wav_pcm16(Vec.filled(16_000, 0i16), 16_000, 1)?
-        std.sys.Fs.make_dir_all("/a")?
-        std.sys.Fs.write("/a/one.wav", wav)?
-        std.sys.Fs.write("/a/text.wav", std.bytes.of_str("RIFF"))?
-        for (path, why) in [("one.wav", "must be absolute"), ("/a/none.wav", "There is no audio file"), ("/a/text.wav", "not a WAV file")] { assert reply_to(.Feed(path.clone()), 0) { => }.contains(why) }
-        Control.tell(Facts { max_ms: 500 })
-        assert reply_to(.Feed("/a/one.wav"), 0) { => }.contains("longer than")
+        let clip = audio.WavClip { samples: Vec.filled(16_000, 0.0f32), sample_rate: 16_000, source_channels: 1, bits_per_sample: 16 }
+        let path = if std.os.target() is .Windows { "C:/a/one.wav" } else { "/a/one.wav" }
+        assert reply_to(.Feed("one.wav"), 0) { => }.contains("must be absolute")
+        assert reply_to(.Feed(path.clone()), 0) { => Control.read(ClipNews { id: 7, clip: .Err("It is gone.") }) }.contains("It is gone.")
+        // While it is read, something may begin.
+        assert reply_to(.Feed(path.clone()), 0) { => { Control.tell(Facts { paused: true }); Control.read(ClipNews { id: 7, clip: .Ok(clip.clone()) }) } }.contains("is paused")
         Control.tell(Facts {})
+        let unread = Reception {}
+        assert unread.take(1, .Feed(path.clone())) is .None && unread.take(2, .Cancel) is .None
+        Control.read(ClipNews { id: 1, clip: .Ok(clip.clone()) })
+        let replies = unread.look()
+        assert replies.len() == 2 && replies[0].1.contains("it was cancelled") && replies[1].1.contains("\"took_effect\":true") && Control.wanted() is .None
         for (cancelled, answer) in [(false, "\"took_effect\":true"), (true, "it was cancelled")] {
             let until = std.sys.Clock.now() + 1_000 * MS
             let reception = Reception {}
-            assert reception.take(1, .Feed("/a/one.wav")) is .None
-            assert Control.wanted() is .Some(.Feed(clip)) && clip.samples.len() == 16_000
+            assert reception.take(1, .Feed(path.clone())) is .None
+            Control.read(ClipNews { id: 1, clip: .Ok(clip.clone()) })
+            assert reception.look().is_empty() && Control.wanted() is .Some(.Feed { clip: heard, .. }) && heard.samples.len() == 16_000
             Control.tell(Facts { fed_until: until })
             assert reception.look().is_empty()
             std.sys.Clock.TestControl.advance(std.time.millis(if cancelled { 300 } else { 1_000 }))
@@ -95,7 +131,7 @@ test "the state tells what goes on and nothing that was said" {
             (.Counting { sends: true }, .Listening, true, "pending", "countdown", "pending"), (.Failed, .Paused, true, "paused", "error", "paused"),
         ]
         for (phase, rest, overlay, state, card, word) in cases {
-            Control.show(phase, rest, overlay, "the secret plan")
+            Control.show(phase, rest, overlay, "the secret plan", .Delivery)
             let said = reply_to(.State, 0) { => }
             let reply = std.json.Cursor.new(said)
             std.test.assert_eq(said, reply.str_or("state", "")?, state.clone())
@@ -103,6 +139,20 @@ test "the state tells what goes on and nothing that was said" {
             assert !said.contains("secret") && said.contains("awaiting_confirmation") == (phase is .Counting { .. })
             assert reply_to(.Status, 0) { => }.contains("\"state\":\"$word\"")
         }
+        Control.tell(Facts { entry: "Den", model: .Some("nemotron_160ms") })
+        // What failed, whether the speech model is ready, and what the reply has and lacks.
+        let failures: [(FailureKind, ModelState, str, str); 4] = [
+            (.Delivery, .Ready, "\"status\":\"ready\"", "\"reason\""), (.Recognizer, .Ready, "\"status\":\"failed\"", "\"reason\"")
+            (.Other, .Failed, "\"reason\":\"Oh no\"", "\"status\":\"ready\""), (.Other, .Loading, "\"status\":\"loading\"", "\"status\":\"ready\""),
+        ]
+        for (kind, model, has, lacks) in failures {
+            Control.model(model)
+            Control.show(.Failed, .Listening, true, "Oh no", kind)
+            let said = reply_to(.State, 0) { => }
+            if !said.contains(has) || said.contains(lacks) { std.test.assert_eq(said, has.clone(), lacks.clone()) }
+        }
+        Control.show(.Rest, .Listening, true, "", .Other)
+        assert reply_to(.State, 0) { => }.contains("\"state\":\"loading\"")
     }
 }
 
