@@ -31,6 +31,8 @@ pub enum SpeechModel {
     Parakeet,
     /// Both Whisper Turbo entries, with the voice detector they need.
     WhisperTurbo,
+    /// A folder of the user's own, with the files of `FOLDER_FILES`.
+    Folder { path: str },
 }
 
 @derive(Eq)
@@ -115,8 +117,10 @@ pub fn WakeSettings.files(s: WakeSettings) -> Vec<ModelFile> {
     out
 }
 
+/// What is downloaded for the model. Of a folder of the user's own that is nothing.
 pub fn SpeechModel.files(m: SpeechModel) -> Vec<ModelFile> {
     match m {
+        .Folder { .. } => []
         .Nemotron => [
             pinned(.Speech, "nemotron_160ms.", NEMOTRON, "encoder.int8.onnx", 652_916_849, "71111f61b18e1e65e01e369434a5c0434868d2f44892742ae54240600c681209"),
             pinned(.Speech, "nemotron_160ms.", NEMOTRON, "decoder.int8.onnx", 7_257_753, "0be9702c2f427a2b6bb241d298e0d3836a558de1f5b9fd3018f1cce6e2b3fa98"),

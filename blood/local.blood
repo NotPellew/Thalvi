@@ -39,6 +39,7 @@ pub fn LocalSettings.from_settings(json: str) -> Option<LocalSettings> fails { s
         let model = if name == "nemotron_160ms" { SpeechModel.Nemotron }
             else if name == "unified_160ms" { SpeechModel.Unified }
             else if name == "parakeet_tdt_v3" { SpeechModel.Parakeet }
+            else if name.contains("/") || name.contains("\\") { SpeechModel.Folder { path: name } }
             else { fail SpeechError { reason: "the speech model $name does not run in Blood" } }
         return .Some(LocalSettings { model, phrases })
     }

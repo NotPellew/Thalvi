@@ -716,7 +716,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
 priv fn Settings.facts(s: Settings) -> Facts {
     let rows: Vec<(Action, KeyMode)> = []
     for k in s.keys { rows.push((k.action, k.mode)) }
-    Facts { entry: s.entry.clone(), model: if s.recognizer.local() is .Some(l) { .Some(l.model.key()) } else { .None }, kind: s.recognizer.kind(), keys: rows, max_ms: s.endings.max_ms }
+    Facts { entry: s.entry.clone(), model: if s.recognizer.local() is .Some(l) && !(l.model is .Folder { .. }) { .Some(l.model.key()) } else { .None }, kind: s.recognizer.kind(), keys: rows, max_ms: s.endings.max_ms }
 }
 
 /// What the user is told when a server's key does not come out of the store.

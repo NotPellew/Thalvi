@@ -42,11 +42,26 @@ test "the active entry of the settings chooses the model" {
     assert unnamed is .Some(u) && u.model == .Nemotron
     let server = LocalSettings.from_settings(r#"{"stt": {"entries": [{"kind": "realtime", "active": true}, {"kind": "on_device", "active": false}]}}"#)?
     assert server is .None
-    let folder = try { LocalSettings.from_settings(r#"{"stt": {"entries": [{"kind": "on_device", "active": true, "model": "/my/model"}]}}"#)?; "" } catch {
-        SpeechError { reason } => reason
-        std.json.Bad { .. } => ""
+    for path in ["/my/model", "D:\\models\\mine"] {
+        let folder = LocalSettings.from_settings("{\"stt\": {\"entries\": [{\"kind\": \"on_device\", \"active\": true, \"model\": ${std.json.encode(path)}}]}}")?
+        assert folder is .Some(f) && f.model == SpeechModel.Folder { path: path.clone() }
     }
-    assert folder.contains("/my/model")
+}
+
+priv fn folder_refusal(path: str) -> str needs { std.sys.Fs } { try { folder_model(path)?; "" } catch { SpeechError { reason } => reason } }
+
+test "a folder is a model only with all four files in it" {
+    provide { std.sys.MemFs } {
+        assert folder_refusal("/mine") == "there is no folder at /mine"
+        std.sys.Fs.write("/file", [])?
+        assert folder_refusal("/file") == "/file is not a folder"
+        std.sys.Fs.make_dir_all("/mine/joiner.int8.onnx")?
+        for name in ["encoder.int8.onnx", "tokens.txt"] { std.sys.Fs.write("/mine/$name", [1u8])? }
+        assert folder_refusal("/mine") == "the folder /mine has no decoder.int8.onnx, joiner.int8.onnx"
+        std.sys.Fs.remove_tree("/mine/joiner.int8.onnx")?
+        for name in ["decoder.int8.onnx", "joiner.int8.onnx"] { std.sys.Fs.write("/mine/$name", [1u8])? }
+        assert std.text.join(folder_model("/mine")?, " ") == "/mine/encoder.int8.onnx /mine/decoder.int8.onnx /mine/joiner.int8.onnx /mine/tokens.txt"
+    }
 }
 
 /// What sending more audio fails with, if it does.

@@ -57,6 +57,7 @@ pub fn SpeechModel.key(m: SpeechModel) -> str {
         .Unified | .UnifiedGpu => "unified_160ms"
         .Parakeet => "parakeet_tdt_v3"
         .WhisperTurbo => "whisper_turbo"
+        .Folder { path } => path.clone()
     }
 }
 
@@ -67,23 +68,54 @@ pub fn SpeechModel.title(m: SpeechModel) -> str {
         .Unified | .UnifiedGpu => "Nemotron Unified"
         .Parakeet => "Parakeet TDT v3"
         .WhisperTurbo => "Whisper Turbo"
+        .Folder { path } => path.clone()
     }
 }
 
-/// Loads a model from Thalvi's data folder and ONNX Runtime from the folder `runtime`. Takes seconds and most of a gigabyte
+/// What a model folder must hold: the encoder, the decoder, the joiner and the tokens.
+priv const FOLDER_FILES: [str; 4] = ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]
+
+/// The paths of the files `FOLDER_FILES` names in the folder `path`.
+priv fn folder_model(path: str) -> Vec<str> needs { std.sys.Fs } fails { SpeechError } {
+    let entries = try { std.sys.Fs.list(path)? } catch { std.sys.IoError { kind, .. } => fail SpeechError { reason: match kind {
+        .NotFound => "there is no folder at $path"
+        .NotDir => "$path is not a folder"
+        _ => "the folder $path cannot be read: ${kind.message()}"
+    } } }
+    let missing: Vec<str> = []
+    let found: Vec<str> = []
+    for name in FOLDER_FILES {
+        let there = false
+        for entry in entries { if entry.name == name && !(entry.kind is .Dir) { there = true } }
+        if there { found.push(std.path.join(path, name)) } else { missing.push(name.clone()) }
+    }
+    if !missing.is_empty() { fail SpeechError { reason: "the folder $path has no ${std.text.join(missing, ", ")}" } }
+    found
+}
+
+/// The paths of the model's encoder, decoder, joiner and tokens, all of which are there.
+priv fn SpeechModel.parts(m: SpeechModel, data: str) -> Vec<str> needs { std.sys.Fs } fails { SpeechError } {
+    if m is .Folder { path } { return folder_model(path)? }
+    if m != .Nemotron && m != .Unified && m != .Parakeet { fail SpeechError { reason: "the speech model ${m.title()} does not run in Blood" } }
+    let files = m.files()
+    if !models_ready(files, data) { fail SpeechError { reason: "the speech model ${m.title()} is missing or damaged. Download it in the settings" } }
+    let paths: Vec<str> = []
+    for f in files { paths.push(f.path(data)) }
+    paths
+}
+
+/// Loads a model from Thalvi's data folder, or the user's own, and ONNX Runtime from the folder `runtime`. Takes seconds and most of a gigabyte
 /// of memory.
 pub fn Transducer.load(model: SpeechModel, data: str, runtime: str, phrases: [str]) -> Transducer
     needs { OnnxSys, std.sys.Fs, std.tasks.Tasks } fails { SpeechError } {
-    if model != .Nemotron && model != .Unified && model != .Parakeet { fail SpeechError { reason: "the speech model ${model.title()} does not run in Blood" } }
-    let files = model.files()
-    if !models_ready(files, data) { fail SpeechError { reason: "the speech model ${model.title()} is missing or damaged. Download it in the settings" } }
+    let paths = model.parts(data)?
     start_runtime(runtime)?
-    let text = try { std.sys.Fs.read_text(files[3].path(data))? } catch { _ => fail SpeechError { reason: "the speech model's tokens cannot be read" } }
-    let encoder = Graph.open(files[0].path(data), encoder_threads(std.tasks.Tasks.width()))?
+    let text = try { std.sys.Fs.read_text(paths[3])? } catch { _ => fail SpeechError { reason: "the speech model's tokens cannot be read" } }
+    let encoder = Graph.open(paths[0], encoder_threads(std.tasks.Tasks.width()))?
     errdefer Graph.close(move encoder)
-    let decoder = Graph.open(files[1].path(data), 1)?
+    let decoder = Graph.open(paths[1], 1)?
     errdefer Graph.close(move decoder)
-    let joiner = Graph.open(files[2].path(data), 1)?
+    let joiner = Graph.open(paths[2], 1)?
     errdefer Graph.close(move joiner)
     let sizes = Sizes {
         subsampling: encoder.number("subsampling_factor")?.to_u64()

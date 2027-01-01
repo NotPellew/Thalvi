@@ -30,7 +30,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   up after 3 s and pastes them as said; before a "submit" it runs first, so the countdown shows what will be sent. A dictation
   key stops either and drops the text (`writing.blood`).
 - **Speech model on this computer:** Nemotron Streaming, Nemotron Unified (on the processor) and Parakeet TDT v3, with Thalvi's
-  words (`local.blood`, `hearing.blood`). `thalvi speech install` downloads the chosen one and Microsoft's ONNX Runtime 1.31.0. It needs
+  words (`local.blood`, `hearing.blood`). `thalvi speech install` downloads the chosen one and Microsoft's ONNX Runtime 1.31.0. A
+  folder with a model of the same kinds works too, as in Thalvi; for it the command gets only ONNX Runtime. It needs
   a fast processor. On Linux, a 9800X3D works 0.35 s (Nemotron) to 0.55 s (Unified) for each second of speech, and Blood uses
   about 0.8 GB with a model loaded. An i7-10510U keeps up with Nemotron while
   little else runs.
@@ -192,7 +193,6 @@ to an `extern service` changes both C files, and a change that was tried on only
 - Calls on Windows that play to its default *communications* device when that is not the default device: only the latter is recorded. And
   `thalvi quit`, which the installer uses, waits for a running recording and then says that Thalvi still runs; on Linux it leaves one alone.
 - Whisper Turbo, and the graphics card for speech models.
-- A speech model in a folder of the user's own.
 - The language that an upload server says it heard: numbers and style follow only the one in its settings.
 - Words while a recording that will be pasted as a file is taken, and the offer of a lighter model when this computer cannot keep up.
 - A proxy from `HTTPS_PROXY` and the like, for speech servers, chat servers and downloads.
