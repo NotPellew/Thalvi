@@ -202,9 +202,16 @@ impl EngineLink {
                         return;
                     }
                 };
+                let http = match thalvi_desktop::secondary::provider_client() {
+                    Ok(http) => http,
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(format!("Thalvi could not start: {error}")));
+                        return;
+                    }
+                };
                 let _ = ready_tx.send(Ok(()));
                 let rig = DesktopRig {
-                    http: reqwest::Client::new(),
+                    http,
                     devices,
                     whisper_helpers,
                 };
