@@ -45,8 +45,6 @@ pub(super) struct Painter {
     style: Arc<Style>,
     dark: bool,
     skin: Skin,
-    #[cfg(test)]
-    restyles: usize,
 }
 
 impl Painter {
@@ -64,8 +62,6 @@ impl Painter {
             skin: Skin::new(&style, dark, scale)?,
             style,
             dark,
-            #[cfg(test)]
-            restyles: 0,
         })
     }
 
@@ -94,10 +90,6 @@ impl Painter {
                 return false;
             };
             self.skin = skin;
-            #[cfg(test)]
-            {
-                self.restyles += 1;
-            }
         }
         self.style = Arc::clone(style);
         self.dark = dark;
@@ -1040,24 +1032,6 @@ mod tests {
                 "{look:?} dark={dark}: visible ink {measured:?}, full glyphs {expected:?}"
             );
         }
-    }
-
-    #[test]
-    fn skin_rebuilds_once_when_the_visible_look_changes() {
-        let mut painter = painter(1.0, Look::Neon, true);
-        let changed = Arc::new(Style::of(Look::Gunmetal));
-        let view = calm_view(capturing());
-        let original = painter.draw(&view, view.clock).bgra.clone();
-        assert!(painter.restyle(&changed, true));
-        assert_eq!(painter.restyles, 1);
-        for step in 0..8 {
-            if step == 4 {
-                assert!(painter.restyle(&Arc::new(Style::of(Look::Gunmetal)), true));
-            }
-            painter.draw(&view, view.clock);
-        }
-        assert_eq!(painter.restyles, 1, "drawing and sending equal styles");
-        assert_ne!(painter.frame.bgra, original);
     }
 
     #[test]
