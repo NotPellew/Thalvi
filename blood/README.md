@@ -55,11 +55,20 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   `"key": "keyring"` (`secrets.blood`). A start moves the ones it finds in the file, all or none. Where there is no store they stay in the file.
   Only a start and the settings window ask to unlock the store. At a start everything else works meanwhile, and a change of the settings
   keeps the keys that were read before.
+- **Control by other programs:** `thalvi state`, `toggle`, `hold-start`, `feed FILE.wav`, `settings set JSON` and the others that
+  `thalvi --help` lists ask the copy that runs and print its reply, with the requests, replies and refusals of Thalvi's `agent.rs`
+  (`commands.blood`, `control.blood`). `thalvi status` is a module for Waybar. Each connection carries one JSON line each way, over a
+  Unix socket in `$XDG_RUNTIME_DIR` or a named pipe (`port/`, `linux/port_linux.c`, `win/port_win.c`). Only the same user gets in, and the client
+  checks that the other side is that user too. The address is Blood's own and holds a number made from the data folder, so a command never
+  reaches Thalvi, or a Blood that runs with other folders; Thalvi's own `thalvi` never reaches Blood. A reply holds neither keys nor what was said, except that
+  the settings have the user's phrases and a failure may name what failed. `settings` and `speech-check` are answered by
+  `thalvi-settings answer` (`settings/answer.blood`), which has the rules. `feed` plays a file in place of the microphone, and `cancel` ends it.
+- **Cut short:** when the speech server ended a text early because it repeated itself, the overlay and the history say so.
 - **Tray icon:** Thalvi's seven shapes, and a menu to pause, cancel, copy the last dictation, open the settings window and quit.
   Pausing closes the microphone (`tray.blood`).
 - **Microphone:** the one chosen in Thalvi's settings, or the default one. When it goes away, Blood opens it again as soon as it
   is back. Only one Blood runs at a time.
-- Changed settings count from the next dictation on, without a restart.
+- Changed settings count from the next dictation on, without a restart. Without a settings file, Thalvi's defaults count.
 - A dictation into a window that got one in the last five minutes starts with a space. Not after
   Enter, with or without Shift: the keyboard hook sees it on Windows, and on Hyprland a bind that leaves the key to the app. No app
   is asked what stands before the cursor, so after a click elsewhere the space is one too many, and after Enter and typed words it is missing.
@@ -132,7 +141,7 @@ package for, once per system with the same functions: the microphone (`win/mic_w
 (`win/overlay_win.c`, `linux/overlay_linux.c`), sound output (`win/cue_win.c`, `linux/cue_linux.c`), the login entry
 (`win/login_win.c`, `linux/login_linux.c`), starting without a terminal and quitting (`win/start_win.c`,
 `linux/start_linux.c`), the memory the settings window's helper reads (`win/live_win.c`, `linux/live_linux.c`), the screen lock (`win/screen_win.c`,
-`linux/screen_linux.c`), the store of API keys (`settings/win/secret_win.c`, `settings/linux/secret_linux.c`), and recording calls
+`linux/screen_linux.c`), the way in for other programs (`port/port.c` with `win/port_win.c`, `linux/port_linux.c`), the store of API keys (`settings/win/secret_win.c`, `settings/linux/secret_linux.c`), and recording calls
 (`linux/tape_linux.c`, `win/tape_win.c`). The one for Linux loads PulseAudio's library when a recording starts and declares what it needs of it
 itself (`linux/pulse.h`), so neither building nor dictating needs it.
 
@@ -174,7 +183,16 @@ to an `extern service` changes both C files, and a change that was tried on only
 - Calls on Windows that play to its default *communications* device when that is not the default device: only the latter is recorded. And
   `thalvi quit`, which the installer uses, waits for a running recording and then says that Thalvi still runs; on Linux it leaves one alone.
 - Whisper Turbo, and the graphics card for speech models.
-- The settings `desktop_control` and `control_key`: Blood has no Control key.
+- Speech servers with OpenAI's upload interface (`open_ai`), for dictating: only calls use them. With one chosen, `thalvi` does not start. The
+  same goes for a speech model in a folder of the user's own.
+- Words while a recording that will be pasted as a file is taken, and the offer of a lighter model when this computer cannot keep up.
+- One unusable value in the settings keeps `thalvi` from starting. Thalvi uses the default for it, says so and keeps a backup.
+- A proxy from `HTTPS_PROXY` and the like, for speech servers, chat servers and downloads.
+- The settings `desktop_control` and `control_key`: Blood has no Control key, and refuses `control-toggle`.
+- Hold keys on GNOME.
+- What a screen reader says about a dictation, and the overlay's Cancel button: clicks pass through.
+- The report of the last error, in the tray and as `copy-error`, which is refused.
+- `thalvi watch`, the live view in a terminal.
 - In the recordings: the device's part of a sound's delay and the stage at which a microphone failed (both `null`); and the metrics `desktop_live_stt`, `desktop_live_stt_first_text`,
   `desktop_live_stt_delta`, `desktop_recognition_skipped`, `desktop_interrupted_wait`, `desktop_word_list` and `desktop_update`,
   because Blood does none of that. A microphone that does not open is told once, not at every try.
@@ -184,7 +202,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland and GNOME, and keeping dictations out of a clipboard history on GNOME.
 
-- In the settings window: updates, and the app menu switch.
+- In the settings window: updates, and the app menu switch. `settings set` refuses `show_in_menu` too.
 - In the settings window on Linux: a file dialog without `zenity` or `kdialog`, and on GNOME the app in front, which GNOME does
   not tell.
 - In the settings window on Linux: changing a key reads the window's own keys, which follow the keyboard layout and lack AltGr.

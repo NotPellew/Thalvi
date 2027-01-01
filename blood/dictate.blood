@@ -112,6 +112,14 @@ pub struct SettingsFile {
     clips: str
 }
 
+/// The settings; without a file, Thalvi's defaults count.
+pub fn SettingsFile.read(f: SettingsFile) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    try { std.sys.Fs.read_text(f.path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => "{}"
+        _ => ?
+    }
+}
+
 priv fn SettingsFile.stamp(f: SettingsFile) -> i64 needs { std.sys.Fs } {
     modified(f.path)
 }
@@ -195,7 +203,9 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
 pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>, notes: std.sync.Channel<Note>)
     needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, PortSys, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, ChatRuntime, OnnxSys, Installer, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
-    let initial = std.sys.Fs.read_text(file.path)?
+    // Nobody has changed a setting yet: without the folder, the word list could not be written either.
+    std.sys.Fs.make_dir_all(std.path.parent(file.path) ?? "")?
+    let initial = file.read()?
     let loaded = ensure_words(file.path, initial)
     if !loaded.problem.is_empty() { std.sys.Stdio.eprintln(loaded.problem) }
     let wanted: std.sync.Channel<WakeSettings> = std.sync.Channel.new(0)
@@ -309,7 +319,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let stamp = file.stamp()
     let words_path = words_path_for(file.path)
     let words_stamp = modified(words_path)
-    let desktop = std.sys.Fs.read_text(file.path)?
+    let desktop = file.read()?
     let loaded = ensure_words(file.path, desktop)
     if !loaded.problem.is_empty() { std.sys.Stdio.eprintln(loaded.problem) }
     let json = effective(desktop, loaded.text)
@@ -421,6 +431,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             paused = pause
             told = false
             tried = .None
+            // What a key was refused for no longer holds.
+            if overlay.stage is .Failed(_) { overlay.clear() }
             // Only closing it turns the system's microphone sign off.
             if paused && uses_mic { Source.close(move source); source = Source.closed() }
         }

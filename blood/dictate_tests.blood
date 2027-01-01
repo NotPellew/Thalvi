@@ -76,3 +76,13 @@ test "a dictation waits for every phrase the server still writes, and no longer"
         assert at == took
     }
 }
+
+test "without a settings file the defaults count, and one that cannot be read is told" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/c")?
+        let file = SettingsFile { path: "/c/desktop.json", data: "/d", clips: "/p" }
+        assert file.read()? == "{}"
+        std.sys.Fs.write("/c/desktop.json", [255u8])?
+        assert try { file.read()? } catch { std.Malformed { .. } => "told", _ => "other" } == "told"
+    }
+}
