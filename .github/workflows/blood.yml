@@ -1,0 +1,64 @@
+name: Blood
+
+# Checks, tests and builds Thalvi in Blood on Linux, with TinyASR, and has the built program recognize a recording.
+on:
+  pull_request:
+    paths: ["blood/**", ".github/workflows/blood.yml"]
+
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  blood-linux:
+    name: blood-linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, respects rust-toolchain.toml
+      - run: sudo .github/scripts/apt-install libasound2-dev libwayland-dev libxcb1-dev libxkbcommon-dev libsystemd-dev
+      - name: Install Blood
+        env:
+          SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood.tar.gz" https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz
+          echo "$SHA256  $RUNNER_TEMP/blood.tar.gz" | sha256sum --check
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Check, test and build
+        working-directory: blood
+        run: |
+          blood pkg fetch
+          blood check
+          blood test
+          blood build thalvi.main --release -o thalvi
+      - name: Check and test the settings window
+        working-directory: blood/settings
+        run: |
+          blood pkg fetch
+          blood check
+          blood test
+      - name: Build TinyASR
+        working-directory: blood
+        run: |
+          cargo build --release --locked --manifest-path tinyasr/Cargo.toml --target-dir package/out/tinyasr
+          cp package/out/tinyasr/release/libtinyasr.so .
+      - name: Recognize a recording
+        working-directory: blood
+        run: |
+          export XDG_CONFIG_HOME=$RUNNER_TEMP/config XDG_DATA_HOME=$RUNNER_TEMP/data
+          ./thalvi speech install
+          /usr/bin/time -v ./thalvi speech ../.github/scripts/e2e/fixtures/dictation-feed.wav | tee heard.txt
+          grep -i "blue umbrella" heard.txt

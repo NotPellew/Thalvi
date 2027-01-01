@@ -64,6 +64,7 @@ test-hygiene.test.py|CI only|takes 21 s on Linux and a minute on Windows|python3
 try.test.sh|CI only|takes 27 to 30 s on Linux|.github/scripts/try.test.sh
 updater-feed.test.sh|CI only|needs npm ci, jq and minisign|.github/scripts/updater-feed.test.sh
 # CI workflow jobs and gate steps that need a build, a service, a network download or a specific OS
+blood-linux|CI only|needs Blood and downloads a speech model|
 cargo-build|CI only|compiles the workspace|.github/scripts/gates package-linux
 cargo-docs|CI only|compiles the workspace|.github/scripts/gates desktop-linux
 cargo-fuzz-build|CI only|needs the nightly toolchain and cargo-fuzz|.github/scripts/gates fuzz-build
