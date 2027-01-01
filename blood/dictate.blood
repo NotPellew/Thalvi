@@ -279,6 +279,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let keyed = with_keys(json, [], false)
     let asking = true
     let locked = keyed.unread
+    let warned = false
     let known = keyed.keys.clone()
     let settings = Settings.parse(keyed.text, file.data)?
     Recording.choose(settings.recordings)
@@ -416,7 +417,9 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                     let next = Settings.parse(keyed.text, file.data)?
                     overlay.apply(desktop)?
                     locked = keyed.unread
-                    if locked && !asking { overlay.show(.Failed(unread_key()), Transcript {}) }
+                    // Once is enough: the user may have closed the question on purpose.
+                    if locked && !asking && !warned { overlay.show(.Failed(unread_key()), Transcript {}) }
+                    warned = locked && !asking
                     known = keyed.keys.clone()
                     if next.wake != settings.wake { detector = load_wake(next.wake, file.data, wanted) }
                     if next.keys != settings.keys {
