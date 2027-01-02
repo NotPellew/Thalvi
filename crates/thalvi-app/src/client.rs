@@ -33,6 +33,8 @@ fn wait_for(request: &Request) -> Duration {
 const NOT_RUNNING: &str =
     "Thalvi is not running, so there is nothing to control. Start Thalvi first.";
 
+const UNREADABLE: &str = "Thalvi's answer could not be read. Restart Thalvi, then try again.";
+
 /// Asks the running app, prints one line and says whether the request was granted.
 #[must_use]
 pub fn run(request: &Request) -> ExitCode {
@@ -72,11 +74,10 @@ pub fn app_runs() -> bool {
 /// The line to print, and whether it is a reply that granted the request.
 fn outcome(reply: Result<Option<String>, HostError>) -> (String, bool) {
     match reply {
-        Ok(Some(line)) => {
-            let granted = serde_json::from_str::<Value>(&line)
-                .is_ok_and(|reply| reply["ok"] == Value::Bool(true));
-            (line, granted)
-        }
+        Ok(Some(line)) => match serde_json::from_str::<Value>(&line) {
+            Ok(reply) => (line, reply["ok"] == Value::Bool(true)),
+            Err(_) => (refusal(UNREADABLE), false),
+        },
         Ok(None) => (refusal(NOT_RUNNING), false),
         Err(error) => (refusal(&error.to_string()), false),
     }
@@ -113,15 +114,15 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_is_printed_as_it_came_and_only_an_ok_one_succeeds() {
+    fn a_json_reply_is_printed_as_it_came_and_only_an_ok_one_succeeds() {
         let granted = json!({"ok": true, "took_effect": true}).to_string();
         let refused = json!({"ok": false, "error": "No."}).to_string();
         for (reply, expected) in [
             (Ok(Some(granted.clone())), (granted, true)),
             (Ok(Some(refused.clone())), (refused, false)),
             (
-                Ok(Some("not json".to_owned())),
-                ("not json".to_owned(), false),
+                Ok(Some("not json \x1b[2J".to_owned())),
+                (refusal(UNREADABLE), false),
             ),
             (Ok(None), (refusal(NOT_RUNNING), false)),
             (

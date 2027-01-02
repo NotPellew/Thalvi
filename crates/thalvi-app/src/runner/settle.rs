@@ -24,11 +24,11 @@ use thalvi_desktop::sync::locked;
 use tokio::sync::{oneshot, watch};
 
 use super::lock::{Stopped, withheld};
-use super::printable::Printable;
 use super::requests::{Requests, drive};
 use super::rig::{Rig, Session};
 use super::run::{Flow, Runner};
 use super::{pressed, report_refusal, stop_watch};
+use crate::printable::Printable;
 use crate::status::{Failure, FailureKind, LighterModel, Mode};
 
 impl<S: Rig> Runner<S> {

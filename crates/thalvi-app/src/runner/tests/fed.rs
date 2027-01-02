@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use thalvi_desktop::capture::CaptureRoute;
+use thalvi_desktop::capture::{CaptureRoute, EndingPauses};
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::feed::{Clip, Feed, FeedEnd};
 use thalvi_desktop::recognizer::{RecognizerError, SpeechSource};
@@ -264,18 +264,33 @@ async fn fail_capture(script: &mut FedRun, error: RecognizerError) {
 
 /// The test reads what it printed from a second run of itself, which `THALVI_PRINT_TEST` marks.
 #[tokio::test(start_paused = true)]
-async fn a_speech_servers_error_is_printed_without_acting_in_the_terminal() {
+async fn text_from_outside_is_printed_without_acting_in_the_terminal() {
     const TEST: &str =
-        "runner::tests::fed::a_speech_servers_error_is_printed_without_acting_in_the_terminal";
+        "runner::tests::fed::text_from_outside_is_printed_without_acting_in_the_terminal";
 
     if std::env::var_os("THALVI_PRINT_TEST").is_some() {
+        crate::app::log_to_stderr();
+        let error = "Portal \x1b[2J \u{9b}31m over\rwritten";
+        tracing::warn!(%error, "No window: {error}");
         LocalSet::new()
             .run_until(async {
-                let mut script = FedRun::start(false, false);
+                let config = DesktopConfig::from_json_str(
+                    r#"{"stt":{"entries":[{"kind":"realtime","id":"r","name":"Named \u001b[2J","active":true,"address":"ws://127.0.0.1:1","model":"test"}]},"history":{"enabled":false}}"#,
+                )
+                .unwrap();
+                let options = FedOptions {
+                    config,
+                    ..FedOptions::default()
+                };
+                let mut script = FedRun::configured(false, false, options);
                 yield_until("listening did not start", || {
                     matches!(&*script.status.borrow(), Status::Listening)
                 })
                 .await;
+                let (out, _status) = watch::channel(Status::Paused);
+                let publisher = Arc::new(Publisher::new(out, EndingPauses::default()));
+                loading::fail_to_load(&publisher, "Not loaded \x1b[2J").await;
+                publisher.notice_sink()("Not written \x1b[2J");
                 let error = RecognizerError::Reported {
                     speech: SpeechSource::direct("Büro", "ws://127.0.0.1:9".to_owned()),
                     message: "Key \"a\\b\" expired.\nThalvi: Listening\n\tRenew it → now. \
@@ -292,6 +307,7 @@ async fn a_speech_servers_error_is_printed_without_acting_in_the_terminal() {
     let ran = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", TEST, "--nocapture"])
         .env("THALVI_PRINT_TEST", "1")
+        .env("RUST_LOG", "warn")
         .output()
         .unwrap();
     let printed = String::from_utf8(ran.stdout).unwrap();
@@ -301,6 +317,16 @@ async fn a_speech_servers_error_is_printed_without_acting_in_the_terminal() {
         \\u{1b}[2J \\u{1b}]52;c;aGk=\\u{7} \\u{9b}31m \\u{7f} \\u{8} over\\rwritten\n";
     assert!(printed.contains(expected), "{printed:?}");
     assert_eq!(printed.matches("expired.").count(), 1, "{printed:?}");
+    for text in ["Named", "Not loaded", "Not written"] {
+        let expected = format!("{text} \\u{{1b}}[2J");
+        assert!(printed.contains(&expected), "{text}: {printed:?}");
+    }
+    assert!(!printed.contains('\x1b'), "{printed:?}");
+
+    let logged = String::from_utf8(ran.stderr).unwrap();
+    let expected = ": No window: Portal \\x1b[2J \\u{9b}31m over\\rwritten \
+        error=Portal \\u{1b}[2J \\u{9b}31m over\\rwritten\n";
+    assert!(logged.contains(expected), "{logged:?}");
 }
 
 /// The status as the UI and `ctl state` read it.

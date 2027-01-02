@@ -26,6 +26,7 @@ use tokio::sync::watch;
 
 use super::AudioStatus;
 use super::publisher::Publisher;
+use crate::printable::Printable;
 use crate::status::{Failure, FailureKind, Mode, WAKE_DOWNLOAD_NOTICE};
 
 /// Loads the wake models, with the status saying so while a file downloads.
@@ -260,7 +261,8 @@ pub(super) async fn build_session<S: Rig>(
         Arc::clone(level),
         audio.subscribe(),
     ));
-    println!("Transcribing through {}.", config.speech_source());
+    let source = config.speech_source().to_string();
+    println!("Transcribing through {}.", Printable(&source));
     let feeder = Feeder::new(&gate, Arc::clone(feeding));
     Ok(Session {
         engine,

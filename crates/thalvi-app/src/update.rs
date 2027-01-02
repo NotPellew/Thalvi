@@ -15,6 +15,7 @@ use thalvi_desktop::metrics::{Event, Recorder};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
+use crate::printable::Printable;
 use crate::settings::{Store, write_atomically};
 
 #[cfg(not(feature = "update-fixture"))]
@@ -248,7 +249,7 @@ impl Start {
         let mut snapshot = Snapshot::start(arrival.as_ref().map(|(arrival, _)| arrival.clone()));
         if let Some(install) = &snapshot.failed {
             if let Err(error) = install.write(&failed) {
-                println!("{error}");
+                println!("{}", Printable(&error));
             }
         } else if let Some(install) = FailedInstall::read(&failed, running) {
             snapshot.phase = Phase::Failed {
@@ -487,7 +488,7 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
     }
 
     fn fail(&self, error: UpdateError) {
-        println!("{}", error.message);
+        println!("{}", Printable(&error.message));
         self.show(Phase::Failed {
             message: error.message,
         });
@@ -691,7 +692,7 @@ impl<S: Source, H: Restarter, C: Fn() -> DesktopConfig + Send + Sync> Driver<S, 
                 self.host.relaunch(
                     installed
                         .err()
-                        .inspect(|error| println!("{}", error.message))
+                        .inspect(|error| println!("{}", Printable(&error.message)))
                         .map(|error| error.message)
                         .as_deref(),
                 );

@@ -13,6 +13,7 @@ use thalvi_desktop::sync::locked;
 use tokio::sync::watch;
 
 use crate::announcement::Announcements;
+use crate::printable::Printable;
 use crate::status::{Failure, FailureKind, LighterModel, Mode, Status, View, load_notice};
 
 struct PublisherState {
@@ -272,7 +273,7 @@ impl Publisher {
     pub(super) fn notice_sink(self: &Arc<Self>) -> Box<dyn Fn(&str)> {
         let publisher = Arc::clone(self);
         Box::new(move |notice| {
-            println!("{notice}");
+            println!("{}", Printable(notice));
             if !publisher.failed() {
                 publisher.mode(Mode::Failed(Failure {
                     kind: FailureKind::Other,
@@ -322,7 +323,7 @@ pub(super) async fn load_showing(local: &(impl Preload + ?Sized), publisher: &Pu
         }
     };
     if let Err(error) = &loaded {
-        println!("{error}");
+        println!("{}", Printable(&error.to_string()));
     }
     let failure = loaded.err().map(|error| Failure {
         kind: FailureKind::Recognizer,
