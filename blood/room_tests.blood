@@ -1,0 +1,188 @@
+/// Dictations in a room whose microphone hears the speakers. Nothing here reaches the computer's own ones or its clipboard.
+namespace thalvi
+
+priv struct Echoes {
+    begun: u64
+    /// What is said, at 16 kHz, and how much of it and of the quiet after it was read.
+    said: Vec<f32>
+    at: u64 = 0
+    /// How loud and how late the microphone hears the sounds, and where in its audio each began.
+    level: f32
+    delay_ms: u64
+    sounds: Vec<(u64, Vec<f32>)> = []
+    /// What is said `later_ms` after the first sound was asked for.
+    later: Vec<f32>
+    later_ms: u64
+    /// When the last one is over.
+    ends: u64 = 0
+    done: Vec<str> = []
+}
+
+pub service Room {
+    /// What reached the desktop, and the sounds.
+    fn done() -> Vec<str>;
+}
+
+priv fn echoes(said: Vec<f32>, level: f32, delay_ms: u64, later: Vec<f32>, later_ms: u64) -> std.sync.Shared<std.sync.Mutex<Echoes>> { std.sync.Shared.new_mutex<Echoes>(Echoes { begun: 0, said: said.clone(), level, delay_ms, later: later.clone(), later_ms }) }
+
+pub layer Room.Of(said: Vec<f32>, level: f32, delay_ms: u64, later: Vec<f32>, later_ms: u64): MicSys, CueSys, DesktopSys, Room needs { std.sys.Clock } {
+    let state: std.sync.Shared<std.sync.Mutex<Echoes>> = echoes(said, level, delay_ms, later, later_ms)
+    fn open(name: [u8], mut handle: u64, mut rate: u32) -> i32 {
+        std.sync.Shared.with_mutex(state) { mut s => s.begun = std.sys.Clock.now() }
+        rate = SAMPLE_RATE
+        0
+    }
+    fn read(handle: u64, mut out: [f32], timeout_ms: u32, mut got: u64) -> i32 {
+        if timeout_ms > 0 { std.sys.Clock.sleep(std.time.millis(10)) }
+        let now = std.sys.Clock.now()
+        got = std.sync.Shared.with_mutex(state) { mut s =>
+            let n = std.num.min((now - s.begun) / 1_000_000 * 16 - s.at, out.len())
+            for i in 0..n {
+                let k = s.at + i
+                out[i] = if k < s.said.len() { s.said[k] } else { 0.0 }
+                for (from, sound) in s.sounds { if k >= from && k - from < sound.len() { out[i] = out[i] + sound[k - from] } }
+            }
+            s.at += n
+            n
+        }
+        0
+    }
+    fn mic_gaps(handle: u64) -> u32 { 0 }
+    fn mic_name(handle: u64, mut out: [u8]) -> u64 { 0 }
+    fn close(handle: u64) { }
+    fn cue_play(samples: [i16], rate: u32) -> i32 {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(state) { mut s =>
+            let heard: Vec<f32> = []
+            let step = (rate / SAMPLE_RATE).to_u64()
+            for i in 0..samples.len() / step { heard.push(samples[i * step].to_f32() / 32_768.0 * s.level) }
+            if s.ends == 0 { s.sounds.push((((now - s.begun) / 1_000_000 + s.later_ms) * 16, s.later.clone())) }
+            s.sounds.push((((now - s.begun) / 1_000_000 + s.delay_ms) * 16, move heard))
+            s.ends = now + samples.len() * 1_000_000_000 / rate.to_u64()
+            s.done.push("sound")
+        }
+        0
+    }
+    fn cue_left() -> i32 {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(state) { mut s => if s.ends == 0 { -2_147_483_648i32 } else { ((s.ends.to_i64() - now.to_i64()) / 1_000_000).to_i32() } }
+    }
+    fn window_front() -> u64 { 1 }
+    fn window_paste(window: u64, text: [u8]) -> i32 {
+        std.sync.Shared.with_mutex(state) { mut s => s.done.push("${if window == 0 { "copy" } else { "paste" }} ${std.text.from_utf8_lossy(text)}") }
+        0
+    }
+    fn window_settled() -> i32 { 0 }
+    fn window_paste_keys(on: i32) { }
+    fn window_paste_file(window: u64, path: [u8]) -> i32 { 1 }
+    fn clipboard_restore(mut told: [u64]) -> i32 { 3 }
+    fn window_enter(window: u64) -> i32 { std.sync.Shared.with_mutex(state) { mut s => s.done.push("enter") }; 0 }
+    fn window_name(window: u64, mut out: [u8]) -> u64 { 0 }
+    fn window_title(window: u64, mut out: [u8]) -> u64 { 0 }
+    fn window_terminal(window: u64) -> i32 { 0 }
+    fn app_lacks(what: i32, mut out: [u8]) -> u64 { 0 }
+    fn done() -> Vec<str> { std.sync.Shared.with_mutex(state) { mut s => s.done.clone() } }
+}
+
+/// A speech server that always hears the same words, until the dictation is `over`. It cancels one that takes 20 seconds. Returns how
+/// long each request was; a live one is one.
+priv fn hears_the_same(live: bool, text: str, port: std.sync.Channel<u16>, over: std.sync.Atomic<bool>) -> Vec<u64> needs { Control, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let server = FakeChat.new([], .Stay)?
+    defer FakeChat.close(move server)
+    let _ = port.try_send(std.sys.Net.local_port(server.listener)?)
+    let until = std.sys.Clock.now() + 20_000_000_000
+    let asked: Vec<u64> = []
+    let (joined, heard): (bool, u64) = (false, 0)
+    while !over.load(.Acquire) {
+        if std.sys.Clock.now() > until { let _ = Control.cancel() }
+        std.sys.Clock.sleep(std.time.millis(2))
+        if server.client.len_linear() == 0 { server.accept() ?? () }
+        for fd in server.client { let _ = std.sys.Net.recv_upto(fd, mut server.request, 65_536) ?? 0 }
+        if !live {
+            if !server.has_request() { continue }
+            asked.push(server.request.len())
+            for fd in server.client { std.sys.Net.send(fd, whole("{\"text\": \"$text\"}")) ?? () }
+            server.request = std.bytes.Bytes.new()
+            server.hang_up() ?? ()
+            continue
+        }
+        if !joined {
+            let asks = std.text.from_utf8_lossy(server.request.view_of())
+            if !asks.contains("\r\n\r\n") { continue }
+            let from = (std.text.lower(asks).find("sec-websocket-key:") ?? 0) + 18
+            let key = asks[from..asks.find_from("\r\n", from) ?? from]
+            for fd in server.client {
+                std.sys.Net.send(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${http.websocket_accept_key(key)}\r\n\r\n") ?? ()
+                std.sys.Net.send(fd, http.ws_encode_frame(true, 1, std.bytes.of_str(r#"{"sessionId": "a"}"#), .None).view_of()) ?? ()
+            }
+            joined = true
+        }
+        heard += server.request.len()
+        server.request = std.bytes.Bytes.new()
+        // After 1.2 seconds of sound.
+        if asked.is_empty() && heard > 57_600 {
+            asked.push(heard)
+            for fd in server.client { std.sys.Net.send(fd, http.ws_encode_frame(true, 1, std.bytes.of_str("{\"type\": \"speechComplete\", \"transcript\": \"$text\"}"), .None).view_of()) ?? () }
+        }
+    }
+    asked
+}
+
+priv fn speech_of(parts: [(bool, u64)]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for (loud, count) in parts { for _ in 0..count { for s in stretch(loud) { out.push(s.to_f32() / 32_768.0) } } }
+    out
+}
+
+/// What a dictation after the wake word comes to, and how long each request to the server was.
+priv fn in_a_room(live: bool, text: str) -> (str, Vec<u64>)
+    needs { Room, MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, CueSys, Recording, LiveSys, AppSys, Network, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.tasks.Tasks } {
+    try {
+        let dir = std.r#test.TempDir.with_prefix("blood-room")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let chat = LocalChat.new(dir.path())
+        defer LocalChat.release(move chat)
+        let speech = LocalSpeech.new()
+        defer LocalSpeech.release(move speech)
+        let port: std.sync.Channel<u16> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move port)
+        let over: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+        defer { let _ = std.sync.Atomic.into_inner(move over) }
+        let asked: Vec<u64> = []
+        let trouble = ""
+        scope {
+            let server = fork { hears_the_same(live, text, port, over) ?? [] }
+            trouble = try { let _ = dictated_to(live, port.recv()?, Source.microphone("")?, dir.path(), speech, chat)?; "" } catch { _ => "failed " }
+            over.store(true, .Release)
+            asked = std.tasks.Task.join(move server)?
+        }
+        ("$trouble${std.text.join(Room.done(), ", ")}", asked)
+    } catch { _ => ("failed", []) }
+}
+
+test "the sound of the countdown in the microphone neither holds it up nor has anything sent again" {
+    for live in [false, true] { for (level, delay) in [(0.3f32, 60u64), (0.1, 250)] {
+        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, KeySys, OverlaySys, TraySys, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(speech_of([(true, 14)]), level, delay, [], 0) } {
+            let (done, asked) = in_a_room(live, "Hello Anna. Submit.")
+            std.test.assert_eq("live $live at $level after $delay ms", done, "sound, paste Hello Anna., enter")
+            assert asked.len() == 1
+        }
+    } }
+}
+
+test "a short \"No\" right after the sound takes a \"submit\" back, and a noise cannot do that for ever" {
+    let noise: Vec<(bool, u64)> = []
+    for _ in 0..7u64 { noise.push((true, 4)); noise.push((false, 20)) }
+    let cases: Vec<(str, Vec<(bool, u64)>, str, u64)> = [
+        // 320 ms, the first 100 of which are over the sound.
+        ("no", [(true, 4)], "sound, sound, paste Hello Anna., enter", 2),
+        ("noise", noise, "sound, sound, sound, sound, copy Hello Anna. Submit.", 5),
+    ]
+    for (name, later, expected, requests) in cases {
+        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, KeySys, OverlaySys, TraySys, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(speech_of([(true, 14)]), 0.3, 60, speech_of(later), 360) } {
+            let (done, asked) = in_a_room(false, "Hello Anna. Submit.")
+            std.test.assert_eq(name, done, expected)
+            assert asked.len() == requests && asked[1] > asked[0] + 16_000
+        }
+    }
+}

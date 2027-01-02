@@ -39,7 +39,7 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - **Speech servers that take uploads** (`open_ai`, OpenAI's interface or a chat model that hears): the dictation is kept until the key comes up, then sent
   as one WAV, and its words show as they arrive (`uploads.blood`, `Clip` in `hearing.blood`). After the wake word, the pause before "paste that" ends it, because
   no words tell sooner; "submit" and tasks still count down after that. Who goes on talking then takes them back, and the next
-  pause has all of it written again. Without 240 ms of a voice nothing is sent. Cancel works while the server writes. Where Thalvi drops a dictation that got too long, this one is sent and the text copied, and one that the
+  pause has all of it written again, three times at most; after that the text is only copied. Without 240 ms of a voice nothing is sent. Cancel works while the server writes. Where Thalvi drops a dictation that got too long, this one is sent and the text copied, and one that the
   screen lock ends is kept for after the unlock.
 - **Chat model on this computer:** `thalvi chat install` downloads Thalvi's llama.cpp and Qwen3 4B. When the settings choose it, it
   starts with the first use and ends with Blood (`local_chat.blood`).
@@ -49,7 +49,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   "Gemini four Neon" is written once (`names.blood`). There can be 1,000 replacements. Text with line breaks is only copied when a terminal is in front, unless it is submitted.
 - **Audio:** the recording key pastes what was said while it was down as a WAV file, by default with Alt+X or F10. The file is
   deleted after five minutes. Terminals and the apps the settings skip get it only on the clipboard (`clips.blood`).
-- **Sounds:** Thalvi's five, each with its own switch in the settings.
+- **Sounds:** Thalvi's five, each with its own switch in the settings. The countdown's plays once per ending, and the microphone
+  counts as silent while it plays and 320 ms longer, for wireless speakers and echoes (`Mute` in `cues.blood`).
 - **History:** every dictation goes into Thalvi's own history file. When the speech server fails, the words so far are copied.
 - **Paste a recent dictation:** a tap of the key for "Paste last dictation" pastes the last one. Held, it lists the newest eight on the
   overlay (`list.blood`), also when that is switched off: the arrow keys move, letting go or Enter pastes, and Escape, another window, the

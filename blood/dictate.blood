@@ -101,6 +101,9 @@ priv const CONTINUES_MS: u64 = 300_000
 priv const ENTER_AFTER_MS: i64 = 250
 /// The quiet after which an ending that waits is announced.
 priv const ANNOUNCE_MS: u64 = 240
+/// How often a voice may stop a countdown and have the whole dictation sent to its server again. The next time ends it, so that no
+/// noise keeps it going.
+priv const TAKEN_BACK: u64 = 3
 /// How long the speakers may still play the wake sound after its own length.
 priv const CUE_TAIL_MS: i64 = 60
 /// The longest the wake sound may take to start. A stuck output must not keep the microphone off.
@@ -1170,13 +1173,18 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
     let framer = Framer.new(source.rate(), session.rate())
     let quiet = Quiet.new(source.rate())
     let pcm: Vec<i16> = []
+    // The same audio without the sound of the countdown.
+    let ears_framer = Framer.new(source.rate(), session.rate())
+    let ears: Vec<i16> = []
     let hands_free = !holds
     // When the key went down last, and whether that was again after a tap.
     let (down_at, again) = (pressed, false)
     let first_look = true
     let asked = false
     let announced = false
-    let announced_at = pressed
+    // The words with the ending that was announced last, and its sound while that plays.
+    let sounded = ""
+    let mute: Option<Mute> = .None
     let words = ""
     let last_words = pressed
     let ended = pressed
@@ -1185,6 +1193,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
     // When the words came of a dictation that was sent as a whole. Only the quiet before its action is left then, unless the user
     // goes on talking.
     let answered: Option<u64> = .None
+    let taken_back: u64 = 0
     // The text that a waiting "submit" will send, which the overlay shows meanwhile.
     let ready: Option<Prepared> = .None
     let ready_at = pressed
@@ -1252,6 +1261,14 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
                 complete = finish(mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, screen, keys, ended)?
                 due = settings.due(transcript.text())
                 if !(due is .Phrase(.Submit) | .Phrase(.Task) | .Whole(_)) { break }
+                if taken_back > TAKEN_BACK {
+                    settings.cues.play(.Cancelled)
+                    capture.fail_as("no_ending", "A voice stopped every countdown.")
+                    stop_forgotten("Nothing was sent, because Thalvi kept hearing a voice during the countdown.", endings, capture, transcript, mut overlay)?
+                    keep(settings.history, capture, endings.corrected(transcript.text()), start.name, .Cancelled)
+                    return .Nowhere
+                }
+                ears_framer.flush() { _ => }
                 // The user can still stop these, as with words that come at once.
                 answered = .Some(std.sys.Clock.now())
                 overlay.show(if keyless { .Listening } else { .HandsFree }, transcript)
@@ -1297,10 +1314,14 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
                 if announced { overlay.note(if keyless { .Listening } else { .HandsFree }, transcript) }
                 announced = false
             } else {
-                if !announced {
+                // A noise that holds the countdown up does not have it sound again, nor does a server that only corrects the marks.
+                let now = plain(transcript.text())
+                if !announced && sounded != now {
+                    source.gather(mut packet)
+                    if settings.cues.provisional { mute = .Some(Mute { asked: std.sys.Clock.now(), cue: .Provisional, before: source.waiting() }) }
                     settings.cues.play(.Provisional)
-                    announced_at = std.sys.Clock.now()
                 }
+                sounded = now
                 announced = true
                 let to = if action == "SUBMIT" && !start.name.is_empty() { " TO ${std.text.upper(start.name)}" } else { "" }
                 let stage = Stage.Pending("$action$to IN ${std.num.max((wait - still) / 1_000, 1)} s")
@@ -1322,7 +1343,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
                 capture.read_rest(transcript)
                 let kind = if session.keeps() || since_ms(last_words) < endings.idle_ms { "too_long" } else if called || words.is_empty() { "no_ending" } else { "held_silence" }
                 capture.fail_as(kind, "Stopped after $limit.")
-                stop_forgotten(limit, endings, capture, transcript, mut overlay)?
+                stop_forgotten("Stopped after $limit.", endings, capture, transcript, mut overlay)?
                 keep(settings.history, capture, endings.corrected(transcript.text()), start.name, .Cancelled)
                 return .Nowhere
             }
@@ -1343,19 +1364,33 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
             for i in 0..muted { packet[i] = 0.0 }
             taken += got
         }
+        let sound: (u64, u64, u64) = (0, 0, 0)
+        if mute is .Some(asked) {
+            let m = asked
+            let playing = m.next(got, source.rate(), std.sys.Clock.now(), CueSys.cue_left())
+            if playing is .Some(places) { sound = places; mute = .Some(m) } else { mute = .None }
+        }
+        let (starts, rests, ends_at) = sound
+        for i in starts..rests { packet[i] = 0.0 }
+        framer.push(packet[0..got]) { frame => for s in frame { pcm.push(s) } }
+        capture.hear(packet[muted..got])
+        for i in rests..ends_at { packet[i] = 0.0 }
+        if session.keeps() { ears_framer.push(packet[0..got]) { frame => for s in frame { ears.push(s) } } }
         overlay.hear(packet[0..got])
         LiveSys.live_level(loudness(packet[0..got]))
         look.follow(mut overlay)
         if ready is .Some(p) { overlay.tick(Transcript.of(p.text)) } else { overlay.tick(transcript) }
         quiet.hear(packet[0..got])
-        capture.hear(packet[muted..got])
-        framer.push(packet[0..got]) { frame => for s in frame { pcm.push(s) } }
         if pcm.len() == 0 { continue }
-        if announced && CueSys.cue_left() > 0 && since_ms(announced_at) < Cue.Provisional.ms() + CUE_START_MS.to_u64() { session.clip.overhear() }
-        session.send(pcm)?
+        session.send_beside(pcm, ears)?
         pcm.clear()
+        ears.clear()
         // That takes a "submit" back. The next pause has all of it written again.
-        if answered is .Some(_) && session.clip.goes_on() { answered = .None }
+        if answered is .Some(_) && session.clip.goes_on() {
+            answered = .None
+            sounded = ""
+            taken_back += 1
+        }
         // With no wait at all, the read is skipped.
         let news = session.hear(mut transcript, 1)?
         if session.is_ready() { capture.ready() }
@@ -1648,11 +1683,11 @@ priv fn settled(result: i32, screen: Unlocked, turn: |bool|) -> i32 needs { Desk
 }
 
 /// Ends a hands-free dictation nobody ended. What was said is only copied: nobody expects a paste now.
-priv fn stop_forgotten(limit: str, endings: Endings, capture: Capture, transcript: Transcript, mut overlay: Overlay)
+priv fn stop_forgotten(why: str, endings: Endings, capture: Capture, transcript: Transcript, mut overlay: Overlay)
     needs { DesktopSys, OverlaySys, TraySys, Control, Recording, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let text = endings.corrected(transcript.text())
     let copied = !text.is_empty() && copy_text(text)
-    let note = capture.noted(if copied { "Stopped after $limit. The text is copied." } else { "Stopped after $limit." })
+    let note = capture.noted(if copied { "$why The text is copied." } else { why })
     overlay.show(.Failed(note.clone()), transcript)
     std.sys.Stdio.write_out("$note\n")?
 }

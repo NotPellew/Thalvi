@@ -73,6 +73,43 @@ pub fn Cues.play(c: Cues, cue: Cue) needs { CueSys, Recording, std.sys.Clock } {
     let _ = CueSys.cue_play(cue.samples(CUE_RATE), CUE_RATE)
 }
 
+/// How much longer than the system says a sound may be in the microphone: wireless speakers play a quarter of a second late, and a
+/// room echoes.
+priv const ECHO_MS: i64 = 320
+/// The same where its remains are only heard by a recognizer, which the first words after it are worth more to.
+priv const REST_MS: i64 = 60
+/// The longest a sound may take to start. A stuck output must not keep the microphone off.
+priv const LATEST_MS: i64 = 1_000
+
+/// A sound that was just asked for, and how much of the microphone's audio was read since.
+@derive(Copy)
+pub struct Mute {
+    asked: u64
+    cue: Cue
+    /// The samples from before it that were not read yet.
+    before: u64
+    priv read: u64 = 0
+}
+
+/// Which of the next `got` samples the sound may be in, and up to where it surely still plays. `left` is what `cue_left` says at
+/// `now`. `.None` once it is over.
+pub fn Mute.next(mut m: Mute, got: u64, rate: u32, now: u64, left: i32) -> Option<(u64, u64, u64)> {
+    let from = m.read
+    m.read += got
+    // What was read before it begins cannot hold it.
+    if left == 2_147_483_647 { return .Some((0, 0, 0)) }
+    let ends = std.num.min((now - m.asked).to_i64() / 1_000_000 + left.to_i64(), m.cue.ms().to_i64() + LATEST_MS)
+    let places: [u64; 3] = [0; 3]
+    let bounds = [ends - m.cue.ms().to_i64(), ends + REST_MS, ends + ECHO_MS]
+    for i in 0..3u64 {
+        let ms = bounds[i]
+        let at = m.before + std.num.max(ms, 0).to_u64() * rate.to_u64() / 1_000
+        if i == 2 && (ms <= 0 || from >= at) { return .None }
+        places[i] = std.num.min(std.num.max(at, from) - from, got)
+    }
+    .Some((places[0], places[1], places[2]))
+}
+
 /// Each note's frequency in Hz and length in seconds.
 priv fn Cue.notes(c: Cue) -> Vec<(f64, f64)> {
     match c {

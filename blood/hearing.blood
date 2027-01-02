@@ -65,10 +65,12 @@ pub struct Clip {
     priv voice: Voice
     /// How many samples the voice detector had.
     priv judged: u64 = 0
+    /// What it has next: the same without the sounds of Thalvi's, which it takes for a voice.
+    priv ears: Vec<i16> = []
     /// Stretches of 80 ms with a voice in them, and the samples since the last one.
     priv voiced: u64 = 0
     priv silent: u64 = 0
-    /// Samples to come in which a voice does not count: the wake word can still end in them, or a sound of Thalvi's.
+    /// Samples to come in which a voice does not count: the wake word can still end in them.
     priv called: u64 = 0
     /// What `voiced` was when its words came.
     priv written: u64 = 0
@@ -82,21 +84,18 @@ priv const CLIP_LEAD: u64 = 32_000
 
 /// What is left of the wake word once it was recognized, at most.
 priv const CALL_TAIL: u64 = 7_680
-/// What a sound leaves in the microphone and the detector once it is over, at most.
-priv const SOUND_TAIL: u64 = 3_840
 
 /// The wake word was just heard.
 pub fn Clip.follow_call(mut c: Clip) { c.called = CALL_TAIL }
 
-/// A sound of Thalvi's plays. The detector takes it for a voice, and is late to notice its end.
-pub fn Clip.overhear(mut c: Clip) { c.called = std.num.max(c.called, SOUND_TAIL) }
-
-/// Takes 16 kHz samples.
-pub fn Clip.take(mut c: Clip, pcm: [i16]) {
+/// Takes 16 kHz samples. `ears` are the same ones, silent where no voice counts.
+pub fn Clip.take(mut c: Clip, pcm: [i16], ears: [i16]) requires ears.len() == pcm.len() {
     for s in pcm { c.pcm.push(s) }
-    while c.pcm.len() - c.judged >= CLIP_STRETCH {
+    for s in ears { c.ears.push(s) }
+    while c.ears.len() >= CLIP_STRETCH {
         let speech = false
-        for i in 0..CLIP_STRETCH / VOICE_PART { if c.voice.hears(c.pcm[c.judged + i * VOICE_PART..c.judged + (i + 1) * VOICE_PART]) { speech = true } }
+        for i in 0..CLIP_STRETCH / VOICE_PART { if c.voice.hears(c.ears[i * VOICE_PART..(i + 1) * VOICE_PART]) { speech = true } }
+        c.ears = c.ears.view_of()[CLIP_STRETCH..c.ears.len()].to_vec()
         c.judged += CLIP_STRETCH
         if c.called > 0 { c.called -= CLIP_STRETCH; speech = false }
         if speech { c.voiced += 1; c.silent = 0 } else { c.silent += CLIP_STRETCH }
@@ -157,9 +156,13 @@ priv fn Hearing.back(mut h: Hearing, move session: Session) needs { Network } {
     if std.mem.replace(mut h.remote, .Some(move session)) is .Some(old) { Session.close(move old) }
 }
 
-/// Sends mono samples.
+/// Sends mono samples. In `ears`, which is as long, the sounds of Thalvi's are silent.
+pub fn Hearing.send_beside(mut h: Hearing, pcm: [i16], ears: [i16]) needs { Network } fails { SpeechError } {
+    if h.keeps() { h.clip.take(pcm, ears) } else { h.send(pcm)? }
+}
+
 pub fn Hearing.send(mut h: Hearing, pcm: [i16]) needs { Network } fails { SpeechError } {
-    if h.keeps() { h.clip.take(pcm); return }
+    if h.keeps() { h.clip.take(pcm, pcm); return }
     if h.remote.take() is .Some(session) {
         let bad: Option<SpeechError> = try { session.send(pcm)?; .None } catch { e => .Some(e) }
         h.back(move session)

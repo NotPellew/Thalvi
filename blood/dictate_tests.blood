@@ -183,73 +183,23 @@ test "while the last words are awaited, a cancel drops them and a refused press 
     }
 }
 
-/// An upload server that gives its `answers` in turn, and how long each request was. When no request comes for three seconds, it
-/// cancels the dictation: each answer has it wait for longer, so nothing is ever pasted or copied.
-priv fn answer_in_turn(answers: [str], port: std.sync.Channel<u16>) -> Vec<u64> needs { Control, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
-    let server = FakeChat.new([], .Stay)?
-    defer FakeChat.close(move server)
-    let _ = port.try_send(std.sys.Net.local_port(server.listener)?)
-    let lengths: Vec<u64> = []
-    loop {
-        let until = std.sys.Clock.now() + 3_000_000_000
-        while !server.has_request() {
-            if std.sys.Clock.now() > until { let _ = Control.cancel(); return lengths }
-            if server.client.len_linear() == 0 { server.accept() ?? () }
-            for fd in server.client { let _ = std.sys.Net.recv_upto(fd, mut server.request, 65_536) ?? 0 }
-            std.sys.Clock.sleep(std.time.millis(2))
-        }
-        lengths.push(server.request.len())
-        server.request = std.bytes.Bytes.new()
-        for fd in server.client { std.sys.Net.send(fd, answers[std.num.min(lengths.len(), answers.len()) - 1]) ?? () }
-        server.hang_up() ?? ()
-    }
-}
-
 /// What is left of a dictation after the wake word that the server at `port` writes.
-priv fn dictated_to(port: u16, samples: Vec<f32>, data: str, speech: LocalSpeech, chat: LocalChat) -> str
+priv fn dictated_to(live: bool, port: u16, move source: Source, data: str, speech: LocalSpeech, chat: LocalChat) -> str
     needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, CueSys, Recording, LiveSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { NoServer, std.json.Bad, WritingRefused, SpeechError, MicError, MicStalled, ScreenLocked, Abandoned, std.sys.IoError } {
-    let entry = "{\"kind\": \"open_ai\", \"active\": true, \"address\": \"http://127.0.0.1:$port/v1\", \"model\": \"m\"}"
-    let settings = Settings.parse("{\"stt\": {\"entries\": [$entry]}, \"ending_pause\": {\"submit\": 5}, \"cues\": {\"wake\": false, \"provisional\": false, \"cancelled\": false, \"accepted\": false, \"error\": false}}", data)?
+    defer Source.close(move source)
+    let entry = "{\"kind\": \"${if live { "realtime" } else { "open_ai" }}\", \"active\": true, \"address\": \"${if live { "ws" } else { "http" }}://127.0.0.1:$port/v1\", \"model\": \"m\"}"
+    let settings = Settings.parse("{\"stt\": {\"entries\": [$entry]}, \"cues\": {\"wake\": false, \"cancelled\": false, \"accepted\": false, \"error\": false}}", data)?
     let file = SettingsFile { path: std.path.join(data, "desktop.json"), data: data.clone(), clips: data.clone() }
     let keys = Keys.open([])
     defer Keys.close(move keys)
-    let source = Source.recording(audio.WavClip { samples: samples.clone(), sample_rate: 16_000, source_channels: 1, bits_per_sample: 16 })
-    defer Source.close(move source)
     let packet: Vec<f32> = Vec.filled(MAX_PACKET, 0.0f32)
     let (learning, last, overlay, transcript) = (Learning {}, "", Overlay.new(), Transcript {})
     let pasted: Option<u64> = .None
     let capture = Capture.start(.None, "file", "", 16_000)
     defer Capture.save(move capture)
-    let start = Start { window: 0, name: "", title: "", key: .None, pasted: .None }
+    let start = Start { window: DesktopSys.window_front(), name: "", title: "", key: .None, pasted: .None }
     let _ = take(settings, file, speech, chat, start, keys, mut capture, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)?
     "${transcript.text()}$last"
-}
-
-test "a voice after \"submit\" takes it back, and the next pause has all of it written again" {
-    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, KeySys, OverlaySys, TraySys, SystemCues, CueSys.Live, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks } {
-        let dir = std.r#test.TempDir.with_prefix("blood-submit")?
-        defer std.r#test.TempDir.close(move dir)?
-        let chat = LocalChat.new(dir.path())
-        defer LocalChat.release(move chat)
-        let speech = LocalSpeech.new()
-        defer LocalSpeech.release(move speech)
-        let port: std.sync.Channel<u16> = std.sync.Channel.new(1)
-        defer std.sync.Channel.release(move port)
-        let samples: Vec<f32> = []
-        // The first of it is taken for the end of the wake word.
-        for (loud, count) in [(true, 12u64), (false, 18), (true, 8), (false, 1)] {
-            for _ in 0..count { for s in stretch(loud) { samples.push(s.to_f32() / 32_768.0) } }
-        }
-        let text = ""
-        let lengths: Vec<u64> = []
-        scope {
-            let server = fork { answer_in_turn([whole(r#"{"text": "Hello Anna. Submit."}"#), whole(r#"{"text": "Hello Anna. Submit. No, wait. Submit."}"#)], port) ?? [] }
-            text = try { dictated_to(port.recv()?, samples, dir.path(), speech, chat)? } catch { _ => "failed" }
-            lengths = std.tasks.Task.join(move server)?
-        }
-        std.test.assert_eq("the text", text, "Hello Anna. Submit. No, wait. Submit.")
-        assert lengths.len() == 2 && lengths[1] > lengths[0] + 32_000
-    }
 }
 
 test "a cancel drops the words, but a screen lock before it keeps them" {
