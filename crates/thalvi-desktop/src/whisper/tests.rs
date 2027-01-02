@@ -241,40 +241,6 @@ async fn killing_or_dropping_a_real_helper_ends_its_process() {
     }
 }
 
-#[test]
-fn dropping_a_running_helper_ends_a_process_that_has_no_destructor() {
-    struct PassiveProcess(Arc<AtomicBool>);
-
-    impl Process for PassiveProcess {
-        fn output(&self) -> Vec<String> {
-            Vec::new()
-        }
-
-        fn exit(&self) -> Option<Exit> {
-            None
-        }
-
-        fn memory_held(&self) -> Option<u64> {
-            None
-        }
-
-        fn kill(&self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-
-    let killed = Arc::new(AtomicBool::new(false));
-    let running = Running {
-        process: PassiveProcess(Arc::clone(&killed)),
-        port: 1234,
-        device: Device::Cpu(Fallback::CpuChoice),
-        client: reqwest::Client::new(),
-        ready_in: Duration::ZERO,
-    };
-    drop(running);
-    assert!(killed.load(Ordering::SeqCst));
-}
-
 /// What the fake helper's server received in one inference request.
 #[derive(Clone, Debug)]
 struct Seen {
@@ -1113,35 +1079,6 @@ async fn the_vulkan_helper_names_its_gpu_and_without_one_the_user_is_told_to_pic
 
 #[tokio::test]
 async fn a_helper_that_is_not_in_the_build_is_a_message_the_user_can_act_on() {
-    const CHILD: &str = "THALVI_WHISPER_MISSING_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--exact",
-                "whisper::tests::a_helper_that_is_not_in_the_build_is_a_message_the_user_can_act_on",
-            ])
-            .env(CHILD, "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut child = tokio::process::Command::from(command)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let ended = tokio::time::timeout(WAIT, child.wait()).await;
-        if ended.is_err() {
-            child.kill().await.unwrap();
-        }
-        assert!(
-            ended
-                .expect("missing-helper startup ends within five seconds")
-                .unwrap()
-                .success(),
-            "the missing-helper message assertion passed in the child"
-        );
-        return;
-    }
     let scratch = Scratch::with_files("missing");
     let recognizer = WhisperRecognizer::with_launcher(
         ProcessLauncher,

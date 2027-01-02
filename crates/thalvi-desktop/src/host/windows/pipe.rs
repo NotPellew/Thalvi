@@ -43,7 +43,7 @@ use ::windows::Win32::System::Threading::{
 };
 use ::windows::core::{BOOL, HRESULT, PCWSTR, PWSTR};
 
-use crate::host::line::{LineError, MAX_REPLY, MAX_REQUEST, read_line, refusal};
+use crate::host::line::{self, LineError, MAX_REPLY, MAX_REQUEST, Slot, read_line, refusal};
 use crate::host::{HostError, RequestServer};
 
 /// How long a request is waited for once a client has connected.
@@ -54,9 +54,6 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How much of a request that is too long is read and dropped, so that its sender can read the refusal.
 const MAX_DRAIN: u64 = 16 * 1024 * 1024;
-
-/// How many requests are answered at once; a client past it is told to try again.
-const MAX_CONNECTIONS: usize = 8;
 
 /// The pause after the first failure to take a client; it doubles with each further one.
 const FIRST_PAUSE: Duration = Duration::from_millis(10);
@@ -306,57 +303,23 @@ fn accept(first: File, name: &[u16], sid: &str, stopped: &AtomicBool, handler: &
     }
 }
 
-/// One of the requests answered at once, given back when dropped; none when all are taken.
-struct Slot(Option<Arc<AtomicUsize>>);
-
-impl Slot {
-    fn take(busy: &Arc<AtomicUsize>) -> Self {
-        if busy.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-            busy.fetch_sub(1, Ordering::SeqCst);
-            return Self(None);
-        }
-        Self(Some(Arc::clone(busy)))
-    }
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        if let Some(busy) = &self.0 {
-            busy.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-}
-
-fn answer(connection: &File, slot: Slot, handler: &Handler) {
-    let mut too_long = false;
-    let reply = if slot.0.is_none() {
-        // The pending request must be read before disconnecting, or the refusal is discarded.
-        let read = within(connection, READ_TIMEOUT, || {
-            read_line(connection, MAX_REQUEST)
-        });
-        too_long = matches!(read, Err(LineError::TooLong));
-        refusal("Thalvi is busy. Try again in a moment.")
+fn answer(connection: &File, slot: Option<Slot>, handler: &Handler) {
+    // A refused client's request is read too: disconnecting before that discards the refusal.
+    let read = within(connection, READ_TIMEOUT, || {
+        read_line(connection, MAX_REQUEST)
+    });
+    let reply = if slot.is_none() {
+        Some(refusal("Thalvi is busy. Try again in a moment."))
     } else {
-        match within(connection, READ_TIMEOUT, || {
-            read_line(connection, MAX_REQUEST)
-        }) {
-            Ok(Some(request)) => handler(&request),
-            // A pipe that ended before any byte, or failed to read, sent nothing: no handler, no reply.
-            Ok(None) | Err(LineError::Io(_)) => String::new(),
-            Err(LineError::TooLong) => {
-                too_long = true;
-                refusal("That request is too long.")
-            }
-            Err(LineError::NotText) => refusal("That request is not text."),
-        }
+        line::answer(&read, handler.as_ref())
     };
-    if !reply.is_empty() {
+    if let Some(reply) = reply {
         within(connection, WRITE_TIMEOUT, || {
             let mut pipe = connection;
             let _ = writeln!(pipe, "{reply}");
         });
     }
-    if too_long {
+    if read == Err(LineError::TooLong) {
         // A client still sending would otherwise be cut off and never see the reply.
         within(connection, READ_TIMEOUT, || {
             let _ = std::io::copy(&mut connection.take(MAX_DRAIN), &mut std::io::sink());
@@ -462,23 +425,7 @@ fn ask_at(instance: &str, request: &str, timeout: Duration) -> Result<Option<Str
     within(&pipe, left, || {
         let mut writer = &pipe;
         writeln!(writer, "{request}").map_err(failed)?;
-        let reply = match read_line(&pipe, MAX_REPLY) {
-            Ok(Some(reply)) => reply,
-            // A pipe that ended without an answer at all.
-            Ok(None) => String::new(),
-            Err(LineError::Io(kind)) => return Err(failed(kind.into())),
-            Err(_) => {
-                return Err(unsupported(
-                    "Thalvi answered with something that is not a reply.",
-                ));
-            }
-        };
-        if reply.is_empty() {
-            return Err(unsupported(
-                "Thalvi closed the connection without answering.",
-            ));
-        }
-        Ok(Some(reply))
+        line::reply(read_line(&pipe, MAX_REPLY)).map(Some)
     })
 }
 
@@ -491,6 +438,7 @@ mod tests {
     use ::windows::core::HSTRING;
 
     use super::*;
+    use crate::host::line::MAX_CONNECTIONS;
 
     const SHORT: Duration = Duration::from_secs(5);
 

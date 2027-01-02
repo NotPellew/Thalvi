@@ -6,10 +6,9 @@ use std::sync::{Arc, mpsc};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
 use x11rb::protocol::randr::ConnectionExt as _;
-use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    AtomEnum, ClipOrdering, ColormapAlloc, ConfigureWindowAux, ConnectionExt as _, CreateGCAux,
-    CreateWindowAux, EventMask, ImageFormat, PropMode, StackMode, VisualClass, WindowClass,
+    AtomEnum, ColormapAlloc, ConfigureWindowAux, ConnectionExt as _, CreateGCAux, CreateWindowAux,
+    EventMask, ImageFormat, PropMode, StackMode, VisualClass, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -37,7 +36,6 @@ impl Window {
     pub fn open(
         size: (f32, f32),
         top: f64,
-        takes_clicks: bool,
         events: mpsc::Sender<OverlayEvent>,
     ) -> Result<Self, HostError> {
         let (conn, screen) = x11rb::connect(None).map_err(failed)?;
@@ -77,11 +75,6 @@ impl Window {
         conn.create_colormap(ColormapAlloc::NONE, colormap, root.root, visual)
             .map_err(failed)?;
         let window = conn.generate_id().map_err(failed)?;
-        let mask = if takes_clicks {
-            EventMask::BUTTON_PRESS
-        } else {
-            EventMask::NO_EVENT
-        };
         conn.create_window(
             32,
             window,
@@ -98,21 +91,9 @@ impl Window {
                 .background_pixel(0)
                 .border_pixel(0)
                 .colormap(colormap)
-                .event_mask(mask),
+                .event_mask(EventMask::BUTTON_PRESS),
         )
         .map_err(failed)?;
-        if !takes_clicks {
-            conn.shape_rectangles(
-                shape::SO::SET,
-                shape::SK::INPUT,
-                ClipOrdering::UNSORTED,
-                window,
-                0,
-                0,
-                &[],
-            )
-            .map_err(failed)?;
-        }
         name(&conn, window)?;
         let gc = conn.generate_id().map_err(failed)?;
         conn.create_gc(gc, window, &CreateGCAux::new())

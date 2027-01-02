@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use nix::sys::socket::{Shutdown, getsockopt, shutdown, sockopt::PeerCredentials};
 
-use super::line::{LineError, MAX_REPLY, MAX_REQUEST, read_line, refusal};
+use super::line::{self, LineError, MAX_REPLY, MAX_REQUEST, Slot, read_line, refusal};
 use crate::host::{HostError, RequestServer};
 
 const SOCKET: &str = "thalvi.sock";
@@ -25,9 +25,6 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How much of a request that is too long is read and dropped, so that its sender can read the refusal.
 const MAX_DRAIN: u64 = 16 * 1024 * 1024;
-
-/// How many requests are answered at once; a client past it is told to try again.
-const MAX_CONNECTIONS: usize = 8;
 
 fn unsupported(text: impl Into<String>) -> HostError {
     HostError::Unsupported(text.into())
@@ -202,12 +199,8 @@ fn accept(
                 }
                 let _ = connection.set_read_timeout(Some(read_timeout));
                 let read = read_line(&connection, MAX_REQUEST);
-                let answer = match &read {
-                    Ok(Some(request)) => handler(request),
-                    // A connection that ended before any byte, or failed to read, sent nothing.
-                    Ok(None) | Err(LineError::Io(_)) => return,
-                    Err(LineError::TooLong) => refusal("That request is too long."),
-                    Err(LineError::NotText) => refusal("That request is not text."),
+                let Some(answer) = line::answer(&read, handler.as_ref()) else {
+                    return;
                 };
                 let _ = reply(&connection, &answer);
                 if read == Err(LineError::TooLong) {
@@ -232,25 +225,6 @@ fn drain_busy(connection: &UnixStream) {
 /// Drops the rest of a request that is too long.
 fn drain(connection: &UnixStream) {
     let _ = std::io::copy(&mut connection.take(MAX_DRAIN), &mut std::io::sink());
-}
-
-/// One of the requests answered at once, given back when dropped.
-struct Slot(Arc<AtomicUsize>);
-
-impl Slot {
-    fn take(busy: &Arc<AtomicUsize>) -> Option<Self> {
-        if busy.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-            busy.fetch_sub(1, Ordering::SeqCst);
-            return None;
-        }
-        Some(Self(Arc::clone(busy)))
-    }
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
 }
 
 fn reply(mut connection: &UnixStream, answer: &str) -> std::io::Result<()> {
@@ -314,29 +288,14 @@ fn ask_in(
     stream.set_read_timeout(Some(timeout)).map_err(failed)?;
     stream.set_write_timeout(Some(timeout)).map_err(failed)?;
     writeln!(&stream, "{request}").map_err(failed)?;
-    let reply = match read_line(&stream, MAX_REPLY) {
-        Ok(Some(reply)) => reply,
-        // A connection that ended without an answer at all.
-        Ok(None) => String::new(),
-        Err(LineError::Io(kind)) => return Err(failed(kind.into())),
-        Err(_) => {
-            return Err(unsupported(
-                "Thalvi answered with something that is not a reply.",
-            ));
-        }
-    };
-    if reply.is_empty() {
-        return Err(unsupported(
-            "Thalvi closed the connection without answering.",
-        ));
-    }
-    Ok(Some(reply))
+    line::reply(read_line(&stream, MAX_REPLY)).map(Some)
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
 
+    use super::super::line::MAX_CONNECTIONS;
     use super::*;
 
     const SHORT: Duration = Duration::from_millis(500);

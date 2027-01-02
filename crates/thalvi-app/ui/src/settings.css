@@ -227,6 +227,8 @@ details.fold .row { padding-left: var(--fold-indent); }
 /* The Writing form's three fields (address, model, key) keep one width in every look and at every size.
    Below the wide row the label takes its own line, so the field is never squeezed by the length of its hint. */
 [data-fold="chat/writing/endpoint"] > .row .ctl > .stack input:not([type="checkbox"]) { width: var(--control-text-max); box-sizing: border-box; }
+/* A warning takes the width of the field above it instead of widening the stack. */
+[data-fold="chat/writing/endpoint"] .stack > .banner { width: 0; min-width: 100%; box-sizing: border-box; }
 @media (min-width: 561px) and (max-width: 999px) {
   details[data-fold="chat/writing/endpoint"] > .row { flex-direction: column; align-items: stretch; gap: var(--inline-gap); }
   details[data-fold="chat/writing/endpoint"] > .row > .what { max-width: none; }

@@ -118,7 +118,7 @@ fn hear(
     let buzz =
         std::array::from_fn::<_, FRAME_SAMPLES, _>(|n| i16::try_from(n % 133 * 100).unwrap());
     for _ in 0..13 {
-        stream.accept(&buzz).map_err(|e| e.to_string())?;
+        stream.accept(&[buzz]).map_err(|e| e.to_string())?;
     }
     Ok(())
 }

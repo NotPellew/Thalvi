@@ -4,67 +4,40 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::wake::WakeFrame;
-
-/// The score from which a head counts as nearly waking: in 13.7 h of one person's listening it
+/// The score from which the head counts as nearly waking: in 13.7 h of one person's listening it
 /// gave 3 near misses (about 5 a day), where 0.1 gave 6 and 0.05 gave 7.
 pub const NEAR_MISS_LEVEL: f32 = 0.15;
 
 /// How long a summary covers.
 const SUMMARY_WINDOW: Duration = Duration::from_secs(60);
 
-/// A head's score rose to `peak`, stayed below its threshold and fell back.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct NearMiss {
-    pub head: &'static str,
-    pub peak: f32,
-    pub threshold: f32,
-}
-
-struct Head {
-    name: &'static str,
+/// Follows the dictation head's score frame by frame.
+pub struct NearMisses {
     threshold: f32,
     /// The highest score of the episode in progress.
     peak: Option<f32>,
 }
 
-impl Head {
-    fn observe(&mut self, score: f32) -> Option<NearMiss> {
+impl NearMisses {
+    #[must_use]
+    pub fn new(threshold: f32) -> Self {
+        Self {
+            threshold,
+            peak: None,
+        }
+    }
+
+    /// The peak of the episode that this frame ended: the score rose, stayed below the threshold and
+    /// fell back.
+    pub fn observe(&mut self, score: f32) -> Option<f32> {
         if score >= self.threshold {
             self.peak = None;
         } else if score >= NEAR_MISS_LEVEL {
             self.peak = Some(self.peak.map_or(score, |peak| peak.max(score)));
-        } else if let Some(peak) = self.peak.take() {
-            return Some(NearMiss {
-                head: self.name,
-                peak,
-                threshold: self.threshold,
-            });
+        } else {
+            return self.peak.take();
         }
         None
-    }
-}
-
-/// Follows the dictation head's score frame by frame.
-pub struct NearMisses {
-    capture: Head,
-}
-
-impl NearMisses {
-    #[must_use]
-    pub fn new(capture_threshold: f32) -> Self {
-        Self {
-            capture: Head {
-                name: "capture",
-                threshold: capture_threshold,
-                peak: None,
-            },
-        }
-    }
-
-    /// The episodes that this frame ended.
-    pub fn observe(&mut self, wake: &WakeFrame) -> impl Iterator<Item = NearMiss> {
-        self.capture.observe(wake.capture).into_iter()
     }
 }
 

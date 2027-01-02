@@ -493,14 +493,8 @@ fn buffered_shape(
     if shift == 0 || shift % sub != 0 || right % sub != 0 || window < shift + right {
         return Err(unsupported(path, &"its window does not fit its chunks"));
     }
-    let quiet = encode_window(
-        sessions,
-        window,
-        prompt,
-        vec![0.0; MEL_BINS * window],
-        window,
-    )
-    .map_err(|error| load_error(path, &error))?;
+    let quiet = encode_window(sessions, vec![0.0; MEL_BINS * window], window, Some(prompt))
+        .map_err(|error| load_error(path, &error))?;
     let frames = quiet.stride;
     let decoded = shift / sub;
     let behind = decoded + right / sub + 1;
@@ -548,24 +542,22 @@ impl SpeechModel for Transducer {
         let endpoint_blanks = ENDPOINT_MS.div_ceil(shape.subsampling * FRAME_MS);
         let sessions = Arc::clone(&self.sessions);
         let phrases = Arc::clone(&self.phrases);
-        let (decoder, lookahead) = match &self.layout {
+        let tokens = Arc::clone(&self.tokens);
+        match &self.layout {
             Layout::Tdt => {
-                return Recognition::Revising(Revising::new(
-                    Replayed::new(
-                        OnnxBackend {
-                            sessions,
-                            shape,
-                            phrases,
-                            window: 0,
-                            prompt: 0,
-                        },
-                        Arc::clone(&self.tokens),
-                    ),
-                    Arc::clone(&self.tokens),
-                ));
+                let backend = OnnxBackend {
+                    sessions,
+                    shape,
+                    phrases,
+                    prompt: None,
+                };
+                Recognition::Revising(Revising::new(
+                    Replayed::new(backend, Arc::clone(&tokens)),
+                    tokens,
+                ))
             }
-            Layout::CacheAware(cache) => (
-                ModelStream::CacheAware(TransducerStream {
+            Layout::CacheAware(cache) => {
+                let decoder = TransducerStream {
                     sessions,
                     carried: Carried::empty(cache),
                     phrases,
@@ -573,56 +565,48 @@ impl SpeechModel for Transducer {
                     cache: Arc::clone(cache),
                     mel: LogMel::new(),
                     features: VecDeque::new(),
-                }),
-                cache.window * HOP + WINDOW_TAIL,
-            ),
+                };
+                let lookahead = cache.window * HOP + WINDOW_TAIL;
+                Recognition::CacheAware(Segments::new(decoder, tokens, endpoint_blanks, lookahead))
+            }
             Layout::Buffered(buffered, prompt) => {
                 let backend = OnnxBackend {
                     sessions,
                     shape,
                     phrases,
-                    window: buffered.window,
-                    prompt: *prompt,
+                    prompt: Some(*prompt),
                 };
-                (
-                    ModelStream::Buffered(Buffered::new(backend, Arc::clone(buffered))),
+                Recognition::Buffered(Segments::new(
+                    Buffered::new(backend, Arc::clone(buffered)),
+                    tokens,
+                    endpoint_blanks,
                     BUFFERED_LOOKAHEAD,
-                )
+                ))
             }
-        };
-        Recognition::Frames(Segments::new(
-            decoder,
-            Arc::clone(&self.tokens),
-            endpoint_blanks,
-            lookahead,
-        ))
+        }
     }
 }
 
-/// A recognition stream for either append-only frames or revisable offline windows.
+/// One recognition on a [`Transducer`], of whichever kind its encoder is.
 pub enum Recognition {
-    Frames(Segments<ModelStream>),
+    CacheAware(Segments<TransducerStream>),
+    Buffered(Segments<Buffered<OnnxBackend>>),
     Revising(Revising<Replayed<OnnxBackend>>),
 }
 
 impl SpeechStream for Recognition {
-    fn accept(&mut self, frame: &Frame) -> Result<Vec<RecognizerEvent>, RecognizerError> {
+    fn accept(&mut self, frames: &[Frame]) -> Result<Vec<RecognizerEvent>, RecognizerError> {
         match self {
-            Self::Frames(stream) => stream.accept(frame),
-            Self::Revising(stream) => stream.accept(frame),
-        }
-    }
-
-    fn accept_batch(&mut self, frames: &[Frame]) -> Result<Vec<RecognizerEvent>, RecognizerError> {
-        match self {
-            Self::Frames(stream) => stream.accept_batch(frames),
-            Self::Revising(stream) => stream.accept_batch(frames),
+            Self::CacheAware(stream) => stream.accept(frames),
+            Self::Buffered(stream) => stream.accept(frames),
+            Self::Revising(stream) => stream.accept(frames),
         }
     }
 
     fn batches_frames(&self) -> bool {
         match self {
-            Self::Frames(stream) => stream.batches_frames(),
+            Self::CacheAware(stream) => stream.batches_frames(),
+            Self::Buffered(stream) => stream.batches_frames(),
             Self::Revising(stream) => stream.batches_frames(),
         }
     }
@@ -632,70 +616,17 @@ impl SpeechStream for Recognition {
         frames: &[Frame],
     ) -> Option<Result<Vec<RecognizerEvent>, RecognizerError>> {
         match self {
-            Self::Frames(stream) => stream.finish_batch(frames),
+            Self::CacheAware(stream) => stream.finish_batch(frames),
+            Self::Buffered(stream) => stream.finish_batch(frames),
             Self::Revising(stream) => stream.finish_batch(frames),
         }
     }
 
     fn end_input(&mut self) -> Result<Vec<RecognizerEvent>, RecognizerError> {
         match self {
-            Self::Frames(stream) => stream.end_input(),
+            Self::CacheAware(stream) => stream.end_input(),
+            Self::Buffered(stream) => stream.end_input(),
             Self::Revising(stream) => stream.end_input(),
-        }
-    }
-}
-
-/// One recognition on a [`Transducer`], of whichever kind its encoder is.
-#[derive(Clone)]
-pub enum ModelStream {
-    CacheAware(TransducerStream),
-    Buffered(Buffered<OnnxBackend>),
-}
-
-impl FrameDecoder for ModelStream {
-    fn push(&mut self, samples: &[f32]) -> Result<Vec<Vec<usize>>, RecognizerError> {
-        match self {
-            Self::CacheAware(stream) => stream.push(samples),
-            Self::Buffered(stream) => stream.push(samples),
-        }
-    }
-
-    fn lookahead(&self, silence: &[f32]) -> Result<Vec<Vec<usize>>, RecognizerError> {
-        match self {
-            Self::CacheAware(stream) => stream.lookahead(silence),
-            Self::Buffered(stream) => stream.lookahead(silence),
-        }
-    }
-
-    fn has_pending(&self, silence: &[f32]) -> Result<bool, RecognizerError> {
-        match self {
-            Self::CacheAware(stream) => stream.has_pending(silence),
-            Self::Buffered(stream) => stream.has_pending(silence),
-        }
-    }
-
-    fn push_and_lookahead(
-        &mut self,
-        samples: &[f32],
-        silence: &[f32],
-    ) -> Option<Result<Vec<Vec<usize>>, RecognizerError>> {
-        match self {
-            Self::CacheAware(stream) => stream.push_and_lookahead(samples, silence),
-            Self::Buffered(stream) => stream.push_and_lookahead(samples, silence),
-        }
-    }
-
-    fn next_segment(&mut self) {
-        match self {
-            Self::CacheAware(stream) => stream.next_segment(),
-            Self::Buffered(stream) => stream.next_segment(),
-        }
-    }
-
-    fn batches_frames(&self) -> bool {
-        match self {
-            Self::CacheAware(stream) => stream.batches_frames(),
-            Self::Buffered(stream) => stream.batches_frames(),
         }
     }
 }
@@ -722,24 +653,20 @@ impl EncoderCache {
 #[derive(Clone)]
 struct Carried {
     encoder: EncoderCache,
-    /// `None` until the next decode, then the predictor primed with the blank token.
-    predictor: Option<Predictor>,
-    /// Where the text so far stands in the word list.
-    phrases: TreeState,
+    decoding: Decoding,
 }
 
 impl Carried {
     fn empty(shape: &CacheShape) -> Self {
         Self {
             encoder: EncoderCache::empty(shape),
-            predictor: None,
-            phrases: TreeState::default(),
+            decoding: Decoding::default(),
         }
     }
 
     /// The predictor must keep its text context while the encoder keeps its acoustic context.
     fn next_segment(&mut self) {
-        self.phrases = TreeState::default();
+        self.decoding.phrases = TreeState::default();
     }
 }
 
@@ -828,11 +755,7 @@ impl TransducerStream {
             sessions,
             &self.shape,
             &self.phrases,
-            &mut Decoding {
-                predictor: &mut self.carried.predictor,
-                phrases: &mut self.carried.phrases,
-                skip: &mut 0,
-            },
+            &mut self.carried.decoding,
             Encoded {
                 values: encoded,
                 stride: frames,
@@ -843,12 +766,14 @@ impl TransducerStream {
 }
 
 /// What the greedy search carries from one call to the next.
-pub struct Decoding<'a> {
+#[derive(Clone, Default)]
+pub struct Decoding {
     /// `None` until the next decode, then the predictor primed with the blank token.
-    predictor: &'a mut Option<Predictor>,
+    predictor: Option<Predictor>,
     /// Where the text so far stands in the word list.
-    phrases: &'a mut TreeState,
-    skip: &'a mut usize,
+    phrases: TreeState,
+    /// Frames the last TDT duration still skips.
+    skip: usize,
 }
 
 /// Encoder output, `stride` frames to a channel.
@@ -863,7 +788,7 @@ fn decode(
     sessions: &mut Sessions,
     shape: &Shape,
     tree: &PhraseTree,
-    carried: &mut Decoding<'_>,
+    carried: &mut Decoding,
     encoded: Encoded<'_>,
     range: std::ops::Range<usize>,
 ) -> Result<Vec<Vec<usize>>, RecognizerError> {
@@ -888,17 +813,17 @@ fn decode(
         let (next, emitted) = tdt_greedy(
             joiner,
             tree,
-            carried.phrases,
+            &mut carried.phrases,
             shape.blank,
             range.len(),
-            carried.skip,
+            &mut carried.skip,
         )?;
         joiner = next;
         emitted
     } else {
-        greedy(&mut joiner, tree, carried.phrases, range.len())?
+        greedy(&mut joiner, tree, &mut carried.phrases, range.len())?
     };
-    *carried.predictor = Some(joiner.predictor);
+    carried.predictor = Some(joiner.predictor);
     Ok(emitted)
 }
 
@@ -1001,39 +926,6 @@ pub struct Encoding {
     count: usize,
 }
 
-/// Runs the buffered encoder on `features` (mel bin major, `window` frames), `valid` of them speech.
-fn encode_window(
-    sessions: &mut Sessions,
-    window: usize,
-    prompt: i64,
-    features: Vec<f32>,
-    valid: usize,
-) -> Result<Encoding, RecognizerError> {
-    let inputs = ort::inputs![
-        Tensor::from_array((dims(&[1, MEL_BINS, window]), features)).map_err(failed)?,
-        Tensor::from_array((dims(&[1]), vec![i64::try_from(valid).unwrap_or(i64::MAX)]))
-            .map_err(failed)?,
-        Tensor::from_array((dims(&[1]), vec![prompt])).map_err(failed)?,
-    ];
-    let outputs = sessions.encoder.run(inputs).map_err(failed)?;
-    let (shape, values) = outputs[0].try_extract_tensor::<f32>().map_err(failed)?;
-    let stride = shape
-        .get(2)
-        .and_then(|n| usize::try_from(*n).ok())
-        .ok_or_else(|| failed("the encoder returned an unexpected shape"))?;
-    let (_, length) = outputs[1].try_extract_tensor::<i64>().map_err(failed)?;
-    let count = length
-        .first()
-        .and_then(|n| usize::try_from(*n).ok())
-        .unwrap_or(0)
-        .min(stride);
-    Ok(Encoding {
-        values: values.to_vec(),
-        stride,
-        count,
-    })
-}
-
 /// The two things a buffered stream needs from the model; ONNX Runtime provides them, and tests a script.
 pub trait Backend: Clone + Send + 'static {
     /// # Errors
@@ -1049,28 +941,23 @@ pub trait Backend: Clone + Send + 'static {
         encoded: &[f32],
         stride: usize,
         range: std::ops::Range<usize>,
-        carried: &mut Decoding<'_>,
+        carried: &mut Decoding,
     ) -> Result<Vec<Vec<usize>>, RecognizerError>;
 }
 
-/// The buffered model on ONNX Runtime.
+/// A buffered or TDT model on ONNX Runtime.
 #[derive(Clone)]
 pub struct OnnxBackend {
     sessions: Arc<Mutex<Sessions>>,
     shape: Arc<Shape>,
     phrases: Arc<PhraseTree>,
-    window: usize,
-    prompt: i64,
+    prompt: Option<i64>,
 }
 
 impl Backend for OnnxBackend {
     fn encode(&mut self, features: Vec<f32>, valid: usize) -> Result<Encoding, RecognizerError> {
         let mut sessions = locked(&self.sessions);
-        if self.shape.tdt {
-            encode_offline(&mut sessions, features, valid)
-        } else {
-            encode_window(&mut sessions, self.window, self.prompt, features, valid)
-        }
+        encode_window(&mut sessions, features, valid, self.prompt)
     }
 
     fn decode(
@@ -1078,7 +965,7 @@ impl Backend for OnnxBackend {
         encoded: &[f32],
         stride: usize,
         range: std::ops::Range<usize>,
-        carried: &mut Decoding<'_>,
+        carried: &mut Decoding,
     ) -> Result<Vec<Vec<usize>>, RecognizerError> {
         let mut sessions = locked(&self.sessions);
         decode(
@@ -1095,17 +982,25 @@ impl Backend for OnnxBackend {
     }
 }
 
-fn encode_offline(
+/// Runs an encoder on `features` (mel bin major), `valid` frames of them speech; `prompt` only for
+/// an encoder that takes one.
+fn encode_window(
     sessions: &mut Sessions,
     features: Vec<f32>,
-    window: usize,
+    valid: usize,
+    prompt: Option<i64>,
 ) -> Result<Encoding, RecognizerError> {
-    let inputs = ort::inputs![
+    let window = features.len() / MEL_BINS;
+    let mut inputs = Vec::from(ort::inputs![
         Tensor::from_array((dims(&[1, MEL_BINS, window]), features)).map_err(failed)?,
-        Tensor::from_array((dims(&[1]), vec![i64::try_from(window).unwrap_or(i64::MAX)]))
+        Tensor::from_array((dims(&[1]), vec![i64::try_from(valid).unwrap_or(i64::MAX)]))
             .map_err(failed)?,
-    ];
-    let outputs = sessions.encoder.run(inputs).map_err(failed)?;
+    ]);
+    if let Some(prompt) = prompt {
+        let prompt = Tensor::from_array((dims(&[1]), vec![prompt])).map_err(failed)?;
+        inputs.push(prompt.into());
+    }
+    let outputs = sessions.encoder.run(&inputs[..]).map_err(failed)?;
     let (shape, values) = outputs[0].try_extract_tensor::<f32>().map_err(failed)?;
     let stride = shape
         .get(2)
@@ -1122,23 +1017,6 @@ fn encode_offline(
         stride,
         count,
     })
-}
-
-#[derive(Clone, Default)]
-struct ReplayState {
-    predictor: Option<Predictor>,
-    tree: TreeState,
-    skip: usize,
-}
-
-impl ReplayState {
-    fn decoding(&mut self) -> Decoding<'_> {
-        Decoding {
-            predictor: &mut self.predictor,
-            phrases: &mut self.tree,
-            skip: &mut self.skip,
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -1161,7 +1039,7 @@ pub struct Replayed<B> {
     prefix: Vec<Vec<usize>>,
     /// The text the last snapshot showed, for a final to keep the words before its own tail.
     shown: Vec<Vec<usize>>,
-    anchor: ReplayState,
+    anchor: Decoding,
     /// Encoder frames committed since the last one that emitted a token.
     quiet: usize,
 }
@@ -1200,7 +1078,7 @@ impl<B: Backend> Replayed<B> {
             pieces,
             prefix: Vec::new(),
             shown: Vec::new(),
-            anchor: ReplayState::default(),
+            anchor: Decoding::default(),
             quiet: 0,
         }
     }
@@ -1243,12 +1121,9 @@ impl<B: Backend> Replayed<B> {
             from
         };
         if cut > from {
-            let committed = self.backend.decode(
-                &heard.values,
-                heard.stride,
-                from..cut,
-                &mut carried.decoding(),
-            )?;
+            let committed =
+                self.backend
+                    .decode(&heard.values, heard.stride, from..cut, &mut carried)?;
             self.quiet = if committed.iter().any(|tokens| !tokens.is_empty()) {
                 0
             } else {
@@ -1264,7 +1139,7 @@ impl<B: Backend> Replayed<B> {
             &heard.values,
             heard.stride,
             cut..heard.count,
-            &mut carried.decoding(),
+            &mut carried,
         )?);
         Ok(all)
     }
@@ -1277,20 +1152,17 @@ impl<B: Backend> Replayed<B> {
     }
 
     /// The whole stretch decoded afresh, and the state after it.
-    fn whole(&mut self, audio: &[f32]) -> Result<(Vec<Vec<usize>>, ReplayState), RecognizerError> {
+    fn whole(&mut self, audio: &[f32]) -> Result<(Vec<Vec<usize>>, Decoding), RecognizerError> {
         let heard = self.hear_padded(audio)?;
-        let mut state = ReplayState::default();
-        let frames = self.backend.decode(
-            &heard.values,
-            heard.stride,
-            0..heard.count,
-            &mut state.decoding(),
-        )?;
+        let mut state = Decoding::default();
+        let frames =
+            self.backend
+                .decode(&heard.values, heard.stride, 0..heard.count, &mut state)?;
         Ok((frames, state))
     }
 
     /// Commits `frames`, a whole stretch decoded into `state`, in place of the committed text.
-    fn adopt(&mut self, frames: &[Vec<usize>], state: ReplayState) {
+    fn adopt(&mut self, frames: &[Vec<usize>], state: Decoding) {
         self.quiet = 0;
         self.prefix = frames.to_vec();
         self.anchor = state;
@@ -1382,7 +1254,7 @@ impl<B: Backend> Replayed<B> {
             &heard.values,
             heard.stride,
             0..heard.count,
-            &mut ReplayState::default().decoding(),
+            &mut Decoding::default(),
         )?;
         if frames.iter().all(Vec::is_empty) {
             return Ok(None);
@@ -1469,7 +1341,7 @@ impl<B: Backend> SnapshotDecoder for Replayed<B> {
     fn next_segment(&mut self) {
         self.prefix.clear();
         self.shown.clear();
-        self.anchor = ReplayState::default();
+        self.anchor = Decoding::default();
         self.quiet = 0;
     }
 }
@@ -1484,8 +1356,7 @@ pub struct Buffered<B> {
     audio: Vec<f32>,
     /// Samples received that do not make a whole step yet.
     waiting: Vec<f32>,
-    predictor: Option<Predictor>,
-    tree: TreeState,
+    decoding: Decoding,
     /// Steps in a row whose new samples were all exactly zero.
     silent_steps: usize,
     /// A stretch of speech ended since the predictor was last made fresh.
@@ -1501,8 +1372,7 @@ impl<B: Backend> Buffered<B> {
             shape,
             audio: Vec::new(),
             waiting: Vec::new(),
-            predictor: None,
-            tree: TreeState::default(),
+            decoding: Decoding::default(),
             silent_steps: 0,
             stretch_ended: false,
             tail: None,
@@ -1548,16 +1418,9 @@ impl<B: Backend> Buffered<B> {
         let encoded: &[f32] = encoded_owned
             .as_deref()
             .map_or(&shape.silence, Vec::as_slice);
-        let emitted = self.backend.decode(
-            encoded,
-            shape.frames,
-            from..to,
-            &mut Decoding {
-                predictor: &mut self.predictor,
-                phrases: &mut self.tree,
-                skip: &mut 0,
-            },
-        )?;
+        let emitted = self
+            .backend
+            .decode(encoded, shape.frames, from..to, &mut self.decoding)?;
         self.tail = encoded_owned
             .filter(|_| to < shape.frames)
             .map(|values| (values, to));
@@ -1589,7 +1452,7 @@ impl<B: Backend> FrameDecoder for Buffered<B> {
             // Long digital silence has pushed everything said before out of the window, and a
             // predictor that still remembers it loses the first words of the next stretch.
             if self.stretch_ended && self.silent_steps >= shape.flush_steps {
-                self.predictor = None;
+                self.decoding.predictor = None;
                 self.silent_steps = 0;
                 self.stretch_ended = false;
             }
@@ -1618,17 +1481,12 @@ impl<B: Backend> FrameDecoder for Buffered<B> {
                 .any(|tokens| !tokens.is_empty()));
         };
         let mut backend = self.backend.clone();
-        let mut predictor = self.predictor.clone();
-        let mut tree = self.tree;
+        let mut decoding = self.decoding.clone();
         let emitted = backend.decode(
             encoded,
             self.shape.frames,
             *from..self.shape.frames,
-            &mut Decoding {
-                predictor: &mut predictor,
-                phrases: &mut tree,
-                skip: &mut 0,
-            },
+            &mut decoding,
         )?;
         Ok(emitted.iter().any(|tokens| !tokens.is_empty()))
     }
@@ -1655,7 +1513,7 @@ impl<B: Backend> FrameDecoder for Buffered<B> {
     }
 
     fn next_segment(&mut self) {
-        self.tree = TreeState::default();
+        self.decoding.phrases = TreeState::default();
         self.stretch_ended = true;
     }
 
@@ -2042,14 +1900,19 @@ mod tests {
                 time: vec![3.0],
                 length: 7,
             },
-            predictor: Some(Predictor {
-                output: vec![0.5],
-                states: [vec![0.1], vec![0.2]],
-            }),
-            phrases: TreeState::default(),
+            decoding: Decoding {
+                predictor: Some(Predictor {
+                    output: vec![0.5],
+                    states: [vec![0.1], vec![0.2]],
+                }),
+                ..Decoding::default()
+            },
         };
         carried.next_segment();
-        let predictor = carried.predictor.expect("the predictor keeps its context");
+        let predictor = carried
+            .decoding
+            .predictor
+            .expect("the predictor keeps its context");
         assert_eq!(predictor.output, [0.5]);
         assert_eq!(predictor.states, [vec![0.1], vec![0.2]]);
         assert_eq!(carried.encoder.channel, [1.0, 2.0]);
@@ -2105,7 +1968,7 @@ mod tests {
             encoded: &[f32],
             stride: usize,
             range: std::ops::Range<usize>,
-            carried: &mut Decoding<'_>,
+            carried: &mut Decoding,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
             assert_eq!(stride, FRAMES);
             self.seen.lock().unwrap().decodes.push(Decode {
@@ -2113,7 +1976,7 @@ mod tests {
                 fresh: carried.predictor.is_none(),
                 channel: encoded[..FRAMES].to_vec(),
             });
-            *carried.predictor = Some(Predictor::default());
+            carried.predictor = Some(Predictor::default());
             Ok(range.map(|frame| vec![frame]).collect())
         }
     }
@@ -2478,11 +2341,11 @@ mod tests {
             _encoded: &[f32],
             _stride: usize,
             range: std::ops::Range<usize>,
-            carried: &mut Decoding<'_>,
+            carried: &mut Decoding,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
             *self.decoded.lock().unwrap() += range.len();
             let at = carried.predictor.as_ref().map_or(0, |p| p.output.len());
-            *carried.predictor = Some(Predictor {
+            carried.predictor = Some(Predictor {
                 output: vec![0.0; at + range.len()],
                 ..Predictor::default()
             });
@@ -2559,7 +2422,7 @@ mod tests {
             _encoded: &[f32],
             _stride: usize,
             range: std::ops::Range<usize>,
-            _carried: &mut Decoding<'_>,
+            _carried: &mut Decoding,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
             let mut frames: Vec<_> = self
                 .frames
@@ -2751,7 +2614,7 @@ mod tests {
             _encoded: &[f32],
             _stride: usize,
             range: std::ops::Range<usize>,
-            _carried: &mut Decoding<'_>,
+            _carried: &mut Decoding,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
             let whole = range.start == 0;
             Ok(range
@@ -2822,7 +2685,7 @@ mod tests {
             _encoded: &[f32],
             _stride: usize,
             range: std::ops::Range<usize>,
-            _carried: &mut Decoding<'_>,
+            _carried: &mut Decoding,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
             let hears = |frame: usize| match (range.start, range.len()) {
                 (0, ..24) => true,
@@ -2890,7 +2753,7 @@ mod tests {
             encoded: &[f32],
             _stride: usize,
             range: std::ops::Range<usize>,
-            carried: &mut Decoding<'_>,
+            carried: &mut Decoding,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
             let predictor = carried.predictor.get_or_insert_with(Predictor::default);
             Ok(range
@@ -2957,7 +2820,7 @@ mod tests {
             encoded: &[f32],
             _stride: usize,
             range: std::ops::Range<usize>,
-            carried: &mut Decoding<'_>,
+            carried: &mut Decoding,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
             let predictor = carried.predictor.get_or_insert_with(Predictor::default);
             Ok(range

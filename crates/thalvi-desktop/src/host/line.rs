@@ -1,14 +1,21 @@
 //! The wire form of the request/reply channel: one JSON line each way, read within a size bound.
 
 use std::io::{BufReader, Read};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
+
+use super::HostError;
 
 /// The longest request the running app reads: room for 1,000 replacements of the greatest length.
 pub const MAX_REQUEST: usize = 2 * 1024 * 1024;
 
 /// The longest reply a client reads.
 pub const MAX_REPLY: usize = 1024 * 1024;
+
+/// How many requests are answered at once; a client past it is told to try again.
+pub(super) const MAX_CONNECTIONS: usize = 8;
 
 /// Why a line could not be read.
 #[derive(Debug, PartialEq, Eq)]
@@ -46,6 +53,53 @@ pub fn read_line(reader: impl Read, max: usize) -> Result<Option<String>, LineEr
     String::from_utf8(line)
         .map(Some)
         .map_err(|_| LineError::NotText)
+}
+
+/// Answers what was read of a request; `None` when nothing was sent, or reading failed.
+pub(super) fn answer(
+    read: &Result<Option<String>, LineError>,
+    handler: impl Fn(&str) -> String,
+) -> Option<String> {
+    match read {
+        Ok(Some(request)) => Some(handler(request)),
+        Ok(None) | Err(LineError::Io(_)) => None,
+        Err(LineError::TooLong) => Some(refusal("That request is too long.")),
+        Err(LineError::NotText) => Some(refusal("That request is not text.")),
+    }
+}
+
+/// The app's reply as a client read it.
+pub(super) fn reply(read: Result<Option<String>, LineError>) -> Result<String, HostError> {
+    let failed = match read {
+        Ok(Some(reply)) if !reply.is_empty() => return Ok(reply),
+        // The connection ended without an answer at all.
+        Ok(_) => "Thalvi closed the connection without answering.".to_owned(),
+        Err(LineError::Io(kind)) => {
+            format!("Thalvi did not answer: {}.", std::io::Error::from(kind))
+        }
+        Err(_) => "Thalvi answered with something that is not a reply.".to_owned(),
+    };
+    Err(HostError::Unsupported(failed))
+}
+
+/// One of the requests answered at once, given back when dropped.
+pub(super) struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    /// `None` when all are taken.
+    pub(super) fn take(busy: &Arc<AtomicUsize>) -> Option<Self> {
+        if busy.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            busy.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Self(Arc::clone(busy)))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// The reply to a request that never reached a command.

@@ -84,7 +84,7 @@ fn run(spoken: &[(usize, usize)], ghost: bool, frames: usize) -> Vec<(usize, Rec
     (0..frames)
         .flat_map(|at| {
             segments
-                .accept(&frame)
+                .accept(&[frame])
                 .expect("frame is accepted")
                 .into_iter()
                 .map(move |event| (at, event))
@@ -149,7 +149,7 @@ fn end_input_flushes_words_held_in_the_look_ahead_without_trailing_silence() {
     };
     let mut segments = Segments::new(fake, pieces, ENDPOINT, LOOKAHEAD);
     let frame: Frame = [0; FRAME_SAMPLES];
-    assert_eq!(segments.accept(&frame).expect("frame is accepted"), []);
+    assert_eq!(segments.accept(&[frame]).expect("frame is accepted"), []);
     assert_eq!(
         segments.end_input().expect("end flushes look-ahead"),
         [RecognizerEvent::Final("one".to_owned())]
@@ -219,7 +219,7 @@ fn finish_batch_and_endpoint_checks_use_the_decoders_single_pass_hooks() {
     let frame: Frame = [0; FRAME_SAMPLES];
     let mut saw_final = Vec::new();
     for _ in 0..4 {
-        saw_final.extend(segments.accept(&frame).expect("frame"));
+        saw_final.extend(segments.accept(&[frame]).expect("frame"));
     }
     assert!(saw_final.contains(&RecognizerEvent::Final("one".to_owned())));
     assert_eq!(pending_checks.load(Ordering::SeqCst), 1);
