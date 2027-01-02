@@ -107,6 +107,8 @@ pub struct PortalKeys {
     priv wish: KeyWish = .Restore
     /// What to press for the rows that were left out, because the user has not granted them. Empty before the first grant of all.
     priv missing: Vec<str> = []
+    /// The rows that GNOME had no key for when it last told. The user may have taken them away there, and then it asks for them anew.
+    priv taken: Vec<str> = []
     /// Whether the user knows of them.
     priv missing_told: bool = false
     /// The rows changed while the user is asked. A second dialog would lie on the first, which nobody can close, so it has to wait.
@@ -293,6 +295,7 @@ priv fn PortalKeys.follow(mut p: PortalKeys) needs { KeySys, Recording, std.sys.
             for line in text.lines() { if line.starts_with("${b.id()}\t") { key = trigger_label(line[b.id().len() + 1..line.len()]) } }
             rows.push(LiveKey { id: b.id(), key })
         }
+        p.taken = [r.id.clone() for r in rows if r.key.is_empty()]
         p.take_rows(rows)
         // What was wrong before is over, if nobody was told yet.
         p.trouble = .None
@@ -314,8 +317,11 @@ priv fn PortalKeys.follow(mut p: PortalKeys) needs { KeySys, Recording, std.sys.
     metric(.HostCall, outcome, .Some(std.sys.Clock.now() - p.asked_at), [("call", .Word(if asked { "shortcuts_bind" } else { "shortcuts_session" }))])
     if !text.is_empty() { std.sys.Stdio.eprintln("GNOME's portal: $text.") }
     p.stand = LiveKeys { stand: "failed", why: why.clone() }
-    // The user took the keys away in GNOME, which then asked at the start, and refused. The next start must not ask once more.
-    if stand is .Refused && p.wish == .Restore { try { std.sys.Fs.remove(p.record)? } catch { _ => () } }
+    // The user took keys away in GNOME and has now refused them. Nothing must ask for those once more, nor the next start.
+    if stand is .Refused {
+        let kept = if p.wish == .Restore { [] } else { [id.clone() for id in p.known() if !p.taken.contains(id)] }
+        try { if kept.is_empty() { std.sys.Fs.remove(p.record)? } else { std.sys.Fs.write_atomic(p.record, std.bytes.of_str(std.text.join(kept, "\n")))? } } catch { _ => () }
+    }
     if p.outdated && !(stand is .Gone | .NotReady) { p.ask(.Changed); return }
     let known = p.known()
     let some_known = p.binds.any({ b => known.contains(b.id()) })

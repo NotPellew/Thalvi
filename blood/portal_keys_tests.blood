@@ -119,6 +119,34 @@ test "the user is asked once, a start asks only for what was granted, and change
     }
 }
 
+test "keys that the user took away in GNOME are asked for once, and a closed dialog costs no other" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, TraySys, Control.Live, Recording.Off, FakePortal.Script } {
+        let asks = "dictate-hold-F9\tDictate: Hold\tF9\naudio-hold-F10\tRecord audio: Hold\tF10"
+        // (what GNOME still has, what is asked for after the dialog was closed)
+        let cases: [(str, Vec<str>); 3] = [
+            ("", []), ("dictate-hold-F9\t\naudio-hold-F10\tPress F10\n", ["audio-hold-F10\tRecord audio: Hold\tF10"]), ("dictate-hold-F9\tPress F9\naudio-hold-F10\tPress F10\n", [asks.clone()])
+        ]
+        for (left, again) in cases {
+            let rows = keys_from_settings("{}", false)?
+            let keys = Keys.open(rows, "/d")
+            defer Keys.close(move keys)
+            keys.set_up()
+            FakePortal.answer(3, "dictate-hold-F9\tPress F9\naudio-hold-F10\tPress F10\n")
+            let _ = keys.look()
+            FakePortal.answer(3, left)
+            let _ = keys.look()
+            keys.set_up()
+            let _ = FakePortal.asked()
+            FakePortal.answer(4, "")
+            let _ = keys.look()
+            std.test.assert_eq(left, FakePortal.asked(), again)
+            let next = Keys.open(rows, "/d")
+            defer Keys.close(move next)
+            std.test.assert_eq("the next start", FakePortal.asked(), if again.is_empty() { ["stop"] } else { again })
+        }
+    }
+}
+
 test "without keys the user hears why, in the settings after asking for them and on the overlay after a start" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, TraySys, Control.Live, Recording.Off, FakePortal.Script } {
         std.sys.Fs.make_dir_all("/d")?
