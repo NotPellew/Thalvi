@@ -328,6 +328,37 @@ test "only a desktop that hides the app in front says that replacements for one 
     assert warned == [false, true]
 }
 
+/// A page as texts: each title, what stands below it, and its warning.
+priv fn rows_of(s: App, page: str, gnome: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for group in build_page(s, page, gnome).groups { for item in group.items { if item is .Row { row } { out.push("${row.id}: ${std.text.join(row.hints, " ")} ${row.warning}") } } }
+    out
+}
+
+test "on GNOME each key shows what GNOME gave it and what else has it, and the user can have GNOME asked" {
+    let (shown, said, other) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now, Secrets.Test } {
+        let r = Rig.open(r#"{"keys":[{"action":"dictate","mode":"hold","key":"Alt+KeyZ"},{"action":"audio","mode":"hold","key":"F10"}]}"#, "listening")?
+        let shown: Vec<str> = []
+        // (what the helper tells, what the page says about GNOME's part)
+        for (state, about) in [
+            (r#"{"running": false}"#, "Start Thalvi first"), (r#"{"running": true, "status": {"keys": {"stand": "not_set_up"}}}"#, "asks you once"),
+            (r#"{"running": true, "status": {"keys": {"stand": "asking"}}}"#, "Choose Add"), (r#"{"running": true, "status": {"keys": {"stand": "failed", "why": "Closed without Add."}}}"#, "Closed without Add."),
+            (r#"{"running": true, "status": {"keys": {"stand": "granted", "rows": [{"id": "dictate-hold-Alt+KeyZ", "key": "F7", "note": "Thalvi has it too."}, {"id": "audio-hold-F10", "key": "", "note": ""}]}}}"#, "GNOME holds these keys"),
+        ] {
+            r.told("watch", state)
+            let page = rows_of(r.s, "listening", true)
+            assert page.any({ row => row.starts_with("keys.gnome:") && row.contains(about) })
+            for i in 0u64..2 { let (key, given) = r.s.live.gnome_key(items_at(r.s.store.used, ["keys"])[i]); shown.push("$key $given") }
+        }
+        assert rows_of(r.s, "listening", true).any({ row => row.starts_with("keys.0:") && row.contains("Thalvi has it too.") })
+        let _ = FakeHelper.said()
+        r.send(.Act { act: .SetUpKeys })
+        (shown, FakeHelper.said(), rows_of(r.s, "listening", false))
+    }
+    assert said == ["watch: keys"] && !other.any({ row => row.contains("GNOME") || row.contains("Thalvi has it too.") })
+    assert shown[0] == "Alt+Z not set up" && shown[8] == "F7 set in GNOME" && shown[9] == "No key set one in GNOME"
+}
+
 test "a number is saved when its field is left, and a refused one stays to be put right" {
     let (refused, reason, saved) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now, Secrets.Test } {
         let r = Rig.open(r#"{"history":{"limit":20}}"#, "history")?

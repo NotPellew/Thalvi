@@ -91,6 +91,7 @@ pub enum Act {
     AddStyle
     RemoveKey { at: u64 }
     RestoreKeys
+    SetUpKeys
     ClearWritingKey
     RestorePrompt
     EditServer { at: Option<u64>, kind: str }
@@ -830,6 +831,7 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
             if s.save("keys.$i", [removal(at("keys.$i"))]) { s.forget_drafts("keys."); s.fold("keys.$i") }
         }
         .RestoreKeys => if s.save("keys.new", [set_to(["keys"], default_keys())]) { s.forget_drafts("keys.") }
+        .SetUpKeys => Helper.send("watch", "keys")
         .ClearWritingKey => {
             s.writing_key = Secret {}
             let _ = s.save("writing.api_key", [removal(at("writing.api_key")), removal(at("writing.key"))])
