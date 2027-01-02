@@ -229,12 +229,22 @@ priv fn tell_ignored(ignored: [IgnoredSetting]) needs { Control, StartSys, std.s
 }
 
 /// Tells the user that another model stands in for the chosen one.
-priv fn tell_missing(missing: Option<SpeechModel>) needs { Control, StartSys, std.sys.Stdio } {
+priv fn tell_missing(missing: Option<SpeechModel>, data: str) needs { Control, StartSys, std.sys.Fs, std.sys.Stdio } {
     let .Some(model) = missing else { return }
-    let notice = stand_in_notice(model)
+    let notice = stand_in_notice(model, data)
     std.sys.Stdio.eprintln(notice)
     StartSys.start_notice("${model.title()} is not downloaded", notice)
     Control.blame(notice, "")
+}
+
+/// Whether the files of the chosen Whisper are gone, as last seen.
+pub struct WhisperWatch { gone: bool }
+
+/// Whether they have come or gone since, as those of a damaged helper do. It says so once, also when the settings cannot be read then.
+pub fn WhisperWatch.moved(mut w: WhisperWatch, missing: Option<SpeechModel>, chosen: Recognizer, data: str) -> bool needs { std.sys.Fs } {
+    let before = w.gone
+    w.gone = if missing is .Some(model) { !model.is_there(.None, data) } else { chosen.missing_whisper(data) is .Some(_) }
+    w.gone != before
 }
 
 /// How long after a failed download the next try starts: the network may not be up yet after a login.
@@ -427,7 +437,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let ignored = read.ignored.clone()
     tell_ignored(ignored)
     let missing = read.missing.clone()
-    tell_missing(missing)
+    tell_missing(missing, file.data)
+    let whisper = WhisperWatch { gone: missing is .Some(_) }
     let strange = strange_settings(desktop)
     let settings = read.settings.clone()
     Recording.choose(settings.recordings)
@@ -618,8 +629,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             let own_now = modified(own_path)
             let answered = asking && unlocked.try_recv() is .Ok(_)
             if answered { asking = false }
-            // Whisper has come, or it has gone, as a damaged helper does.
-            let moved = missing is .Some(model) && model.is_there(.None, file.data) || settings.recognizer.missing_whisper(file.data) is .Some(_)
+            let moved = whisper.moved(missing, settings.recognizer, file.data)
             if now != stamp || words_now != words_stamp || own_now != own_stamp || answered && locked || moved {
                 stamp = now
                 words_stamp = words_now
@@ -636,8 +646,9 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                     }
                     if read.missing != missing {
                         missing = read.missing.clone()
-                        tell_missing(missing)
+                        tell_missing(missing, file.data)
                     }
+                    whisper.gone = missing is .Some(_)
                     strange = strange_settings(desktop)
                     locked = read.unread
                     // Once is enough: the user may have closed the question on purpose.

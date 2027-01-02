@@ -150,7 +150,7 @@ pub fn main() -> u8 {
                 let (recognizer, ignored) = recognizer_at(settings_path())?
                 if !ignored.is_empty() { std.sys.Stdio.eprintln(ignored_notice(ignored)) }
                 if recognizer.missing_whisper(data_folder()) is .Some(missing) {
-                    std.sys.Stdio.eprintln(stand_in_notice(missing))
+                    std.sys.Stdio.eprintln(stand_in_notice(missing, data_folder()))
                     recognizer = recognizer.stand_in()
                 }
                 let .Local(chosen) = recognizer else {

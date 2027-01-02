@@ -200,7 +200,7 @@ priv fn models_folder(data: str) -> str { std.path.join(data, "models") }
 @derive(Copy, Eq)
 priv enum Stored { Missing, Intact, Damaged }
 
-priv fn ModelFile.contents(f: ModelFile) -> Contents { if f.unpacked is .Some(c) { Contents { size: c.size, sha256: c.sha256.clone() } } else { Contents { size: f.size, sha256: f.sha256.clone() } } }
+pub fn ModelFile.contents(f: ModelFile) -> Contents { if f.unpacked is .Some(c) { Contents { size: c.size, sha256: c.sha256.clone() } } else { Contents { size: f.size, sha256: f.sha256.clone() } } }
 
 /// A file is intact when it has the pinned size. Its hash was checked as it was downloaded; hashing on every load is slow,
 /// so that waits until one fails: see `remove_damaged`.

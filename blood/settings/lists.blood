@@ -438,7 +438,7 @@ priv fn recognizers(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
         let kind = text_at(entries[i], ["kind"], "")
         let model = text_at(entries[i], ["model"], "nemotron_160ms")
         let how = if kind == "on_device" { model_title(model) } else { arrives(kind) }
-        if kind == "on_device" && model.starts_with("whisper_turbo_") && s.live.stand("speech $model") is .Missing | .Fetching { .. } { how.push(" · TinyASR until it is downloaded") }
+        if kind == "on_device" && model.starts_with("whisper_turbo_") && s.live.stand("speech tinyasr") is .Ready && s.live.stand("speech $model") is .Missing | .Fetching { .. } { how.push(" · TinyASR until it is downloaded") }
         let st = v.style(ui.Style { radius: 6.0, bg: .Some(f.p.info) })
         v.col("next", ui.Box { h: .Hug, style: st, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
             v.row("line", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>

@@ -12,6 +12,9 @@ priv struct Play {
     starts: Vec<str> = []
     /// The fields of each request.
     asked: Vec<str> = []
+    /// Whether another program keeps this one from reading it, and whether it is another than the pinned one.
+    busy: bool = false
+    changed: bool = false
 }
 
 priv service FakeWhisper {
@@ -35,7 +38,11 @@ priv layer FakeWhisper.Script: WhisperHelper, FakeWhisper needs { std.sys.Net } 
     defer drop_sockets(move client)
     let heard: std.sync.Mutex<std.bytes.Bytes> = nothing_said()
     defer drop_said(move heard)
-    fn intact(program: str, sha256: str) -> bool { true }
+    fn intact(program: str, sha256: str) -> bool fails { std.sys.IoError } {
+        let (busy, changed) = std.sync.Shared.with_mutex(state) { mut s => (s.busy, s.changed) }
+        if busy { fail std.sys.IoError { kind: .WouldBlock, path: program.clone() } }
+        !changed
+    }
     fn start(program: str, args: Vec<str>) -> u16 fails { NotStarted } {
         let fd = try { std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})? } catch { _ => fail NotStarted { code: 1 } }
         let port = try { std.sys.Net.set_nonblocking(fd, true)?; std.sys.Net.local_port(fd)? } catch { _ => 0u16 }
@@ -112,7 +119,7 @@ priv fn hollow(files: [ModelFile], data: str) needs { std.sys.Fs } fails { std.s
         std.sys.Fs.make_dir_all(std.path.parent(f.path(data)) ?? data)?
         let file = std.sys.Fs.open(f.path(data), .ReadWriteCreateTrunc)?
         defer std.sys.Fs.close_quiet(move file)
-        std.sys.Fs.truncate(file, f.size)?
+        std.sys.Fs.truncate(file, f.contents().size)?
     }
 }
 
@@ -130,6 +137,10 @@ test "the helper says where it runs, or why it does not start" {
             ("no Vulkan", .Vulkan, .None, Play {}, "Vulkan, which comes with the driver of a graphics card, was not found. Choose Whisper Turbo · CPU in the settings", 0)
             ("no card", .Vulkan, .Some([]), Play {}, "no GPU was found that Vulkan can use. Choose Whisper Turbo · CPU in the settings", 0)
             ("a card the helper passes over", .Vulkan, card.clone(), Play { answers: [WARMED], says: "whisper_backend_init_gpu: no GPU found\n" }, "no GPU was found that Vulkan can use. Choose Whisper Turbo · CPU in the settings", 1)
+            ("read by another program", .Cpu, .None, Play { busy: true }, "the Whisper helper could not be read: another program uses it", 0)
+            // Only this one goes, and the other cases still find theirs.
+            ("another program", .Cpu, .None, Play { changed: true }, "the Whisper helper is damaged or another version. Download Whisper Turbo · CPU again in the settings", 0)
+            ("gone after that", .Cpu, .None, Play {}, "the speech model Whisper Turbo · CPU is missing or damaged. Download it in the settings", 0)
             ("first request fails", .Vulkan, card, Play { answers: ["HTTP/1.1 500 No\r\nContent-Length: 0\r\n\r\n"] }, "the Whisper helper started, but for its first request it answered HTTP 500", 1)
         ]
         for (name, on, cards, play, expected, starts) in cases {
@@ -296,6 +307,9 @@ test "nobody else gets the helper's port while it loads or after it ended" {
         WhisperHelper.stop()
         assert is_free(taken)
         assert try { let _ = WhisperHelper.start("/no/such/program", [])?; false } catch { NotStarted { .. } => true }
+        // One that cannot be read is not taken for another one.
+        assert try { let _ = WhisperHelper.intact("/no/such/program", "")?; false } catch { std.sys.IoError { .. } => true }
+        assert !WhisperHelper.intact(slow, "")?
     }
 }
 
@@ -310,8 +324,18 @@ test "TinyASR stands in for Whisper until that is downloaded" {
         assert before.settings.recognizer.local() == .Some(LocalSettings { model: .TinyAsr, phrases: ["Anna"] }) && before.missing == .Some(whisper.clone())
         // The rest of these settings counts.
         assert before.settings.unload_ms == .Some(300_000) && before.ignored.is_empty()
+        assert stand_in_notice(whisper, dir.path()).starts_with("Neither Whisper Turbo · CPU nor TinyASR")
+        hollow(SpeechModel.TinyAsr.files(), dir.path())?
+        assert stand_in_notice(whisper, dir.path()).starts_with("Whisper Turbo · CPU is not downloaded yet, so TinyASR hears")
+        let watch = WhisperWatch { gone: true }
+        assert !watch.moved(before.missing, before.settings.recognizer, dir.path())
         pretend_installed(dir.path())?
         let after = file.understand(desktop, "", [])?
-        assert after.settings.recognizer.local() == .Some(LocalSettings { model: whisper, phrases: ["Anna"] }) && after.missing is .None
+        assert after.settings.recognizer.local() == .Some(LocalSettings { model: whisper.clone(), phrases: ["Anna"] }) && after.missing is .None
+        assert watch.moved(before.missing, before.settings.recognizer, dir.path())
+        // They go while the settings cannot be read: that is tried once, not at every look.
+        std.sys.Fs.remove_tree(helper_runtime(.Cpu, dir.path()).folder)?
+        assert watch.moved(after.missing, after.settings.recognizer, dir.path())
+        assert !watch.moved(after.missing, after.settings.recognizer, dir.path())
     }
 }

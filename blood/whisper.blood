@@ -60,7 +60,7 @@ pub struct NotStarted { code: i32 }
 /// The helper, as the rest sees it. Tests stand in for it here.
 pub shareable service WhisperHelper {
     /// Whether `program` is the pinned one.
-    fn intact(program: str, sha256: str) -> bool;
+    fn intact(program: str, sha256: str) -> bool fails { std.sys.IoError };
     /// Starts the one helper and returns its port, which no other program gets until `stop`. It ends with this program, however that ends.
     fn start(program: str, args: Vec<str>) -> u16 fails { NotStarted };
     /// What it has written so far. It waits with its work when nobody takes that from it.
@@ -94,7 +94,7 @@ pub layer WhisperHelper.Live: WhisperHelper needs { ServeSys, Network, std.sys.F
     defer drop_helper(move held)
     let words: std.sync.Mutex<std.bytes.Bytes> = nothing_said()
     defer drop_said(move words)
-    fn intact(program: str, sha256: str) -> bool { try { hex(std.crypto.sha256(std.sys.Fs.read(program)?)) == sha256 } catch { _ => false } }
+    fn intact(program: str, sha256: str) -> bool fails { std.sys.IoError } { hex(std.crypto.sha256(std.sys.Fs.read(program)?)) == sha256 }
     fn start(program: str, args: Vec<str>) -> u16 fails { NotStarted } {
         let line = std.bytes.Bytes.new()
         for arg in args { line.push_str(arg); line.push_str("\0") }
@@ -171,7 +171,11 @@ pub fn WhisperModel.load(on: WhisperBackend, data: str, phrases: [str], over: ||
     let helper = helper_runtime(on, data)
     if !model.is_there(.None, data) { fail missing_model(model.title()) }
     let program = std.path.join(helper.folder, helper.main)
-    if !WhisperHelper.intact(program, program_hash(on)) {
+    let intact = try { WhisperHelper.intact(program, program_hash(on))? } catch {
+        // It may be whole, such as while a virus scanner holds it.
+        std.sys.IoError { kind, path } => fail SpeechError { reason: "the Whisper helper could not be read: ${file_trouble(std.sys.IoError { kind, path })}" }
+    }
+    if !intact {
         // Then the settings offer the download again.
         std.sys.Fs.remove_tree(helper.folder) ?? ()
         fail SpeechError { reason: "the Whisper helper is damaged or another version. Download ${model.title()} again in the settings" }

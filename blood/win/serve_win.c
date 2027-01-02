@@ -100,11 +100,13 @@ int32_t thalvi_serve_start(const char *program, size_t program_length, const cha
     h->port = hold(port);
     bool listed = false;
     bool ok = h->port != INVALID_SOCKET && line && start.lpAttributeList && (h->job = CreateJobObjectW(nullptr, nullptr)) &&
-              SetInformationJobObject(h->job, JobObjectExtendedLimitInformation, &limits, sizeof limits) && CreatePipe(&given[0], &input, &inherited, 4096) &&
-              CreatePipe(&h->errors, &given[1], &inherited, 65536) &&
+              SetInformationJobObject(h->job, JobObjectExtendedLimitInformation, &limits, sizeof limits) && CreatePipe(&given[0], &input, nullptr, 4096) &&
+              CreatePipe(&h->errors, &given[1], nullptr, 65536) &&
+              // Only the helper's ends: no program gets this one's.
+              SetHandleInformation(given[0], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) && SetHandleInformation(given[1], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) &&
               (given[2] = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherited, OPEN_EXISTING, 0, nullptr)) != INVALID_HANDLE_VALUE &&
               (listed = InitializeProcThreadAttributeList(start.lpAttributeList, 1, 0, &room)) &&
-              // Nothing else that happens to be inheritable goes to it, such as this program's ends of the pipes.
+              // Nothing else that happens to be inheritable goes to it.
               UpdateProcThreadAttribute(start.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, given, sizeof given, nullptr, nullptr);
     if (ok) {
         start.StartupInfo.hStdInput = given[0];
