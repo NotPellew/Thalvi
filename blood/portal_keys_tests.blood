@@ -2,7 +2,8 @@ namespace thalvi
 
 /// What the portal of a test has to say, and what it was asked.
 priv struct PortalScript {
-    events: Vec<(i32, u64)> = []
+    /// Each with GNOME's clock and when it comes on ours.
+    events: Vec<(i32, u64, u64)> = []
     stand: i32 = 1
     text: str = ""
     notes: str = ""
@@ -15,20 +16,25 @@ pub service FakePortal {
     fn answer(stand: i32, text: str);
     /// Reports an event, for a key with the time on GNOME's clock.
     fn report(event: i32, clock: u64);
+    /// The same, so many milliseconds from now.
+    fn report_in(ms: u64, event: i32, clock: u64);
     fn note(notes: str);
+    fn note_in(ms: u64, notes: str);
     /// What was asked for since the last call; "stop" for giving up the keys.
     fn asked() -> Vec<str>;
 }
 
-layer FakePortal.Script: KeySys, FakePortal {
+/// `stand` 0 is a desktop that gives keys without asking.
+layer FakePortal.Script: KeySys, FakePortal needs { std.sys.Clock } {
     let state: std.sync.Shared<std.sync.Mutex<PortalScript>> = std.sync.Shared.new_mutex(PortalScript {})
-    fn key_add(modifiers: u32, scan: u32, hold: u32) { }
-    fn key_start() -> i32 { 1 }
-    fn key_refused(row: u32) -> i32 { 2 }
+    fn key_add(modifiers: u32, scan: u32, hold: u32) { std.sync.Shared.with_mutex(state) { mut s => s.asked.push("add $modifiers $scan") } }
+    fn key_start() -> i32 { std.sync.Shared.with_mutex(state) { mut s => if s.stand == 0 { 0 } else { 1 } } }
+    fn key_refused(row: u32) -> i32 { std.sync.Shared.with_mutex(state) { mut s => if s.stand == 0 { 0 } else { 2 } } }
     fn key_next() -> i32 {
+        let now = std.sys.Clock.now()
         std.sync.Shared.with_mutex(state) { mut s =>
-            if s.events.is_empty() { return 0 }
-            let (event, clock) = s.events[0]
+            if s.events.is_empty() || s.events[0].2 > now { return 0 }
+            let (event, clock, _) = s.events[0]
             s.events = s.events.view_of()[1..s.events.len()].to_vec()
             s.clock = clock
             event
@@ -37,7 +43,7 @@ layer FakePortal.Script: KeySys, FakePortal {
     fn key_list(on: i32) -> i32 { 1 }
     fn key_age() -> i32 { 0 }
     fn key_entered(window: u64) -> i32 { -1 }
-    fn key_stop() { std.sync.Shared.with_mutex(state) { mut s => s.stand = 1; s.asked.push("stop") } }
+    fn key_stop() { std.sync.Shared.with_mutex(state) { mut s => if s.stand != 0 { s.stand = 1 }; s.asked.push("stop") } }
     fn key_ask(rows: [u8]) { std.sync.Shared.with_mutex(state) { mut s => s.stand = 2; s.events = []; s.asked.push(std.text.from_utf8_lossy(rows)) } }
     fn key_grant(mut out: [u8], mut length: u64) -> i32 {
         std.sync.Shared.with_mutex(state) { mut s =>
@@ -50,9 +56,11 @@ layer FakePortal.Script: KeySys, FakePortal {
         std.sync.Shared.with_mutex(state) { mut s => for i in 0..s.notes.len() { out[i] = s.notes.byte(i) }; s.notes.len() }
     }
     fn key_clock() -> u64 { std.sync.Shared.with_mutex(state) { mut s => s.clock } }
-    fn answer(stand: i32, text: str) { std.sync.Shared.with_mutex(state) { mut s => s.stand = stand; s.text = text.clone(); s.events.push((1_001, 0)) } }
-    fn report(event: i32, clock: u64) { std.sync.Shared.with_mutex(state) { mut s => s.events.push((event, clock)) } }
-    fn note(notes: str) { std.sync.Shared.with_mutex(state) { mut s => s.notes = notes.clone(); s.events.push((1_002, 0)) } }
+    fn answer(stand: i32, text: str) { std.sync.Shared.with_mutex(state) { mut s => s.stand = stand; s.text = text.clone(); s.events.push((1_001, 0, 0)) } }
+    fn report(event: i32, clock: u64) { std.sync.Shared.with_mutex(state) { mut s => s.events.push((event, clock, 0)) } }
+    fn report_in(ms: u64, event: i32, clock: u64) { let at = std.sys.Clock.now() + ms * 1_000_000; std.sync.Shared.with_mutex(state) { mut s => s.events.push((event, clock, at)) } }
+    fn note(notes: str) { std.sync.Shared.with_mutex(state) { mut s => s.notes = notes.clone(); s.events.push((1_002, 0, 0)) } }
+    fn note_in(ms: u64, notes: str) { let at = std.sys.Clock.now() + ms * 1_000_000; std.sync.Shared.with_mutex(state) { mut s => s.notes = notes.clone(); s.events.push((1_002, 0, at)) } }
     fn asked() -> Vec<str> { std.sync.Shared.with_mutex(state) { mut s => let out = s.asked.clone(); s.asked = []; out } }
 }
 
@@ -88,10 +96,25 @@ test "the user is asked once, a start asks only for what was granted, and change
         let _ = keys.look()
         assert keys.live() == LiveKeys { stand: "granted", rows: [LiveKey { id: "dictate-hold-F9", key: "F9" }] }
         assert keys.hint() == "Hold F9 and speak, or tap it and speak." && !keys.keyless()
-        for (wanted, stand) in [(rows[0..1], "asking"), (rows[0..2], "not_set_up")] {
+        // A dialog for a new row that is closed costs no other key.
+        keys.change([rows[1].clone(), rows[0].clone()])
+        FakePortal.answer(4, "")
+        let _ = keys.look()
+        assert FakePortal.asked() == ["write-toggle-Ctrl+Win+F7\tWrite: Toggle\tCTRL+LOGO+F7\ndictate-hold-F9\tDictate: Hold\tF9", "dictate-hold-F9\tDictate: Hold\tF9"]
+        FakePortal.answer(3, "dictate-hold-F9\tPress F9\n")
+        FakePortal.report(1, 100)
+        assert keys.look() == ["dictate down"]
+        assert keys.live().why == "GNOME has not given Thalvi Ctrl+Super+F7 yet." && keys.trouble() is .None
+        // Neither does a row that changed while the program was off, but then nobody was asked.
+        let lacks = "GNOME has not given Thalvi Ctrl+Super+F7 yet. Set the keys up in"
+        for (wanted, asked, told) in [(rows[0..1], "dictate-hold-F9\tDictate: Hold\tF9", ""), (rows[0..2], "dictate-hold-F9\tDictate: Hold\tF9", lacks.clone()), (rows[1..2], "stop", lacks)] {
+            let _ = FakePortal.asked()
             let next = Keys.open(wanted, "/d")
             defer Keys.close(move next)
-            assert next.live().stand == stand
+            assert FakePortal.asked() == [asked.clone()]
+            if asked != "stop" { FakePortal.answer(3, "dictate-hold-F9\tPress F9\n"); let _ = next.look() }
+            let heard = next.trouble() ?? ""
+            assert heard.starts_with(told) && heard.is_empty() == told.is_empty()
         }
     }
 }
@@ -233,5 +256,20 @@ test "a key that the user changed in GNOME or that something else has is shown, 
 test "a suggested key is written as the portal reads it" {
     for (name, written) in [("F9", "F9"), ("Alt+KeyZ", "ALT+z"), ("Ctrl+Shift+Digit1", "CTRL+SHIFT+1"), ("Win+Space", "LOGO+space"), ("AltRight", "")] {
         std.test.assert_eq(name, keys_from_settings("{\"keys\": [{\"action\": \"dictate\", \"mode\": \"hold\", \"key\": \"$name\"}]}", false)?[0].trigger(), written)
+    }
+}
+
+test "changed rows take the place of the old ones at once where the desktop gives keys without asking" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, TraySys, Control.Live, Recording.Off, FakePortal.Script } {
+        let rows = keys_from_settings(ROWS, false)?
+        FakePortal.answer(0, "")
+        let keys = Keys.open(rows[0..1], "/d")
+        defer Keys.close(move keys)
+        let _ = keys.look()
+        assert FakePortal.asked() == ["add 0 67"]
+        keys.change([rows[2].clone(), rows[0].clone()])
+        assert FakePortal.asked() == ["stop", "add 0 66", "add 0 67"] && keys.live() == LiveKeys {} && !keys.keyless()
+        for event in [1i32, -1, 2] { FakePortal.report(event, 0) }
+        assert keys.look() == ["paste_last down", "paste_last up", "dictate down"] && keys.trouble() is .None
     }
 }

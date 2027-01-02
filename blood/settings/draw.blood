@@ -278,7 +278,7 @@ priv fn draw_control(s: App, mut v: ui.View<Msg>, f: Frame, row: Row, w: f32, ri
         .GnomeKeys => {
             let stand = text_at(s.live.news, at("status.keys.stand"), "")
             if stand == "asking" { badge(mut v, f, "asking", "GNOME is asking", false) }
-                else if stand != "granted" { button(mut v, f, "set up", "Set up keys in GNOME…", .Soft, s.live.running, .Act { act: .SetUpKeys }) }
+                else if stand != "granted" || !text_at(s.live.news, at("status.keys.why"), "").is_empty() { button(mut v, f, "set up", "Set up keys in GNOME…", .Soft, s.live.running, .Act { act: .SetUpKeys }) }
         }
         .ControlKey => {
             if s.recording != id { label(mut v, "name", key_label(text_at(used, at(id), default_control_key())), f.p.text, font(13.0, ui.FACE_MONO)) }
