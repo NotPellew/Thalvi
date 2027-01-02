@@ -102,6 +102,9 @@ pub fn LoadedModel.hear(m: LoadedModel, mut d: Dictation, pcm: [i16], ends: bool
     events
 }
 
+/// Whether it can still hear. What runs in a program of its own may have ended.
+pub fn LoadedModel.is_alive(m: LoadedModel) -> bool needs { WhisperHelper } { if m is .Whisper(model) { model.is_alive() } else { true } }
+
 /// Reads all of a dictation so far, with a model that hears one only as a whole.
 pub fn LoadedModel.read(m: LoadedModel, mut d: Dictation, pcm: [i16], last: bool, turn: || -> bool) -> WhisperRead needs { WhisperHelper, Network, Recording } fails { SpeechError } {
     if m is .Whisper(model) && d.whisper.take() is .Some(going) {
@@ -109,5 +112,5 @@ pub fn LoadedModel.read(m: LoadedModel, mut d: Dictation, pcm: [i16], last: bool
         d.whisper = .Some(move going)
         return read
     }
-    .Nothing
+    .GivenUp
 }

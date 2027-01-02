@@ -220,6 +220,8 @@ priv fn Desk.hold(mut d: Desk, places: ModelPlaces, settings: LocalSettings, fir
                     phrases = wanted.phrases.clone()
                 }
                 if order is .Begin { id, .. } {
+                    // What ended since the last dictation must not cost this one.
+                    if !model.is_alive() { return .Some(order.clone()) }
                     session = id
                     recognition = .Some(model.begin(german))
                     tally = Tally {}
@@ -244,7 +246,7 @@ priv fn Desk.hold(mut d: Desk, places: ModelPlaces, settings: LocalSettings, fir
                     d.tell(session, .Speaks(language.clone()))
                     events.push(if last { .Final(text.clone()) } else { .Partial(text.clone()) })
                 }
-                let stopped = !(read is .Words { .. }) && (!d.waiting.is_empty() || d.orders.len() > 0 || d.orders.is_closed())
+                let stopped = read is .GivenUp && (!d.waiting.is_empty() || d.orders.len() > 0 || d.orders.is_closed())
                 // Each has its end, also one that was stopped: the session counts them.
                 d.tell(session, if last { .Ended { frames: 0, events } } else { .Heard { frames: 0, events } })
                 if stopped {
@@ -467,10 +469,15 @@ pub fn LocalSession.write(mut s: LocalSession, pcm: [i16]) {
     let _ = s.speech.orders.try_send(.Whole { pcm: pcm.to_vec(), last: true })
 }
 
-/// Has what there is of it read, for the words to show, when enough has come since the last time and the model is free. It would stop
-/// the reading whose words count.
+/// Whether it is time to have the first `samples` read, for the words to show: enough has come since the last time and the model is free.
+/// It would stop the reading whose words count.
+pub fn LocalSession.wants_preview(s: LocalSession, samples: u64) -> bool {
+    s.previews && !s.reading && s.ends == 0 && !s.is_loading() && samples >= PREVIEW_LEAST && samples >= s.read + PREVIEW_STEP
+}
+
+/// Has them read, if it is.
 pub fn LocalSession.preview(mut s: LocalSession, pcm: [i16]) {
-    if !s.previews || s.reading || s.ends > 0 || s.is_loading() || pcm.len() < PREVIEW_LEAST || pcm.len() < s.read + PREVIEW_STEP { return }
+    if !s.wants_preview(pcm.len()) { return }
     s.reading = true
     s.read = pcm.len()
     let _ = s.speech.orders.try_send(.Whole { pcm: pcm.to_vec(), last: false })

@@ -35,16 +35,15 @@ priv layer FakeWhisper.Script: WhisperHelper, FakeWhisper needs { std.sys.Net } 
     defer drop_sockets(move client)
     let heard: std.sync.Mutex<std.bytes.Bytes> = nothing_said()
     defer drop_said(move heard)
-    fn port() -> u16 fails { std.sys.IoError } {
-        let fd = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+    fn intact(program: str, sha256: str) -> bool { true }
+    fn start(program: str, args: Vec<str>) -> u16 fails { NotStarted } {
+        let fd = try { std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})? } catch { _ => fail NotStarted { code: 1 } }
         let port = try { std.sys.Net.set_nonblocking(fd, true)?; std.sys.Net.local_port(fd)? } catch { _ => 0u16 }
         let old = listener.with { mut l => std.mem.replace(mut l, Vec.new_linear<std.os.Fd>()) }
         Vec.drain_with(move old) { move gone => std.sys.Net.close_quiet(move gone) }
         listener.with { mut l => l.push_linear(move fd) }
-        port
-    }
-    fn start(program: str, args: Vec<str>) fails { std.sys.IoError } {
         std.sync.Shared.with_mutex(state) { mut s => s.starts.push(std.text.join(args, " ")); s.running = s.ends.is_empty() }
+        port
     }
     fn said() -> str {
         let fresh = Vec.new_linear<std.os.Fd>()
@@ -104,26 +103,29 @@ priv fn pretend_installed(data: str) needs { std.sys.Fs } fails { std.sys.IoErro
         std.sys.Fs.write(std.path.join(helper.folder, helper.main), [1u8])?
     }
     let model = SpeechModel.WhisperTurbo { on: .Cpu }
-    for f in model.files() {
+    hollow(model.files(), data)?
+}
+
+/// Files of the right sizes with nothing in them.
+priv fn hollow(files: [ModelFile], data: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in files {
+        std.sys.Fs.make_dir_all(std.path.parent(f.path(data)) ?? data)?
         let file = std.sys.Fs.open(f.path(data), .ReadWriteCreateTrunc)?
         defer std.sys.Fs.close_quiet(move file)
         std.sys.Fs.truncate(file, f.size)?
     }
 }
 
-test "the helper starts once more when its port was taken, and otherwise says why it does not" {
+test "the helper says where it runs, or why it does not start" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("blood-whisper")?
         defer std.r#test.TempDir.close(move dir)?
         pretend_installed(dir.path())?
-        let taken = "couldn't bind to server socket: hostname=127.0.0.1 port=1\n"
         let card: Option<Vec<Card>> = .Some([RADEON])
         // What happens, on what, the cards, what comes of it, and how often it was started.
         let cases: Vec<(str, WhisperBackend, Option<Vec<Card>>, Play, str, u64)> = [
             ("processor", .Cpu, .None, Play {}, "Runs on the CPU: you chose the CPU entry", 1)
             ("card", .Vulkan, card.clone(), Play { answers: [WARMED] }, "Runs on the GPU (Radeon RX 7800 (AMD), Vulkan)", 1)
-            ("port taken once", .Cpu, .None, Play { ends: [taken.clone()] }, "Runs on the CPU: you chose the CPU entry", 2)
-            ("port taken twice", .Cpu, .None, Play { ends: [taken.clone(), taken] }, "the Whisper helper stopped while starting (exit code 1). Its last messages: couldn't bind to server socket: hostname=127.0.0.1 port=1", 2)
             ("model unreadable", .Cpu, .None, Play { ends: ["one\n\nfailed to load\n"] }, "the Whisper helper stopped while starting (exit code 1). Its last messages: one | failed to load", 1)
             ("no Vulkan", .Vulkan, .None, Play {}, "Vulkan, which comes with the driver of a graphics card, was not found. Choose Whisper Turbo · CPU in the settings", 0)
             ("no card", .Vulkan, .Some([]), Play {}, "no GPU was found that Vulkan can use. Choose Whisper Turbo · CPU in the settings", 0)
@@ -168,9 +170,10 @@ test "a dictation is read while it lasts and as a whole, and nothing waits for a
         provide { WithHelper, Cards.Test(.Some([RADEON])) } {
             let first = whole(r#"{"text": " Guten\n Morgen", "language": "german"}"#)
             let last = whole(r#"{"text": "Guten Morgen, Anna."}"#)
+            let silent = whole(r#"{"text": "", "language": "english"}"#)
             let refused = "HTTP/1.1 500 No\r\nContent-Length: 0\r\n\r\n"
             // The warm-up after each start takes one.
-            FakeWhisper.change(Play { answers: [WARMED, first, last.clone(), "", last.clone(), "", last.clone(), "", WARMED, refused, WARMED, last] })
+            FakeWhisper.change(Play { answers: [WARMED, first, silent, last.clone(), "", last.clone(), "", last.clone(), "", WARMED, refused, WARMED, last.clone(), WARMED, last] })
             let speech = LocalSpeech.new()
             defer LocalSpeech.release(move speech)
             let settings = LocalSettings { model: .WhisperTurbo { on: .Vulkan }, phrases: ["Anna"] }
@@ -193,6 +196,10 @@ test "a dictation is read while it lasts and as a whole, and nothing waits for a
                     std.test.assert_eq("preview", until(mut s, mut t) { s => s.language is .Some(_) }, "")
                     let _ = s.hear(mut t, 0)?
                     assert t.text() == "Guten Morgen" && t.is_open() && s.language == .Some("de")
+                    // A reading that finds nothing leaves the words as they are.
+                    s.preview(Vec.filled(32_000, 9i16))
+                    assert requested(3) && until(mut s, mut t) { s => !s.reading } == ""
+                    assert t.text() == "Guten Morgen" && s.language == .Some("de")
                     s.write(second)
                     std.test.assert_eq("last", until(mut s, mut t) { s => s.is_done() }, "")
                     assert t.text() == "Guten Morgen, Anna." && !t.is_open()
@@ -204,20 +211,20 @@ test "a dictation is read while it lasts and as a whole, and nothing waits for a
                     std.test.assert_eq("ready", until(mut s, mut t) { s => !s.is_loading() }, "")
                     // The end comes while a reading for show hangs.
                     s.preview(second)
-                    assert requested(4)
+                    assert requested(5)
                     s.write(second)
                     std.test.assert_eq("end", until(mut s, mut t) { s => s.is_done() }, "")
                     assert t.text() == "Guten Morgen, Anna." && FakeWhisper.now().starts.len() == 1
                     // The user goes on while the last one hangs: nothing is read for show in its place, but all of it anew.
                     s.write(second)
-                    assert requested(6)
+                    assert requested(7)
                     s.preview(Vec.filled(64_000, 9i16))
                     s.write(second)
                     std.test.assert_eq("went on", until(mut s, mut t) { s => s.is_done() }, "")
-                    assert requested(7)
+                    assert requested(8)
                     // The user cancels while the last one hangs.
                     s.write(second)
-                    assert requested(8)
+                    assert requested(9)
                 }
                 {
                     let s = LocalSession.open(speech, settings)
@@ -237,6 +244,17 @@ test "a dictation is read while it lasts and as a whole, and nothing waits for a
                     std.test.assert_eq("after a failure", until(mut s, mut t) { s => s.is_done() }, "")
                     assert t.text() == "Guten Morgen, Anna." && FakeWhisper.now().starts.len() == 3
                 }
+                // The helper ends by itself while nobody dictates. That costs the next dictation only the time to load.
+                FakeWhisper.change(Play { running: false, ..FakeWhisper.now() })
+                {
+                    let s = LocalSession.open(speech, settings)
+                    defer LocalSession.close(move s)
+                    let t = Transcript {}
+                    std.test.assert_eq("came back", until(mut s, mut t) { s => !s.is_loading() }, "")
+                    s.write(second)
+                    std.test.assert_eq("after it had ended", until(mut s, mut t) { s => s.is_done() }, "")
+                    assert t.text() == "Guten Morgen, Anna." && FakeWhisper.now().starts.len() == 4
+                }
                 // After a while without a dictation its memory is freed.
                 assert FakeWhisper.now().running
                 speech.unload()
@@ -247,7 +265,54 @@ test "a dictation is read while it lasts and as a whole, and nothing waits for a
             let play = FakeWhisper.now()
             std.test.assert_eq("warm-up", play.asked[0], "response_format=json language=auto vad=false")
             std.test.assert_eq("finds the language", play.asked[1], "response_format=verbose_json language=auto token_timestamps=false vad=true prompt=Anna")
-            std.test.assert_eq("knows the language", play.asked[2], "response_format=json language=german vad=true prompt=Anna")
+            std.test.assert_eq("knows the language", play.asked[3], "response_format=json language=german vad=true prompt=Anna")
         }
+    }
+}
+
+/// Whether another program could listen on the port.
+priv fn is_free(port: u16) -> bool needs { std.sys.Net } {
+    try {
+        let fd = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), std.sys.ListenOptions {})?
+        std.sys.Net.close_quiet(move fd)
+        true
+    } catch { _ => false }
+}
+
+test "nobody else gets the helper's port while it loads or after it ended" {
+    provide { std.sys.Host, ServeSys, http.LiteralLookup, tls.Disabled, WhisperHelper.Live } {
+        let windows = std.os.target() is .Windows
+        // Programs that never answer stand for a helper that loads for long.
+        let (slow, wait): (str, Vec<str>) = if windows { ("C:/Windows/System32/PING.EXE", ["-n", "60", "127.0.0.1"]) } else { ("/bin/sleep", ["60"]) }
+        let port = WhisperHelper.start(slow, wait)?
+        assert !WhisperHelper.healthy(port) && !is_free(port) && WhisperHelper.ended() is .None
+        WhisperHelper.stop()
+        assert is_free(port) && WhisperHelper.ended() is .Some(_)
+        let (brief, what): (str, Vec<str>) = if windows { ("C:/Windows/System32/cmd.exe", ["/c", "echo no model>&2& exit 3"]) } else { ("/bin/sh", ["-c", "echo no model >&2; exit 3"]) }
+        let taken = WhisperHelper.start(brief, what)?
+        let begun = std.sys.Clock.now()
+        while WhisperHelper.ended() is .None && since_ms(begun) < 10_000 { std.sys.Clock.sleep(std.time.millis(5)) }
+        assert WhisperHelper.ended() is .Some(end) && end.code == .Some(3)
+        assert trimmed(WhisperHelper.said()) == "no model" && !is_free(taken)
+        WhisperHelper.stop()
+        assert is_free(taken)
+        assert try { let _ = WhisperHelper.start("/no/such/program", [])?; false } catch { NotStarted { .. } => true }
+    }
+}
+
+test "TinyASR stands in for Whisper until that is downloaded" {
+    provide { std.sys.Host, Secrets.Test } {
+        let dir = std.r#test.TempDir.with_prefix("blood-whisper")?
+        defer std.r#test.TempDir.close(move dir)?
+        let file = SettingsFile { path: std.path.join(dir.path(), "desktop.json"), data: dir.path(), clips: dir.path() }
+        let desktop = r#"{"stt": {"unload_after_minutes": 5, "phrases": ["Anna"], "entries": [{"kind": "on_device", "id": "d", "name": "Here", "active": true, "model": "whisper_turbo_cpu"}]}}"#
+        let whisper = SpeechModel.WhisperTurbo { on: .Cpu }
+        let before = file.understand(desktop, "", [])?
+        assert before.settings.recognizer.local() == .Some(LocalSettings { model: .TinyAsr, phrases: ["Anna"] }) && before.missing == .Some(whisper.clone())
+        // The rest of these settings counts.
+        assert before.settings.unload_ms == .Some(300_000) && before.ignored.is_empty()
+        pretend_installed(dir.path())?
+        let after = file.understand(desktop, "", [])?
+        assert after.settings.recognizer.local() == .Some(LocalSettings { model: whisper, phrases: ["Anna"] }) && after.missing is .None
     }
 }

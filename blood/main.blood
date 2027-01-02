@@ -104,7 +104,7 @@ priv fn print_scores(mut wake: Wake, clip: audio.WavClip) needs { std.sys.Clock,
 pub fn main() -> u8 {
     let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
     defer std.sync.Channel.release(move notes)
-    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, http.DnsLookup, tls.Unaudited, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, KeySys, OverlaySys, TraySys, SystemCues, CueSys.Live, AppSys, OnnxSys, GpuSys, Cards.Live, TinySys, TinyEars.Live, FieldSys, LiveSys, TapeSys, ScreenSys, SecretSys, PortSys, Control.Live, Secrets.System, Fields.Live, Recording.Queued(notes.sink()), Pasting.Live, StartSys, LoginSys, LoginEntry.System } {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, http.DnsLookup, tls.Unaudited, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, KeySys, OverlaySys, TraySys, SystemCues, CueSys.Live, AppSys, OnnxSys, GpuSys, ServeSys, Cards.Live, TinySys, TinyEars.Live, FieldSys, LiveSys, TapeSys, ScreenSys, SecretSys, PortSys, Control.Live, Secrets.System, Fields.Live, Recording.Queued(notes.sink()), Pasting.Live, StartSys, LoginSys, LoginEntry.System } {
         // A download tells how it went too, but has nobody to write that meanwhile.
         defer {
             std.sync.Channel.close(notes)
@@ -149,6 +149,10 @@ pub fn main() -> u8 {
             if args.len() == 2 && args[0] == "speech" {
                 let (recognizer, ignored) = recognizer_at(settings_path())?
                 if !ignored.is_empty() { std.sys.Stdio.eprintln(ignored_notice(ignored)) }
+                if recognizer.missing_whisper(data_folder()) is .Some(missing) {
+                    std.sys.Stdio.eprintln(stand_in_notice(missing))
+                    recognizer = recognizer.stand_in()
+                }
                 let .Local(chosen) = recognizer else {
                     std.sys.Stdio.eprintln("Thalvi's settings use a speech server")
                     return 1

@@ -192,6 +192,8 @@ pub struct Understood {
     /// Its text without the settings that cannot be used, for what reads the rest of them.
     text: str
     ignored: Vec<IgnoredSetting>
+    /// The chosen model, while TinyASR stands in for it because it is not downloaded.
+    missing: Option<SpeechModel>
     /// The keys from the system's store, and whether one of them could not be read. Of the keys known before, those stay.
     keys: Vec<(str, str)>
     unread: bool
@@ -204,7 +206,9 @@ pub fn SettingsFile.understand(f: SettingsFile, desktop: str, words: str, known:
     let keyed = with_keys(chosen, known, false)
     let (text, ignored) = usable(keyed.text)?
     let settings = Settings.parse(effective(text, words), f.data)?
-    Understood { settings, text, ignored, keys: keyed.keys.clone(), unread: keyed.unread }
+    let missing = settings.recognizer.missing_whisper(f.data)
+    if missing is .Some(_) { settings.recognizer = settings.recognizer.stand_in() }
+    Understood { settings, text, ignored, missing, keys: keyed.keys.clone(), unread: keyed.unread }
 }
 
 /// The recognizer that `understand` finds in the file at `desktop_path`, for a process that only reads it: it notes no choice and
@@ -221,6 +225,15 @@ priv fn tell_ignored(ignored: [IgnoredSetting]) needs { Control, StartSys, std.s
     let notice = ignored_notice(ignored)
     std.sys.Stdio.eprintln(notice)
     StartSys.start_notice(ignored_title(ignored), notice)
+    Control.blame(notice, "")
+}
+
+/// Tells the user that another model stands in for the chosen one.
+priv fn tell_missing(missing: Option<SpeechModel>) needs { Control, StartSys, std.sys.Stdio } {
+    let .Some(model) = missing else { return }
+    let notice = stand_in_notice(model)
+    std.sys.Stdio.eprintln(notice)
+    StartSys.start_notice("${model.title()} is not downloaded", notice)
     Control.blame(notice, "")
 }
 
@@ -413,6 +426,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let known = read.keys.clone()
     let ignored = read.ignored.clone()
     tell_ignored(ignored)
+    let missing = read.missing.clone()
+    tell_missing(missing)
     let strange = strange_settings(desktop)
     let settings = read.settings.clone()
     Recording.choose(settings.recordings)
@@ -603,7 +618,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             let own_now = modified(own_path)
             let answered = asking && unlocked.try_recv() is .Ok(_)
             if answered { asking = false }
-            if now != stamp || words_now != words_stamp || own_now != own_stamp || answered && locked {
+            let arrived = missing is .Some(model) && model.is_there(.None, file.data)
+            if now != stamp || words_now != words_stamp || own_now != own_stamp || answered && locked || arrived {
                 stamp = now
                 words_stamp = words_now
                 own_stamp = own_now
@@ -616,6 +632,10 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                     if read.ignored != ignored {
                         ignored = read.ignored.clone()
                         tell_ignored(ignored)
+                    }
+                    if read.missing != missing {
+                        missing = read.missing.clone()
+                        tell_missing(missing)
                     }
                     strange = strange_settings(desktop)
                     locked = read.unread

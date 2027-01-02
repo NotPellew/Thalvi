@@ -49,6 +49,18 @@ pub fn Recognizer.kind(r: Recognizer) -> str { match r { .Server(_) => "realtime
 /// The settings of the model on this computer, when that is chosen.
 pub fn Recognizer.local(r: Recognizer) -> Option<LocalSettings> { if r is .Local(l) { .Some(l.clone()) } else { .None } }
 
+/// Whisper, when the settings choose it and it is not downloaded. The released Thalvi has its helper built in, so its choice alone brings
+/// nothing here.
+pub fn Recognizer.missing_whisper(r: Recognizer, data: str) -> Option<SpeechModel> needs { std.sys.Fs } {
+    if r is .Local(l) && l.model is .WhisperTurbo { .. } && !l.model.is_there(.None, data) { .Some(l.model.clone()) } else { .None }
+}
+
+/// TinyASR with the same words, which hears until then.
+pub fn Recognizer.stand_in(r: Recognizer) -> Recognizer { if r is .Local(l) { .Local(LocalSettings { model: .TinyAsr, phrases: l.phrases.clone() }) } else { r.clone() } }
+
+/// What the user is told about it.
+pub fn stand_in_notice(missing: SpeechModel) -> str { "${missing.title()} is not downloaded yet, so TinyASR hears your dictations until then. Download it in the settings, under Recognition." }
+
 /// What to tell the user when it fails for `reason`. What goes wrong on this computer is theirs to mend, so that is said.
 pub fn Recognizer.failure(r: Recognizer, reason: str) -> str {
     match r {
@@ -191,7 +203,7 @@ pub fn Hearing.send(mut h: Hearing, pcm: [i16]) needs { Network } fails { Speech
 pub fn Hearing.hear(mut h: Hearing, mut t: Transcript, wait_ms: u64) -> bool needs { Network } fails { SpeechError } {
     if h.uploads is .Some(_) { return false }
     // Words to show meanwhile, unless the words of all of it are there and nobody spoke since.
-    if h.here.whole && h.clip.goes_on() { h.here.preview(h.clip.pcm.clone()) }
+    if h.here.wants_preview(h.clip.pcm.len()) && h.clip.goes_on() { h.here.preview(h.clip.pcm.clone()) }
     if h.remote.take() is .Some(session) {
         let any = false
         let bad: Option<SpeechError> = try { any = session.hear(mut t, wait_ms)?; .None } catch { e => .Some(e) }

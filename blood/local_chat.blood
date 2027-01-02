@@ -192,7 +192,11 @@ priv fn drop_server(move held: std.sync.Mutex<Vec<std.sys.IoChild>>) needs { std
 pub layer ChatRuntime.Live: ChatRuntime needs { Network, std.sys.Process } {
     let held: std.sync.Mutex<Vec<std.sys.IoChild>> = no_server()
     defer drop_server(move held)
-    fn port() -> u16 fails { std.sys.IoError } { free_port()? }
+    fn port() -> u16 fails { std.sys.IoError } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.local_port(listener)?
+    }
     fn devices(server: str) -> str {
         try {
             let output = run_unseen(server, ["--list-devices"], DEVICES_S)?
@@ -200,7 +204,7 @@ pub layer ChatRuntime.Live: ChatRuntime needs { Network, std.sys.Process } {
         } catch { _ => "" }
     }
     fn start(server: str, args: Vec<str>, env: Vec<str>) fails { std.sys.IoError } {
-        let child = start_server(server, args, .Some(env.clone()), .Null)?
+        let child = start_server(server, args, env)?
         held.with { mut slot => slot.push_linear(move child) }
     }
     fn exited() -> bool {
@@ -213,25 +217,18 @@ pub layer ChatRuntime.Live: ChatRuntime needs { Network, std.sys.Process } {
     }
 }
 
-/// A port on this computer that nothing listens on.
-pub fn free_port() -> u16 needs { Network } fails { std.sys.IoError } {
-    let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})?
-    defer std.sys.Net.close_quiet(move listener)
-    std.sys.Net.local_port(listener)?
-}
-
 /// Ends the whole process group once its input closes, which the system does when this program is gone.
 priv const TIED: str = r#"exec 3<&0; (read -r _ <&3; kill -KILL 0) & exec "$0" "$@" 3<&- </dev/null"#
 
 /// Starts `server` so that it cannot outlive this program. On Windows `own_group` puts it into a job that ends with this
-/// program's handle; elsewhere a shell in its process group waits for the pipe to break. Without `env` it gets this program's.
-pub fn start_server(server: str, args: Vec<str>, env: Option<Vec<str>>, move errors: std.sys.Stream) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+/// program's handle; elsewhere a shell in its process group waits for the pipe to break.
+priv fn start_server(server: str, args: Vec<str>, env: Vec<str>) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
     let windows = std.os.target() is .Windows
     let command = std.sys.command(if windows { server } else { "/bin/sh" })
     if !windows { command.args = ["-c", TIED, server.clone()] }
     for arg in args { command.args.push(arg.clone()) }
-    command.env = env.clone()
-    std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: if windows { .Null } else { .Pipe }, stdout: .Null, stderr: errors, own_group: true, reset_sigpipe: false })?
+    command.env = .Some(env.clone())
+    std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: if windows { .Null } else { .Pipe }, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: false })?
 }
 
 /// How often a running server is looked at, and how long one may take to load its model.
