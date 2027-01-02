@@ -26,6 +26,15 @@ test "a phrase ends the dictation only as its last words" {
     assert ends(e, "that") == "no" && ends(e, "") == "no"
 }
 
+test "a phrase ends the dictation in languages with other punctuation or without spaces too" {
+    let e = Endings.from_settings(r#"{"endings": {"粘贴": "paste", "不要了": "scratch", "貼り付けて": "paste", "วางเลย": "paste", "الصق": "paste", "चिपकाओ": "submit"}}"#)?
+    for (said, found) in [
+        ("今天很好。粘贴。", "Ending.Paste|今天很好。"), ("今天很好粘贴", "Ending.Paste|今天很好"), ("粘贴！", "Ending.Paste|"), ("粘贴板很好。", "no")
+        ("今日はいい天気です。貼り付けて。", "Ending.Paste|今日はいい天気です。"), ("สวัสดีครับ วางเลย", "Ending.Paste|สวัสดีครับ"), ("مرحبا، الصق؟", "Ending.Paste|مرحبا،"), ("नमस्ते। चिपकाओ।", "Ending.Submit|नमस्ते।")
+    ] { std.test.assert_eq(said, ends(e, said), found) }
+    assert e.corrected("第一句。第二句不对。不要了。第三句。") == "第一句。第三句。"
+}
+
 test "scratching drops one sentence" {
     let e = Endings.from_settings(SETTINGS)?
     assert e.corrected("One. Two is bad. Scratch that. Three.") == "One. Three."

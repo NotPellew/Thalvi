@@ -66,7 +66,7 @@ pub fn model_size(s: App, id: str) -> str {
     let bytes = (std.num.parse_u64(number_at(told_of(s, id), ["size"], "0")) ?? 0).to_f64()
     if bytes >= 1_000_000_000.0 { return "${std.text.fmt_f64_fixed(bytes / 1_000_000_000.0, 1)} GB" }
     if bytes > 0.0 { return "${std.text.fmt_f64_fixed(bytes / 1_000_000.0, 0)} MB" }
-    match id { "tinyasr" => "72 MB", "nemotron_160ms" => "662 MB", "unified_160ms" => "647 MB", "parakeet_tdt_v3" => "671 MB", _ => "575 MB" }
+    match id { "tinyasr" => "35 MB and more", "nemotron_160ms" => "662 MB", "unified_160ms" => "647 MB", "parakeet_tdt_v3" => "671 MB", _ => "575 MB" }
 }
 
 /// Whether the model will likely not keep up on this computer.

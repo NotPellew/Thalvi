@@ -24,7 +24,12 @@ pub const TOO_SLOW: str = "this computer can't keep up with"
 pub struct LocalSettings {
     pub model: SpeechModel
     pub phrases: Vec<str>
+    /// What TinyASR hears. The settings cannot tell: see `LocalSettings.hearing`.
+    pub languages: Vec<TinyLanguage> = []
 }
+
+/// The same with the languages for TinyASR. It is loaded anew when they change.
+pub fn LocalSettings.hearing(s: LocalSettings, languages: [TinyLanguage]) -> LocalSettings { LocalSettings { languages: if s.model == .TinyAsr { languages.to_vec() } else { [] }, ..s.clone() } }
 
 /// `.None` when the active entry is no model on this computer. A fresh install has no entries and uses TinyASR. An entry without a
 /// model is for Nemotron Streaming, as with Thalvi.
@@ -202,7 +207,7 @@ priv fn Desk.hold(mut d: Desk, places: ModelPlaces, settings: LocalSettings, fir
     let session: u64 = 0
     let recognition: Option<Dictation> = .None
     // Of the dictation before.
-    let german = false
+    let language: u64 = 0
     let tally = Tally {}
     let order = first.clone()
     // What was asked for while the model loaded may have made `first` pointless.
@@ -214,7 +219,7 @@ priv fn Desk.hold(mut d: Desk, places: ModelPlaces, settings: LocalSettings, fir
     loop {
         match order {
             .Load(wanted) | .Begin { settings: wanted, .. } => {
-                if wanted.model != settings.model { return .Some(order.clone()) }
+                if wanted.model != settings.model || wanted.languages != settings.languages { return .Some(order.clone()) }
                 if wanted.phrases != phrases {
                     model = LoadedModel.favour(move model, wanted.phrases)
                     phrases = wanted.phrases.clone()
@@ -223,7 +228,7 @@ priv fn Desk.hold(mut d: Desk, places: ModelPlaces, settings: LocalSettings, fir
                     // What ended since the last dictation must not cost this one.
                     if !model.is_alive() { return .Some(order.clone()) }
                     session = id
-                    recognition = .Some(model.begin(german))
+                    recognition = .Some(model.begin(language))
                     tally = Tally {}
                     d.tell(session, .Ready(std.sys.Clock.now()))
                 }
@@ -277,7 +282,10 @@ priv fn Desk.hold(mut d: Desk, places: ModelPlaces, settings: LocalSettings, fir
                             let now = std.sys.Clock.now()
                             d.tell(session, if on { .HearsAgain(now) } else { .HeardAgain(now) })
                         }?
-                        german = going.german()
+                        if going.language() is .Some(spoken) {
+                            language = spoken
+                            if ends { d.tell(session, .Speaks(model.tag(spoken))) }
+                        }
                         tally.add(frames, begun, if events.is_empty() { .None } else { .Some(sent) })
                         d.tell(session, if ends { .Ended { frames, events } } else { .Heard { frames, events } })
                     } catch { SpeechError { reason } => {

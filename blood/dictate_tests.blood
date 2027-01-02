@@ -155,7 +155,7 @@ priv enum Beside { Disturb, TinyComes, KeyChanged }
 
 /// What was told beside the loop that dictates with the settings `desktop` and Blood's own `own`, in a folder of its own.
 priv fn beside_the_loop(desktop: str, own: str, beside: Beside) -> Vec<str>
-    needs { TinyEars, Cards, MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, StartSys, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, Installer, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc } fails { std.sys.IoError, std.tasks.NoError } {
+    needs { TinyEars, Locale, Cards, MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, StartSys, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, Installer, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc } fails { std.sys.IoError, std.tasks.NoError } {
     let dir = std.r#test.TempDir.with_prefix("blood-loop")?
     defer { std.r#test.TempDir.close(move dir) ?? () }
     let file = SettingsFile { path: std.path.join(dir.path(), "desktop.json"), data: dir.path(), clips: std.path.join(dir.path(), "clips") }
@@ -197,7 +197,7 @@ priv fn beside_the_loop(desktop: str, own: str, beside: Beside) -> Vec<str>
 }
 
 test "while the last words are awaited, a cancel drops them and a refused press starts nothing" {
-    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Room.Of(Scene { said: [] }), Stage.Keys, Stage.Empty, TinyEars.Test(true), Cards.Test(.None), LiveSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Room.Of(Scene { said: [] }), Stage.Keys, Stage.Empty, TinyEars.Test(true), Locale.Test(["en-US"]), Cards.Test(.None), LiveSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
         let told = beside_the_loop("{$STT, $QUIET}", "", .Disturb)?
         let busy = missed("A capture is already running.", "transcribing")
         std.test.assert_eq("the replies", told, [
@@ -236,7 +236,7 @@ priv fn bring_tiny(orders: std.sync.Channel<Order>, downloads: std.sync.Channel<
     } else { Control.model(.Failed) }
     try {
         std.sys.Fs.make_dir_all(std.path.join(data, "models"))?
-        for f in SpeechModel.TinyAsr.files() { std.sys.Fs.write(f.path(data), Vec.filled(if f.unpacked is .Some(c) { c.size } else { f.size }, 0u8))? }
+        for f in tiny_files(usable_languages(["en"])) { std.sys.Fs.write(f.path(data), Vec.filled(if f.unpacked is .Some(c) { c.size } else { f.size }, 0u8))? }
     } catch { _ => told.push("the files could not be written") }
     Control.want(.Models)
     told.push(next_asked(orders, downloads))
@@ -254,7 +254,7 @@ test "TinyASR is fetched only for who chose no recognizer, and used as soon as i
         ("{${STT.replace("nemotron_160ms", "whisper_turbo_cpu")}, $QUIET}", "", ["load whisper_turbo_cpu", "load tinyasr", "0 begun, noted: 0, failed: false"]),
     ]
     for (desktop, own, expected) in cases {
-        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Room.Of(Scene { said: [] }), Stage.Keys, Stage.Empty, TinyEars.Test(true), Cards.Test(.None), LiveSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
+        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Room.Of(Scene { said: [] }), Stage.Keys, Stage.Empty, TinyEars.Test(true), Locale.Test(["en-US"]), Cards.Test(.None), LiveSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
             std.test.assert_eq(desktop, beside_the_loop(desktop, own, .TinyComes)?, expected)
         }
     }
@@ -339,7 +339,7 @@ test "a cancel drops the words, but a screen lock before it keeps them" {
 }
 
 test "a key that the desktop has not given is told on the overlay" {
-    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Room.Of(Scene { said: [] }), FakePortal.Script, Stage.Empty, TinyEars.Test(true), Cards.Test(.None), LiveSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Room.Of(Scene { said: [] }), FakePortal.Script, Stage.Empty, TinyEars.Test(true), Locale.Test(["en-US"]), Cards.Test(.None), LiveSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
         let told = beside_the_loop("{$STT, $QUIET}", "", .KeyChanged)?
         assert told[0].starts_with("GNOME has not given Thalvi Ctrl+Alt+F11 yet.")
     }

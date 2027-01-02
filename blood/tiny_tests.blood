@@ -1,6 +1,6 @@
 namespace thalvi
 
-/// TinyASR as it hears a made-up recording, in which a sample says what it is: 0 silence, 0.25 English and 0.5 German.
+/// TinyASR as it hears a made-up recording, in which a sample says what it is: 0 silence, 0.25 English, 0.5 German and 0.75 French.
 /// For every second it finishes a word that names its own language and the second.
 priv struct Hearsay { language: str = "", heard: u64 = 0, told: u64 = 0 }
 
@@ -8,9 +8,9 @@ pub layer TinyEars.Test(avx: bool): TinyEars {
     let state: std.sync.Shared<std.sync.Mutex<Hearsay>> = std.sync.Shared.new_mutex(Hearsay {})
     fn fits() -> bool { avx }
     fn start(path: str) -> str { "" }
-    fn open(paths: [str], voice: [u8], languages: [u8]) -> Result<u64, str> { .Err("no model") }
-    fn begin(handle: u64, german: bool, words: str) -> str {
-        state.with_mutex { mut s => s = Hearsay { language: if german { "de" } else { "en" } } }
+    fn open(parts: TinyParts) -> Result<u64, str> { .Err("no model") }
+    fn begin(handle: u64, language: u64, words: str) -> str {
+        state.with_mutex { mut s => s = Hearsay { language: HEARD[language].clone() } }
         ""
     }
     fn hear(handle: u64, samples: [f32]) -> str {
@@ -23,25 +23,40 @@ pub layer TinyEars.Test(avx: bool): TinyEars {
         }
     }
     fn end(handle: u64) -> str {
-        state.with_mutex { mut s => "[{\"type\":\"commit\",\"words\":[{\"text\":\"${s.language}-end...\"}]}]" }
+        state.with_mutex { mut s =>
+            let words = if s.language == "th" { "{\"text\":\"\u{e19}\u{e49}\u{e4d}\"},{\"text\":\"\u{e32}\",\"join\":true}" } else if s.language == "ta" { "{\"text\":\"\u{ba8}\u{bbe}.'.\"}" } else { "{\"text\":\"${s.language}-end...\"}" }
+            "[{\"type\":\"commit\",\"words\":[$words]}]"
+        }
     }
     fn speech(handle: u64, samples: [f32]) -> Vec<f32> {
         let out: Vec<f32> = []
         for s in samples { if s != 0.0 { out.push(s) } }
         out
     }
-    fn german(handle: u64, speech: [f32]) -> f32 {
-        let german: u64 = 0
-        for s in speech { if s == 0.5 { german += 1 } }
-        german.to_f32() / std.num.max(speech.len(), 1).to_f32()
+    fn odds(handle: u64, speech: [f32], count: u64) -> Vec<f32> {
+        let out: Vec<f32> = Vec.filled(count, 0.0f32)
+        for s in speech { let at = (s * 4.0).to_u64() - 1; if at < count { out[at] = out[at] + 1.0 / speech.len().to_f32() } }
+        out
     }
 }
 
-/// The frames of 80 ms in "S40 G10": 40 of silence and then 10 of German. `E` is English.
+priv const HEARD: [str; 5] = ["en", "de", "fr", "th", "ta"]
+
+/// A model for the first `count` of these.
+priv fn made_up(count: u64) -> TinyModel { TinyModel { handle: 1, words: "", languages: usable_languages(HEARD[0..count]) } }
+
+/// What TinyASR needs for `keys`.
+priv fn files_of(keys: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in tiny_files(usable_languages(keys)) { out.push(f.name.clone()) }
+    out
+}
+
+/// The frames of 80 ms in "S40 G10": 40 of silence and then 10 of German. `E` is English and `F` French.
 priv fn samples_of(frames: str) -> Vec<i16> fails { std.Malformed, std.Overflow } {
     let out: Vec<i16> = []
     for part in frames.split(" ") {
-        let sample: i16 = match part.byte(0) { 71 => 16_384, 69 => 8_192, _ => 0 }
+        let sample: i16 = match part.byte(0) { 70 => 24_576, 71 => 16_384, 69 => 8_192, _ => 0 }
         for _ in 0..std.num.parse_u64(part[1..part.len()])? { out.push(sample) }
     }
     out
@@ -49,7 +64,7 @@ priv fn samples_of(frames: str) -> Vec<i16> fails { std.Malformed, std.Overflow 
 
 /// `after` so many frames it `shows` this, some of it final when `settled`. `text` is there at the end. The dictation also ends
 /// after `stops` frames and goes on, as it does at words that may be an ending phrase.
-priv struct Spoken { frames: str, german_before: bool, after: u64, shows: str, settled: bool, text: str, stops: u64 = 0 }
+priv struct Spoken { frames: str, german_before: bool, after: u64, shows: str, settled: bool, text: str, stops: u64 = 0, languages: u64 = 2 }
 
 test "a dictation is heard in the language it turns out to be in, from its start" {
     let cases: Vec<Spoken> = [
@@ -72,12 +87,17 @@ test "a dictation is heard in the language it turns out to be in, from its start
         Spoken { frames: "E13 S100 G60", german_before: false, after: 113, shows: "en1 en2 en3 en4 en5 en6 en7 en8 en9 en", settled: false, text: "de1 de2 de3 de4 de5 de-end" },
         Spoken { frames: "E13 S100 G60", german_before: true, after: 20, shows: "en1 en", settled: false, text: "de1 de2 de3 de4 de5 de-end" },
         Spoken { frames: "E10 S10 G50", german_before: false, after: 50, shows: "en1 en-end de1 de2 de", settled: true, text: "en1 en-end de1 de2 de3 de4 de-end", stops: 20 },
+        // A third language, which takes what the other two lose.
+        Spoken { frames: "F50", german_before: true, after: 40, shows: "fr1 fr2 fr3 fr", settled: true, text: "fr1 fr2 fr3 fr4 fr-end", languages: 3 },
+        Spoken { frames: "F4 G3 E3 F4 G3 E3 F4 G3 E3 F3", german_before: false, after: 20, shows: "en1 en", settled: false, text: "fr1 fr2 fr-end", languages: 3 },
+        // With one language there is nothing to find out, and all is final at once.
+        Spoken { frames: "E20", german_before: false, after: 13, shows: "en1 en", settled: true, text: "en1 en-end", languages: 1 },
     ]
     for c in cases {
         provide { TinyEars.Test(true) } {
-            let model = TinyModel { handle: 1, words: "" }
+            let model = made_up(c.languages)
             defer { let TinyModel { .. } = move model }
-            let h = TinyHearing { german: c.german_before }
+            let h = TinyHearing { language: if c.german_before { 1 } else { 0 } }
             let t = Transcript {}
             let samples = samples_of(c.frames)?
             for i in 0..samples.len() {
@@ -99,10 +119,21 @@ test "a dictation is heard in the language it turns out to be in, from its start
     }
 }
 
+test "marks that TinyASR adds or splits in Thai and Tamil are put right" {
+    for (language, text): (u64, str) in [(3u64, "\u{e19}\u{e49}\u{e33}"), (4u64, "\u{ba8}\u{bbe}.")] { provide { TinyEars.Test(true) } {
+        let model = made_up(5)
+        defer { let TinyModel { .. } = move model }
+        let h = TinyHearing { language: language }
+        let t = Transcript {}
+        for e in h.finish(model, Vec.filled(1_280, 0i16), { _ => () })? { t.apply(e) }
+        std.test.assert_eq("language $language", t.text(), text)
+    } }
+}
+
 test "TinyASR says in plain words why it cannot be used" {
     for (avx, says) in [(false, "TinyASR needs a processor with AVX"), (true, "TinyASR is missing or damaged")] {
         provide { std.sys.MemFs, TinySys, TinyEars.Test(avx) } {
-            let why = try { TinyModel.close(TinyModel.load("/data", "/tinyasr", [])?); "" } catch { SpeechError { reason } => reason }
+            let why = try { TinyModel.close(TinyModel.load("/data", "/tinyasr", [], usable_languages(["en", "de"]))?); "" } catch { SpeechError { reason } => reason }
             assert why.contains(says)
         }
     }
@@ -112,10 +143,10 @@ test "damaged files of TinyASR are named and go, so that they can be downloaded 
     provide { std.sys.MemFs, TinySys, TinyEars.Test(true) } {
         std.sys.Fs.make_dir_all("/data/models")?
         std.sys.Fs.write("/tinyasr", [1u8])?
-        let files = SpeechModel.TinyAsr.files()
+        let files = tiny_files(usable_languages(["en", "de"]))
         // Of the right size, with other contents.
         for f in files { if f.unpacked is .Some(c) { std.sys.Fs.write(f.path("/data"), Vec.filled(c.size, 0u8))? } }
-        let why = try { TinyModel.close(TinyModel.load("/data", "/tinyasr", [])?); "" } catch { SpeechError { reason } => reason }
+        let why = try { TinyModel.close(TinyModel.load("/data", "/tinyasr", [], usable_languages(["en", "de"]))?); "" } catch { SpeechError { reason } => reason }
         for f in files { assert why.contains(f.name) && !std.sys.Fs.exists(f.path("/data"))? }
     }
 }
@@ -150,10 +181,10 @@ test "a setting that cannot be used and a folder of the user's own go with the c
             if !own.is_empty() { std.sys.Fs.write("/c/blood.json", std.bytes.of_str(own))? }
             // `thalvi speech` goes by the same, and notes nothing.
             std.sys.Fs.write("/c/desktop.json", std.bytes.of_str(desktop))?
-            let (alone, left_out) = recognizer_at("/c/desktop.json")?
+            let (alone, left_out) = recognizer_at("/c/desktop.json", Defaults {})?
             if !(alone.local() is .Some(l) && l.model == model) || left_out.len() != ignored { std.test.assert_eq(desktop, "another recognizer for thalvi speech", model.title()) }
             std.test.assert_eq(desktop, "${std.sys.Fs.exists("/c/blood.json")?}", "${!own.is_empty()}")
-            let read = SettingsFile { path: "/c/desktop.json", data: "/data", clips: "/clips" }.understand(desktop, "", [], Defaults { tiny: true, nemotron: true })?
+            let read = SettingsFile { path: "/c/desktop.json", data: "/data", clips: "/clips" }.understand(desktop, "", [], Defaults { tiny: files_of(["en"]), nemotron: true })?
             if !(read.settings.recognizer.local() is .Some(l) && l.model == model) { std.test.assert_eq(desktop, "another recognizer", model.title()) }
             std.test.assert_eq(desktop, "${read.ignored.len()}", "$ignored")
             std.test.assert_eq(desktop, "${!read_choices("/c/blood.json").tinyasr.is_empty()}", "$noted")
@@ -166,7 +197,7 @@ test "a file of Blood's choices that cannot be read stays as it is" {
         let text = r#"{"start_at_login":true,"#
         std.sys.Fs.make_dir_all("/c")?
         std.sys.Fs.write("/c/blood.json", std.bytes.of_str(text))?
-        assert with_own_choices("{}", "/c/blood.json", true).text == "{}"
+        assert with_own_choices("{}", "/c/blood.json", Defaults {}).text == "{}"
         assert std.sys.Fs.read_text("/c/blood.json")? == text
     }
 }
@@ -186,19 +217,19 @@ test "the default is kept until TinyASR is here, whatever Thalvi writes, and a r
         provide { std.sys.MemFs, Secrets.Test } {
             std.sys.Fs.make_dir_all("/c")?
             let file = SettingsFile { path: "/c/desktop.json", data: "/data", clips: "/clips" }
-            let missing = Defaults { tiny: false, nemotron: false }
+            let missing = Defaults {}
             assert file.understand("{}", "", [], missing)?.awaits_tiny
             let read = file.understand(later, "", [], missing)?
             let now = if read.settings.recognizer.local() is .Some(l) { l.model.title() } else { "a server" }
             std.test.assert_eq(later, "$now, awaited: ${read.awaits_tiny}", "$used, awaited: $awaited")
-            assert !file.understand(later, "", [], Defaults { tiny: true, nemotron: false })?.awaits_tiny
+            assert !file.understand(later, "", [], Defaults { tiny: files_of(["en"]) })?.awaits_tiny
             // Who removes it later does not get it again unasked.
             assert !file.understand(later, "", [], missing)?.awaits_tiny && !read_choices("/c/blood.json").tinyasr_awaited
         }
     }
     provide { std.sys.MemFs } {
         // Without AVX it can never come, and what Thalvi writes then counts.
-        assert with_own_choices("{}", "/c/blood.json", false, false).awaits_tiny && !std.sys.Fs.exists("/c/blood.json")?
+        assert with_own_choices("{}", "/c/blood.json", Defaults { fits: false }).awaits_tiny && !std.sys.Fs.exists("/c/blood.json")?
     }
 }
 
@@ -207,8 +238,8 @@ test "who dictated with the default stays with it when Thalvi writes its own" {
     for (first, model) in [("{}", SpeechModel.TinyAsr), (r#"{"stt":{"phrases":["Thalvi"]}}"#, SpeechModel.TinyAsr), (written.clone(), SpeechModel.Nemotron)] {
         provide { std.sys.MemFs } {
             save_choices("/c/blood.json", BloodChoices { transcript_server: "asr.lan" })?
-            let _ = with_own_choices(first, "/c/blood.json", true)
-            let later = LocalSettings.from_settings(with_own_choices(written, "/c/blood.json", true).text)?
+            let _ = with_own_choices(first, "/c/blood.json", Defaults { tiny: files_of(["en"]) })
+            let later = LocalSettings.from_settings(with_own_choices(written, "/c/blood.json", Defaults { tiny: files_of(["en"]) }).text)?
             assert later is .Some(l) && l.model == model
             assert read_choices("/c/blood.json").transcript_server == "asr.lan"
         }
@@ -230,11 +261,80 @@ test "until TinyASR is here, only who chose no recognizer awaits it, and Nemotro
         provide { std.sys.MemFs, Secrets.Test } {
             std.sys.Fs.make_dir_all("/c")?
             if !own.is_empty() { std.sys.Fs.write("/c/blood.json", std.bytes.of_str(own))? }
-            let read = SettingsFile { path: "/c/desktop.json", data: "/data", clips: "/clips" }.understand(desktop, "", [], Defaults { tiny: false, nemotron })?
+            let read = SettingsFile { path: "/c/desktop.json", data: "/data", clips: "/clips" }.understand(desktop, "", [], Defaults { nemotron })?
             let used = if read.settings.recognizer.local() is .Some(l) { l.model.title() } else { "a server" }
             std.test.assert_eq("$desktop $own", "$used, awaited: ${read.awaits_tiny}", "${if model is .Some(m) { m.title() } else { "a server" }}, awaited: $awaited")
             // Otherwise nobody would know later that it still has to come.
             assert read_choices("/c/blood.json").tinyasr_awaited == awaited
         }
     }
+}
+
+test "who chose nothing gets English and the system's language, and what was heard before stays" {
+    let (old, noted) = (files_of(["en", "de"]), r#"{"tinyasr": ["on-device"]}"#)
+    // The system's languages, Blood's own file, the files here, what is heard once all is here, and what it says about the system's.
+    let cases: Vec<(str, str, Vec<str>, str, str)> = [
+        ("en-US", "", [], "en", ""), ("de-AT", "", [], "de en", ""), ("fr_CA.UTF-8", "", [], "fr en", ""), ("", "", [], "en", "")
+        ("zh-Hant-TW", "", [], "zh-Hant en", ""), ("zh_CN.UTF-8", "", [], "zh-Hans en", ""), ("zh-HK", "", [], "yue en", ""), ("pt-BR", "", [], "pt en", "")
+        ("sr-Latn-RS", "", [], "sr-Latn en", ""), ("sr_RS@latin", "", [], "sr-Latn en", ""), ("sr_RS.UTF-8", "", [], "sr en", ""), ("no_NO", "", [], "nb en", ""), ("nn-NO", "", [], "nn en", "")
+        // The first one that it can hear counts; English alone is worth a word when the user reads something else.
+        ("ca-ES,es-ES", "", [], "es en", ""), ("cy-GB,en-GB", "", [], "en", "cy-GB"), ("eu-ES", "", [], "en", "eu-ES"), ("en-GB,de-DE", "", [], "en", "")
+        // Whoever used it while it heard English and German keeps both, and a choice counts on any system.
+        ("fr-FR", noted.clone(), old.clone(), "en de", ""), ("fr-FR", noted.clone(), [], "fr en", ""), ("de-DE", r#"{"tinyasr": ["on-device"], "tinyasr_languages": ["ja", "sr", "sr-Latn", "xx", "en"]}"#, [], "ja sr en", "")
+        ("fr-FR", r#"{"tinyasr": ["on-device"], "tinyasr_languages": []}"#, old, "fr en", ""),
+    ]
+    for (listed, own, here, heard, unheard) in cases {
+        provide { std.sys.MemFs, Secrets.Test } {
+            std.sys.Fs.make_dir_all("/c")?
+            if !own.is_empty() { std.sys.Fs.write("/c/blood.json", std.bytes.of_str(own))? }
+            let file = SettingsFile { path: "/c/desktop.json", data: "/data", clips: "/clips" }
+            let on = Defaults { tiny: here.clone(), listed: if listed.is_empty() { [] } else { listed.split(",") } }
+            let read = file.understand("{}", "", [], on)?
+            std.test.assert_eq("$listed $own", std.text.join(keys_of(read.hears), " "), heard)
+            std.test.assert_eq("$listed notice", read.unheard, if unheard.is_empty() { "" } else { unheard_notice(unheard) })
+            // It is noted, so neither another system language nor another start changes it, and nothing is said twice.
+            let again = file.understand("{}", "", [], Defaults { tiny: here.clone(), listed: ["it-IT"] })?
+            assert again.hears == read.hears && again.unheard.is_empty()
+        }
+    }
+}
+
+test "only who uses TinyASR gets its languages noted and its files fetched" {
+    let server = r#"{"stt": {"entries": [{"kind": "realtime", "active": true, "address": "ws://a", "model": "m"}]}}"#
+    let chosen = r#"{"tinyasr": ["on-device"], "tinyasr_languages": ["en", "de", "it"]}"#
+    let (some, all) = (files_of(["en", "de"]), files_of(["en", "de", "it"]))
+    // The settings, Blood's own file, the files here, what hears now, and whether the rest is fetched, and before anything is heard.
+    let cases: Vec<(str, str, Vec<str>, str, bool, bool)> = [
+        (server.clone(), "", [], "", false, false), (server.clone(), chosen.clone(), some.clone(), "", false, false), (here_with("parakeet_tdt_v3"), "", [], "", false, false)
+        ("{}", "", [], "en", true, true)
+        // A language that was added is fetched while the others go on. Who removed everything is asked first.
+        ("{}", chosen.clone(), some, "en de", true, false), ("{}", chosen.clone(), all, "en de it", false, false), ("{}", chosen.clone(), [], "en de it", false, false)
+        // Without the model that tells languages apart, only one is heard.
+        ("{}", chosen.clone(), files_of(["en"]), "en", true, false), ("{}", chosen.clone(), files_of(["it"]), "it", true, false),
+    ]
+    for (desktop, own, here, hears, fetched, blocked) in cases {
+        provide { std.sys.MemFs, Secrets.Test } {
+            std.sys.Fs.make_dir_all("/c")?
+            if !own.is_empty() { std.sys.Fs.write("/c/blood.json", std.bytes.of_str(own))? }
+            let read = SettingsFile { path: "/c/desktop.json", data: "/data", clips: "/clips" }.understand(desktop, "", [], Defaults { tiny: here.clone(), listed: ["en-US"] })?
+            let now = if read.settings.recognizer.local() is .Some(l) { std.text.join(keys_of(l.languages), " ") } else { "" }
+            std.test.assert_eq("$desktop $own", "$now, ${read.lacks_tiny}, ${read.awaits_tiny}", "$hears, $fetched, $blocked")
+            if hears.is_empty() { std.test.assert_eq(desktop, std.sys.Fs.read_text("/c/blood.json") ?? "", own) }
+        }
+    }
+}
+
+test "every language has a pack with its own pin, and related ones share one" {
+    for l in tiny_languages() { assert tiny_files([l.clone()])[1].name == "tinyasr.${l.pack}.tzf" }
+    assert tiny_files(usable_languages(["fr", "de"])).len() == 3 && tiny_files(usable_languages(["fr", "pl"])).len() == 4
+    assert usable_languages(["en", "de", "fr", "es", "it", "pl"]).len() == MOST_LANGUAGES
+    assert spoken_names(usable_languages(["de", "en", "ja"])) == "German, English and Japanese"
+}
+
+test "on Linux LANGUAGE goes before the locale, unless there is none" {
+    let cases: Vec<(str, str, str, str, str)> = [
+        ("", "", "", "de_DE.UTF-8", "de_DE.UTF-8"), ("sv:fi", "", "", "en_US.UTF-8", "sv fi en_US.UTF-8"), ("", "", "fr_FR.UTF-8", "en_US.UTF-8", "fr_FR.UTF-8")
+        ("", "it_IT", "fr_FR", "en_US", "it_IT"), ("de", "C", "", "de_DE", ""), ("de", "", "C.UTF-8", "de_DE", ""), ("", "", "", "", ""),
+    ]
+    for (language, all, messages, lang, listed) in cases { std.test.assert_eq("$language $all $messages $lang", std.text.join(linux_languages(language, all, messages, lang), " "), listed) }
 }

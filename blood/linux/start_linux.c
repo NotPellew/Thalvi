@@ -92,3 +92,18 @@ int32_t thalvi_start_quit(void) {
     }
     return left > 0;
 }
+
+// Writes what the environment says of the user's languages: LANGUAGE, LC_ALL, LC_MESSAGES and LANG, one to a line, and returns the length.
+uint64_t thalvi_start_languages(char *out, size_t room) {
+    static const char *const names[] = {"LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"};
+    size_t length = 0;
+    for (size_t i = 0; i < sizeof names / sizeof *names; ++i) {
+        const char *value = getenv(names[i]);
+        size_t size = value ? strlen(value) : 0;
+        if (length + size + 1 > room) return 0;
+        if (size) memcpy(out + length, value, size);
+        length += size;
+        out[length++] = '\n';
+    }
+    return length;
+}

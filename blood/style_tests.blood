@@ -1,7 +1,10 @@
 namespace thalvi
 
 /// What was said and its language, empty when the recognizer names none, then the same polished, casual and as notes.
-priv const STYLES: [(str, str, str, str, str); 28] = [
+priv const STYLES: [(str, str, str, str, str); 31] = [
+    ("你好。再见。", "zh", "你好。再见。", "你好。再见。", "你好。再见。"),
+    ("สวัสดีครับ", "th", "สวัสดีครับ", "สวัสดีครับ", "สวัสดีครับ"),
+    ("नमस्ते।", "hi", "नमस्ते।", "नमस्ते।", "नमस्ते।"),
     ("yeah so i'm gonna send it tomorrow", "en", "Yeah so I'm going to send it tomorrow.", "yeah so i'm gonna send it tomorrow", "I'm gonna send it tomorrow"),
     ("äh, ich bin heute müde", "de", "Ich bin heute müde.", "ich bin heute müde", "Ich bin heute müde"),
     ("he said \"i'm gonna do it\" and left", "en", "He said \"i'm gonna do it\" and left.", "he said \"i'm gonna do it\" and left", "He said \"i'm gonna do it\" and left"),

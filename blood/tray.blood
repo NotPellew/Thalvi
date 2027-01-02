@@ -180,9 +180,11 @@ pub struct Offers {
     calls: CallMenu = CallMenu {}
     /// A lighter speech model that is offered.
     lighter: Option<SpeechModel> = .None
+    /// The languages that TinyASR hears or would hear.
+    hears: str = ""
     /// While that is switched to, how much of it is downloaded in percent.
     switching: Option<u64> = .None
-    /// While TinyASR is fetched for who chose no recognizer, how much of it is here in percent.
+    /// While TinyASR is fetched by itself, how much of it is here in percent.
     fetching: Option<u64> = .None
 }
 
@@ -197,7 +199,7 @@ pub fn Tray.show(mut t: Tray, mood: Mood, offers: Offers) needs { TraySys } {
     menu.push(TrayItem.Cancel.line(live, "Cancel capture"))
     menu.push(TrayItem.CopyError.line(offers.report != .Nothing, offers.report.label()))
     if offers.lighter is .Some(model) {
-        let (title, caution) = (model.title(), model.caution())
+        let (title, caution) = (model.title(), model.caution(offers.hears))
         menu.push(if offers.switching is .Some(percent) { TrayItem.Lighter.line(false, "Switching to $title · $percent %") } else { TrayItem.Lighter.line(true, "Use $title (lighter${if caution.is_empty() { "" } else { ", $caution" }})") })
     }
     if offers.fetching is .Some(percent) { menu.push(TrayItem.Lighter.line(false, "Downloading ${SpeechModel.TinyAsr.title()} · $percent %")) }

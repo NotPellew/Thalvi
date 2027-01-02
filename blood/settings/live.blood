@@ -43,6 +43,8 @@ pub struct Live {
     /// Whether Thalvi runs, as far as the helper knows.
     running: bool = false
     news: std.json.Value = .Null
+    /// What TinyASR could hear.
+    languages: std.json.Value = .Null
     level: f32 = 0.0
     /// The state of the listening switch that was asked for and not reached yet.
     wanted: Option<bool> = .None
@@ -161,6 +163,7 @@ priv fn App.hear_watch(mut s: App, line: str) needs { std.sys.Clock, std.sys.Fs 
         return
     }
     if line.starts_with("level ") { s.live.level = (std.num.parse_f64(line[6..line.len()]) ?? 0.0).to_f32(); return }
+    if line.starts_with("languages ") { s.live.languages = std.json.Value.parse(line[10..line.len()]) ?? .Null; return }
     let news = std.json.Value.parse(line) ?? return
     let before = lookup(s.live.news, ["last"])
     s.live.news = news.clone()

@@ -34,12 +34,13 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   its prompt for the app or the first words. If that fails, the words are copied. The cleanup of dictations, when it is on, gives
   up after 3 s and pastes them as said; before a "submit" it runs first, so the countdown shows what will be sent. A dictation
   key stops either and drops the text (`writing.blood`).
-- **TinyASR on this computer:** Telegram's model for English and German (`tiny.blood`), the default where the settings choose no
-  recognizer. `thalvi speech install` downloads it, 72 MB; it needs no ONNX Runtime. It hears one language at a time, and the
-  settings have no language for a model on this computer, so each dictation starts in the language of the one before, and is
-  heard again from its start when TinyASR's language model says that it is the other. That takes 1 s of speech. It can change again,
-  and no text is final, until there are 3 s of speech, or 5 s when the odds are unclear; pauses do not count. A single word with
-  doubtful odds stays in the language before. The time it takes to hear the start again does not count as being behind. The final
+- **TinyASR on this computer:** Telegram's model for 73 languages (`tiny.blood`), the default where the settings choose no
+  recognizer: see [Languages of TinyASR](#languages-of-tinyasr). `thalvi speech install` downloads it, 35 MB for one language; it needs no
+  ONNX Runtime. It hears one language at a time, so each dictation starts in the language of the one before, and is
+  heard again from its start when TinyASR's language model says that it is another of the chosen ones. That takes 1 s of speech. It can
+  change again, and no text is final, until there are 3 s of speech, or 5 s when the odds are unclear; pauses do not count. A single word with
+  doubtful odds stays in the language before. With one chosen language nothing has to be found out, and text is final at once.
+  The time it takes to hear the start again does not count as being behind. The final
   text comes from a full pass over each sentence, which favours the word list: of more than 32 words, those it finds rarest.
   Such a pass takes a second or two on a fully busy laptop, where 3 of 20 dictations of 15 to 19 s ended with "can't keep up".
   Without AVX (older than 2011) it says so. The library is built from a pinned commit (`tinyasr/`) and lies beside `thalvi`.
@@ -51,7 +52,7 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   | First text | 0.38–0.41 s | 0.76 s |
   | From the end to the last words | 0.1–0.3 s; 0.8–2.1 s for 16 s without pauses | 1.0–2.0 s |
   | Processor time, with loading | 8 s | 56–61 s |
-  | Most memory | 140 MB | 754 MB |
+  | Most memory | 81 MB, with two languages 138 MB, with four 255 MB | 754 MB |
 
   The last pass covers everything since the last pause, so TinyASR's last words come soon after a short last sentence and later
   after long speech without pauses. For 18.7 s of German in sentences they took 0.4–1.2 s.
@@ -76,7 +77,7 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   about 0.8 GB with a model loaded. An i7-10510U keeps up with Nemotron while
   little else runs. When the computer falls three seconds behind, the message and the tray offer a lighter model
   (`SpeechModel.lighter` in `models.blood`) until a dictation works; choosing it in the tray downloads it and changes the recognizer in use.
-  That is TinyASR, also for Parakeet, with a note that it hears only English and German; taking it counts as choosing it in Blood. Without
+  That is TinyASR, also for Parakeet, with a note on the languages that it hears; taking it counts as choosing it in Blood. Without
   AVX it is Parakeet for the Nemotron models. For TinyASR itself, Whisper and a folder of the user's own there is none.
 - **Nemotron Unified on a graphics card**, by Thalvi's rules: a card of its own, or AMD's Strix Halo, with 16-bit floats
   (`devices.blood`; `onnx/vulkan.c` looks for one). `thalvi speech install` and the settings window then fetch Thalvi's files for it,
@@ -261,6 +262,40 @@ for what they replaced. It stays after `thalvi` exits, until something else is c
 **Every change must keep working on Linux and Windows.** Both build from the same `package.blood` and `package.lock`. A change
 to an `extern service` changes both C files, and a change that was tried on only one system says so in its commit.
 
+### Languages of TinyASR
+
+`languages.blood` has the 73 languages, their packs with size and checksum, and the rules below.
+
+- **Which ones:** where nobody chose a recognizer, English and the language the system shows its menus in (Windows' preferred one; on Linux
+  `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and `LANG`), with its script and region: `zh-TW` is traditional Chinese, `zh-HK` Cantonese. An English
+  system gets only English. Where TinyASR lacks the language it is English too, and Blood says so once. Who had English and German from
+  before keeps both. `tinyasr_languages` in `blood.json` notes them, and the settings change them without a restart.
+- **Packs:** 30 to 39 MB for each download. Related languages share one, such as French and German, and it comes once. The model that
+  tells languages apart, 4 MB, comes with the second language.
+- **Four at most:** more languages make the first words less certain. Read sentences (FLEURS, 12 of each language), by how much had been heard:
+
+  | Chosen | 1 s | 2 s | 3 s | All |
+  | --- | --- | --- | --- | --- |
+  | 2 | 93.6 % | 98.9 % | 99.5 % | 99.7 % |
+  | 3 | 89.7 % | 98.3 % | 99.4 % | 99.8 % |
+  | 4 | 85.9 % | 96.7 % | 98.5 % | 99.5 % |
+  | 5 | | 96.3 % | 98.2 % | 99.2 % |
+  | 8 | | 93.6 % | 96.6 % | 98.5 % |
+
+  Free speech is harder than this. A look takes 17 to 100 ms, however many there are. Each pack adds about 57 MB of memory.
+- **Not together:** Croatian, Serbian and Bosnian; Indonesian and Malay; Hindi and Urdu. It took one for the other in 12 to 33 of 100.
+- **Text:** no space beside Chinese and Japanese, the punctuation of each script ends a sentence, and spoken endings are heard without spaces
+  around them. Numbers as digits and spoken formatting know only the languages they know for the other models.
+- **Speed:** packs over 35 MB are larger models and get two threads. On the i7-10510U their last words come 0.5 to 1 s after the end.
+- **How well:** in short runs of read sentences (4 to 12 for each) most languages made up to 15 errors in 100 words. Above 20 were Hebrew, Gujarati, Punjabi,
+  Odia, Malayalam, Swedish, Sorani and Tamil, partly for numbers in words and other ways to write the same. Kurmanji, Albanian, Norwegian Nynorsk, traditional Chinese
+  and both Uzbek spellings have no figure of ours.
+- **Left out:** Bashkir, Sinhala, Tatar and Turkmen, whose error rates nobody has published and we could not measure; and Uzbek in Latin
+  letters, which it spells "ş" and "ö" where people write "sh" and "oʻ". In Cyrillic it is there.
+- **Another pack for English:** put it first in `ENGLISH`, with its pin in `PACKS`. The old one is used until the new one is here and then removed.
+  `en.tzf` of October 2026 is not used: on FLEURS it makes 6.2 errors in 100 words and `en-ru-uk.tzf` 7.3, but it takes two to three times the processor time,
+  its last words come 0.7 to 0.9 s after the end instead of 0.1 s, and in free speech it sets full stops worse.
+
 ## Tried
 
 - Pasting only when the detector heard three 80 ms frames of speech. Dropped: without it, the speech server already returned
@@ -291,7 +326,8 @@ to an `extern service` changes both C files, and a change that was tried on only
   because Blood does none of that. A microphone that does not open is told once, not at every try.
 - In the overlay, variable fonts: Fedora and openSUSE install Noto Sans CJK as such, so Chinese, Japanese and Korean show boxes
   there. On Fedora the package `google-noto-sans-cjk-fonts` brings the kind that works.
-- In the overlay: kerning, scripts that need shaping, and coloured emoji.
+- In the overlay: kerning, scripts that need shaping or go from right to left, and coloured emoji. It has no fonts for Thai and the scripts of
+  India, Ethiopia, Burma and Cambodia; what is pasted there is right. The settings say so beside such a language.
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland and GNOME, and keeping dictations out of a clipboard history on GNOME.
 

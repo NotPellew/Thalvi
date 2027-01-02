@@ -20,7 +20,7 @@ const USAGE: str = """
     thalvi --from FILE.wav          the same, hearing a recording instead of the microphone
     thalvi record SECONDS FILE.wav  record the microphone
     thalvi chat install             download the chat model that writes and cleans up on this computer, 2.5 GB
-    thalvi speech install           download the speech model that the settings choose on this computer, 72 MB to 0.8 GB
+    thalvi speech install           download the speech model that the settings choose on this computer, 35 MB to 0.8 GB
     thalvi speech FILE.wav          print what that speech model hears in a recording
     thalvi wake FILE.wav            print how sure the wake word model is, for every 80 ms
     thalvi transcript start         record a call and save what was said; `thalvi transcript` lists the other commands
@@ -104,7 +104,7 @@ priv fn print_scores(mut wake: Wake, clip: audio.WavClip) needs { std.sys.Clock,
 pub fn main() -> u8 {
     let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
     defer std.sync.Channel.release(move notes)
-    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, http.DnsLookup, tls.Unaudited, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, SystemKeys, KeySys.Live, SystemOverlay, OverlaySys.Live, SystemTray, TraySys.Live, SystemCues, CueSys.Live, SystemApps, AppSys.Live, OnnxSys, GpuSys, ServeSys, Cards.Live, TinySys, TinyEars.Live, FieldSys, LiveSys, SystemTape, TapeSys.Live, SystemScreen, ScreenSys.Live, SecretSys, PortSys, Control.Live, Secrets.System, Fields.Live, Recording.Queued(notes.sink()), Pasting.Live, SystemStart, StartSys.Live, LoginSys, LoginEntry.System } {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, http.DnsLookup, tls.Unaudited, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, SystemKeys, KeySys.Live, SystemOverlay, OverlaySys.Live, SystemTray, TraySys.Live, SystemCues, CueSys.Live, SystemApps, AppSys.Live, OnnxSys, GpuSys, ServeSys, Cards.Live, TinySys, TinyEars.Live, LocaleSys, Locale.System, FieldSys, LiveSys, SystemTape, TapeSys.Live, SystemScreen, ScreenSys.Live, SecretSys, PortSys, Control.Live, Secrets.System, Fields.Live, Recording.Queued(notes.sink()), Pasting.Live, SystemStart, StartSys.Live, LoginSys, LoginEntry.System } {
         // A download tells how it went too, but has nobody to write that meanwhile.
         defer {
             std.sync.Channel.close(notes)
@@ -130,7 +130,7 @@ pub fn main() -> u8 {
                 return 0
             }
             if args.len() == 2 && args[0] == "speech" && args[1] == "install" {
-                let (recognizer, ignored) = recognizer_at(settings_path())?
+                let (recognizer, ignored) = recognizer_at(settings_path(), Defaults.look(data_folder()))?
                 if !ignored.is_empty() { std.sys.Stdio.eprintln(ignored_notice(ignored)) }
                 let .Local(chosen) = recognizer else {
                     std.sys.Stdio.eprintln("Thalvi's settings use a speech server, which needs no download")
@@ -138,7 +138,7 @@ pub fn main() -> u8 {
                 }
                 choose_recordings()
                 provide { std.tasks.PoolTasks, http.Client.Live } {
-                    try { install_speech(chosen.model, data_folder(), system_tar()) { percent => std.sys.Stdio.eprintln("  $percent %") }? } catch { failed => {
+                    try { install_speech(chosen.model, tiny_languages_at(settings_path(), data_folder()), data_folder(), system_tar()) { percent => std.sys.Stdio.eprintln("  $percent %") }? } catch { failed => {
                         std.sys.Stdio.eprintln(failed.message())
                         return 1
                     } }
@@ -147,10 +147,11 @@ pub fn main() -> u8 {
                 return 0
             }
             if args.len() == 2 && args[0] == "speech" {
-                let (recognizer, ignored) = recognizer_at(settings_path())?
+                let (recognizer, ignored) = recognizer_at(settings_path(), Defaults.look(data_folder()))?
                 if !ignored.is_empty() { std.sys.Stdio.eprintln(ignored_notice(ignored)) }
                 if recognizer.missing_whisper(data_folder()) is .Some(missing) {
-                    if Defaults.look(data_folder()).tiny { recognizer = recognizer.stand_in() }
+                    let heard = heard_with(tiny_languages_at(settings_path(), data_folder()), tiny_files_here(data_folder()))
+                    if TinyEars.fits() && !heard.is_empty() { recognizer = recognizer.stand_in().hearing(heard) }
                     std.sys.Stdio.eprintln(stand_in_notice(missing, recognizer))
                 }
                 let .Local(chosen) = recognizer else {

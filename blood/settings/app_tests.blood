@@ -832,3 +832,28 @@ test "a prompt that is being typed never goes to another opening" {
         assert left == (place is .None)
     }
 }
+
+test "languages for TinyASR are added and removed, and the window fetches them only when nobody else does" {
+    let offered = r#"languages {"most": 3, "all": [{"key": "en", "name": "English", "group": "en"}, {"key": "fr", "name": "French", "group": "fr"}, {"key": "sr", "name": "Serbian (Cyrillic)", "group": "sr"}, {"key": "sr-Latn", "name": "Serbian (Latin)", "group": "sr"}]}"#
+    let here = "{\"stt\": {\"entries\": [{\"kind\": \"on_device\", \"id\": \"d\", \"name\": \"Here\", \"active\": true, \"model\": \"MODEL\"}]}}"
+    // The model in use, whether Thalvi runs, and whether the window fetches what is added.
+    for (model, runs, fetches) in [("tinyasr", true, false), ("tinyasr", false, true), ("nemotron_160ms", true, true)] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now, Secrets.Test } {
+            std.sys.Fs.make_dir_all("/c")?
+            if model == "tinyasr" { std.sys.Fs.write("/c/blood.json", std.bytes.of_str(r#"{"tinyasr": ["d"]}"#))? }
+            let r = Rig.open(here.replace("MODEL", if model == "tinyasr" { "nemotron_160ms" } else { model }), "recognition")?
+            r.told("watch", offered)
+            r.told("watch", "{\"running\": $runs, \"hears\": [\"en\"], \"heard\": [\"en\"], \"ready\": [\"speech tinyasr\"]}")
+            let _ = FakeHelper.said()
+            let chosen: Vec<str> = []
+            for key in ["sr", "sr-Latn", "fr", "en", "en"] {
+                r.send(.Act { act: .ChangeLanguage { key: key.clone() } })
+                chosen.push(std.text.join(texts_at(r.s.store.own, ["tinyasr_languages"]), " "))
+            }
+            // Nobody hears how Serbian is written, so one takes the place of the other.
+            std.test.assert_eq(model, chosen, ["en sr", "en sr-Latn", "en sr-Latn fr", "sr-Latn fr", "sr-Latn fr en"])
+            std.test.assert_eq("$model $runs", "${FakeHelper.said().contains("fetch speech tinyasr")}", "$fetches")
+            assert std.json.Value.parse(std.sys.Fs.read_text("/c/blood.json")?)? == r.s.store.own
+        }
+    }
+}

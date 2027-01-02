@@ -25,7 +25,7 @@ pub struct Contents { size: u64, sha256: str }
 /// The models that recognize speech on this computer.
 @derive(Eq)
 pub enum SpeechModel {
-    /// Its packs for English and German.
+    /// With the packs of the languages that are chosen.
     TinyAsr,
     /// `nemotron_160ms` in the settings.
     Nemotron,
@@ -94,7 +94,7 @@ pub struct ModelError {
 priv const OPEN_WAKE_WORD: str = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/"
 priv const UNIFIED: str = "https://github.com/NotPellew/Thalvi/releases/download/speech-models-v1/"
 priv const UNIFIED_GPU: str = "https://github.com/NotPellew/Thalvi/releases/download/speech-models-v2/"
-priv const TINYASR: str = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/688bb321efd4609a4ff1378647faba0a6ce4e48e/models/"
+priv const TINYASR: str = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/92e3cd22052e233b2eec70f91f5fafb6ceda338b/models/"
 priv const NEMOTRON: str = "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25/resolve/237e551abd7a411ef92d3595454d9f6ab5fe7d6c/"
 priv const PARAKEET: str = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/"
 
@@ -142,20 +142,15 @@ pub fn SpeechModel.lighter(m: SpeechModel, avx: bool) -> Option<SpeechModel> {
     }
 }
 
-/// What to know about a model before it is switched to.
-pub fn SpeechModel.caution(m: SpeechModel) -> str { if m == .TinyAsr { "only English and German" } else { "" } }
+/// What to know about a model before it is switched to. `hears` is what TinyASR is set to hear.
+pub fn SpeechModel.caution(m: SpeechModel, hears: str) -> str { if m == .TinyAsr { "only $hears" } else { "" } }
 
-/// What is downloaded for the model. Of a folder of the user's own that is nothing.
+/// What is downloaded for the model. Of a folder of the user's own that is nothing, and TinyASR has more than anybody needs at once: see
+/// `tiny_files`.
 pub fn SpeechModel.files(m: SpeechModel) -> Vec<ModelFile> {
     match m {
         .Folder { .. } => []
-        // `TinyModel.load` takes them in this order.
-        .TinyAsr => [
-            packed("tinyasr.", TINYASR, "en-ru-uk.tzf", (38_257_705, "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69"), 33_400_935, "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53"),
-            packed("tinyasr.", TINYASR, "fr-de.tzf", (37_013_290, "18d414e8063fc51930fde88790432d1072043f8a23962c494371471d3cdbb4dc"), 32_274_593, "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226"),
-            packed("tinyasr.", TINYASR, "silero_vad.onnx", (2_204_103, "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"), 1_936_861, "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"),
-            packed("tinyasr.", TINYASR, "tinylid.bin", (4_443_098, "fd4535843d26625a3267b5ca269e145007c62188da718672930bb409653e64bc"), 3_877_996, "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876"),
-        ]
+        .TinyAsr => all_tiny_files()
         .Nemotron => [
             pinned(.Speech, "nemotron_160ms.", NEMOTRON, "encoder.int8.onnx", 652_916_849, "71111f61b18e1e65e01e369434a5c0434868d2f44892742ae54240600c681209"),
             pinned(.Speech, "nemotron_160ms.", NEMOTRON, "decoder.int8.onnx", 7_257_753, "0be9702c2f427a2b6bb241d298e0d3836a558de1f5b9fd3018f1cce6e2b3fa98"),

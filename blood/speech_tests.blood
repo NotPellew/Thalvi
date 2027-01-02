@@ -50,6 +50,12 @@ test "stretches of speech join into one line" {
     t.apply(SpeechEvent.parse(r#"{"type":"speechComplete","transcript":"How are you, Zoë?"}"#)?)
     assert t.text() == "Hello there. How are you, Zoë?"
     assert !t.is_open() && t.finals == 2
+    // Chinese and Japanese go on without a space, Korean and Thai with one.
+    for (one, two, both) in [("你好。", "再见。", "你好。再见。"), ("これは", "GitHub です。", "これはGitHub です。"), ("안녕하세요.", "네.", "안녕하세요. 네."), ("สวัสดี", "ครับ", "สวัสดี ครับ")] {
+        let far = Transcript.of(one)
+        far.apply(.Final(two.clone()))
+        std.test.assert_eq(one, far.text(), both)
+    }
 }
 
 test "a text the server cut short is kept with its mark, and a mark that is no flag changes nothing" {
@@ -62,5 +68,5 @@ test "a text the server cut short is kept with its mark, and a mark that is no f
 test "a dictation after another starts with a space, but punctuation does not" {
     assert continued("And then?") == " And then?" && continued("(Really.)") == " (Really.)"
     assert continued("\nNext") == "\nNext"
-    assert continued(", and then") == ", and then" && continued("… or not") == "… or not"
+    assert continued(", and then") == ", and then" && continued("… or not") == "… or not" && continued("再见。") == "再见。"
 }

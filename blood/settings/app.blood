@@ -115,6 +115,8 @@ pub enum Act {
     PickWordsFolder
     AddName { word: str }
     DismissName { word: str }
+    /// Adds a language for TinyASR, or removes it.
+    ChangeLanguage { key: str }
     SkipCurrentApp
     StyleCurrentApp
     ResetDraft
@@ -900,6 +902,7 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
             }
         }
         .DismissName { word } => { s.unsay("suggested"); s.dismiss(word) }
+        .ChangeLanguage { key } => { s.change_language(key); s.forget("new.language") }
         .ResetDraft => { s.area = .None; s.forget(DRAFT_TEXT) }
         .UseRaw => if s.live.draft is .Some(d) {
             s.area = .None

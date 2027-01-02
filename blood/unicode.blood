@@ -32,6 +32,13 @@ priv const KATAKANA: [(u32, u32); 13] = [(0x3031, 0x3035), (0x309b, 0x309c), (0x
 priv const UNSPACED: [(u32, u32); 17] = [(0xe01, 0xe46), (0xe81, 0xec6), (0xedc, 0xedf), (0x1000, 0x108f), (0x109a, 0x109c),
     (0x1780, 0x17dc), (0x1950, 0x19c9), (0x1a20, 0x1aad), (0x3006, 0x303a), (0x3041, 0x309f), (0x3400, 0x9fff),
     (0xa9e0, 0xa9fe), (0xaa60, 0xaadd), (0xf900, 0xfad9), (0x11700, 0x11746), (0x16ff2, 0x1b2fb), (0x20000, 0x3ffff)]
+/// What stands directly beside Chinese and Japanese: their characters, their punctuation and wide letters.
+priv const CLOSE_SET: [(u32, u32); 7] = [(0x2e80, 0x30ff), (0x31f0, 0x31ff), (0x3400, 0x9fff), (0xf900, 0xfaff), (0xfe30, 0xfe4f), (0xff00, 0xffef), (0x20000, 0x3ffff)]
+/// What ends a sentence in other scripts, and the other punctuation there: Chinese and Japanese, Arabic, Hindi, Ethiopic, Armenian,
+/// Burmese and Khmer. The Arabic ones also serve Persian and Urdu.
+priv const FAR_STOPS: [u32; 15] = [0x3002, 0xff0e, 0xff01, 0xff1f, 0xff61, 0x61f, 0x6d4, 0x964, 0x965, 0x1362, 0x1367, 0x589, 0x104b, 0x17d4, 0x17d5]
+priv const FAR_MARKS: [u32; 13] = [0xff0c, 0x3001, 0xff1b, 0xff1a, 0xff64, 0x60c, 0x61b, 0x1363, 0x1364, 0x1365, 0x55d, 0x104a, 0x37e]
+
 /// Numbers that are not digits, such as `²` and `½`.
 priv const NUMBER_SIGNS: [(u32, u32); 14] = [(0xb2, 0xbe), (0x9f4, 0x9f9), (0xb72, 0xb77), (0xbf0, 0xbf2), (0xc78, 0xc7e),
     (0xd58, 0xd5e), (0xd70, 0xd78), (0xf2a, 0xf33), (0x1369, 0x137c), (0x17f0, 0x17f9), (0x2070, 0x2793), (0x2cfd, 0x2cfd),
@@ -44,6 +51,26 @@ priv fn is_in(ranges: [(u32, u32)], c: u32) -> bool {
     for (first, last) in ranges { if c >= first && c <= last { return true } }
     false
 }
+
+priv fn first_char(text: str) -> u32 { for c in text.chars() { return c }; 0 }
+
+priv fn last_char(text: str) -> u32 {
+    let at = text.len()
+    if at == 0 { return 0 }
+    at -= 1
+    while at > 0 && text.byte(at) >= 0x80 && text.byte(at) < 0xc0 { at -= 1 }
+    first_char(text[at..text.len()])
+}
+
+/// Whether `right` goes after `left` without a space.
+pub fn stands_close(left: str, right: str) -> bool { is_in(CLOSE_SET, last_char(left)) || is_in(CLOSE_SET, first_char(right)) }
+
+/// Whether words of the script of `c` are written without spaces between them.
+pub fn is_unspaced(c: u32) -> bool { is_in(UNSPACED, c) || is_in(CLOSE_SET, c) }
+
+/// Whether `c` ends a sentence in a script that has no `.` for it, and whether it is any punctuation of one.
+pub fn is_far_stop(c: u32) -> bool { FAR_STOPS.any({ s => s == c }) }
+pub fn is_far_mark(c: u32) -> bool { is_far_stop(c) || FAR_MARKS.any({ m => m == c }) }
 
 /// Whether the character `c` joins the one before it when it follows `before`.
 priv fn joins(before: str, c: std.text.Char) -> bool {

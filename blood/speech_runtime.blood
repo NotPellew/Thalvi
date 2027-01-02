@@ -81,25 +81,30 @@ pub fn SpeechModel.runtimes(m: SpeechModel, card: Option<Card>, data: str) -> Ve
 
 pub fn Runtime.is_there(r: Runtime) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(std.path.join(r.folder, r.main)) ?? false }
 
-/// Whether the model and what runs it are downloaded.
+/// What is downloaded for the model here, for TinyASR with the languages `hears`.
+pub fn SpeechModel.files_for(m: SpeechModel, hears: [TinyLanguage], card: Option<Card>, data: str) -> Vec<ModelFile> needs { std.sys.Fs } {
+    if m == .TinyAsr { tiny_files(hears) } else { m.wanted(card, data) }
+}
+
+/// Whether the model and what runs it are downloaded. Of TinyASR that would be every language: `is_complete` tells about the chosen ones.
 pub fn SpeechModel.is_there(m: SpeechModel, card: Option<Card>, data: str) -> bool needs { std.sys.Fs } {
     for r in m.runtimes(card, data) { if !r.is_there() { return false } }
     models_ready(m.wanted(card, data), data)
 }
 
 /// Downloads what the speech model `model` misses: its files and what runs it, unpacked. `progress` is told each new percent, of each of
-/// these anew. It blocks until all is there.
-pub fn install_speech(model: SpeechModel, data: str, tar: str, progress: |u64|) needs { Cards, http.Client, Recording, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ModelError } {
+/// these anew. It blocks until all is there. TinyASR gets what it needs for `hears`.
+pub fn install_speech(model: SpeechModel, hears: [TinyLanguage], data: str, tar: str, progress: |u64|) needs { Cards, http.Client, Recording, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ModelError } {
     let begun = std.sys.Clock.now()
-    let failed: Option<ModelError> = try { fetch_speech(model, data, tar, progress)?; .None } catch { e => .Some(e) }
+    let failed: Option<ModelError> = try { fetch_speech(model, hears, data, tar, progress)?; .None } catch { e => .Some(e) }
     downloaded_metric(.SpeechDownload, failed, begun, [("model", .Word(model.key()))])
     if failed.take() is .Some(e) { fail e }
 }
 
-priv fn fetch_speech(model: SpeechModel, data: str, tar: str, progress: |u64|) needs { Cards, http.Client, std.sys.Fs, std.sys.Process } fails { ModelError } {
+priv fn fetch_speech(model: SpeechModel, hears: [TinyLanguage], data: str, tar: str, progress: |u64|) needs { Cards, http.Client, std.sys.Fs, std.sys.Process } fails { ModelError } {
     let card = fast_card()
     for r in model.runtimes(card, data) { if !r.is_there() { r.install(data, tar, progress)? } }
-    fetch_models(model.wanted(card, data), data, progress)?
+    fetch_models(model.files_for(hears, card, data), data, progress)?
 }
 
 priv fn Runtime.install(r: Runtime, data: str, tar: str, progress: |u64|) needs { http.Client, std.sys.Fs, std.sys.Process } fails { ModelError } {
