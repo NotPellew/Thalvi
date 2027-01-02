@@ -195,24 +195,73 @@ pub struct Understood {
     /// The keys from the system's store, and whether one of them could not be read. Of the keys known before, those stay.
     keys: Vec<(str, str)>
     unread: bool
+    /// Whether nobody chose a recognizer and TinyASR is not here yet. `settings` have Nemotron until then, where that is here: it
+    /// was the default before.
+    awaits_tiny: bool
+}
+
+/// Which of the models that were ever the default can be used now.
+pub struct Defaults { tiny: bool, nemotron: bool }
+
+priv fn Defaults.look(data: str) -> Defaults needs { TinyEars, std.sys.Fs } {
+    Defaults {
+        tiny: TinyEars.fits() && models_ready(SpeechModel.TinyAsr.files(), data)
+        nemotron: models_ready(SpeechModel.Nemotron.files(), data) && has_runtime(data)
+    }
 }
 
 /// Reads `desktop`, the file's text, with the word list `words`. The user is not asked to unlock the store.
-pub fn SettingsFile.understand(f: SettingsFile, desktop: str, words: str, known: Vec<(str, str)>) -> Understood needs { Secrets, std.sys.Fs } fails { NoServer, std.json.Bad, WritingRefused } {
+pub fn SettingsFile.understand(f: SettingsFile, desktop: str, words: str, known: Vec<(str, str)>, here: Defaults) -> Understood needs { Secrets, std.sys.Fs } fails { NoServer, std.json.Bad, WritingRefused } {
     // Before anything is left out: a recognizer that cannot be used is not one that nobody chose.
-    let chosen = with_own_choices(desktop, choices_path(std.path.parent(f.path) ?? ""))
-    let keyed = with_keys(chosen, known, false)
+    let chosen = with_own_choices(desktop, choices_path(std.path.parent(f.path) ?? ""), here.tiny)
+    let keyed = with_keys(chosen.text, known, false)
     let (text, ignored) = usable(keyed.text)?
     let settings = Settings.parse(effective(text, words), f.data)?
-    Understood { settings, text, ignored, keys: keyed.keys.clone(), unread: keyed.unread }
+    if chosen.awaits_tiny && here.nemotron && settings.recognizer.local() is .Some(l) { settings.recognizer = .Local(LocalSettings { model: .Nemotron, phrases: l.phrases.clone() }) }
+    Understood { settings, text, ignored, keys: keyed.keys.clone(), unread: keyed.unread, awaits_tiny: chosen.awaits_tiny }
 }
 
-/// The recognizer that `understand` finds in the file at `desktop_path`, for a process that only reads it: it notes no choice and
-/// needs no keys. Also the settings that cannot be used.
+/// The recognizer that `understand` finds in the file at `desktop_path`, for a process that only reads it: it notes no choice,
+/// needs no keys and has no other model stand in for one that is missing. Also the settings that cannot be used.
 pub fn recognizer_at(desktop_path: str) -> (Recognizer, Vec<IgnoredSetting>) needs { std.sys.Fs } fails { NoServer, std.json.Bad } {
     let desktop = std.sys.Fs.read_text(desktop_path) ?? "{}"
     let (text, ignored) = usable(with_tiny(desktop, read_choices(choices_path(std.path.parent(desktop_path) ?? "")).tinyasr))?
     (Recognizer.from_settings(effective(text, std.sys.Fs.read_text(words_path_for(desktop_path)) ?? ""))?, ignored)
+}
+
+/// The download of TinyASR for who chose no recognizer.
+pub struct TinyFetch {
+    wanted: bool
+    going: bool = false
+    /// When the last try failed and why, and whether another may work.
+    priv failed: Option<u64> = .None
+    priv why: str = ""
+    priv again: bool = true
+}
+
+/// Whether it is to begin now.
+pub fn TinyFetch.due(f: TinyFetch) -> bool needs { std.sys.Clock } {
+    f.wanted && !f.going && f.again && (match f.failed { .Some(at) => since_ms(at) >= RETRY_S.to_u64() * 1_000, .None => true })
+}
+
+/// Takes in that a try ended, with why it failed or nothing.
+pub fn TinyFetch.ended(mut f: TinyFetch, why: str, again: bool) needs { std.sys.Clock } {
+    f.going = false
+    f.why = why.clone()
+    f.again = again || why.is_empty()
+    f.failed = .Some(std.sys.Clock.now())
+}
+
+/// Whether nothing can be recognized before it is here: no other model stands in.
+pub fn TinyFetch.blocks(f: TinyFetch, s: Settings) -> bool { f.wanted && s.recognizer.local() is .Some(l) && l.model == .TinyAsr }
+
+/// What a dictation that cannot begin yet is told. `fetching` is what is downloaded now.
+pub fn TinyFetch.says(f: TinyFetch, fetching: Option<(str, u64)>) -> str {
+    let title = SpeechModel.TinyAsr.title()
+    if f.why.is_empty() || (f.going && fetching is .Some(_)) { return "The speech model $title is being downloaded (${if fetching is .Some((_, percent)) { percent } else { 0 }} %). Dictate again once it is here." }
+    if !f.again { return f.why.clone() }
+    // The rest of it asks the user to try again.
+    "${f.why[0..f.why.find(". ") ?? f.why.len() - 1]}. Thalvi tries again every minute until it works."
 }
 
 /// Tells the user which settings are ignored. The file is theirs and stays.
@@ -263,7 +312,7 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
                 if !told { let _ = news.try_send(.Missing(e.message())) }
                 told = true
                 // Anything but the network would fail the same way again.
-                if !(e.failure is .Connect { .. } || e.failure is .Timeout || e.failure is .Broken) { break }
+                if !e.may_pass() { break }
                 std.sys.Clock.sleep(std.time.seconds(RETRY_S))
             } }
         }
@@ -405,7 +454,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let loaded = ensure_words(file.path, desktop)
     if !loaded.problem.is_empty() { std.sys.Stdio.eprintln(loaded.problem) }
     // The user is asked to unlock the store beside this, so that the keys and the wake word work meanwhile.
-    let read = file.understand(desktop, loaded.text, [])?
+    let read = file.understand(desktop, loaded.text, [], Defaults.look(file.data))?
     let own_stamp = modified(own_path)
     let asking = true
     let locked = read.unread
@@ -418,7 +467,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     Recording.choose(settings.recordings)
     chat.follow(settings.writer)
     DesktopSys.window_paste_keys(if settings.paste_keys { 1 } else { 0 })
-    if settings.recognizer.local() is .Some(l) { speech.warm(l) }
+    let fetch = TinyFetch { wanted: read.awaits_tiny && TinyEars.fits() }
+    if settings.recognizer.local() is .Some(l) { if fetch.blocks(settings) { Control.model(.Loading) } else { speech.warm(l) } }
     let channel = UpdateChannel.from_settings(read.text)?
     updates.follow(channel)
     let keys = Keys.open(settings.keys)
@@ -455,6 +505,10 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     // The model this computer could not keep up with the last time, and whether a lighter one is on its way.
     let behind: Option<SpeechModel> = .None
     let switching = false
+    // Whether nobody chose a recognizer and TinyASR is not here yet.
+    let awaits_tiny = read.awaits_tiny
+    // Whether a model was downloaded that may be the one in use.
+    let arrived = false
     let live = Live {}
     let looked: u64 = 0
     let calls = CallWatch.new(file.data)
@@ -484,7 +538,17 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                         std.sys.Stdio.eprintln("Could not switch model: $why")
                     }
                 }
-                .Wake => if detector is .None { detector = load_wake(settings.wake, file.data, wanted) }
+                .Models => {
+                    arrived = true
+                    if detector is .None { detector = load_wake(settings.wake, file.data, wanted) }
+                }
+                .Fetched { why, again } => {
+                    fetch.ended(why, again)
+                    if why.is_empty() { arrived = true } else {
+                        if fetch.blocks(settings) { Control.model(.Failed) }
+                        std.sys.Stdio.eprintln(why)
+                    }
+                }
                 .Quit => return
             }
         }
@@ -510,12 +574,18 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                     .Pause => pause = true
                     .Listen => pause = false
                     .Forget => { forget_last(); last = "" }
-                    .Wake => if detector is .None { detector = load_wake(settings.wake, file.data, wanted) }
+                    .Wake => {
+                        arrived = true
+                        if detector is .None { detector = load_wake(settings.wake, file.data, wanted) }
+                    }
                     // The server ends; the next text that needs it starts another.
                     .FreeChat => { chat.follow(.None); chat.follow(settings.writer) }
                 }
             }
+            let (fetching, percent) = Control.doings().fetching ?? ("", 0)
             live.show(LiveStatus {
+                fetching
+                percent
                 paused: pause
                 open: source.is_microphone()
                 microphone: source.name()
@@ -569,12 +639,18 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             } }
         }
         // Another model, chosen meanwhile, may keep up.
-        let lighter: Option<SpeechModel> = if behind is .Some(slow) && settings.recognizer.local() is .Some(l) && l.model == slow { slow.lighter(TinyEars.fits()) } else { .None }
+        if fetch.due() && downloads.try_send(Errand { id: 0, request: .FetchTiny, busy: false }) is .Ok(_) {
+            fetch.going = true
+            if fetch.blocks(settings) { Control.model(.Loading) }
+        }
+        // Who awaits TinyASR gets the lighter one anyway.
+        let lighter: Option<SpeechModel> = if !awaits_tiny && behind is .Some(slow) && settings.recognizer.local() is .Some(l) && l.model == slow { slow.lighter(TinyEars.fits()) } else { .None }
         if TrayItem.Lighter.clicked() && behind is .Some(slow) && lighter is .Some(model) && !switching {
             switching = downloads.try_send(Errand { id: 0, request: .Switch { slow: slow.clone(), lighter: model.clone() }, busy: false }) is .Ok(_)
         }
         overlay.offers.lighter = lighter
         overlay.offers.switching = if switching { .Some(if Control.doings().fetching is .Some((_, percent)) { percent } else { 0 }) } else { .None }
+        overlay.offers.fetching = if fetch.going { .Some(if Control.doings().fetching is .Some((_, percent)) { percent } else { 0 }) } else { .None }
         overlay.offers.can_copy = !last.is_empty()
         let has_report = Control.doings().trouble is .Some(_) || !strange.is_empty()
         if has_report && overlay.offers.report == .Nothing { overlay.offers.report = .Ready }
@@ -601,14 +677,18 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             let own_now = modified(own_path)
             let answered = asking && unlocked.try_recv() is .Ok(_)
             if answered { asking = false }
-            if now != stamp || words_now != words_stamp || own_now != own_stamp || answered && locked {
+            if now != stamp || words_now != words_stamp || own_now != own_stamp || answered && locked || arrived {
+                let fetched = arrived
+                arrived = false
                 stamp = now
                 words_stamp = words_now
                 own_stamp = own_now
                 try {
                     let desktop = std.sys.Fs.read_text(file.path)?
                     let loaded = ensure_words(file.path, desktop)
-                    let read = file.understand(desktop, loaded.text, known)?
+                    let read = file.understand(desktop, loaded.text, known, Defaults.look(file.data))?
+                    // It may have noted something there itself.
+                    own_stamp = modified(own_path)
                     let next = read.settings.clone()
                     overlay.apply(read.text)?
                     if read.ignored != ignored {
@@ -633,8 +713,13 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                     }
                     learned(settings, learning.switch(next.learning.on), mut last)
                     let local = next.recognizer.local()
-                    if local != settings.recognizer.local() {
-                        if local is .Some(l) { speech.warm(l) } else { speech.unload() }
+                    awaits_tiny = read.awaits_tiny
+                    fetch.wanted = awaits_tiny && TinyEars.fits()
+                    let waits = fetch.blocks(next)
+                    // What could not be loaded may be here now, and then the failure for the lack of it is over.
+                    if fetched && !waits && overlay.stage is .Failed(_) && Control.doings().kind == .Recognizer { overlay.clear() }
+                    if local != settings.recognizer.local() || (fetched && !waits && Control.doings().model != .Ready) {
+                        if waits { Control.model(.Loading) } else if local is .Some(l) { speech.warm(l) } else { speech.unload() }
                         used = std.sys.Clock.now()
                         freed = false
                     }
@@ -748,6 +833,13 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 listen_afresh(mut detector, mut stats)
                 continue
             }
+        }
+        if fetch.blocks(settings) {
+            overlay.show_as(.Failed(fetch.says(Control.doings().fetching)), Transcript {}, Told { kind: .Recognizer })
+            listen_afresh(mut detector, mut stats)
+            continue
+        }
+        if pressed is .Some(event) {
             source.rewind(event.at)
             start.key = .Some(event)
         }
@@ -772,7 +864,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 let what = settings.recognizer.failure(reason)
                 if slow && settings.recognizer.local() is .Some(l) {
                     behind = .Some(l.model.clone())
-                    what.push(if l.model.lighter(TinyEars.fits()) is .Some(model) {
+                    what.push(if fetch.wanted { " ${SpeechModel.TinyAsr.title()} is lighter and takes over once it is downloaded." } else if !awaits_tiny && l.model.lighter(TinyEars.fits()) is .Some(model) {
                         let caution = model.caution()
                         " ${model.title()} is lighter${if caution.is_empty() { "" } else { " and hears $caution" }}: choose it in the tray menu or the settings."
                     } else { " Pick a server recognizer in the settings." })
@@ -1667,6 +1759,8 @@ priv fn deliver(start: Start, text: str, enter: bool, settings: Settings, links:
     if !enter || result != 0 { host_call("deliver", all_or_nothing(result == 0 || result == COPIES_ONLY), begun) }
     if result == 0 && learns && !enter { learning.follow(text, settings.learning.known) }
     if result < 0 { return (.Nowhere, "The clipboard could not be set, so nothing was pasted") }
+    // Nobody knows where the user pastes it, so the space that would have joined it to the text before goes.
+    if result > 0 && spaced != text && !screen.over() { let _ = copy_text(text) }
     if result == COPIES_ONLY { return (.Copied, "Copied — press Ctrl+V ${if enter { "then Enter" } else { "to paste" }}$unlinked") }
     if result > 0 && screen.over() { return (.Nowhere, LOCKED_UNPASTED) }
     if result > 0 { return (.Nowhere, if Lack.Paste.reason() is .Some(why) { "$why The text is copied." } else { "Copied, because the window changed" }) }

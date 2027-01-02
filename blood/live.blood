@@ -56,6 +56,9 @@ pub struct LiveStatus {
     limit: str = ""
     /// Whether the speech model's memory was freed and nothing has loaded it again.
     unloaded: bool = false
+    /// The model that the running program downloads, as `KIND NAME`, and how much of it is here in percent.
+    fetching: str = ""
+    percent: u64 = 0
 }
 
 /// The last dictation, also one that failed or was cancelled.

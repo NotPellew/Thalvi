@@ -45,7 +45,10 @@ pub fn speech_download(s: App, mut v: ui.View<Msg>, f: Frame, path: str, saved: 
     match s.live.stand(what) {
         .Fetching { percent } => if wanted == saved { progress(mut v, f, percent, "${model_title(saved)}: downloading $percent%.", .CancelFetch { what: what.clone() }) }
             else { progress(mut v, f, percent, "Getting ${model_title(wanted)} ready: downloading $percent%. ${model_title(saved)} stays in use until then.", .KeepModel { path: path.clone() }) }
-        .Missing => v.row("get", ui.Box { h: .Hug }) { mut v => button(mut v, f, "get", "Download ${model_title(wanted)} (${model_size(wanted)})", .Soft, true, .Act { act: .Fetch { what: what.clone() } }) }
+        .Missing => if s.live.running && text_at(s.live.news, at("status.fetching"), "") == what {
+            let percent = number_at(s.live.news, at("status.percent"), "0")
+            paragraph(mut v, "fetched", "Thalvi is downloading ${model_title(wanted)}: $percent%.", f.p.muted, font(f.small, ui.FACE_REGULAR))
+        } else { v.row("get", ui.Box { h: .Hug }) { mut v => button(mut v, f, "get", "Download ${model_title(wanted)} (${model_size(wanted)})", .Soft, true, .Act { act: .Fetch { what: what.clone() } }) } }
         _ => {}
     }
     // A refused download of another model than the one in use belongs here too.

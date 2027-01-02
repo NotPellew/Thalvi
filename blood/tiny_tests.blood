@@ -134,7 +134,7 @@ test "only Blood runs TinyASR in the entries chosen for it, whatever model Thalv
 priv fn here_with(model: str) -> str { "{\"stt\": {\"entries\": [{\"kind\": \"on_device\", \"id\": \"on-device\", \"active\": true, \"model\": \"$model\"}]}}" }
 
 test "a setting that cannot be used and a folder of the user's own go with the choice of TinyASR" {
-    // The settings, Blood's own file, the model in use, how many settings are ignored, and whether TinyASR is noted then.
+    // The settings, Blood's own file, the model in use, how many settings are ignored, and whether TinyASR is noted once it is here.
     let cases: Vec<(str, str, SpeechModel, u64, bool)> = [
         ("{}", "", .TinyAsr, 0, true), (r#"{"look": "purple"}"#, "", .TinyAsr, 1, true), (r#"{"stt": null}"#, "", .TinyAsr, 0, true)
         // Mistakes to correct: afterwards the user's own model counts again.
@@ -153,7 +153,7 @@ test "a setting that cannot be used and a folder of the user's own go with the c
             let (alone, left_out) = recognizer_at("/c/desktop.json")?
             if !(alone.local() is .Some(l) && l.model == model) || left_out.len() != ignored { std.test.assert_eq(desktop, "another recognizer for thalvi speech", model.title()) }
             std.test.assert_eq(desktop, "${std.sys.Fs.exists("/c/blood.json")?}", "${!own.is_empty()}")
-            let read = SettingsFile { path: "/c/desktop.json", data: "/data", clips: "/clips" }.understand(desktop, "", [])?
+            let read = SettingsFile { path: "/c/desktop.json", data: "/data", clips: "/clips" }.understand(desktop, "", [], Defaults { tiny: true, nemotron: true })?
             if !(read.settings.recognizer.local() is .Some(l) && l.model == model) { std.test.assert_eq(desktop, "another recognizer", model.title()) }
             std.test.assert_eq(desktop, "${read.ignored.len()}", "$ignored")
             std.test.assert_eq(desktop, "${!read_choices("/c/blood.json").tinyasr.is_empty()}", "$noted")
@@ -166,7 +166,7 @@ test "a file of Blood's choices that cannot be read stays as it is" {
         let text = r#"{"start_at_login":true,"#
         std.sys.Fs.make_dir_all("/c")?
         std.sys.Fs.write("/c/blood.json", std.bytes.of_str(text))?
-        assert with_own_choices("{}", "/c/blood.json") == "{}"
+        assert with_own_choices("{}", "/c/blood.json", true).text == "{}"
         assert std.sys.Fs.read_text("/c/blood.json")? == text
     }
 }
@@ -176,10 +176,34 @@ test "who dictated with the default stays with it when Thalvi writes its own" {
     for (first, model) in [("{}", SpeechModel.TinyAsr), (r#"{"stt":{"phrases":["Thalvi"]}}"#, SpeechModel.TinyAsr), (written.clone(), SpeechModel.Nemotron)] {
         provide { std.sys.MemFs } {
             save_choices("/c/blood.json", BloodChoices { transcript_server: "asr.lan" })?
-            let _ = with_own_choices(first, "/c/blood.json")
-            let later = LocalSettings.from_settings(with_own_choices(written, "/c/blood.json"))?
+            let _ = with_own_choices(first, "/c/blood.json", true)
+            let later = LocalSettings.from_settings(with_own_choices(written, "/c/blood.json", true).text)?
             assert later is .Some(l) && l.model == model
             assert read_choices("/c/blood.json").transcript_server == "asr.lan"
+        }
+    }
+}
+
+test "until TinyASR is here, only who chose no recognizer awaits it, and Nemotron stands in where it is" {
+    let noted = r#"{"tinyasr": ["on-device"]}"#
+    let server = r#"{"stt": {"entries": [{"kind": "realtime", "active": true, "address": "ws://a", "model": "m"}]}}"#
+    // The settings, Blood's own file, whether Nemotron is here, whether TinyASR is awaited, and the model in use.
+    let cases: Vec<(str, str, bool, bool, Option<SpeechModel>)> = [
+        ("{}", "", true, true, .Some(.Nemotron)), ("{}", "", false, true, .Some(.TinyAsr)), (r#"{"stt": {"phrases": ["Thalvi"]}}"#, "", true, true, .Some(.Nemotron))
+        // It was here once, or was chosen, so somebody removed it.
+        ("{}", noted.clone(), true, false, .Some(.TinyAsr)), (here_with("nemotron_160ms"), noted, true, false, .Some(.TinyAsr))
+        (here_with("nemotron_160ms"), "", false, false, .Some(.Nemotron)), (here_with("parakeet_tdt_v3"), "", true, false, .Some(.Parakeet)), (here_with("typo"), "", true, false, .Some(.TinyAsr))
+        (server, "", true, false, .None),
+    ]
+    for (desktop, own, nemotron, awaited, model) in cases {
+        provide { std.sys.MemFs, Secrets.Test } {
+            std.sys.Fs.make_dir_all("/c")?
+            if !own.is_empty() { std.sys.Fs.write("/c/blood.json", std.bytes.of_str(own))? }
+            let read = SettingsFile { path: "/c/desktop.json", data: "/data", clips: "/clips" }.understand(desktop, "", [], Defaults { tiny: false, nemotron })?
+            let used = if read.settings.recognizer.local() is .Some(l) { l.model.title() } else { "a server" }
+            std.test.assert_eq("$desktop $own", "$used, awaited: ${read.awaits_tiny}", "${if model is .Some(m) { m.title() } else { "a server" }}, awaited: $awaited")
+            // Otherwise nobody would know later that it still has to come.
+            assert (std.sys.Fs.read_text("/c/blood.json") ?? "") == own
         }
     }
 }
