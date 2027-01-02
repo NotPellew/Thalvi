@@ -437,7 +437,7 @@ jobs:
           path: ~/.cache/ort.pyke.io
           key: ort-binaries-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: ort-binaries-${{ runner.os }}-
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: cargo-fuzz@0.13.2
       - run: sudo .github/scripts/apt-install libasound2-dev libgtk-3-dev libxkbcommon-dev
