@@ -50,8 +50,8 @@ pub enum Request {
     Metrics
     /// `settings-get`, `settings-check`, `settings-set` or `speech-check`, for the settings program, which has the rules.
     Settings(str)
-    /// To download this speech model and use it in place of the active one. Only the tray asks for it.
-    Switch(SpeechModel)
+    /// To download `lighter` and use it in place of `slow`, for which it was offered. Only the tray asks for it.
+    Switch { slow: SpeechModel, lighter: SpeechModel }
     Quit
 }
 
@@ -308,7 +308,7 @@ pub fn Reception.take(mut r: Reception, id: u64, request: Request) -> Option<str
             Control.want(.Quit)
             .Some(granted([("took_effect", yes_no(true))]))
         }
-        .Models | .Download { .. } | .Metrics | .Settings(_) | .Switch(_) => .Some(declined("Thalvi is busy. Try again in a moment."))
+        .Models | .Download { .. } | .Metrics | .Settings(_) | .Switch { .. } => .Some(declined("Thalvi is busy. Try again in a moment."))
     }
 }
 
@@ -501,12 +501,12 @@ pub struct ErrandPlaces { settings: str, data: str, tar: str }
 
 /// Does what takes long, one after the other, until the queue closes. `over` says that the program ends.
 pub fn run_errands(errands: std.sync.Channel<Errand>, chat: LocalChat, places: ErrandPlaces, over: std.sync.Atomic<bool>)
-    needs { TinyEars, PortSys, Control, ChatRuntime, Recording, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    needs { PortSys, Control, ChatRuntime, Recording, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     while true {
         let next: Option<Errand> = try { .Some(errands.recv()?) } catch { _ => .None }
         let .Some(errand) = next.take() else { return }
-        if errand.request is .Switch(model) {
-            let failed = try { switch_model(chat, model, places, over)?; "" } catch { Refusal { reason } => reason }
+        if errand.request is .Switch { slow, lighter } {
+            let failed = try { switch_model(chat, slow, lighter, places, over)?; "" } catch { Refusal { reason } => reason }
             Control.want(.Switched(failed))
             continue
         }
@@ -524,12 +524,12 @@ pub fn run_errands(errands: std.sync.Channel<Errand>, chat: LocalChat, places: E
     }
 }
 
-/// Has the settings name `model` for the recognizer in use, once it is here.
-priv fn switch_model(chat: LocalChat, model: SpeechModel, places: ErrandPlaces, over: std.sync.Atomic<bool>)
-    needs { TinyEars, Control, ChatRuntime, Recording, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refusal } {
-    download(chat, "speech", model.key(), places)?
+/// Has the settings name `lighter` in place of `slow`, once it is here.
+priv fn switch_model(chat: LocalChat, slow: SpeechModel, lighter: SpeechModel, places: ErrandPlaces, over: std.sync.Atomic<bool>)
+    needs { Control, ChatRuntime, Recording, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refusal } {
+    download(chat, "speech", lighter.key(), places)?
     let form = w_lookup(settled_reply(ask_settings("{\"command\": \"settings-get\"}", false, over))?, "settings") ?? .Null
-    let _ = settled_reply(ask_settings(switch_line(form, model, TinyEars.fits())?, false, over))?
+    if switch_line(form, slow, lighter) is .Some(line) { let _ = settled_reply(ask_settings(line, false, over))? }
 }
 
 priv fn settled_reply(reply: str) -> std.json.Value fails { Refusal } {
@@ -538,25 +538,18 @@ priv fn settled_reply(reply: str) -> std.json.Value fails { Refusal } {
     root
 }
 
-/// The request that changes the recognizer in use in the settings `form` to `model`, and nothing else. The user may have chosen
-/// another one during the download.
-priv fn switch_line(form: std.json.Value, model: SpeechModel, avx: bool) -> str fails { Refusal } {
+/// The request that changes the recognizer in use in the settings `form` from `slow` to `lighter`, and nothing else. `.None` when
+/// `slow` is no longer in use: what the user chose during the download stays.
+priv fn switch_line(form: std.json.Value, slow: SpeechModel, lighter: SpeechModel) -> Option<str> {
     let entries = std.buf.new<std.json.Value>()
     let found = false
     for entry in w_items_at(w_lookup(form, "stt") ?? .Null, "entries") {
-        let suits = w_flag_at(entry, "active", false) && w_str_at(entry, "kind", "") == "on_device"
-        if suits {
-            found = true
-            let name = w_str_at(entry, "model", SpeechModel.Nemotron.key())
-            let used = speech_named(name)
-            if !(used is .Some(u) && u.lighter(avx) is .Some(lighter) && lighter == model) {
-                fail Refusal { reason: "${model.title()} is not a lighter model for ${if used is .Some(u) { u.title() } else { name }}." }
-            }
-        }
-        entries.push(if suits { w_set_member(entry, "model", w_text_value(model.key())) } else { entry.clone() })
+        let suits = w_flag_at(entry, "active", false) && w_str_at(entry, "kind", "") == "on_device" && w_str_at(entry, "model", SpeechModel.Nemotron.key()) == slow.key()
+        if suits { found = true }
+        entries.push(if suits { w_set_member(entry, "model", w_text_value(lighter.key())) } else { entry.clone() })
     }
-    if !found { fail Refusal { reason: "The recognizer in use is not on this computer, so there is no model to switch." } }
-    "{\"command\": \"settings-set\", \"settings\": {\"stt\": {\"entries\": ${std.json.Value.List { items: move entries }.encode()}}}}"
+    if !found { return .None }
+    .Some("{\"command\": \"settings-set\", \"settings\": {\"stt\": {\"entries\": ${std.json.Value.List { items: move entries }.encode()}}}}")
 }
 
 /// How long the settings program may take. The system may ask the user to unlock its store of keys.

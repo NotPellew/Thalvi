@@ -148,6 +148,11 @@ test "a setting that cannot be used and a folder of the user's own go with the c
         provide { std.sys.MemFs, Secrets.Test } {
             std.sys.Fs.make_dir_all("/c")?
             if !own.is_empty() { std.sys.Fs.write("/c/blood.json", std.bytes.of_str(own))? }
+            // `thalvi speech` goes by the same, and notes nothing.
+            std.sys.Fs.write("/c/desktop.json", std.bytes.of_str(desktop))?
+            let (alone, left_out) = recognizer_at("/c/desktop.json")?
+            if !(alone.local() is .Some(l) && l.model == model) || left_out.len() != ignored { std.test.assert_eq(desktop, "another recognizer for thalvi speech", model.title()) }
+            std.test.assert_eq(desktop, "${std.sys.Fs.exists("/c/blood.json")?}", "${!own.is_empty()}")
             let read = SettingsFile { path: "/c/desktop.json", data: "/data", clips: "/clips" }.understand(desktop, "", [])?
             if !(read.settings.recognizer.local() is .Some(l) && l.model == model) { std.test.assert_eq(desktop, "another recognizer", model.title()) }
             std.test.assert_eq(desktop, "${read.ignored.len()}", "$ignored")

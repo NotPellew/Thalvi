@@ -96,28 +96,28 @@ test "a file that is fed must be a regular one" {
     }
 }
 
-test "switching the model changes only the recognizer in use, when it is on this computer" {
+test "switching the model changes only the recognizer in use, while that is the one the offer was for" {
     let other = r#"{"kind":"open_ai","id":"b","name":"Server","active":false,"address":"http://a/v1","model":"m","has_key":true}"#
     let form = r#"{"look": "holo", "stt": {"entries": [{"kind": "on_device", "id": "a", "name": "Here", "active": true}, $other]}}"#.replace("$$other", other)
-    let line = std.json.Value.parse(switch_line(std.json.Value.parse(form)?, .TinyAsr, true)?)?
+    let line = std.json.Value.parse(switch_line(std.json.Value.parse(form)?, .Nemotron, .TinyAsr) ?? "")?
     let change = w_lookup(line, "settings") ?? .Null
     assert w_str_at(line, "command", "") == "settings-set" && w_lookup(change, "look") is .None
     let entries = w_items_at(w_lookup(change, "stt") ?? .Null, "entries")
     assert entries.len() == 2 && w_str_at(entries[0], "model", "") == TINY_NAME && w_str_at(entries[0], "id", "") == "a"
     assert entries[1].encode() == other
     let server = form.replace("\"active\": true", "\"active\": false")
-    let why = try { switch_line(std.json.Value.parse(server)?, .TinyAsr, true)? } catch { Refusal { reason } => reason, _ => "" }
-    assert why.contains("not on this computer")
-    // The model in use, the one to switch to, whether TinyASR runs here, and whether that is refused.
-    let cases: Vec<(str, SpeechModel, bool, bool)> = [
-        ("nemotron_160ms", .TinyAsr, true, false), ("unified_160ms", .TinyAsr, true, false), ("parakeet_tdt_v3", .TinyAsr, true, false)
-        (TINY_NAME, .Parakeet, true, true), ("C:/models/mine", .TinyAsr, true, true), ("nemotron_160ms", .Parakeet, true, true)
-        ("nemotron_160ms", .Parakeet, false, false), ("nemotron_160ms", .TinyAsr, false, true), ("parakeet_tdt_v3", .TinyAsr, false, true),
+    assert switch_line(std.json.Value.parse(server)?, .Nemotron, .TinyAsr) is .None
+    // The model the offer was for, the offered one, the one in use after the download, and whether it is switched.
+    let cases: Vec<(SpeechModel, SpeechModel, str, bool)> = [
+        (.Nemotron, .TinyAsr, "nemotron_160ms", true), (.Unified, .TinyAsr, "unified_160ms", true), (.Parakeet, .TinyAsr, "parakeet_tdt_v3", true), (.Nemotron, .Parakeet, "nemotron_160ms", true)
+        // The user chose another meanwhile, or the offered one.
+        (.Nemotron, .TinyAsr, "parakeet_tdt_v3", false), (.Nemotron, .TinyAsr, "unified_160ms", false), (.Parakeet, .TinyAsr, "nemotron_160ms", false)
+        (.Nemotron, .TinyAsr, "C:/models/mine", false), (.Nemotron, .TinyAsr, TINY_NAME, false),
     ]
-    for (chosen, model, avx, refused) in cases {
+    for (slow, lighter, chosen, switched) in cases {
         let now = form.replace("\"name\": \"Here\"", "\"name\": \"Here\", \"model\": \"$chosen\"")
-        let told = try { switch_line(std.json.Value.parse(now)?, model, avx)? } catch { Refusal { reason } => reason, _ => "" }
-        std.test.assert_eq(chosen, if told.contains("is not a lighter model for") { "refused" } else if told.contains("settings-set") { "switched" } else { told }, if refused { "refused" } else { "switched" })
+        let asked = switch_line(std.json.Value.parse(now)?, slow, lighter)
+        std.test.assert_eq("${slow.title()}, then $chosen", "${asked is .Some(_)}", "$switched")
     }
 }
 

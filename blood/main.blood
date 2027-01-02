@@ -130,7 +130,9 @@ pub fn main() -> u8 {
                 return 0
             }
             if args.len() == 2 && args[0] == "speech" && args[1] == "install" {
-                let .Local(chosen) = Recognizer.from_settings(effective_at(settings_path()))? else {
+                let (recognizer, ignored) = recognizer_at(settings_path())?
+                if !ignored.is_empty() { std.sys.Stdio.eprintln(ignored_notice(ignored)) }
+                let .Local(chosen) = recognizer else {
                     std.sys.Stdio.eprintln("Thalvi's settings use a speech server, which needs no download")
                     return 1
                 }
@@ -145,7 +147,9 @@ pub fn main() -> u8 {
                 return 0
             }
             if args.len() == 2 && args[0] == "speech" {
-                let .Local(chosen) = Recognizer.from_settings(effective_at(settings_path()))? else {
+                let (recognizer, ignored) = recognizer_at(settings_path())?
+                if !ignored.is_empty() { std.sys.Stdio.eprintln(ignored_notice(ignored)) }
+                let .Local(chosen) = recognizer else {
                     std.sys.Stdio.eprintln("Thalvi's settings use a speech server")
                     return 1
                 }

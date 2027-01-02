@@ -207,6 +207,14 @@ pub fn SettingsFile.understand(f: SettingsFile, desktop: str, words: str, known:
     Understood { settings, text, ignored, keys: keyed.keys.clone(), unread: keyed.unread }
 }
 
+/// The recognizer that `understand` finds in the file at `desktop_path`, for a process that only reads it: it notes no choice and
+/// needs no keys. Also the settings that cannot be used.
+pub fn recognizer_at(desktop_path: str) -> (Recognizer, Vec<IgnoredSetting>) needs { std.sys.Fs } fails { NoServer, std.json.Bad } {
+    let desktop = std.sys.Fs.read_text(desktop_path) ?? "{}"
+    let (text, ignored) = usable(with_tiny(desktop, read_choices(choices_path(std.path.parent(desktop_path) ?? "")).tinyasr))?
+    (Recognizer.from_settings(effective(text, std.sys.Fs.read_text(words_path_for(desktop_path)) ?? ""))?, ignored)
+}
+
 /// Tells the user which settings are ignored. The file is theirs and stays.
 priv fn tell_ignored(ignored: [IgnoredSetting]) needs { Control, StartSys, std.sys.Stdio } {
     if ignored.len() == 0 { return }
@@ -562,8 +570,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         }
         // Another model, chosen meanwhile, may keep up.
         let lighter: Option<SpeechModel> = if behind is .Some(slow) && settings.recognizer.local() is .Some(l) && l.model == slow { slow.lighter(TinyEars.fits()) } else { .None }
-        if TrayItem.Lighter.clicked() && lighter is .Some(model) && !switching {
-            switching = downloads.try_send(Errand { id: 0, request: .Switch(model.clone()), busy: false }) is .Ok(_)
+        if TrayItem.Lighter.clicked() && behind is .Some(slow) && lighter is .Some(model) && !switching {
+            switching = downloads.try_send(Errand { id: 0, request: .Switch { slow: slow.clone(), lighter: model.clone() }, busy: false }) is .Ok(_)
         }
         overlay.offers.lighter = lighter
         overlay.offers.switching = if switching { .Some(if Control.doings().fetching is .Some((_, percent)) { percent } else { 0 }) } else { .None }
