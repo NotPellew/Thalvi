@@ -10,7 +10,8 @@
 #include <unistd.h>
 #include <xcb/xcbext.h>
 
-enum { X11_MS = 100 };
+// `SHELL_MS`: how long GNOME Shell may take to read a new text.
+enum { X11_MS = 100, SHELL_MS = 100 };
 
 const xcb_screen_t *x11_screen(xcb_connection_t *x, int number) {
     if (xcb_connection_has_error(x)) return nullptr;
@@ -60,6 +61,7 @@ static bool has_files;
 static char *served;
 static size_t served_length;
 static bool owned;
+static bool read_since;  // Somebody has read the text since it was taken.
 static xcb_timestamp_t owned_since;
 
 static void answer(const xcb_selection_request_event_t *asked) {
@@ -79,6 +81,7 @@ static void answer(const xcb_selection_request_event_t *asked) {
     } else if (owned && served_as) {
         xcb_change_property(x, XCB_PROP_MODE_REPLACE, asked->requestor, property, asked->target, 8, (uint32_t)served_length, served);
         result = property;
+        read_since = true;
     }
     const union {
         xcb_selection_notify_event_t event;
@@ -117,6 +120,16 @@ static xcb_timestamp_t server_time(void) {
     return time;
 }
 
+// Waits until GNOME Shell has the new text, which it reads as soon as it offers it to Wayland apps. A paste pressed before that gives
+// an app the text before. A shell that does not read it costs only the wait.
+static void await_shell(void) {
+    for (int left = SHELL_MS; owned && !read_since && left > 0; left--) {
+        struct pollfd ready = {.fd = xcb_get_file_descriptor(x), .events = POLLIN};
+        poll(&ready, 1, 1);
+        take_events();
+    }
+}
+
 // Takes ownership of `text`, or of the addresses of files.
 static bool take(char *text, size_t length, bool is_files) {
     free(served);
@@ -130,6 +143,8 @@ static bool take(char *text, size_t length, bool is_files) {
     xcb_get_selection_owner_reply_t *owner = x11_reply(x, xcb_get_selection_owner(x, clipboard).sequence);
     owned = owner && owner->owner == window;
     free(owner);
+    read_since = false;
+    if (!is_files) await_shell();
     return owned;
 }
 
