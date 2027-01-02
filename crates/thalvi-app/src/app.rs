@@ -41,6 +41,7 @@ use crate::launch::{Launch, relaunch_shows_settings};
 use crate::menu_entry::{self, MenuEntry};
 use crate::model_switch::ModelSwitch;
 use crate::overlay::{FailureSink, Overlay};
+use crate::printable::Printable;
 use crate::runner::{AudioStatus, Control, EngineLink};
 use serde_json::Value;
 
@@ -640,14 +641,7 @@ pub fn run() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // Recording failures and dropped events are reported only through `tracing`.
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
-        )
-        .init();
+    log_to_stderr();
     match start(login, config) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
@@ -657,10 +651,39 @@ pub fn run() -> ExitCode {
     }
 }
 
+/// Writes each log line to stderr through [`Printable`]: the format leaves some control characters in.
+struct LogLine;
+
+impl std::io::Write for LogLine {
+    /// The subscriber writes a whole line at once.
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        let text = String::from_utf8_lossy(line);
+        let text = text.strip_suffix('\n').unwrap_or(&text);
+        std::io::stderr().write_all(format!("{}\n", Printable(text)).as_bytes())?;
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Recording failures and dropped events are reported only through `tracing`.
+pub(crate) fn log_to_stderr() {
+    tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(|| LogLine)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .init();
+}
+
 /// Says why Thalvi could not start: on stderr, and in a message box when no terminal shows it,
 /// as for a menu or login launch, or a release Windows build, which has no console.
 fn report_failure(message: &str) {
-    eprintln!("{message}");
+    eprintln!("{}", Printable(message));
     if !std::io::stderr().is_terminal() {
         Desktop::show_error("Thalvi couldn't start", message);
     }
@@ -1187,7 +1210,10 @@ async fn copy_last_error(app: &AppHandle) -> Result<(), String> {
     let item = match &copied {
         Ok(()) => CopyItem::Ready,
         Err(reason) => {
-            eprintln!("The error report could not be copied: {reason}");
+            eprintln!(
+                "The error report could not be copied: {}",
+                Printable(reason)
+            );
             CopyItem::Failed(reason.clone())
         }
     };

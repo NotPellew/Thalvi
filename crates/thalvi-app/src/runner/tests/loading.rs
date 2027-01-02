@@ -246,6 +246,28 @@ impl ModelSource for FailsOnce {
     }
 }
 
+struct Fails(String);
+
+impl ModelSource for Fails {
+    type Model = NoModel;
+
+    fn load(
+        &self,
+        _step: impl Fn(Step) + Send + Sync,
+    ) -> impl Future<Output = Result<NoModel, thalvi_desktop::recognizer::RecognizerError>> {
+        std::future::ready(Err(thalvi_desktop::recognizer::RecognizerError::said(
+            self.0.clone(),
+        )))
+    }
+}
+
+/// Loads a model that fails with `message`.
+pub(super) async fn fail_to_load(publisher: &Publisher, message: &str) {
+    let metrics = Recorder::disabled().metrics();
+    let local = LocalRecognizer::new(Fails(message.to_owned()), "test", "test", metrics);
+    load_showing(&local, publisher).await;
+}
+
 fn other_failure() -> Mode {
     Mode::Failed(Failure {
         kind: FailureKind::Other,

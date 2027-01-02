@@ -26,6 +26,7 @@ use super::{
     AudioStatus, Control, LearnFields, Restart, RunnerEnds, SetPasteKeys, pressed, report_refusal,
     stop_watch,
 };
+use crate::printable::Printable;
 use crate::status::{Failure, FailureKind, Mode, load_notice};
 use crate::update::Stop;
 
@@ -278,7 +279,7 @@ impl<S: Rig> Runner<S> {
     }
 
     pub(super) fn fail(&mut self, failure: Failure) {
-        println!("{}", failure.notice);
+        println!("{}", Printable(&failure.notice));
         self.publisher.mode(Mode::Failed(failure));
     }
 }

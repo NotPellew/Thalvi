@@ -10,6 +10,7 @@ use super::rig::Rig;
 use super::run::{Flow, Runner, until};
 use super::settle::copy_recording;
 use super::{Control, EngineLink};
+use crate::printable::Printable;
 use crate::status::{Failure, FailureKind, LighterModel, Mode};
 
 /// What the lock stopped or hid, to tell once the screen is unlocked.
@@ -165,7 +166,7 @@ impl<S: Rig> Runner<S> {
                 if let Some(notice) = error.kept_notice().filter(|_| kept) {
                     failure.notice = notice;
                 }
-                println!("{}", failure.notice);
+                println!("{}", Printable(&failure.notice));
                 Mode::Failed(failure)
             }
         };

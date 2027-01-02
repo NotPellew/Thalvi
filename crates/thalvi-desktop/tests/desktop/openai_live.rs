@@ -527,9 +527,26 @@ async fn a_transcriptions_upload_carries_its_options_and_each_kind_of_reply_is_r
 }
 
 #[tokio::test]
-async fn a_stream_that_grows_past_the_limit_fails_however_it_grows() {
+async fn a_finished_stream_is_final_although_the_server_goes_on_and_keeps_the_connection_open() {
+    let finished = json!({"type": "transcript.text.done", "text": "Hello."});
+    for end in [finished.to_string(), "[DONE]".to_owned()] {
+        let events = format!("{}data: {end}\n\n{}", delta("Hello."), delta(" More."));
+        let (address, _asked) = serve(Reply::Paused(events)).await;
+        let entry = live(&address, LiveRequest::Transcriptions, "", "");
+        let (heard, _) = dictate(entry, &[], 1, &scratch("finished")).await;
+        assert_eq!(heard.outcome, Ok("Hello.".to_owned()), "{end}");
+    }
+}
+
+#[tokio::test]
+async fn a_stream_may_reach_the_limit_but_fails_past_it_however_it_grows() {
     let quarter = "x".repeat(256 * 1024);
     let done = "data: [DONE]\n\n";
+    let (address, _asked) = serve(Reply::Answer(200, STREAM, delta(&quarter).repeat(4))).await;
+    let entry = live(&address, LiveRequest::Transcriptions, "", "");
+    let (heard, _) = dictate(entry, &[], 1, &scratch("endless")).await;
+    assert_eq!(heard.outcome.map(|text| text.len()), Ok(1024 * 1024));
+
     let finished = json!({"type": "transcript.text.done", "text": quarter.repeat(5)});
     // Each byte that is not text is read as a mark of three.
     let unreadable = [

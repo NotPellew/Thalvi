@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use thalvi_desktop::host::{Desktop, HostError, refusal};
 
 use crate::agent::Request;
+use crate::printable::Printable;
 
 /// How often `state` is asked. Four times a second is often enough to follow a capture and rare
 /// enough that the app does nothing extra for it.
@@ -238,10 +239,8 @@ fn frame(picture: &str, previous: usize) -> String {
 /// The handful of lines the terminal shows. Nothing here is dictated text: `state` never carries it.
 fn picture(state: &Value, metrics: &Value) -> String {
     if state.get("ok") == Some(&Value::Bool(false)) {
-        return format!(
-            "Thalvi: {}",
-            state["error"].as_str().unwrap_or("did not answer")
-        );
+        let error = state["error"].as_str().unwrap_or("did not answer");
+        return Printable(&format!("Thalvi: {error}")).to_string();
     }
     let mut lines = vec![
         format!(
@@ -252,7 +251,11 @@ fn picture(state: &Value, metrics: &Value) -> String {
         format!("Next recognizer: {}", recognizer_line(&state["recognizer"])),
     ];
     lines.extend(capture_lines(metrics));
-    lines.join("\n")
+    lines
+        .iter()
+        .map(|line| Printable(line).to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn phase_word(phase: &str) -> &'static str {
@@ -557,6 +560,12 @@ mod tests {
         let listening = state("listening");
         let failed = with_overlay(state("failed"), "error", Some("The microphone stopped"));
         let paused = state("paused");
+        let mut named = with_overlay(
+            state("failed"),
+            "error",
+            Some("Key expired \x1b[1A\nThalvi: Listening"),
+        );
+        named["recognizer"]["name"] = json!("B\u{9b}2J");
         let cases = [
             (
                 listening,
@@ -576,6 +585,19 @@ Thalvi: Failed
 Overlay: error — The microphone stopped
 Next recognizer: On this computer — Ready
 Last capture: none",
+            ),
+            (
+                named,
+                json!({"ok": true, "enabled": false}),
+                "\
+Overlay: error — Key expired \\u{1b}[1A
+  Thalvi: Listening
+Next recognizer: B\\u{9b}2J — Ready",
+            ),
+            (
+                json!({"ok": false, "error": "Busy \x1b]0;x\x07"}),
+                json!({}),
+                "Thalvi: Busy \\u{1b}]0;x\\u{7}",
             ),
             (
                 paused,

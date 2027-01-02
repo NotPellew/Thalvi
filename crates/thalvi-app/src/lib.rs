@@ -15,6 +15,7 @@ mod launch;
 mod menu_entry;
 mod model_switch;
 mod overlay;
+mod printable;
 mod runner;
 mod settings;
 mod startup;
