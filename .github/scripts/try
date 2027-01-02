@@ -13,7 +13,8 @@ Without --os it means this system. Only short checks run here, through dev-job, 
   Linux:           cargo test with one -p and a test filter, cargo lint, cargo clippy, cargo check
   Linux, Windows:  cargo fmt, npm test, npm run typecheck, npm run lint, npm run build
 Everything else runs on GitHub, also with a free slot. So does a cargo test with an option try does not know.
-GitHub gets the tracked files with your edits and the staged new files. That upload and the log are public.
+GitHub gets the tracked files with your edits and the staged new files. That upload and the log are public,
+so a command for GitHub may not use ssh, scp, sftp or rsync, nor name a private address.
 Its output comes without colors. Set variables in the command: try -- env NAME=value cargo test ...
 Files a command writes on GitHub are lost, so run cargo fmt, npm ci and npm run build directly for their files.
 For a Rust build you need here:
@@ -21,7 +22,7 @@ For a Rust build you need here:
 
 Exit codes of try itself, when the command gave none:
   2    wrong usage
-  120  not started: untracked files, six active runs for 10 minutes, no upload or no dev-job
+  120  not started: a command that reaches for another computer, untracked files, six active runs for 10 minutes, no upload or no dev-job
   121  no GitHub machine within 10 minutes
   122  the run was cancelled
   123  the run failed outside the command
@@ -138,6 +139,15 @@ elif [[ $'\n'$(dev-job slots) =~ $free_slot ]]; then
 else
   why='because no build slot is free here'
   may_run_here=true
+fi
+
+# The log shows the command to everyone, and GitHub's machines reach no private computer anyway.
+remote_tool='(^|[^[:alnum:]_.-])(ssh|scp|sftp|rsync)([^[:alnum:]_./-]|$)'
+private_address='(^|[^0-9.])(10\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)|\.ts\.net'
+if [[ $* =~ $remote_tool ]]; then
+  fail 120 "nothing was uploaded, because the log is public and the command uses ${BASH_REMATCH[2]}; check that it is yours"
+elif [[ $* =~ $private_address ]]; then
+  fail 120 'nothing was uploaded, because the log is public and the command names a private address; check that it is yours'
 fi
 
 command -v gh > /dev/null 2>&1 || fail 120 'gh is not installed, so nothing can run on GitHub'
