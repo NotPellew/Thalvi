@@ -224,16 +224,9 @@ fn after_part(error: HostError, pasted: bool) -> HostError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::{CaptureRequest, CaptureRoute};
+    use crate::capture::CaptureRoute;
     use crate::delivery::fakes::FakeHost;
-    use crate::engine::CaptureOutcome;
-
-    fn accepted(route: CaptureRoute, text: &str) -> CaptureOutcome {
-        CaptureOutcome::Accepted(CaptureRequest {
-            route,
-            text: text.to_owned(),
-        })
-    }
+    use crate::engine::fakes::accepted;
 
     type LinkCase = (
         &'static str,

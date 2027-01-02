@@ -5,9 +5,9 @@ use std::time::Duration;
 use super::EndingListener;
 #[cfg(doc)]
 use super::EngineHandle;
-use super::submit_preview::PreviewError;
+use super::submit_preview::{ConfirmedSubmit, PreviewError};
 use crate::audio::AudioError;
-use crate::capture::{CaptureFullError, CaptureRequest};
+use crate::capture::{CaptureFullError, CaptureRequest, CaptureRoute};
 use crate::recognizer::{RecognizerError, SpeechSource};
 use crate::report::UserError;
 use crate::wake::WakeError;
@@ -157,6 +157,8 @@ impl CaptureError {
 pub enum CaptureOutcome {
     /// The user ended the capture; nothing has been delivered yet.
     Accepted(CaptureRequest),
+    /// The user saw the whole text and let it be sent.
+    Submitted(ConfirmedSubmit),
     /// The user cancelled it, by voice or through [`EngineHandle::cancel`].
     Cancelled {
         /// What the user had dictated before cancelling; nothing was delivered.
@@ -170,6 +172,16 @@ pub enum CaptureOutcome {
 }
 
 impl CaptureOutcome {
+    /// How an accepted capture ends and its text; `None` for one that was cancelled or failed.
+    #[must_use]
+    pub fn accepted(&self) -> Option<(CaptureRoute, &str)> {
+        match self {
+            Self::Accepted(request) => Some((request.route, &request.text)),
+            Self::Submitted(confirmed) => Some((CaptureRoute::Submit, confirmed.text())),
+            Self::Cancelled { .. } | Self::Failed { .. } => None,
+        }
+    }
+
     /// A cancelled capture that had dictated `text`.
     pub(super) fn cancelled_with(text: String) -> Self {
         Self::Cancelled {
@@ -190,12 +202,12 @@ impl CaptureOutcome {
 
     /// The line kept of it with the capture's recorded text.
     pub(super) fn summary(&self) -> String {
+        if let Some((route, text)) = self.accepted() {
+            return format!("accepted ({}): {text}", route.name());
+        }
         match self {
-            Self::Accepted(request) => {
-                format!("accepted ({}): {}", request.route.name(), request.text)
-            }
-            Self::Cancelled { .. } => "cancelled".to_owned(),
             Self::Failed { error, .. } => format!("failed: {error}"),
+            _ => "cancelled".to_owned(),
         }
     }
 }

@@ -98,7 +98,7 @@ where
         dictation: &Dictation,
         route: Option<CaptureRoute>,
     ) -> Concluded {
-        let accepted = matches!(done, Done::Accepted(_));
+        let accepted = matches!(done, Done::Accepted(_) | Done::Submitted(_));
         let cancel = Arc::clone(&self.cancel_tx);
         let mut concluded = pin!(self.conclude(done, decided, live, dictation, route));
         tokio::select! {

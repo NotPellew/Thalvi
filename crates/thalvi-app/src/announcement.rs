@@ -452,7 +452,7 @@ pub(crate) mod tests {
                 waiting_for_quiet: false,
                 pause_ms: 2_500,
                 copies: false,
-                final_confirmation: Some(SubmitPreview::default()),
+                final_confirmation: Some(SubmitPreview::new(SECRET)),
             }],
         );
         assert!(said.is_empty(), "{said:?}");
