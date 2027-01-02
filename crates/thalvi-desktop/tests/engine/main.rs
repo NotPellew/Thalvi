@@ -1002,13 +1002,13 @@ fn capture_flow_sources(dir: &std::path::Path) -> Vec<String> {
 async fn the_native_cue_player_reports_the_latest_calls_first_sample_timing() {
     use std::io::Write;
     use std::time::Instant;
-    use thalvi_desktop::cues::{CueError, Cues, Mic};
+    use thalvi_desktop::cues::{CueError, Mic};
     use thalvi_desktop::engine::{CpalCuePlayer, CuePlayer};
 
     const TEST: &str = "the_native_cue_player_reports_the_latest_calls_first_sample_timing";
     const CHECKED: &str = "Checked the native cue timing";
     if std::env::var_os("THALVI_PRIVATE_ALSA_TEST").is_some() {
-        let player = CpalCuePlayer::new(Cues::default(), InputGate::default());
+        let player = CpalCuePlayer::new(InputGate::default());
         let called = Instant::now();
         assert_eq!(player.timing_since(called), None);
         let outcome = player.play(Cue::Wake, Mic::Open).await;

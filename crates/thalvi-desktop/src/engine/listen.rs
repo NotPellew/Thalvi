@@ -148,12 +148,12 @@ where
                 }
             };
             if metrics {
-                for miss in misses.observe(&wake) {
+                if let Some(peak) = misses.observe(wake.capture) {
                     self.recorder.metric(
                         Event::WakeNearMiss,
-                        miss.head,
+                        "capture",
                         None,
-                        json!({"peak": round3(miss.peak), "threshold": round3(miss.threshold)}),
+                        json!({"peak": round3(peak), "threshold": round3(self.capture_threshold)}),
                     );
                 }
                 if let Some(summary) = latency.record(Instant::now(), wake.inference) {

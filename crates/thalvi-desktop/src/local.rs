@@ -2,7 +2,8 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -10,7 +11,7 @@ use serde_json::json;
 use tokio::sync::{mpsc as events, watch};
 use tokio::task::JoinSet;
 
-use crate::chosen::Unloaded;
+use crate::chosen::{Preload, Unloaded};
 use crate::device::{Device, Placement, Step};
 use crate::frame::{FRAME_TIME, Frame};
 use crate::host::{memory_held, return_freed_memory};
@@ -33,15 +34,10 @@ type Sent = tokio::time::Instant;
 #[derive(Default)]
 struct Backlog {
     waiting: Mutex<VecDeque<Sent>>,
-    /// Frames handed to the model so far.
-    sent: AtomicU64,
-    /// Frames the model has finished: each one's text has been produced, if it had any.
-    finished: AtomicU64,
-    /// Frames handed to the model when the hold's key came up; none of the flush after them counts.
-    released: AtomicU64,
     /// The stream keeps the end of its audio back until it hears the input end.
     holds_text_for_end: bool,
-    /// The hold's input ended, so the model still owes the text it held back for the end.
+    /// The hold's input ended, so the model still owes the results of `waiting` and any text it
+    /// held back for the end.
     ending: AtomicBool,
     /// The model's answer for the end of the hold's audio has been delivered.
     ended: AtomicBool,
@@ -65,7 +61,6 @@ impl Backlog {
             }
         }
         waiting.push_back(now);
-        self.sent.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -78,24 +73,11 @@ impl Backlog {
     /// The model finished the oldest `count` frames it had not processed.
     fn took_many(&self, count: usize) {
         let mut waiting = locked(&self.waiting);
-        let mut done = 0_u64;
-        for _ in 0..count {
-            if waiting.pop_front().is_some() {
-                done += 1;
-            }
-        }
-        if done > 0 {
-            self.finished.fetch_add(done, Ordering::Relaxed);
-        }
+        let count = count.min(waiting.len());
+        waiting.drain(..count);
     }
 
-    /// The hold's key came up: the frames sent so far are its last, before its release flush.
-    fn hold_released(&self) {
-        self.released
-            .store(self.sent.load(Ordering::Relaxed), Ordering::Relaxed);
-    }
-
-    /// The release flush was sent: a stream that holds text back still owes it for the end.
+    /// The hold's audio is complete.
     fn input_ended(&self) {
         self.ending.store(true, Ordering::Relaxed);
     }
@@ -105,13 +87,12 @@ impl Backlog {
         self.ended.store(true, Ordering::Relaxed);
     }
 
-    /// Whether the model still owes a result for the hold's audio: a frame sent before its release
-    /// not finished, or the text a stream holds back until it has heard the end.
+    /// Whether the model still owes a result for the hold's audio: a frame not finished, or the
+    /// text a stream holds back until it has heard the end.
     fn behind(&self) -> bool {
-        self.finished.load(Ordering::Relaxed) < self.released.load(Ordering::Relaxed)
-            || (self.holds_text_for_end
-                && self.ending.load(Ordering::Relaxed)
-                && !self.ended.load(Ordering::Relaxed))
+        self.ending.load(Ordering::Relaxed)
+            && ((self.holds_text_for_end && !self.ended.load(Ordering::Relaxed))
+                || !locked(&self.waiting).is_empty())
     }
 
     /// The lag this recognition stopped at, once the model fell further behind than a capture may.
@@ -152,34 +133,23 @@ pub trait SpeechModel: Send + Sync + 'static {
 /// One recognition in progress. The worker builds it and owns it for the whole capture, so it
 /// may hold handles, like the voice detector's, that cannot cross threads.
 pub trait SpeechStream: 'static {
-    /// Takes the next 80 ms frame and returns the text it produced, if any. A `Partial` replaces
-    /// the previous one; a `Final` ends a stretch of speech and the next text starts afresh.
+    /// Takes one or more consecutive 80 ms frames in order and returns the text they produced, if any.
+    /// A `Partial` replaces the previous one; a `Final` ends a stretch of speech and the next text
+    /// starts afresh. Only streams whose [`batches_frames`](Self::batches_frames) is true receive more
+    /// than one frame at once.
     ///
     /// # Errors
     /// Fails when the model cannot continue; the stream is then abandoned.
-    fn accept(&mut self, frame: &Frame) -> Result<Vec<RecognizerEvent>, RecognizerError>;
+    fn accept(&mut self, frames: &[Frame]) -> Result<Vec<RecognizerEvent>, RecognizerError>;
 
-    /// Takes one or more consecutive 80 ms frames in order. Only streams whose
-    /// [`batches_frames`](Self::batches_frames) is true receive more than one frame at once.
-    ///
-    /// # Errors
-    /// Fails when the model cannot continue; the stream is then abandoned.
-    fn accept_batch(&mut self, frames: &[Frame]) -> Result<Vec<RecognizerEvent>, RecognizerError> {
-        let mut events = Vec::new();
-        for frame in frames {
-            events.extend(self.accept(frame)?);
-        }
-        Ok(events)
-    }
-
-    /// Whether queued frames can be handed to [`accept_batch`](Self::accept_batch) together so a
+    /// Whether queued frames can be handed to [`accept`](Self::accept) together so a
     /// sliding-window encoder catches up in one pass instead of one per step.
     fn batches_frames(&self) -> bool {
         false
     }
 
     /// Processes the final queued frames together with end-of-input flush in one pass when the
-    /// stream supports it; `None` falls back to [`accept_batch`](Self::accept_batch) followed by
+    /// stream supports it; `None` falls back to [`accept`](Self::accept) followed by
     /// [`end_input`](Self::end_input).
     fn finish_batch(
         &mut self,
@@ -277,65 +247,6 @@ impl<S: ModelSource> LocalRecognizer<S> {
         &self.shared.source
     }
 
-    /// The name that labels the model in metrics.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.shared.name
-    }
-
-    /// What the load in progress is doing; [`Step::Reading`] while none runs.
-    #[must_use]
-    pub fn steps(&self) -> watch::Receiver<Step> {
-        self.shared.steps.subscribe()
-    }
-
-    /// Where the model runs now, or `None` when it is not loaded: not yet, failed to load, lost to an error, or
-    /// unloaded to free memory.
-    #[must_use]
-    pub fn device(&self) -> Option<Device> {
-        self.shared.loaded().map(|model| model.device())
-    }
-
-    /// That the model was unloaded to free memory, until it loads again.
-    #[must_use]
-    pub fn unloaded(&self) -> Option<Unloaded> {
-        match &*self.shared.held() {
-            Held::Unloaded(unloaded) => Some(*unloaded),
-            Held::Nothing | Held::Loaded { .. } => None,
-        }
-    }
-
-    /// Drops a loaded model, whose memory is free once no recognition uses it; the next one loads it again. Says
-    /// whether there was one.
-    pub fn unload(&self) -> bool {
-        let started = Instant::now();
-        let before = memory_held(std::process::id());
-        let unloaded = {
-            let mut held = self.shared.held();
-            let Held::Loaded { read_in, .. } = *held else {
-                return false;
-            };
-            std::mem::replace(&mut *held, Held::Unloaded(Unloaded { reload: read_in }))
-        };
-        drop(unloaded);
-        return_freed_memory();
-        self.shared.metrics.unloaded(
-            &self.shared.name,
-            started.elapsed(),
-            before,
-            memory_held(std::process::id()),
-        );
-        true
-    }
-
-    /// Fetches and loads the model now instead of at the first dictation; later calls are free.
-    ///
-    /// # Errors
-    /// Fails in plain words when the model cannot be fetched or loaded; the next call tries again.
-    pub async fn load(&self) -> Result<(), RecognizerError> {
-        self.model().await.map(|_| ())
-    }
-
     /// The load in progress, started now unless one is: a task of its own, which goes on when nobody waits for it.
     fn begin(&self) -> watch::Receiver<Outcome<S::Model>> {
         let mut running = locked(&self.shared.running);
@@ -369,6 +280,52 @@ impl<S: ModelSource> LocalRecognizer<S> {
                 "Loading the speech model stopped unexpectedly.",
             ))
         })
+    }
+}
+
+impl<S: ModelSource> Preload for LocalRecognizer<S> {
+    fn name(&self) -> &str {
+        &self.shared.name
+    }
+
+    fn steps(&self) -> watch::Receiver<Step> {
+        self.shared.steps.subscribe()
+    }
+
+    fn device(&self) -> Option<Device> {
+        self.shared.loaded().map(|model| model.device())
+    }
+
+    fn load(&self) -> Pin<Box<dyn Future<Output = Result<(), RecognizerError>> + Send + '_>> {
+        Box::pin(async { self.model().await.map(|_| ()) })
+    }
+
+    fn unloaded(&self) -> Option<Unloaded> {
+        match &*self.shared.held() {
+            Held::Unloaded(unloaded) => Some(*unloaded),
+            Held::Nothing | Held::Loaded { .. } => None,
+        }
+    }
+
+    fn unload(&self) -> bool {
+        let started = Instant::now();
+        let before = memory_held(std::process::id());
+        let unloaded = {
+            let mut held = self.shared.held();
+            let Held::Loaded { read_in, .. } = *held else {
+                return false;
+            };
+            std::mem::replace(&mut *held, Held::Unloaded(Unloaded { reload: read_in }))
+        };
+        drop(unloaded);
+        return_freed_memory();
+        self.shared.metrics.unloaded(
+            &self.shared.name,
+            started.elapsed(),
+            before,
+            memory_held(std::process::id()),
+        );
+        true
     }
 }
 
@@ -507,7 +464,7 @@ impl<S: ModelSource> Recognizer for LocalRecognizer<S> {
     }
 
     fn unload(&self) -> bool {
-        Self::unload(self)
+        Preload::unload(self)
     }
 }
 
@@ -593,10 +550,6 @@ impl RecognizerSession for LocalSession {
 
     fn needs_release_silence(&self) -> bool {
         false
-    }
-
-    fn hold_released(&mut self) {
-        self.backlog.hold_released();
     }
 
     fn input_ended(&mut self) {
@@ -726,14 +679,7 @@ impl<M: SpeechModel> Work<M> {
             let (result, ended_here) = match saw_end.then(|| stream.finish_batch(&batch)).flatten()
             {
                 Some(result) => (result, true),
-                None => (
-                    if let [only] = batch.as_slice() {
-                        stream.accept(only)
-                    } else {
-                        stream.accept_batch(&batch)
-                    },
-                    false,
-                ),
+                None => (stream.accept(&batch), false),
             };
             let took = started.elapsed();
             let count = batch.len();
@@ -820,22 +766,11 @@ mod tests {
         };
         backlog.send("model").unwrap();
         backlog.send("model").unwrap();
-        backlog.hold_released();
+        assert!(!backlog.behind(), "the hold's key is still down");
+        backlog.input_ended();
         assert!(backlog.behind(), "both frames are still unanswered");
         backlog.took();
         assert!(backlog.behind(), "one of the two is still unanswered");
-        backlog.took();
-        assert!(
-            !backlog.behind(),
-            "every frame from before the release has its result"
-        );
-
-        backlog.send("model").unwrap();
-        backlog.input_ended();
-        assert!(
-            backlog.behind(),
-            "the stream has not answered the end of its audio yet"
-        );
         backlog.took();
         assert!(
             backlog.behind(),
@@ -852,9 +787,9 @@ mod tests {
     fn a_stream_that_emits_its_words_as_it_hears_them_is_caught_up_at_release() {
         let backlog = Backlog::default();
         backlog.send("model").unwrap();
-        backlog.took();
-        backlog.hold_released();
         backlog.input_ended();
+        assert!(backlog.behind(), "the last frame is still unanswered");
+        backlog.took();
         assert!(
             !backlog.behind(),
             "a stream whose partials carry the last words does not owe a result for the flush"

@@ -418,7 +418,7 @@ enum End {
 
 /// Watches one field for up to five minutes, reading every 250 ms.
 pub async fn watch(
-    field: Result<Box<dyn Field>, FieldLimit>,
+    field: Box<dyn Field>,
     pasted: &str,
     known: &[String],
     mut enabled: watch::Receiver<bool>,
@@ -426,15 +426,7 @@ pub async fn watch(
     metrics: &Metrics,
 ) -> Learned {
     let started = tokio::time::Instant::now();
-    let mut field: Option<Box<dyn Field>> = match field {
-        Ok(field) => Some(field),
-        Err(limit) => {
-            let learned = Learned::default();
-            let outcome = format!("limit:{}", limit_kind(&limit));
-            learned.record(metrics, &outcome, "limit", 0, started.elapsed());
-            return learned;
-        }
-    };
+    let mut field = Some(field);
     let mut spans = Spans::new(pasted);
     let mut reads = 0;
     let mut ticks = tokio::time::interval(Duration::from_millis(250));
@@ -510,14 +502,6 @@ pub async fn watch(
     };
     learned.record(metrics, outcome, end, reads, started.elapsed());
     learned
-}
-
-fn limit_kind(limit: &FieldLimit) -> &'static str {
-    match limit {
-        FieldLimit::Desktop(_) => "desktop",
-        FieldLimit::NoAccessibility => "no_accessibility",
-        FieldLimit::NotShared { .. } => "not_shared",
-    }
 }
 
 /// The suggestions and latest limit shown on the switch, kept only in memory.

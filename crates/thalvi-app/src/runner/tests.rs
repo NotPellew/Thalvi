@@ -112,6 +112,7 @@ impl thalvi_desktop::learn::Field for TestField {
 struct TestProbe {
     source: FieldSource,
     gate: Arc<Mutex<Option<FieldGate>>>,
+    limit: Option<thalvi_desktop::learn::FieldLimit>,
 }
 
 impl thalvi_desktop::learn::FieldProbe for TestProbe {
@@ -119,6 +120,9 @@ impl thalvi_desktop::learn::FieldProbe for TestProbe {
         self: Box<Self>,
         _pasted: &str,
     ) -> Result<Box<dyn thalvi_desktop::learn::Field>, thalvi_desktop::learn::FieldLimit> {
+        if let Some(limit) = self.limit {
+            return Err(limit);
+        }
         let gate = self.gate.lock().unwrap().take();
         let gate = match gate {
             Some(gate) if gate.at_probe => {
@@ -191,6 +195,7 @@ impl TestHost {
             Arc::new(Mutex::new(Some(TestProbe {
                 source,
                 gate: Arc::new(Mutex::new(None)),
+                limit: None,
             }))),
             Arc::new(Mutex::new(None)),
             NextAudioFault::default(),
@@ -208,6 +213,7 @@ impl TestHost {
             Arc::new(Mutex::new(Some(TestProbe {
                 source,
                 gate: Arc::new(Mutex::new(Some(gate))),
+                limit: None,
             }))),
             Arc::new(Mutex::new(None)),
             NextAudioFault::default(),
@@ -218,9 +224,17 @@ impl TestHost {
         )
     }
 
-    fn limit(limit: thalvi_desktop::learn::FieldLimit) -> Self {
+    /// The limit comes at the paste, or `later` from looking for the field.
+    fn limit(limit: thalvi_desktop::learn::FieldLimit, later: bool) -> Self {
         let host = Self::default();
-        *host.3.lock().unwrap() = Some(limit);
+        if later {
+            *host.2.lock().unwrap() = Some(TestProbe {
+                limit: Some(limit),
+                ..TestProbe::default()
+            });
+        } else {
+            *host.3.lock().unwrap() = Some(limit);
+        }
         host
     }
 }

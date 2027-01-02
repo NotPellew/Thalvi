@@ -8,6 +8,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use thalvi_desktop::chosen::Preload;
 use thalvi_desktop::device::{Adapter, Adapters, Attempt, Gpu, Step};
 use thalvi_desktop::entries::Realtime;
 use thalvi_desktop::local::{LocalRecognizer, ModelSource};

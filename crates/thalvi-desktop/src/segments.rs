@@ -306,11 +306,7 @@ impl<D: SnapshotDecoder> Revising<D> {
 }
 
 impl<D: SnapshotDecoder> SpeechStream for Revising<D> {
-    fn accept(&mut self, frame: &Frame) -> Result<Vec<RecognizerEvent>, RecognizerError> {
-        self.accept_batch(std::slice::from_ref(frame))
-    }
-
-    fn accept_batch(&mut self, frames: &[Frame]) -> Result<Vec<RecognizerEvent>, RecognizerError> {
+    fn accept(&mut self, frames: &[Frame]) -> Result<Vec<RecognizerEvent>, RecognizerError> {
         let mut events = Vec::new();
         for (index, frame) in frames.iter().enumerate() {
             let speech = self.vad.speech(frame, false);
@@ -344,11 +340,7 @@ impl<D: SnapshotDecoder> SpeechStream for Revising<D> {
 }
 
 impl<D: FrameDecoder> SpeechStream for Segments<D> {
-    fn accept(&mut self, frame: &Frame) -> Result<Vec<RecognizerEvent>, RecognizerError> {
-        self.accept_batch(std::slice::from_ref(frame))
-    }
-
-    fn accept_batch(&mut self, frames: &[Frame]) -> Result<Vec<RecognizerEvent>, RecognizerError> {
+    fn accept(&mut self, frames: &[Frame]) -> Result<Vec<RecognizerEvent>, RecognizerError> {
         let samples: Vec<f32> = frames
             .iter()
             .flatten()
@@ -754,7 +746,7 @@ mod tests {
     }
 
     #[test]
-    fn persistent_vad_preserves_the_segments_of_the_ten_frame_replay() {
+    fn room_noise_and_pauses_leave_each_stretch_whole() {
         for (script, stretches) in [
             ("SS.", 1),
             ("S..............S.", 2),
@@ -769,50 +761,15 @@ mod tests {
         ] {
             let capture = synthetic_capture(script);
             let pieces = Arc::new(vec!["▁one".to_owned()]);
-            let mut current = Revising::new(SampleDecoder, Arc::clone(&pieces));
-            let mut replay = Revising::new(SampleDecoder, pieces);
-            let mut current_finals = Vec::new();
-            let mut replay_finals = Vec::new();
-            let mut current_flags = String::new();
-            let mut replay_flags = String::new();
-            let mut differences = Vec::new();
-
-            for (index, frame) in capture.iter().enumerate() {
-                current_finals.extend(finals(current.accept(frame).unwrap()));
-                // Every frame has samples, so only a speech decision leaves quiet at zero.
-                let current_speech = current.quiet == 0;
-
-                let mut vad = VadDetector::new();
-                let mut replay_speech = false;
-                for prior in &capture[index.saturating_sub(9)..=index] {
-                    replay_speech = vad.speech(prior, false);
-                }
-                let samples: Vec<_> = frame
-                    .iter()
-                    .map(|sample| f32::from(*sample) / PCM_SCALE)
-                    .collect();
-                replay_finals.extend(finals(replay.push(&samples, replay_speech, true).unwrap()));
-
-                current_flags.push(if current_speech { 'S' } else { '.' });
-                replay_flags.push(if replay_speech { 'S' } else { '.' });
-                if current_speech != replay_speech {
-                    differences.push(index);
-                }
-            }
-
-            println!(
-                "{script}\nreplay:  {replay_flags}\ncurrent: {current_flags}\ndiffering frames: {differences:?}"
+            let mut stream = Revising::new(SampleDecoder, pieces);
+            let mut heard: Vec<_> = finals(stream.accept(&capture).unwrap()).collect();
+            heard.extend(finals(stream.end_input().unwrap()));
+            assert_eq!(heard.len(), stretches, "{script}");
+            assert_eq!(
+                heard.join(" ").split(' ').count(),
+                script.matches('S').count() * 8,
+                "{script}: every voiced frame gives its word once"
             );
-            if script.starts_with("..........SSSS") {
-                assert!(
-                    !differences.is_empty(),
-                    "room noise must exercise adaptation"
-                );
-            }
-            current_finals.extend(finals(current.end_input().unwrap()));
-            replay_finals.extend(finals(replay.end_input().unwrap()));
-            assert_eq!(current_finals, replay_finals, "{script}");
-            assert_eq!(current_finals.len(), stretches, "{script}");
         }
     }
 }

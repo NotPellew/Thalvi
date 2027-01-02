@@ -1,12 +1,10 @@
 //! A host double that records every call and fails or panics the methods a test names.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
-use std::collections::VecDeque;
 
 use crate::host::{
     App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, Host, HostError, InputCall, Linking,
@@ -24,94 +22,16 @@ impl fmt::Display for FakeWindow {
     }
 }
 
-type FakeReads = VecDeque<Result<String, FieldEnd>>;
-
-/// The reads a fake field will give, shared with the test that drives them.
-#[derive(Clone, Default)]
-pub struct FakeFieldSource(Arc<Mutex<(FakeReads, usize)>>);
-
-impl FakeFieldSource {
-    /// Queues one read of `text`.
-    pub fn text(&self, text: impl Into<String>) {
-        self.0
-            .lock()
-            .expect("the fake field's lock")
-            .0
-            .push_back(Ok(text.into()));
-    }
-
-    /// Queues one read that ends the field visit.
-    pub fn end(&self, end: FieldEnd) {
-        self.0
-            .lock()
-            .expect("the fake field's lock")
-            .0
-            .push_back(Err(end));
-    }
-
-    /// A field that reads this source.
-    pub fn field(&self) -> Box<dyn Field> {
-        Box::new(FakeField {
-            source: self.clone(),
-        })
-    }
-}
-
-struct FakeField {
-    source: FakeFieldSource,
-}
+/// A field that gives these reads in turn, then stays empty.
+pub struct FakeField(pub VecDeque<Result<String, FieldEnd>>);
 
 impl Field for FakeField {
     fn text(&mut self) -> Result<String, FieldEnd> {
-        let mut source = self.source.0.lock().expect("the fake field's lock");
-        source.1 += 1;
-        source.0.pop_front().unwrap_or_else(|| Ok(String::new()))
+        self.0.pop_front().unwrap_or_else(|| Ok(String::new()))
     }
 }
 
-/// Resolves into the field a test set up, or into a reason it cannot be watched.
-#[derive(Clone)]
-pub struct FakeProbe {
-    source: FakeFieldSource,
-    limit: Option<FieldLimit>,
-}
-
-impl FakeProbe {
-    /// A probe whose field reads `source`.
-    #[must_use]
-    pub fn new(source: FakeFieldSource) -> Self {
-        Self {
-            source,
-            limit: None,
-        }
-    }
-
-    /// Why this probe cannot watch a field.
-    #[must_use]
-    pub fn limit(&self) -> Option<FieldLimit> {
-        self.limit.clone()
-    }
-
-    /// A probe that cannot watch a field.
-    #[must_use]
-    pub fn unavailable(limit: FieldLimit) -> Self {
-        Self {
-            source: FakeFieldSource::default(),
-            limit: Some(limit),
-        }
-    }
-}
-
-impl FieldProbe for FakeProbe {
-    fn field(self: Box<Self>, _pasted: &str) -> Result<Box<dyn Field>, FieldLimit> {
-        match self.limit {
-            Some(limit) => Err(limit),
-            None => Ok(Box::new(FakeField {
-                source: self.source,
-            })),
-        }
-    }
-}
+type FieldAnswer = Result<Box<dyn FieldProbe>, FieldLimit>;
 
 #[derive(Clone)]
 enum Behavior {
@@ -132,8 +52,7 @@ pub struct FakeHost {
     /// latency that call is recorded with.
     portal_latency: Option<Duration>,
     input_calls: Arc<Mutex<Vec<InputCall>>>,
-    probe: Arc<Mutex<Option<FakeProbe>>>,
-    boxed_probe: Arc<Mutex<Option<Box<dyn FieldProbe>>>>,
+    probe: Arc<Mutex<Option<FieldAnswer>>>,
     /// The pull requests the bound window's menu highlights when asked to link them.
     offered: Vec<u32>,
 }
@@ -180,17 +99,10 @@ impl FakeHost {
         self
     }
 
-    /// Arms `probe` for the next paste.
+    /// What the next paste's field answers.
     #[must_use]
-    pub fn watching(self, probe: FakeProbe) -> Self {
+    pub fn watching(self, probe: FieldAnswer) -> Self {
         *self.probe.lock().expect("the fake host's lock") = Some(probe);
-        self
-    }
-
-    /// Arms a custom probe for the next paste.
-    #[must_use]
-    pub fn watching_boxed(self, probe: Box<dyn FieldProbe>) -> Self {
-        *self.boxed_probe.lock().expect("the fake host's lock") = Some(probe);
         self
     }
 
@@ -251,24 +163,11 @@ impl Host for FakeHost {
     fn watch_field(&self, _target: &FakeWindow) -> Result<Box<dyn FieldProbe>, FieldLimit> {
         self.record("watch_field", "watch_field".to_owned())
             .map_err(|_| FieldLimit::Desktop("The fake host refused the field probe."))?;
-        if let Some(probe) = self
-            .boxed_probe
+        self.probe
             .lock()
             .expect("the fake host's lock")
             .take()
-        {
-            return Ok(probe);
-        }
-        let probe = self
-            .probe
-            .lock()
-            .expect("the fake host's lock")
-            .clone()
-            .unwrap_or_else(|| FakeProbe::new(FakeFieldSource::default()));
-        match probe.limit() {
-            Some(limit) => Err(limit),
-            None => Ok(Box::new(probe)),
-        }
+            .unwrap_or(Err(FieldLimit::Desktop("The fake host has no field.")))
     }
 
     fn writing_target(&self, target: &FakeWindow) -> Result<WindowApp, AppMatchLimit> {

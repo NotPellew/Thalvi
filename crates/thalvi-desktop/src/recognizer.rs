@@ -520,59 +520,44 @@ pub enum FakeCall {
     Close,
 }
 
-type ReadySlot = Arc<Mutex<Option<oneshot::Receiver<Result<(), RecognizerError>>>>>;
-type EventsSlot = Arc<Mutex<Option<mpsc::UnboundedReceiver<Result<Observation, RecognizerError>>>>>;
+type Ready = Result<(), RecognizerError>;
+type Observed = Result<Observation, RecognizerError>;
+
+/// What a [`FakeRecognizer`], its [`FakeControl`] and its [`FakeSession`] share.
+struct FakeState {
+    ready: Mutex<Option<oneshot::Receiver<Ready>>>,
+    events: Mutex<Option<mpsc::UnboundedReceiver<Observed>>>,
+    calls: Mutex<Vec<FakeCall>>,
+    preview_requested: AtomicBool,
+    stalled: AtomicBool,
+    buffers: AtomicBool,
+    flushes_on_end: AtomicBool,
+    ended_calls: AtomicU64,
+    final_wait_ms: AtomicU64,
+    release_limit_ms: AtomicU64,
+    behind: AtomicBool,
+    language: Mutex<Option<Language>>,
+    length_stop: AtomicBool,
+}
 
 /// A scripted recognizer for tests; [`FakeControl`] drives it.
 pub struct FakeRecognizer {
-    ready: ReadySlot,
-    events: EventsSlot,
-    calls: Arc<Mutex<Vec<FakeCall>>>,
-    preview_requested: Arc<AtomicBool>,
-    stalled: Arc<AtomicBool>,
-    buffers: Arc<AtomicBool>,
-    flushes_on_end: Arc<AtomicBool>,
-    ended_calls: Arc<AtomicU64>,
-    final_wait_ms: Arc<AtomicU64>,
-    release_limit_ms: Arc<AtomicU64>,
-    behind: Arc<AtomicBool>,
-    language: Arc<Mutex<Option<Language>>>,
-    length_stop: Arc<AtomicBool>,
+    state: Arc<FakeState>,
     load: Option<watch::Receiver<Step>>,
 }
 
 /// Test-side handle of a [`FakeRecognizer`].
 pub struct FakeControl {
-    ready: Option<oneshot::Sender<Result<(), RecognizerError>>>,
-    events: mpsc::UnboundedSender<Result<Observation, RecognizerError>>,
-    slots: (ReadySlot, EventsSlot),
-    calls: Arc<Mutex<Vec<FakeCall>>>,
-    preview_requested: Arc<AtomicBool>,
-    stalled: Arc<AtomicBool>,
-    buffers: Arc<AtomicBool>,
-    flushes_on_end: Arc<AtomicBool>,
-    ended_calls: Arc<AtomicU64>,
-    final_wait_ms: Arc<AtomicU64>,
-    release_limit_ms: Arc<AtomicU64>,
-    behind: Arc<AtomicBool>,
-    language: Arc<Mutex<Option<Language>>>,
-    length_stop: Arc<AtomicBool>,
+    ready: Option<oneshot::Sender<Ready>>,
+    events: mpsc::UnboundedSender<Observed>,
+    state: Arc<FakeState>,
     load: Option<watch::Sender<Step>>,
 }
 
 /// The stream a [`FakeRecognizer`] hands out once ready.
 pub struct FakeSession {
-    events: mpsc::UnboundedReceiver<Result<Observation, RecognizerError>>,
-    calls: Arc<Mutex<Vec<FakeCall>>>,
-    stalled: Arc<AtomicBool>,
-    buffers: Arc<AtomicBool>,
-    flushes_on_end: Arc<AtomicBool>,
-    ended_calls: Arc<AtomicU64>,
-    final_wait_ms: Arc<AtomicU64>,
-    release_limit_ms: Arc<AtomicU64>,
-    behind: Arc<AtomicBool>,
-    language: Arc<Mutex<Option<Language>>>,
-    length_stop: Arc<AtomicBool>,
+    events: mpsc::UnboundedReceiver<Observed>,
+    state: Arc<FakeState>,
 }
 
 impl FakeRecognizer {
@@ -595,55 +580,34 @@ impl FakeRecognizer {
         let (load_tx, load_rx) = load.unzip();
         let (ready_tx, ready_rx) = oneshot::channel();
         let (events_tx, events_rx) = mpsc::unbounded_channel();
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let preview_requested = Arc::new(AtomicBool::new(false));
-        let stalled = Arc::new(AtomicBool::new(false));
-        let buffers = Arc::new(AtomicBool::new(false));
-        let flushes_on_end = Arc::new(AtomicBool::new(false));
-        let ended_calls = Arc::new(AtomicU64::new(0));
-        let final_wait_ms = Arc::new(AtomicU64::new(
-            u64::try_from(BUFFERED_FINAL_WAIT.as_millis()).unwrap_or(u64::MAX),
-        ));
-        let release_limit_ms = Arc::new(AtomicU64::new(
-            u64::try_from(RELEASE_LIMIT.as_millis()).unwrap_or(u64::MAX),
-        ));
-        let behind = Arc::new(AtomicBool::new(false));
-        let ready = Arc::new(Mutex::new(Some(ready_rx)));
-        let events = Arc::new(Mutex::new(Some(events_rx)));
-        let language = Arc::new(Mutex::new(None));
-        let length_stop = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(FakeState {
+            ready: Mutex::new(Some(ready_rx)),
+            events: Mutex::new(Some(events_rx)),
+            calls: Mutex::default(),
+            preview_requested: AtomicBool::new(false),
+            stalled: AtomicBool::new(false),
+            buffers: AtomicBool::new(false),
+            flushes_on_end: AtomicBool::new(false),
+            ended_calls: AtomicU64::new(0),
+            final_wait_ms: AtomicU64::new(
+                u64::try_from(BUFFERED_FINAL_WAIT.as_millis()).unwrap_or(u64::MAX),
+            ),
+            release_limit_ms: AtomicU64::new(
+                u64::try_from(RELEASE_LIMIT.as_millis()).unwrap_or(u64::MAX),
+            ),
+            behind: AtomicBool::new(false),
+            language: Mutex::new(None),
+            length_stop: AtomicBool::new(false),
+        });
         (
             Self {
-                ready: Arc::clone(&ready),
-                events: Arc::clone(&events),
-                calls: Arc::clone(&calls),
-                preview_requested: Arc::clone(&preview_requested),
-                stalled: Arc::clone(&stalled),
-                buffers: Arc::clone(&buffers),
-                flushes_on_end: Arc::clone(&flushes_on_end),
-                ended_calls: Arc::clone(&ended_calls),
-                final_wait_ms: Arc::clone(&final_wait_ms),
-                release_limit_ms: Arc::clone(&release_limit_ms),
-                behind: Arc::clone(&behind),
-                language: Arc::clone(&language),
-                length_stop: Arc::clone(&length_stop),
+                state: Arc::clone(&state),
                 load: load_rx,
             },
             FakeControl {
                 ready: Some(ready_tx),
                 events: events_tx,
-                slots: (ready, events),
-                calls,
-                preview_requested,
-                stalled,
-                buffers,
-                flushes_on_end,
-                ended_calls,
-                final_wait_ms,
-                release_limit_ms,
-                behind,
-                language,
-                length_stop,
+                state,
                 load: load_tx,
             },
         )
@@ -662,27 +626,19 @@ impl Recognizer for FakeRecognizer {
     type Session = FakeSession;
 
     async fn connect(&self) -> Result<FakeSession, RecognizerError> {
-        let (Some(ready), Some(events)) = (take(&self.ready), take(&self.events)) else {
+        let (Some(ready), Some(events)) = (take(&self.state.ready), take(&self.state.events))
+        else {
             return Err(RecognizerError::said("The fake recognizer connects once."));
         };
         ready.await.map_err(|_| fake_dropped())??;
         Ok(FakeSession {
             events,
-            calls: Arc::clone(&self.calls),
-            stalled: Arc::clone(&self.stalled),
-            buffers: Arc::clone(&self.buffers),
-            flushes_on_end: Arc::clone(&self.flushes_on_end),
-            ended_calls: Arc::clone(&self.ended_calls),
-            final_wait_ms: Arc::clone(&self.final_wait_ms),
-            release_limit_ms: Arc::clone(&self.release_limit_ms),
-            behind: Arc::clone(&self.behind),
-            language: Arc::clone(&self.language),
-            length_stop: Arc::clone(&self.length_stop),
+            state: Arc::clone(&self.state),
         })
     }
 
     fn audio_preview(&self) -> Option<crate::local::AudioPreview> {
-        self.preview_requested.store(true, Ordering::Relaxed);
+        self.state.preview_requested.store(true, Ordering::Relaxed);
         None
     }
 
@@ -695,7 +651,7 @@ impl FakeControl {
     /// Whether the engine asked for a local preview, even if none was available.
     #[must_use]
     pub fn preview_requested(&self) -> bool {
-        self.preview_requested.load(Ordering::Relaxed)
+        self.state.preview_requested.load(Ordering::Relaxed)
     }
 
     /// Moves the load of an [`on_device`](FakeRecognizer::on_device) recognizer to `step`.
@@ -710,8 +666,8 @@ impl FakeControl {
     pub fn connect_again(&mut self) {
         let (ready_tx, ready_rx) = oneshot::channel();
         let (events_tx, events_rx) = mpsc::unbounded_channel();
-        *locked(&self.slots.0) = Some(ready_rx);
-        *locked(&self.slots.1) = Some(events_rx);
+        *locked(&self.state.ready) = Some(ready_rx);
+        *locked(&self.state.events) = Some(events_rx);
         self.ready = Some(ready_tx);
         self.events = events_tx;
     }
@@ -741,95 +697,95 @@ impl FakeControl {
 
     /// The language the session reports for the capture, as a recognizer that detects one does.
     pub fn heard_language(&self, language: Option<Language>) {
-        *locked(&self.language) = language;
+        *locked(&self.state.language) = language;
     }
 
     /// Whether the session reports that the speech server cut its latest final short.
     pub fn length_stop(&self, length_stop: bool) {
-        self.length_stop.store(length_stop, Ordering::Relaxed);
+        self.state.length_stop.store(length_stop, Ordering::Relaxed);
     }
 
     /// From now on frames are accepted but never finish sending, as when the server stops reading.
     pub fn stall_sends(&self) {
-        self.stalled.store(true, Ordering::Relaxed);
+        self.state.stalled.store(true, Ordering::Relaxed);
     }
 
     pub fn buffer_audio(&self) {
-        self.buffers.store(true, Ordering::Relaxed);
+        self.state.buffers.store(true, Ordering::Relaxed);
     }
 
     /// How long the buffering session says its final may take after the capture ends.
     pub fn final_wait(&self, wait: Duration) {
         let millis = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
-        self.final_wait_ms.store(millis, Ordering::Relaxed);
+        self.state.final_wait_ms.store(millis, Ordering::Relaxed);
     }
 
     /// How long the streaming session says its final may take after the release.
     pub fn release_limit(&self, wait: Duration) {
         let millis = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
-        self.release_limit_ms.store(millis, Ordering::Relaxed);
+        self.state.release_limit_ms.store(millis, Ordering::Relaxed);
     }
 
     /// Marks this session as flushing itself on [`RecognizerSession::input_ended`], so a release
     /// sends no synthetic silence frames.
     pub fn flushes_on_end(&self) {
-        self.flushes_on_end.store(true, Ordering::Relaxed);
+        self.state.flushes_on_end.store(true, Ordering::Relaxed);
     }
 
     /// How many times [`RecognizerSession::input_ended`] was called on the session.
     #[must_use]
     pub fn input_ended_calls(&self) -> u64 {
-        self.ended_calls.load(Ordering::Relaxed)
+        self.state.ended_calls.load(Ordering::Relaxed)
     }
 
     /// Whether the session reports that audio from before the release is still unanswered.
     pub fn behind(&self, behind: bool) {
-        self.behind.store(behind, Ordering::Relaxed);
+        self.state.behind.store(behind, Ordering::Relaxed);
     }
 
     /// Everything the session was asked to do so far.
     pub fn calls(&self) -> Vec<FakeCall> {
-        locked(&self.calls).clone()
+        locked(&self.state.calls).clone()
     }
 }
 
 impl FakeSession {
     fn record(&self, call: FakeCall) {
-        locked(&self.calls).push(call);
+        locked(&self.state.calls).push(call);
     }
 }
 
 impl RecognizerSession for FakeSession {
     fn buffers_audio(&self) -> bool {
-        self.buffers.load(Ordering::Relaxed)
+        self.state.buffers.load(Ordering::Relaxed)
     }
 
     fn final_wait(&self) -> Duration {
-        Duration::from_millis(self.final_wait_ms.load(Ordering::Relaxed))
+        Duration::from_millis(self.state.final_wait_ms.load(Ordering::Relaxed))
     }
 
     fn release_limit(&self) -> Duration {
-        Duration::from_millis(self.release_limit_ms.load(Ordering::Relaxed))
+        Duration::from_millis(self.state.release_limit_ms.load(Ordering::Relaxed))
     }
 
     fn behind(&self) -> bool {
-        self.behind.load(Ordering::Relaxed)
+        self.state.behind.load(Ordering::Relaxed)
     }
 
     fn needs_release_silence(&self) -> bool {
-        !self.flushes_on_end.load(Ordering::Relaxed)
+        !self.state.flushes_on_end.load(Ordering::Relaxed)
     }
 
     fn input_ended(&mut self) {
-        self.ended_calls.fetch_add(1, Ordering::Relaxed);
+        self.state.ended_calls.fetch_add(1, Ordering::Relaxed);
     }
 
     fn language(&self) -> Option<Language> {
-        *locked(&self.language)
+        *locked(&self.state.language)
     }
 
     fn length_stop(&self) -> bool {
-        self.length_stop.load(Ordering::Relaxed)
+        self.state.length_stop.load(Ordering::Relaxed)
     }
 
     #[expect(
@@ -846,7 +802,7 @@ impl RecognizerSession for FakeSession {
         frame: &Frame,
     ) -> impl Future<Output = Result<(), RecognizerError>> + Send {
         self.record(FakeCall::Frame(Box::new(*frame)));
-        let stalled = self.stalled.load(Ordering::Relaxed);
+        let stalled = self.state.stalled.load(Ordering::Relaxed);
         async move {
             if stalled {
                 std::future::pending::<()>().await;
@@ -877,7 +833,7 @@ impl RecognizerSession for FakeSession {
                     ..
                 })
         ) {
-            self.behind.store(false, Ordering::Relaxed);
+            self.state.behind.store(false, Ordering::Relaxed);
         }
         event
     }

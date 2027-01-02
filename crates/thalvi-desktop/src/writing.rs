@@ -172,7 +172,7 @@ pub enum Destination {
 }
 
 /// Validated writing destination and prompt rules.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "RawWriting")]
 pub struct Writing {
     destination: Destination,
@@ -184,29 +184,6 @@ pub struct Writing {
     style: Style,
     numbers_as_digits: bool,
     spoken: spoken::Options,
-}
-
-impl fmt::Debug for Writing {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.destination {
-            Destination::Manual(endpoint) => f
-                .debug_struct("Writing")
-                .field("url", &endpoint.url)
-                .field("model", &endpoint.model)
-                .finish_non_exhaustive(),
-            Destination::Computer { .. } => f
-                .debug_struct("Writing")
-                .field("local", &true)
-                .field("build", &self.chat_build)
-                .finish_non_exhaustive(),
-            Destination::None => f
-                .debug_struct("Writing")
-                .field("style", &self.style)
-                .field("numbers_as_digits", &self.numbers_as_digits)
-                .field("spoken", &self.spoken)
-                .finish_non_exhaustive(),
-        }
-    }
 }
 
 impl Serialize for Writing {
@@ -593,10 +570,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(writing.api_key().unwrap().value(), "secret");
-        assert_eq!(
-            format!("{writing:?}"),
-            r#"Writing { url: "http://host/v1", model: "m", .. }"#
-        );
+        let debug = format!("{writing:?}");
+        assert!(debug.contains("http://host/v1"), "{debug}");
+        assert!(!debug.contains("secret"), "{debug}");
     }
 
     fn opening(phrase: &str, prompt: &str) -> Opening {

@@ -10,6 +10,7 @@ use axum::extract::Request;
 use axum::http::{StatusCode, header};
 use axum::response::Response;
 use base64::Engine;
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use thalvi_desktop::frame::FRAME_SAMPLES;
 use thalvi_desktop::metrics::{RecordKinds, Recorder};
@@ -30,6 +31,10 @@ enum Reply {
     Redirect(u16, String),
     /// Answers with JSON after a delay on the fake clock.
     Late(std::time::Duration, &'static str),
+    /// Answers with readable text and a byte that is not UTF-8 in a field that is not used.
+    Garbled,
+    /// Starts a JSON answer one byte over the limit and never ends it.
+    Endless,
     /// Takes the request and never answers.
     Silence,
 }
@@ -81,8 +86,8 @@ async fn answer(
         body: body.to_vec(),
     });
     let (status, content_type, body) = match reply {
-        Reply::Answer(status, content_type, body) => (status, content_type, body),
-        Reply::Redirect(..) if moved => (200, JSON, r#"{"text": "Hi."}"#.to_owned()),
+        Reply::Answer(status, content_type, body) => (status, content_type, Body::from(body)),
+        Reply::Redirect(..) if moved => (200, JSON, Body::from(r#"{"text": "Hi."}"#)),
         Reply::Redirect(status, location) => {
             return Response::builder()
                 .status(StatusCode::from_u16(status).expect("status"))
@@ -92,14 +97,23 @@ async fn answer(
         }
         Reply::Late(delay, body) => {
             tokio::time::sleep(delay).await;
-            (200, JSON, body.to_owned())
+            (200, JSON, Body::from(body))
+        }
+        Reply::Garbled => (
+            200,
+            JSON,
+            Body::from(&b"{\"text\": \"Hello.\", \"task\": \"\xff\"}"[..]),
+        ),
+        Reply::Endless => {
+            let start = stream::iter([Ok::<_, std::io::Error>(vec![b' '; ANSWER_LIMIT + 1])]);
+            (200, JSON, Body::from_stream(start.chain(stream::pending())))
         }
         Reply::Silence => std::future::pending().await,
     };
     Response::builder()
         .status(StatusCode::from_u16(status).expect("status"))
         .header(header::CONTENT_TYPE, content_type)
-        .body(Body::from(body))
+        .body(body)
         .expect("response")
 }
 
@@ -215,6 +229,14 @@ fn events(lines: &[Value], name: &str) -> Vec<Value> {
 const STREAM: &str = "text/event-stream";
 const JSON: &str = "application/json";
 
+/// The largest JSON answer a speech server may send.
+const ANSWER_LIMIT: usize = 4 * 1024 * 1024;
+
+/// `json` followed by spaces until it is `length` bytes.
+fn padded(json: &str, length: usize) -> String {
+    format!("{json}{}", " ".repeat(length - json.len()))
+}
+
 fn delta(text: &str) -> String {
     format!(
         "data: {}\n\n",
@@ -242,6 +264,21 @@ fn plain_upload_rows() -> Vec<UploadRow> {
             r#"{"text": "Hello, world.", "language": "english"}"#.to_owned(),
             vec![],
             Ok(("Hello, world.", Some("en"), false)),
+        ),
+        (
+            "plain JSON as large as allowed",
+            JSON,
+            padded(r#"{"text": "Hello, world."}"#, ANSWER_LIMIT),
+            vec![],
+            Ok(("Hello, world.", None, false)),
+        ),
+        (
+            "plain JSON whose other fields have unexpected types",
+            JSON,
+            r#"{"language": ["english"], "choices": 0, "segments": [{"id": 0}], "text": "Hello, \u00e4 \"world\"."}"#
+                .to_owned(),
+            vec![],
+            Ok(("Hello, ä \"world\".", None, false)),
         ),
         (
             "plain JSON marked cut short",
@@ -458,6 +495,16 @@ async fn a_chat_entry_sends_the_capture_as_audio_and_reads_the_message_or_fails_
             reply(json!({"content": "Bonjour."})),
             Some("Bonjour."),
         ),
+        (
+            "text as large as allowed",
+            padded(&reply(json!({"content": "Bonjour."})), ANSWER_LIMIT),
+            Some("Bonjour."),
+        ),
+        (
+            "text one byte over the limit",
+            padded(&reply(json!({"content": "Bonjour."})), ANSWER_LIMIT + 1),
+            None,
+        ),
         ("null content", reply(json!({"content": null})), None),
         (
             "array content",
@@ -465,6 +512,12 @@ async fn a_chat_entry_sends_the_capture_as_audio_and_reads_the_message_or_fails_
             None,
         ),
         ("no choices", json!({"choices": []}).to_string(), None),
+        (
+            "a choice that is a list",
+            json!({"choices": [[{"content": "Bonjour."}]]}).to_string(),
+            None,
+        ),
+        ("a message that is a list", reply(json!(["Bonjour."])), None),
         ("not JSON", "<html>".to_owned(), None),
     ];
     for (how, body, text) in rows {
@@ -555,6 +608,24 @@ fn failure_rows() -> Vec<FailureRow> {
         (
             "no text",
             Reply::Answer(200, JSON, "{}".to_owned()),
+            TranscriptionFailure::BadReply,
+            format!("returned an unreadable transcription. {check}"),
+        ),
+        (
+            "a list instead of an object",
+            Reply::Answer(200, JSON, r#"["Hello.", null, "fr", true]"#.to_owned()),
+            TranscriptionFailure::BadReply,
+            format!("returned an unreadable transcription. {check}"),
+        ),
+        (
+            "an unused field that is not UTF-8",
+            Reply::Garbled,
+            TranscriptionFailure::BadReply,
+            format!("returned an unreadable transcription. {check}"),
+        ),
+        (
+            "an answer over the limit that never ends",
+            Reply::Endless,
             TranscriptionFailure::BadReply,
             format!("returned an unreadable transcription. {check}"),
         ),
