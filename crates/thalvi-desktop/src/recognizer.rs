@@ -6,7 +6,7 @@ pub mod prefix;
 use std::{
     future::Future,
     sync::{
-        Arc, LazyLock, Mutex, PoisonError,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -21,6 +21,7 @@ use crate::frame::{FRAME_SAMPLES, Frame};
 use crate::models::ModelError;
 use crate::report::UserError;
 use crate::secondary::Language;
+use crate::sync::locked;
 
 /// Samples in one frame after upsampling to 24 kHz.
 pub const UPSAMPLED_SAMPLES: usize = FRAME_SAMPLES / 2 * 3;
@@ -648,7 +649,7 @@ impl FakeRecognizer {
 }
 
 fn take<T>(slot: &Mutex<Option<T>>) -> Option<T> {
-    slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+    locked(slot).take()
 }
 
 fn fake_dropped() -> RecognizerError {
@@ -707,8 +708,8 @@ impl FakeControl {
     pub fn connect_again(&mut self) {
         let (ready_tx, ready_rx) = oneshot::channel();
         let (events_tx, events_rx) = mpsc::unbounded_channel();
-        *self.slots.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(ready_rx);
-        *self.slots.1.lock().unwrap_or_else(PoisonError::into_inner) = Some(events_rx);
+        *locked(&self.slots.0) = Some(ready_rx);
+        *locked(&self.slots.1) = Some(events_rx);
         self.ready = Some(ready_tx);
         self.events = events_tx;
     }
@@ -738,7 +739,7 @@ impl FakeControl {
 
     /// The language the session reports for the capture, as a recognizer that detects one does.
     pub fn heard_language(&self, language: Option<Language>) {
-        *self.language.lock().unwrap_or_else(PoisonError::into_inner) = language;
+        *locked(&self.language) = language;
     }
 
     /// Whether the session reports that the speech server cut its latest final short.
@@ -786,19 +787,13 @@ impl FakeControl {
 
     /// Everything the session was asked to do so far.
     pub fn calls(&self) -> Vec<FakeCall> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        locked(&self.calls).clone()
     }
 }
 
 impl FakeSession {
     fn record(&self, call: FakeCall) {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(call);
+        locked(&self.calls).push(call);
     }
 }
 
@@ -828,7 +823,7 @@ impl RecognizerSession for FakeSession {
     }
 
     fn language(&self) -> Option<Language> {
-        *self.language.lock().unwrap_or_else(PoisonError::into_inner)
+        *locked(&self.language)
     }
 
     fn length_stop(&self) -> bool {

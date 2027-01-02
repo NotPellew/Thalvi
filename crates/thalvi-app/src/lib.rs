@@ -15,7 +15,6 @@ mod launch;
 mod menu_entry;
 mod model_switch;
 mod overlay;
-mod preview;
 mod runner;
 mod settings;
 mod startup;
@@ -30,5 +29,3 @@ mod watch;
 mod samples;
 
 pub use app::run;
-pub use overlay::{View, render_rgba};
-pub use status::{FailureKind, Status};

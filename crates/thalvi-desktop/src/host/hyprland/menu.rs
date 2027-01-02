@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use xkbcommon::xkb::Keysym;
@@ -15,6 +15,7 @@ use super::field::{HINT, belongs, connection_pid};
 use super::{Hyprland, Window};
 use crate::host::command::{CommandError, CommandRunner, tool};
 use crate::host::{HostError, Linking, Reference, offered};
+use crate::sync::locked;
 
 /// The app's accessibility tree could not be reached, so no menu can be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,11 +70,7 @@ impl AtSpi {
     }
 
     fn bus(&self) -> Result<Connection, Unreadable> {
-        let cached = self
-            .bus
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let cached = locked(&self.bus).clone();
         if let Some(connection) = cached {
             return Ok(connection);
         }
@@ -85,15 +82,12 @@ impl AtSpi {
         let connection = ConnectionBuilder::address(address.as_str())
             .and_then(ConnectionBuilder::build)
             .map_err(|_| Unreadable)?;
-        *self.bus.lock().unwrap_or_else(PoisonError::into_inner) = Some(connection.clone());
+        *locked(&self.bus) = Some(connection.clone());
         Ok(connection)
     }
 
     fn forget_bus(&self) {
-        self.bus
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        locked(&self.bus).take();
     }
 }
 

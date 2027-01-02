@@ -4,8 +4,9 @@ use std::{fmt, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
+use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 
 use crate::{frame::Frame, keyring::ApiKey, openai_live::Previews, recognizer::Upsampler};
 
@@ -15,6 +16,9 @@ use lines::{LineTooLong, Lines, MAX_STREAMED};
 
 /// What a request is given besides one second per second of audio.
 const BASE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The largest JSON answer read. A capture has at most an hour of speech, whose text is far smaller;
+/// the rest is room for segments, timestamps and other fields a server adds.
+const MAX_ANSWER_BYTES: usize = 4 << 20;
 const SAMPLE_RATE: u32 = 24_000;
 const BOUNDARY: &str = "thalvi-capture-boundary-7d1f0c2a9b3e";
 
@@ -34,6 +38,34 @@ pub(crate) fn base_url(url: &str) -> Option<String> {
         && parsed.query().is_none()
         && parsed.fragment().is_none())
     .then(|| parsed.as_str().trim_end_matches('/').to_string())
+}
+
+/// Whether `to` is on the server that answered for `from`: the same host and port, or its `https`
+/// side. [`reqwest::Url::port`] is `None` for a scheme's own port, so 80 to 443 counts as the same.
+fn same_server(from: &reqwest::Url, to: &reqwest::Url) -> bool {
+    from.host() == to.host()
+        && from.port() == to.port()
+        && (from.scheme() == to.scheme() || to.scheme() == "https")
+}
+
+/// The client that sends captures and words to the servers named in Settings. It follows a redirect
+/// only on the same server; any other redirect is the answer, and fails by its status.
+///
+/// # Errors
+/// The system's TLS or resolver setup could not be loaded.
+pub fn provider_client() -> reqwest::Result<reqwest::Client> {
+    let policy = Policy::custom(|attempt| {
+        let stays = attempt
+            .previous()
+            .last()
+            .is_some_and(|from| same_server(from, attempt.url()));
+        if stays {
+            Policy::default().redirect(attempt)
+        } else {
+            attempt.stop()
+        }
+    });
+    reqwest::Client::builder().redirect(policy).build()
 }
 
 /// Why a speech server's settings were refused.
@@ -456,6 +488,95 @@ fn append(transcript: &mut String, text: &str) -> Result<(), SecondaryError> {
     Ok(())
 }
 
+/// The fields of a JSON answer that are used, still unparsed. Parsing a whole answer into a
+/// [`Value`] can take a hundred times its size in memory.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Answer<'a> {
+    #[serde(borrow)]
+    text: Option<&'a RawValue>,
+    #[serde(borrow)]
+    choices: Option<&'a RawValue>,
+    #[serde(borrow)]
+    language: Option<&'a RawValue>,
+    #[serde(borrow)]
+    length_stop: Option<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+struct Choice<'a> {
+    #[serde(borrow)]
+    message: Option<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+struct Message<'a> {
+    #[serde(borrow)]
+    content: Option<&'a RawValue>,
+}
+
+/// `json` as a `T` when it is an object. Serde would also fill a struct from an array, by position.
+fn object<'a, T: Deserialize<'a>>(json: &'a str) -> Option<T> {
+    if !json.trim_start().starts_with('{') {
+        return None;
+    }
+    serde_json::from_str(json).ok()
+}
+
+/// The text of `field`, or none when it is missing or of another type.
+fn string(field: Option<&RawValue>) -> Option<String> {
+    serde_json::from_str(field?.get()).ok()
+}
+
+/// The text of a chat completion's first choice. The others were checked as JSON with the whole
+/// answer, and are not decoded.
+fn chat_text(answer: &Answer<'_>) -> Option<String> {
+    let choices = answer.choices?.get().strip_prefix('[')?;
+    let first: &RawValue = serde_json::Deserializer::from_str(choices)
+        .into_iter()
+        .next()?
+        .ok()?;
+    let choice: Choice<'_> = object(first.get())?;
+    let message: Message<'_> = object(choice.message?.get())?;
+    string(message.content)
+}
+
+/// Reads a JSON answer whose text `text` finds, and refuses it once it passes [`MAX_ANSWER_BYTES`].
+async fn read_answer(
+    mut response: reqwest::Response,
+    text: impl FnOnce(&Answer<'_>) -> Option<String>,
+) -> Result<Transcript, SecondaryError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| SecondaryError::BadResponse)?
+    {
+        if body.len() + chunk.len() > MAX_ANSWER_BYTES {
+            return Err(SecondaryError::BadResponse);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let answer: Answer<'_> = std::str::from_utf8(&body)
+        .ok()
+        .and_then(object)
+        .ok_or(SecondaryError::BadResponse)?;
+    let text = text(&answer).ok_or(SecondaryError::BadResponse)?;
+    let length_stop = match answer.length_stop.map(RawValue::get) {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => {
+            tracing::warn!("ignored a lengthStop field that was not a boolean");
+            false
+        }
+    };
+    Ok(Transcript {
+        text,
+        language: string(answer.language).and_then(|name| Language::detected(&name)),
+        length_stop,
+    })
+}
+
 async fn read_transcription(
     response: reqwest::Response,
     previews: &mut Previews,
@@ -466,21 +587,7 @@ async fn read_transcription(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("text/event-stream"))
     {
-        let answer: Value = response
-            .json()
-            .await
-            .map_err(|_| SecondaryError::BadResponse)?;
-        let text = answer
-            .get("text")
-            .and_then(Value::as_str)
-            .ok_or(SecondaryError::BadResponse)?
-            .to_owned();
-        let mut warned = false;
-        return Ok(Transcript {
-            text,
-            language: detected_language(&answer),
-            length_stop: length_stop_flag(&answer, &mut warned),
-        });
+        return read_answer(response, |answer| string(answer.text)).await;
     }
     let mut stream = response.bytes_stream();
     let mut lines = Lines::default();
@@ -589,23 +696,35 @@ async fn transcribe_chat(
         if !status.is_success() {
             return Err(SecondaryError::Status(status.as_u16()));
         }
-        let answer: Value = response
-            .json()
-            .await
-            .map_err(|_| SecondaryError::BadResponse)?;
-        let text = answer
-            .pointer("/choices/0/message/content")
-            .and_then(Value::as_str)
-            .ok_or(SecondaryError::BadResponse)?
-            .to_owned();
-        let mut warned = false;
-        Ok(Transcript {
-            text,
-            language: detected_language(&answer),
-            length_stop: length_stop_flag(&answer, &mut warned),
-        })
+        read_answer(response, chat_text).await
     };
     tokio::time::timeout(request_timeout(frames.len()), exchange)
         .await
         .map_err(|_| SecondaryError::Timeout)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_server;
+
+    #[test]
+    fn a_redirect_stays_only_on_the_same_host_and_port_and_never_leaves_https() {
+        let rows = [
+            ("http://nas:8000/v1/a", "http://nas:8000/b", true),
+            ("https://nas/v1/a", "https://NAS:443/v1/a/", true),
+            ("http://nas/v1/a", "https://nas/v1/a", true),
+            ("http://nas:8000/v1/a", "https://nas:8000/v1/a", true),
+            ("https://nas/v1/a", "http://nas/v1/a", false),
+            ("https://nas:8000/v1/a", "http://nas:8000/v1/a", false),
+            ("http://nas:8000/v1/a", "http://nas:9000/v1/a", false),
+            ("http://nas:8000/v1/a", "https://nas/v1/a", false),
+            ("https://api.example/v1/a", "https://example/v1/a", false),
+            ("https://api.example/v1/a", "https://127.0.0.1/v1/a", false),
+            ("http://localhost:8000/a", "http://127.0.0.1:8000/a", false),
+        ];
+        for (from, to, stays) in rows {
+            let url = |text| reqwest::Url::parse(text).expect("a URL");
+            assert_eq!(same_server(&url(from), &url(to)), stays, "{from} to {to}");
+        }
+    }
 }

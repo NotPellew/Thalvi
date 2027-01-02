@@ -1,11 +1,12 @@
 //! Owns buffered capture uploads to an OpenAI-compatible transcription endpoint.
 
 use std::{
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::sync::{Notify, mpsc, watch};
 
+use crate::sync::locked;
 use crate::{
     frame::Frame,
     metrics::{Event, Metrics},
@@ -200,14 +201,11 @@ impl RecognizerSession for OpenAiSession {
     }
 
     fn language(&self) -> Option<Language> {
-        *self.language.lock().unwrap_or_else(PoisonError::into_inner)
+        *locked(&self.language)
     }
 
     fn length_stop(&self) -> bool {
-        *self
-            .length_stop
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        *locked(&self.length_stop)
     }
 
     #[expect(
@@ -266,10 +264,8 @@ impl RecognizerSession for OpenAiSession {
                 );
                 let said = match result {
                     Ok(transcript) => {
-                        *language.lock().unwrap_or_else(PoisonError::into_inner) =
-                            transcript.language;
-                        *length_stop.lock().unwrap_or_else(PoisonError::into_inner) =
-                            transcript.length_stop;
+                        *locked(&language) = transcript.language;
+                        *locked(&length_stop) = transcript.length_stop;
                         if previews.deltas == 0 {
                             previews.first_text();
                         }

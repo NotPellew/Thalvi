@@ -10,7 +10,7 @@ use axum::extract::Request;
 use axum::http::{StatusCode, header};
 use axum::response::Response;
 use base64::Engine;
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use thalvi_desktop::frame::FRAME_SAMPLES;
 use thalvi_desktop::metrics::{RecordKinds, Recorder};
@@ -19,7 +19,8 @@ use thalvi_desktop::phrases::WordList;
 use thalvi_desktop::recognizer::{
     Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, TranscriptionFailure,
 };
-use thalvi_desktop::secondary::{Language, LiveRequest, OpenAiLive, SecondaryStt};
+use thalvi_desktop::secondary::{Language, LiveRequest, OpenAiLive, SecondaryStt, provider_client};
+use thalvi_desktop::writing::{Endpoint, WritingError};
 use tokio::net::TcpListener;
 
 /// What the fake server answers.
@@ -28,10 +29,16 @@ enum Reply {
     Answer(u16, &'static str, String),
     /// Streams bytes that are not all text.
     Bytes(Vec<u8>),
-    /// Answers with JSON after a delay on the fake clock.
-    Late(std::time::Duration, &'static str),
     /// Streams the events and then neither goes on nor ends.
     Paused(String),
+    /// Sends every request but one for `/v1/moved` to this location with this status.
+    Redirect(u16, String),
+    /// Answers with JSON after a delay on the fake clock.
+    Late(std::time::Duration, &'static str),
+    /// Answers with readable text and a byte that is not UTF-8 in a field that is not used.
+    Garbled,
+    /// Starts a JSON answer one byte over the limit and never ends it.
+    Endless,
     /// Takes the request and never answers.
     Silence,
 }
@@ -72,6 +79,7 @@ async fn answer(
         (header(header::AUTHORIZATION), header(header::ACCEPT))
     };
     let path = request.uri().path().to_owned();
+    let moved = path == "/v1/moved";
     let body = to_bytes(request.into_body(), usize::MAX)
         .await
         .expect("body");
@@ -82,27 +90,43 @@ async fn answer(
         body: body.to_vec(),
     });
     let (status, content_type, body) = match reply {
-        Reply::Answer(status, content_type, body) => (status, content_type, body.into_bytes()),
-        Reply::Bytes(body) => (200, STREAM, body),
+        Reply::Answer(status, content_type, body) => (status, content_type, Body::from(body)),
+        Reply::Bytes(body) => (200, STREAM, Body::from(body)),
+        Reply::Paused(events) => {
+            let events = stream::iter([Ok::<_, std::io::Error>(events)]);
+            (
+                200,
+                STREAM,
+                Body::from_stream(events.chain(stream::pending())),
+            )
+        }
+        Reply::Redirect(..) if moved => (200, JSON, Body::from(r#"{"text": "Hi."}"#)),
+        Reply::Redirect(status, location) => {
+            return Response::builder()
+                .status(StatusCode::from_u16(status).expect("status"))
+                .header(header::LOCATION, location)
+                .body(Body::empty())
+                .expect("response");
+        }
         Reply::Late(delay, body) => {
             tokio::time::sleep(delay).await;
-            (200, JSON, body.as_bytes().to_vec())
+            (200, JSON, Body::from(body))
         }
-        Reply::Paused(events) => {
-            let events = futures_util::stream::iter([Ok::<_, std::convert::Infallible>(events)]);
-            return Response::builder()
-                .header(header::CONTENT_TYPE, STREAM)
-                .body(Body::from_stream(
-                    events.chain(futures_util::stream::pending()),
-                ))
-                .expect("response");
+        Reply::Garbled => (
+            200,
+            JSON,
+            Body::from(&b"{\"text\": \"Hello.\", \"task\": \"\xff\"}"[..]),
+        ),
+        Reply::Endless => {
+            let start = stream::iter([Ok::<_, std::io::Error>(vec![b' '; ANSWER_LIMIT + 1])]);
+            (200, JSON, Body::from_stream(start.chain(stream::pending())))
         }
         Reply::Silence => std::future::pending().await,
     };
     Response::builder()
         .status(StatusCode::from_u16(status).expect("status"))
         .header(header::CONTENT_TYPE, content_type)
-        .body(Body::from(body))
+        .body(body)
         .expect("response")
 }
 
@@ -173,7 +197,7 @@ async fn dictate(
     let recognizer = OpenAiRecognizer::new(
         "Cloud",
         entry,
-        reqwest::Client::new(),
+        provider_client().expect("client"),
         recorder.metrics(),
         &words,
     );
@@ -237,6 +261,14 @@ fn events(lines: &[Value], name: &str) -> Vec<Value> {
 const STREAM: &str = "text/event-stream";
 const JSON: &str = "application/json";
 
+/// The largest JSON answer a speech server may send.
+const ANSWER_LIMIT: usize = 4 * 1024 * 1024;
+
+/// `json` followed by spaces until it is `length` bytes.
+fn padded(json: &str, length: usize) -> String {
+    format!("{json}{}", " ".repeat(length - json.len()))
+}
+
 fn delta(text: &str) -> String {
     format!(
         "data: {}\n\n",
@@ -264,6 +296,21 @@ fn plain_upload_rows() -> Vec<UploadRow> {
             r#"{"text": "Hello, world.", "language": "english"}"#.to_owned(),
             None,
             Ok(("Hello, world.", Some("en"), false)),
+        ),
+        (
+            "plain JSON as large as allowed",
+            JSON,
+            padded(r#"{"text": "Hello, world."}"#, ANSWER_LIMIT),
+            None,
+            Ok(("Hello, world.", None, false)),
+        ),
+        (
+            "plain JSON whose other fields have unexpected types",
+            JSON,
+            r#"{"language": ["english"], "choices": 0, "segments": [{"id": 0}], "text": "Hello, \u00e4 \"world\"."}"#
+                .to_owned(),
+            None,
+            Ok(("Hello, ä \"world\".", None, false)),
         ),
         (
             "plain JSON marked cut short",
@@ -578,6 +625,16 @@ async fn a_chat_entry_sends_the_capture_as_audio_and_reads_the_message_or_fails_
             reply(json!({"content": "Bonjour."})),
             Some("Bonjour."),
         ),
+        (
+            "text as large as allowed",
+            padded(&reply(json!({"content": "Bonjour."})), ANSWER_LIMIT),
+            Some("Bonjour."),
+        ),
+        (
+            "text one byte over the limit",
+            padded(&reply(json!({"content": "Bonjour."})), ANSWER_LIMIT + 1),
+            None,
+        ),
         ("null content", reply(json!({"content": null})), None),
         (
             "array content",
@@ -585,6 +642,12 @@ async fn a_chat_entry_sends_the_capture_as_audio_and_reads_the_message_or_fails_
             None,
         ),
         ("no choices", json!({"choices": []}).to_string(), None),
+        (
+            "a choice that is a list",
+            json!({"choices": [[{"content": "Bonjour."}]]}).to_string(),
+            None,
+        ),
+        ("a message that is a list", reply(json!(["Bonjour."])), None),
         ("not JSON", "<html>".to_owned(), None),
     ];
     for (how, body, text) in rows {
@@ -679,6 +742,24 @@ fn failure_rows() -> Vec<FailureRow> {
             format!("returned an unreadable transcription. {check}"),
         ),
         (
+            "a list instead of an object",
+            Reply::Answer(200, JSON, r#"["Hello.", null, "fr", true]"#.to_owned()),
+            TranscriptionFailure::BadReply,
+            format!("returned an unreadable transcription. {check}"),
+        ),
+        (
+            "an unused field that is not UTF-8",
+            Reply::Garbled,
+            TranscriptionFailure::BadReply,
+            format!("returned an unreadable transcription. {check}"),
+        ),
+        (
+            "an answer over the limit that never ends",
+            Reply::Endless,
+            TranscriptionFailure::BadReply,
+            format!("returned an unreadable transcription. {check}"),
+        ),
+        (
             "broken stream event",
             Reply::Answer(200, STREAM, "data: {oops\n\n".to_owned()),
             TranscriptionFailure::BadReply,
@@ -769,6 +850,47 @@ async fn a_failed_upload_tells_the_user_what_to_check_and_every_call_records_its
     assert_eq!(call[0]["request"], "transcriptions");
     assert_eq!(call[0]["deltas"], 2);
     assert!(call[0]["duration_ms"].is_number());
+}
+
+#[tokio::test]
+async fn a_redirect_takes_the_capture_and_the_words_to_no_other_server() {
+    for status in [302, 307, 308] {
+        let (other, mut reached) =
+            serve(Reply::Answer(200, JSON, r#"{"text": "Hi."}"#.to_owned())).await;
+        let (address, _asked) = serve(Reply::Redirect(status, format!("{other}/moved"))).await;
+        for request in [LiveRequest::Transcriptions, LiveRequest::Chat] {
+            let entry = live(&address, request, "sk-secret", "");
+            let (heard, _) = dictate(entry, &[], 1, &scratch("redirect")).await;
+            let Err(RecognizerError::Transcription { message, .. }) = heard.outcome else {
+                panic!("{status}, {request:?}: expected a transcription failure");
+            };
+            assert!(message.contains(&format!("HTTP {status}")), "{message}");
+        }
+        let writing = Endpoint {
+            url: address,
+            model: "m".to_owned(),
+            key: "sk-secret".to_owned().into(),
+        };
+        let client = provider_client().expect("client");
+        assert_eq!(
+            writing.ask(&client, "system", "words").await.err(),
+            Some(WritingError::Status(status))
+        );
+        assert!(
+            reached.try_recv().is_err(),
+            "{status}: the other server was asked"
+        );
+    }
+
+    let (address, mut asked) = serve(Reply::Redirect(307, "/v1/moved".to_owned())).await;
+    let entry = live(&address, LiveRequest::Transcriptions, "sk-secret", "");
+    let (heard, _) = dictate(entry, &[], 1, &scratch("redirect")).await;
+    assert_eq!(heard.outcome.expect("heard"), "Hi.");
+    let (first, second) = (asked.recv().await, asked.recv().await);
+    let (first, second) = (first.expect("asked"), second.expect("asked again"));
+    assert_eq!(second.path, "/v1/moved");
+    assert_eq!(second.body, first.body, "the same server gets the capture");
+    assert_eq!(second.authorization, first.authorization);
 }
 
 /// Each frame is 80 ms; the request timeout is 10 s plus the capture's length.

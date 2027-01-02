@@ -2,13 +2,14 @@
 
 use std::cmp::Reverse;
 use std::ops::ControlFlow;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::Serialize;
 use tokio::sync::{oneshot, watch};
 
 use crate::metrics::{Event, Metrics};
+use crate::sync::locked;
 
 /// Why reading the field ended. The watch stops on the first of these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -550,7 +551,7 @@ impl Learning {
     /// What Settings shows now.
     #[must_use]
     pub fn view(&self) -> LearningView {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = locked(&self.state);
         LearningView {
             suggestions: state.suggestions.clone(),
             limit: state.limit.as_ref().map(FieldLimit::reason),
@@ -559,7 +560,7 @@ impl Learning {
 
     /// Keeps the result of a watch: at most ten suggestions, skipping words already pending.
     pub fn offer(&self, learned: Learned) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = locked(&self.state);
         for suggestion in learned.suggestions {
             if state.suggestions.len() >= 10
                 || state
@@ -577,7 +578,7 @@ impl Learning {
 
     /// Clears the last reason once a field could be watched.
     pub fn clear_limit(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = locked(&self.state);
         if state.limit.take().is_some() {
             self.changed.send_modify(|version| *version += 1);
         }
@@ -585,14 +586,14 @@ impl Learning {
 
     /// Keeps why a field could not be watched for the switch.
     pub fn limit(&self, limit: FieldLimit) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = locked(&self.state);
         state.limit = Some(limit);
         self.changed.send_modify(|version| *version += 1);
     }
 
     /// Removes a suggestion the user accepted or dismissed.
     pub fn remove(&self, word: &str) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = locked(&self.state);
         let before = state.suggestions.len();
         state
             .suggestions
@@ -605,9 +606,7 @@ impl Learning {
     /// Whether a word is still offered.
     #[must_use]
     pub fn has(&self, word: &str) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        locked(&self.state)
             .suggestions
             .iter()
             .any(|suggestion| suggestion.word == word)

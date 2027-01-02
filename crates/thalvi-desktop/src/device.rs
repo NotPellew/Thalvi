@@ -2,12 +2,13 @@
 
 use std::fmt::Display;
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::models::SpeechProgress;
+use crate::sync::locked;
 
 mod webgpu;
 
@@ -179,14 +180,14 @@ impl Adapters {
     #[must_use]
     pub fn check(&self) -> Adapter {
         let found = (self.check)();
-        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(found.clone());
+        *locked(&self.last) = Some(found.clone());
         found
     }
 
     /// What the latest check found, or a check now when there has been none; callers at once share that one check.
     #[must_use]
     pub fn last_or_check(&self) -> Adapter {
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut last = locked(&self.last);
         last.get_or_insert_with(|| (self.check)()).clone()
     }
 }
@@ -540,10 +541,7 @@ mod tests {
         const GPU_SIZE: u64 = 222;
 
         fn log(&self, call: &'static str) {
-            self.calls
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(call);
+            locked(&self.calls).push(call);
         }
     }
 
@@ -655,9 +653,7 @@ mod tests {
     ) {
         let seen = std::sync::Mutex::new(Vec::new());
         let loaded = load(plan, &provider, |step| {
-            seen.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(step);
+            locked(&seen).push(step);
         })
         .await;
         assert_eq!(
@@ -665,19 +661,8 @@ mod tests {
             expected,
             "{case}"
         );
-        assert_eq!(
-            *seen.lock().unwrap_or_else(PoisonError::into_inner),
-            steps,
-            "{case}: steps"
-        );
-        assert_eq!(
-            *provider
-                .calls
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-            calls,
-            "{case}: calls"
-        );
+        assert_eq!(*locked(&seen), steps, "{case}: steps");
+        assert_eq!(*locked(&provider.calls), calls, "{case}: calls");
     }
 
     const MISSING: &str = "cpu of Cpu: GpuFilesMissing";

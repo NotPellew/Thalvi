@@ -3,7 +3,7 @@
 use std::cell::{OnceCell, RefCell};
 use std::future::Future;
 use std::pin::pin;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
@@ -20,9 +20,11 @@ use thalvi_desktop::host::{AudioDelivery, Host};
 use thalvi_desktop::learn::{FieldLimit, FieldProbe, Learning, watch};
 use thalvi_desktop::metrics::{Dictation, Recorder};
 use thalvi_desktop::recognizer::RecognizerError;
+use thalvi_desktop::sync::locked;
 use tokio::sync::{oneshot, watch};
 
 use super::lock::{Stopped, withheld};
+use super::printable::Printable;
 use super::requests::{Requests, drive};
 use super::rig::{Rig, Session};
 use super::run::{Flow, Runner};
@@ -46,10 +48,7 @@ impl<S: Rig> Runner<S> {
         };
         let window = self.delivery.writing_target(&bound);
         if let Some(window) = &window {
-            *self
-                .last_writing_window
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(window.clone());
+            *locked(&self.last_writing_window) = Some(window.clone());
         }
         self.publisher
             .woke(bound.window(), self.delivery.copies_only());
@@ -677,24 +676,21 @@ pub(super) fn delivered(
     route: Option<CaptureRoute>,
     undelivered: FailureKind,
 ) -> Mode {
+    if let Some(finished) = &finished {
+        println!("{}", Printable(&finished.notice));
+    }
     match (finished, route) {
-        (Some(finished), Some(route)) if finished.delivered => {
-            println!("{}", finished.notice);
-            Mode::Done {
-                route,
-                notice: finished.notice,
-                in_window: finished.in_window,
-            }
-        }
-        (Some(finished), _) => {
-            println!("{}", finished.notice);
-            Mode::Failed(Failure {
-                notice: finished.notice,
-                headline: finished.headline,
-                causes: finished.causes,
-                kind: undelivered,
-            })
-        }
+        (Some(finished), Some(route)) if finished.delivered => Mode::Done {
+            route,
+            notice: finished.notice,
+            in_window: finished.in_window,
+        },
+        (Some(finished), _) => Mode::Failed(Failure {
+            notice: finished.notice,
+            headline: finished.headline,
+            causes: finished.causes,
+            kind: undelivered,
+        }),
         (None, _) => Mode::Idle,
     }
 }

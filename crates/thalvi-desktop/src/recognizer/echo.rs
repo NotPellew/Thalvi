@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -13,6 +13,7 @@ use tokio::time::Instant;
 
 use super::{Recognizer, RecognizerError, RecognizerEvent, RecognizerSession};
 use crate::frame::Frame;
+use crate::sync::locked;
 
 /// The word the echo answers for the stretch named `stretch`.
 #[must_use]
@@ -82,11 +83,7 @@ pub struct EchoControl(Arc<Shared>);
 impl EchoControl {
     /// Every call on every session so far, in order.
     pub fn calls(&self) -> Vec<Logged> {
-        self.0
-            .calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        locked(&self.0.calls).clone()
     }
 
     /// Keeps every answer back until [`release_answers`](Self::release_answers).
@@ -212,15 +209,11 @@ pub struct EchoSession {
 
 impl EchoSession {
     fn log(&self, call: EchoCall) {
-        self.shared
-            .calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(Logged {
-                session: self.id,
-                at: Instant::now(),
-                call,
-            });
+        locked(&self.shared.calls).push(Logged {
+            session: self.id,
+            at: Instant::now(),
+            call,
+        });
     }
 
     fn answer(&mut self, event: Option<RecognizerEvent>, owed: bool) {
