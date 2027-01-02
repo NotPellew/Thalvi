@@ -40,6 +40,7 @@ test "a command is answered once it took effect, or once it did not" {
     provide { std.sys.Clock.Test, std.sys.MemFs, Control.Live } {
         Control.tell(two_keys(false))
         assert reply_to(.Resume, 0) { => } == missed("Thalvi is already listening.", "listening")
+        assert reply_to(.CopyError, 0) { => } == missed("Thalvi has shown no error to copy.", "listening") && reply_to(.State, 0) { => }.contains("\"copy_error\":false")
         assert reply_to(.Cancel, 0) { => } == missed("There is no capture to cancel.", "listening")
         assert reply_to(.Hold { action: .Dictate, down: true }, 100) { => } == "nothing yet"
         assert reply_to(.Hold { action: .Dictate, down: true }, 3_000) { => } == missed("Thalvi did not start a capture.", "listening")
@@ -57,6 +58,11 @@ test "a command is answered once it took effect, or once it did not" {
         assert reply_to(.Cancel, 0) { => Control.show(.Done, .Listening, true, "Pasted", .Delivery) } == missed("The capture was over before it could be cancelled.", "listening")
         assert reply_to(.PasteLast, 0) { => Control.show(.Failed, .Listening, true, "No dictation to paste yet", .Other) } == missed("No dictation to paste yet", "failed")
         assert reply_to(.PasteLast, 0) { => Control.show(.Done, .Listening, true, "Pasted", .Other) }.contains("\"notice\":\"Pasted\"")
+        // The failure is over, and its report is still there.
+        assert reply_to(.State, 0) { => }.contains("\"copy_error\":true") && reply_to(.Status, 0) { => }.contains("\"copy_error\":true")
+        assert reply_to(.CopyError, 0) { => Control.copied(true) } == took("listening")
+        assert Control.wanted() is .Some(.CopyTrouble)
+        assert reply_to(.CopyError, 0) { => Control.copied(false) }.contains("the clipboard did not take it")
         assert reply_to(.Toggle, 0) { => { Control.tell(two_keys(true)); Control.rest(.Paused, true) } } == took("paused")
         assert reply_to(.Hold { action: .Write, down: true }, 0) { => } == missed("Thalvi is paused. Resume it first.", "paused")
         Control.tell(Facts { locked: true, ..two_keys(false) })
@@ -139,7 +145,7 @@ test "the state tells what goes on and nothing that was said" {
             assert !said.contains("secret") && said.contains("awaiting_confirmation") == (phase is .Counting { .. })
             assert reply_to(.Status, 0) { => }.contains("\"state\":\"$word\"")
         }
-        Control.tell(Facts { entry: "Den", model: .Some("nemotron_160ms") })
+        Control.tell(Facts { entry: "Den", model: .Some("nemotron_160ms"), kind: "on_device" })
         // What failed, whether the speech model is ready, and what the reply has and lacks.
         let failures: [(FailureKind, ModelState, str, str); 4] = [
             (.Delivery, .Ready, "\"status\":\"ready\"", "\"reason\""), (.Recognizer, .Ready, "\"status\":\"failed\"", "\"reason\"")

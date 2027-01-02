@@ -71,7 +71,7 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   `thalvi-settings answer` (`settings/answer.blood`), which has the rules. `feed` plays a file in place of the microphone, and `cancel` ends it.
   `cancel` and `pause` drop a dictation until its text is delivered, and a press that is answered with a refusal never starts one later.
 - **Cut short:** when the speech server ended a text early because it repeated itself, the overlay and the history say so.
-- **Tray icon:** Thalvi's seven shapes, and a menu to pause, cancel, copy the last dictation, open the settings window and quit.
+- **Tray icon:** Thalvi's seven shapes, and a menu to pause, cancel, copy the last dictation or a report of the last error (`report.blood`, also `copy-error`), open the settings window and quit.
   Pausing closes the microphone (`tray.blood`).
 - **Microphone:** the one chosen in Thalvi's settings, or the default one. When it goes away, Blood opens it again as soon as it
   is back. Only one Blood runs at a time.
@@ -199,7 +199,6 @@ to an `extern service` changes both C files, and a change that was tried on only
 - The settings `desktop_control` and `control_key`: Blood has no Control key, and refuses `control-toggle`.
 - Hold keys on GNOME.
 - What a screen reader says about a dictation.
-- The report of the last error, in the tray and as `copy-error`, which is refused.
 - `thalvi watch`, the live view in a terminal.
 - In the recordings: the device's part of a sound's delay and the stage at which a microphone failed (both `null`); and the metrics `desktop_interrupted_wait`, `desktop_word_list` and `desktop_update`,
   because Blood does none of that. A microphone that does not open is told once, not at every try.

@@ -130,9 +130,7 @@ pub struct Overlay {
     priv tray: Tray
     /// What the tray shows while nothing goes on.
     priv rest: Mood
-    /// Whether there is a last dictation to copy.
-    pub can_copy: bool
-    pub calls: CallMenu
+    pub offers: Offers
     priv drawn: u64
     priv changed: u64
     /// When the countdown started, if one runs.
@@ -161,8 +159,7 @@ pub fn Overlay.new() -> Overlay needs { std.sys.Fs } {
         failed: false
         tray: Tray {}
         rest: .Listening
-        can_copy: false
-        calls: CallMenu {}
+        offers: Offers {}
         drawn: 0
         changed: 0
         counting: 0
@@ -230,7 +227,7 @@ pub fn Overlay.show_as(mut o: Overlay, move stage: Stage, transcript: Transcript
     if stage is .Listening || !o.visible { o.place(o.used || stage is .Picking { .. }) }
     if stage is .Pending(_) && !(o.stage is .Pending(_)) { o.counting = std.sys.Clock.now() }
     o.stage = move stage
-    o.tray.show(o.stage.mood(o.rest), o.can_copy, o.calls)
+    o.tray.show(o.stage.mood(o.rest), o.offers)
     o.tell(if !told.text.is_empty() { told.text.clone() } else if o.stage is .Done(text) | .Failed(text) { text.clone() } else { "" }, told.kind)
     o.changed = std.sys.Clock.now()
     o.drawn = o.changed
@@ -266,7 +263,7 @@ pub fn Overlay.rest_as(mut o: Overlay, mood: Mood) needs { TraySys, Control } {
     let known = o.rest == mood && o.told_used == o.used
     o.rest = mood
     o.told_used = o.used
-    o.tray.show(o.stage.mood(mood), o.can_copy, o.calls)
+    o.tray.show(o.stage.mood(mood), o.offers)
     // This comes with every packet of the microphone.
     if !known { Control.rest(mood, o.used) }
 }
@@ -295,7 +292,7 @@ pub fn Overlay.expire(mut o: Overlay) needs { OverlaySys, TraySys, Control, std.
 pub fn Overlay.clear(mut o: Overlay) needs { OverlaySys, TraySys, Control } {
     if o.visible { o.hide() }
     o.stage = .Done("")
-    o.tray.show(o.rest, o.can_copy, o.calls)
+    o.tray.show(o.rest, o.offers)
     o.tell("", .Other)
 }
 
@@ -338,9 +335,9 @@ priv fn Overlay.draw_look(o: Overlay, mut p: Paint, view: View) -> Option<Area> 
 
 priv fn Overlay.is_dark(o: Overlay) -> bool { match o.skin.scheme { .System => o.system_dark, .Light => false, .Dark => true } }
 
-/// A click on the cancel button cancels like a key of another program.
+/// A click on the cancel button cancels as another program does.
 priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys, TraySys, Control, std.sys.Fs, std.sys.Clock } {
-    if o.visible && OverlaySys.overlay_clicked() != 0 && is_busy(o.stage.phase()) { Control.press(.Of(.Cancel), true) }
+    if o.visible && OverlaySys.overlay_clicked() != 0 && is_busy(o.stage.phase()) { let _ = Control.cancel() }
     let button = draw_picture(mut o, transcript)
     let .Some(p) = o.paint.take() else { return }
     let place = (button ?? Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }).pixels(p.scale)

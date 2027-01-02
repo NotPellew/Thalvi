@@ -30,7 +30,7 @@ pub struct Settings {
 pub struct IgnoredSetting { key: str, reason: str }
 
 /// What Thalvi reads, in its order: a later setting is checked with the earlier ones in force.
-priv const SETTING_KEYS: str = "wake cues ending_pause capture_limits endings apps stt scripts overlay microphone look color_scheme update_channel recordings history keys audio writing gnome_paste"
+pub const SETTING_KEYS: str = "wake cues ending_pause capture_limits endings apps stt scripts overlay microphone look color_scheme update_channel recordings history keys audio writing gnome_paste"
 
 /// `json` without each setting that cannot be used, so that its default counts, and why. The file keeps them. A field that only
 /// another Thalvi knows costs nothing; Thalvi itself ignores the whole setting then.

@@ -69,6 +69,8 @@ pub struct Doings {
     overlay: bool = true
     /// What the last failure and the last result said. A result can name a task, so only who asked for it may hear it.
     failure: str = ""
+    /// The last failure, which stays when another result is shown.
+    trouble: Option<Trouble> = .None
     result: str = ""
     /// How many recordings began and how many failures and results were shown so far.
     begun: u64 = 0
@@ -78,6 +80,9 @@ pub struct Doings {
     drops: u64 = 0
     kind: FailureKind = .Other
     model: ModelState = .Ready
+    /// How often the error report was copied, and how often it could not be.
+    copies: u64 = 0
+    refusals: u64 = 0
     /// The model that another program has downloaded now, as `KIND NAME`, and how much of it is here in percent.
     fetching: Option<(str, u64)> = .None
 }
@@ -102,6 +107,8 @@ pub enum Wanted {
     /// To hear this in place of the microphone, unless it is later than `until`: then the asker was told that it will not be.
     Feed { clip: audio.WavClip, until: u64 }
     StopFeed
+    /// To copy the error report.
+    CopyTrouble
     /// To look for the wake word's models again.
     Wake
     Quit
@@ -126,6 +133,10 @@ pub shareable service Control {
     fn commit() -> bool;
     /// Counts a dictation that a cancel ended.
     fn dropped();
+    /// A failure for the error report: one that was told elsewhere, or what lay behind the one that is shown.
+    fn blame(said: str, cause: str);
+    /// How copying the error report went.
+    fn copied(worked: bool);
     fn fetching(what: Option<(str, u64)>);
     fn press(key: PressedKey, down: bool);
     fn pressed() -> Option<Press>;
@@ -159,7 +170,7 @@ pub layer Control.Live: Control needs { std.sys.Clock } {
         held.with { mut s =>
             let d = s.now.clone()
             if phase == .Listening && !is_recording(d.phase) { d.begun += 1 }
-            if phase == .Failed { d.failures += 1; d.failure = text.clone(); d.kind = kind }
+            if phase == .Failed { d.failures += 1; d.failure = text.clone(); d.kind = kind; d.trouble = .Some(Trouble { said: text.clone() }) }
             if phase == .Done { d.results += 1; d.result = text.clone() }
             // What is over cannot be cancelled any more, nor what comes after it by the same wish.
             if !is_busy(phase) { s.cancel = .None }
@@ -190,6 +201,8 @@ pub layer Control.Live: Control needs { std.sys.Clock } {
         }
     }
     fn dropped() { held.with { mut s => s.now.drops += 1 } }
+    fn blame(said: str, cause: str) { held.with { mut s => s.now.trouble = .Some(Trouble { said: said.clone(), cause: cause.clone() }) } }
+    fn copied(worked: bool) { held.with { mut s => if worked { s.now.copies += 1 } else { s.now.refusals += 1 } } }
     fn fetching(what: Option<(str, u64)>) { held.with { mut s => s.now.fetching = what.clone() } }
     fn press(key: PressedKey, down: bool) {
         let at = std.sys.Clock.now()
@@ -214,6 +227,8 @@ pub layer Control.Off: Control {
     fn cancelled() -> bool { false }
     fn commit() -> bool { true }
     fn dropped() {}
+    fn blame(said: str, cause: str) { let _ = said.len() + cause.len() }
+    fn copied(worked: bool) { let _ = worked }
     fn fetching(what: Option<(str, u64)>) { let _ = what.clone() }
     fn press(key: PressedKey, down: bool) { let _ = (key, down) }
     fn pressed() -> Option<Press> { .None }
@@ -233,7 +248,7 @@ pub fn is_busy(p: Phase) -> bool { !(p is .Rest | .Delivering | .Picking | .Done
 pub fn Doings.is_fed(d: Doings, now: u64) -> bool { now < d.facts.fed_until }
 
 /// Whether the speech model on this computer, which the settings choose, is being loaded.
-pub fn Doings.loads(d: Doings) -> bool { d.facts.model is .Some(_) && d.model == .Loading }
+pub fn Doings.loads(d: Doings) -> bool { d.facts.kind == "on_device" && d.model == .Loading }
 
 /// What goes on, in the words of Thalvi's `state`.
 pub fn Doings.state(d: Doings) -> str {

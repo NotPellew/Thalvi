@@ -147,7 +147,7 @@ priv fn Doings.report(d: Doings, now: u64) -> str {
     let card = std.json.object()
     card.push("state", w_text_value(d.card()))
     let failed = d.phase == .Failed && state == "failed"
-    let recognizes = !(failed && d.kind == .Recognizer || d.facts.model is .Some(_) && d.model == .Failed)
+    let recognizes = !(failed && d.kind == .Recognizer || d.facts.kind == "on_device" && d.model == .Failed)
     if failed && d.overlay { card.push("headline", w_text_value(d.failure)) }
     let recognizer = std.json.object()
     recognizer.push("name", w_text_value(d.facts.entry))
@@ -155,7 +155,7 @@ priv fn Doings.report(d: Doings, now: u64) -> str {
     recognizer.push("status", w_text_value(if state == "paused" { "paused" } else if d.loads() { "loading" } else if !recognizes { "failed" } else if d.facts.unloaded { "unloaded" } else { "ready" }))
     if d.facts.model is .Some(model) { recognizer.push("model", w_text_value(model)) }
     let fields: Vec<(str, std.json.Value)> = [
-        ("state", w_text_value(state)), ("paused", yes_no(d.facts.paused)), ("copy_error", yes_no(false)), ("feeding", yes_no(d.is_fed(now)))
+        ("state", w_text_value(state)), ("paused", yes_no(d.facts.paused)), ("copy_error", yes_no(d.trouble is .Some(_))), ("feeding", yes_no(d.is_fed(now)))
         ("overlay", (move card).finish()), ("recognizer", (move recognizer).finish()),
     ]
     if state == "failed" {
@@ -183,6 +183,8 @@ priv enum Awaited {
     Ended
     /// How a paste went.
     Pasted { results: u64, failures: u64 }
+    /// How copying the error report went.
+    Copied { copies: u64, refusals: u64 }
     /// That a file is read, that it plays, and then that it is over.
     FileRead
     FeedStarts
@@ -204,6 +206,7 @@ priv const EFFECT_MS: u64 = 3_000
 /// A file that ended this close to its end was played.
 priv const END_MS: u64 = 250
 
+priv const NOT_COPIED: str = "The report could not be copied: the clipboard did not take it."
 priv const PAUSED_FIRST: str = "Thalvi is paused. Resume it first."
 priv const ALREADY: str = "A capture is already running."
 priv const DELIVERING: str = "The last text is still being delivered."
@@ -235,7 +238,7 @@ pub fn Reception.take(mut r: Reception, id: u64, request: Request) -> Option<str
     let now = std.sys.Clock.now()
     let d = Control.doings()
     match request {
-        .Status => .Some(granted([("state", w_text_value(d.word())), ("copy_error", yes_no(false))]))
+        .Status => .Some(granted([("state", w_text_value(d.word())), ("copy_error", yes_no(d.trouble is .Some(_)))]))
         .State => .Some(d.report(now))
         .Pause => {
             if d.facts.paused { return .Some(no_effect(d, "Thalvi is already paused.")) }
@@ -278,7 +281,13 @@ pub fn Reception.take(mut r: Reception, id: u64, request: Request) -> Option<str
             r.awaits(id, .Pasted { results: d.results, failures: d.failures }, now)
         }
         .ControlToggle => .Some(declined("Thalvi in Blood cannot control the desktop by voice yet."))
-        .CopyError => .Some(no_effect(d, "Thalvi in Blood has no error reports to copy yet."))
+        .CopyError => {
+            if d.trouble is .None { return .Some(no_effect(d, "Thalvi has shown no error to copy.")) }
+            // The clipboard may have to carry the dictation first.
+            if is_busy(d.phase) || d.phase == .Delivering { return .Some(no_effect(d, if is_busy(d.phase) { ALREADY } else { DELIVERING })) }
+            Control.want(.CopyTrouble)
+            r.awaits(id, .Copied { copies: d.copies, refusals: d.refusals }, now)
+        }
         .Show(page) => {
             if !page.is_empty() && !PAGES.split(", ").contains(page) {
                 return .Some(declined("That is not a settings page. The pages are $PAGES.", [("took_effect", yes_no(false))]))
@@ -349,6 +358,11 @@ priv fn Reception.settle(o: OpenRequest, d: Doings, now: u64) -> Option<str> {
             if d.results > results { return .Some(granted([("took_effect", yes_no(true)), ("state", w_text_value(d.state())), ("notice", w_text_value(d.result))])) }
             if d.failures > failures { return .Some(no_effect(d, d.failure)) }
             if late { .Some(no_effect(d, "Thalvi did not paste the last dictation.")) } else { .None }
+        }
+        .Copied { copies, refusals } => {
+            if d.copies > copies { return .Some(took_effect(d)) }
+            if d.refusals > refusals { return .Some(no_effect(d, NOT_COPIED)) }
+            if late { .Some(no_effect(d, "Thalvi did not copy the report.")) } else { .None }
         }
         .FileRead => .None
         .FeedStarts => if late { .Some(no_effect(d, "Thalvi was busy. Try again in a moment.")) } else { .None }

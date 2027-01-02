@@ -174,11 +174,12 @@ priv fn SettingsFile.understand(f: SettingsFile, desktop: str, words: str, known
 }
 
 /// Tells the user which settings are ignored. The file is theirs and stays.
-priv fn tell_ignored(ignored: [IgnoredSetting]) needs { StartSys, std.sys.Stdio } {
+priv fn tell_ignored(ignored: [IgnoredSetting]) needs { Control, StartSys, std.sys.Stdio } {
     if ignored.len() == 0 { return }
     let notice = ignored_notice(ignored)
     std.sys.Stdio.eprintln(notice)
     StartSys.start_notice(ignored_title(ignored), notice)
+    Control.blame(notice, "")
 }
 
 /// How long after a failed download the next try starts: the network may not be up yet after a login.
@@ -344,7 +345,7 @@ priv fn attend(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
 }
 
 priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpeech, chat: LocalChat, updates: Updates, was_paused: bool, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>, unlocked: std.sync.Channel<bool>)
-    needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, StartSys, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, Installer, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
+    needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, StartSys, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, Installer, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let uses_mic = clip is .None
     let source = if clip is .Some(c) { Source.recording(c.clone()) } else { Source.closed() }
@@ -367,6 +368,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let known = read.keys.clone()
     let ignored = read.ignored.clone()
     tell_ignored(ignored)
+    let strange = strange_settings(desktop)
     let settings = read.settings.clone()
     Recording.choose(settings.recordings)
     chat.follow(settings.writer)
@@ -417,6 +419,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     while true {
         if TrayItem.Quit.clicked() { return }
         let pause = if TrayItem.Pause.clicked() { !paused } else { paused }
+        let report = TrayItem.CopyError.clicked()
         let (played, stop) = (Option<audio.WavClip>.None, fed > 0 && (std.sys.Clock.now() >= fed || is_locked()))
         while Control.wanted() is .Some(wish) {
             match wish {
@@ -424,6 +427,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 .Window(page) => if AppSys.app_settings(page) != 0 { overlay.show(.Failed(NO_SETTINGS), Transcript {}) }
                 .Feed { clip, until } => if std.sys.Clock.now() < until && !is_locked() { played = .Some(clip) }
                 .StopFeed => stop = true
+                .CopyTrouble => report = true
                 .Wake => if detector is .None { detector = load_wake(settings.wake, file.data, wanted) }
                 .Quit => return
             }
@@ -476,6 +480,12 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         }
         Control.tell(Facts { paused, locked: is_locked(), unloaded: freed && settings.recognizer.local() is .Some(_), fed_until: fed, ..settings.facts() })
         if TrayItem.Copy.clicked() && !last.is_empty() { let _ = copy_text(last) }
+        if report {
+            let text = error_report(Control.doings().trouble, std.sys.Clock.wall(), std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "", settings.recognizer.described(settings.entry), settings.microphone, strange)
+            let worked = copy_text(text)
+            overlay.offers.report = if worked { .Ready } else { .Stuck }
+            Control.copied(worked)
+        }
         if TrayItem.Settings.clicked() && AppSys.app_settings("") != 0 { overlay.show(.Failed(NO_SETTINGS), Transcript {}) }
         if !calls.act() { overlay.show(.Failed("The recorder could not be started"), Transcript {}) }
         let due = if tried is .Some(at) { since_ms(at) >= MIC_RETRY_MS } else { true }
@@ -496,12 +506,15 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                     let kind = MicError { code }.kind(!settings.microphone.is_empty())
                     metric(.MicrophoneOpen, kind, .Some(std.sys.Clock.now() - asked), [device, ("stage", .Unknown), ("cause", .Word("error $code"))])
                     overlay.show(.Failed("The microphone could not be opened"), Transcript {})
+                    Control.blame("The microphone could not be opened. Trying again until it works.", "error $code")
                     std.sys.Stdio.eprintln("The microphone could not be opened: error $code. Trying again until it works.")
                 }
                 told = true
             } }
         }
-        overlay.can_copy = !last.is_empty()
+        overlay.offers.can_copy = !last.is_empty()
+        let has_report = Control.doings().trouble is .Some(_) || !strange.is_empty()
+        if has_report && overlay.offers.report == .Nothing { overlay.offers.report = .Ready }
         overlay.rest_as(if paused { .Paused } else if source.is_closed() { .Error } else if detector is .None { .Keyboard } else { .Listening })
         let lost = false
         let got = try { source.read(mut packet)? } catch { _ => { lost = true; 0u64 } }
@@ -518,7 +531,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         if since_ms(checked) >= SETTINGS_MS {
             checked = std.sys.Clock.now()
             calls.look()
-            overlay.calls = calls.menu.clone()
+            overlay.offers.calls = calls.menu.clone()
             overlay.follow_system()
             let now = file.stamp()
             let words_now = modified(words_path)
@@ -537,6 +550,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                         ignored = read.ignored.clone()
                         tell_ignored(ignored)
                     }
+                    strange = strange_settings(desktop)
                     locked = read.unread
                     // Once is enough: the user may have closed the question on purpose.
                     if locked && !asking && !warned { overlay.show(.Failed(unread_key()), Transcript {}) }
@@ -825,6 +839,7 @@ priv fn rescue(settings: Settings, start: Start, what: str, why: str, kind: str,
     // The model on this computer says it in `what` already.
     let known = std.text.lower(what).contains(std.text.lower(why))
     std.sys.Stdio.eprintln(if known { note.clone() } else { "$note Reason: $why." })
+    Control.blame(note, if known { "" } else { why })
     keep(settings.history, capture, text, start.name, .Failed)
 }
 
