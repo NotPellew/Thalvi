@@ -20,7 +20,8 @@ use crate::cues::{Cue, Cues, Mic};
 use crate::host::WindowApp;
 use crate::metrics::{Event, Metrics};
 use crate::recognizer::Recognizer;
-use crate::writing::{self, Destination, Endpoint, Piece, Writing, WritingError};
+use crate::secondary::client::ProviderClient;
+use crate::writing::{self, Destination, Piece, Writing, WritingError, WritingServer};
 
 /// How a step bounded by cancellation and a deadline ended.
 enum Bounded<T> {
@@ -75,7 +76,7 @@ async fn bounded<T>(
 pub(super) struct Writer<C> {
     writing: Option<Writing>,
     chat: Option<Rc<Mutex<Chat>>>,
-    http: reqwest::Client,
+    http: ProviderClient,
     /// The window the capture was bound to, for choosing a prompt.
     pub(super) window: Option<WindowApp>,
     cues: Rc<C>,
@@ -149,8 +150,8 @@ impl<C: CuePlayer + 'static> Writer<C> {
         let Some(settings) = self.writing.clone() else {
             return CaptureOutcome::Accepted(request);
         };
-        let (endpoint, client) = match self.endpoint_by(&settings, Some(deadline)).await {
-            Ok(endpoint) => endpoint,
+        let server = match self.server_by(&settings, Some(deadline)).await {
+            Ok(server) => server,
             Err(None) => return self.cleanup_cancelled(request.route, raw).await,
             Err(Some(error)) => return self.cleanup_fell_back(request, error, decided, None),
         };
@@ -162,7 +163,7 @@ impl<C: CuePlayer + 'static> Writer<C> {
         let mut reply = match bounded(
             &mut self.cancel,
             deadline,
-            endpoint.ask(&client, writing::CLEANUP_PROMPT, &raw),
+            server.ask(writing::CLEANUP_PROMPT, &raw),
         )
         .await
         {
@@ -292,8 +293,8 @@ impl<C: CuePlayer + 'static> Writer<C> {
         let Some(settings) = self.writing.clone() else {
             return self.not_written(&words, Some(WritingError::NotSetUp), None);
         };
-        let (endpoint, client) = match self.endpoint(&settings).await {
-            Ok(endpoint) => endpoint,
+        let server = match self.server(&settings).await {
+            Ok(server) => server,
             Err(stop) => return self.not_written(&words, stop, None),
         };
         self.set_state(&EngineState::Writing {
@@ -305,13 +306,9 @@ impl<C: CuePlayer + 'static> Writer<C> {
         let mut text = String::new();
         let prompt = settings.prompt_for(&words, self.window.as_ref());
         let source = settings.prompt_source(&words, self.window.as_ref());
-        let mut reply = match bounded(
-            &mut self.cancel,
-            deadline,
-            endpoint.ask(&client, prompt, &words),
-        )
-        .await
-        .finish()
+        let mut reply = match bounded(&mut self.cancel, deadline, server.ask(prompt, &words))
+            .await
+            .finish()
         {
             Ok(reply) => reply,
             Err(stop) => {
@@ -358,22 +355,22 @@ impl<C: CuePlayer + 'static> Writer<C> {
         })
     }
 
-    async fn endpoint<'a>(
+    async fn server<'a>(
         &mut self,
         writing: &'a Writing,
-    ) -> Result<(std::borrow::Cow<'a, Endpoint>, reqwest::Client), Option<WritingError>> {
-        self.endpoint_by(writing, None).await
+    ) -> Result<WritingServer<'a>, Option<WritingError>> {
+        self.server_by(writing, None).await
     }
 
-    /// [`Self::endpoint`], also giving up at `deadline` with [`WritingError::Timeout`]. A cancel
+    /// [`Self::server`], also giving up at `deadline` with [`WritingError::Timeout`]. A cancel
     /// still wins that tie. `None` waits as long as the runtime takes to become ready.
-    async fn endpoint_by<'a>(
+    async fn server_by<'a>(
         &mut self,
         writing: &'a Writing,
         deadline: Option<Instant>,
-    ) -> Result<(std::borrow::Cow<'a, Endpoint>, reqwest::Client), Option<WritingError>> {
+    ) -> Result<WritingServer<'a>, Option<WritingError>> {
         if let Destination::Manual(endpoint) = writing.destination() {
-            return Ok((std::borrow::Cow::Borrowed(endpoint), self.http.clone()));
+            return Ok(WritingServer::Provider(endpoint, self.http.clone()));
         }
         if matches!(writing.destination(), Destination::None) {
             return Err(Some(WritingError::NotSetUp));
@@ -410,7 +407,7 @@ impl<C: CuePlayer + 'static> Writer<C> {
                         json!({"build": chat.build().name()}),
                     );
                 }
-                Ok((std::borrow::Cow::Owned(ready.endpoint), ready.client))
+                Ok(ready.server)
             }
             Err(failed) => {
                 self.metrics.metric(

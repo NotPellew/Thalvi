@@ -16,8 +16,9 @@ use thalvi_desktop::phrases::WordList;
 use thalvi_desktop::realtime::RealtimeRecognizer;
 use thalvi_desktop::recognizer::{Recognizer, RecognizerEvent, RecognizerSession};
 use thalvi_desktop::report::{CertificateProblem, UserError};
+use thalvi_desktop::secondary::client::ProviderClient;
 use thalvi_desktop::secondary::{LiveRequest, OpenAiLive, SecondaryStt};
-use thalvi_desktop::writing::{Destination, Writing, WritingError};
+use thalvi_desktop::writing::{Destination, Writing, WritingError, WritingServer};
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -61,6 +62,7 @@ fn native_certificate_trust() {
         .env("THALVI_TLS_FIXTURE", &line)
         .env("SSL_CERT_FILE", &fixture.ca)
         .env("SSL_CERT_DIR", &fixture.directory)
+        .env("NO_PROXY", "*")
         .status();
     server.stdin.take().unwrap().write_all(b"stop\n").unwrap();
     assert!(server.wait().unwrap().success());
@@ -68,7 +70,7 @@ fn native_certificate_trust() {
 }
 
 async fn check(fixture: &Fixture) {
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = ProviderClient::new().unwrap();
     for (host, port, problem) in [
         ("localhost", fixture.trusted, None),
         (
@@ -119,8 +121,8 @@ async fn check(fixture: &Fixture) {
             let Destination::Manual(endpoint) = writer.destination() else {
                 panic!("the fixture has a manual writing endpoint");
             };
-            let error = endpoint
-                .ask(&client, writer.prompt_for("Test", None), "Test")
+            let error = WritingServer::Provider(endpoint, client.clone())
+                .ask(writer.prompt_for("Test", None), "Test")
                 .await
                 .err()
                 .unwrap();
@@ -134,7 +136,11 @@ async fn check(fixture: &Fixture) {
         }
         let websocket = tokio::time::timeout(
             Duration::from_secs(10),
-            tokio_tungstenite::connect_async(format!("wss://{host}:{port}/")),
+            tokio_tungstenite::connect_async_with_config(
+                format!("wss://{host}:{port}/"),
+                None,
+                false,
+            ),
         )
         .await
         .unwrap();

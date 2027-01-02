@@ -28,7 +28,9 @@ use crate::learn::{FieldLimit, FieldProbe};
 use crate::sync::locked;
 pub use announce::status_announcer;
 use clipboard::dictation;
-pub(crate) use helper::{memory_held, return_freed_memory, spawn_helper};
+pub(crate) use helper::{
+    hold_port, loopback_server, memory_held, return_freed_memory, spawn_helper, spawn_on,
+};
 pub use keys::KeyEvent;
 use keys::{paste_events, releases, shortcut_events};
 pub use overlay::{OverlayPlan, OverlaySurface, OverlayWaker};

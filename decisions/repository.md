@@ -40,7 +40,8 @@ Branches, CI, checks and releases.
   every crate, and on a public repo a pushed secret has leaked. Rejected: bans (nothing to ban), flagging
   unmaintained transitive crates (no upgrade exists), a hook that refuses when gitleaks is missing.
 - **Long checks run on GitHub.** `.github/scripts/try` keeps short ones on free local slots, saves no cache and
-  leaves machines for PRs. Why: long ones blocked slots. Rejected: all gates before each push (PR CI repeats them).
+  leaves machines for PRs; no ssh: logs are public. Why: long ones blocked slots. Rejected: all gates before each
+  push (PR CI repeats them).
 - **Save Rust caches on main only.** Why: per-PR copies drove out shared caches. Rejected: saving on every PR.
 - **Scope PR checks by paths using one shared mapping.** Why: routine changes run fewer checks.
   Rejected: a second local mapping and skipping package verification in CI.
@@ -63,8 +64,8 @@ Branches, CI, checks and releases.
   under a paused page clock, with a fixed seed in `gates desktop-ui` and a random one in the heavy run.
   Why: the prototype found #454, #531 and #533–#536, and every shrunk trace replayed 3 of 3.
   Rejected: Bombadil 0.7.10, which takes no seed and whose shrinker replayed #454 in 0 of 3 tries.
-- **Fuzz targets for outside input.** `fuzz/` uses a pinned nightly and line-based text seeds for spoken commands, spoken numbers,
-  settings and recognizer frames. PR CI builds them on Linux. Heavy runs each for 5 min nightly and by hand, not on pushes.
+- **Fuzz targets for outside input.** `fuzz/` uses a pinned nightly and line-based text seeds for spoken commands and numbers,
+  settings, recognizer frames and server replies. PR CI builds them on Linux. Heavy runs each for 5 min nightly and by hand.
   Why: catch build failures before merge and fuzz malformed input. Rejected: the root workspace (nightly for `cargo lint`),
   `arbitrary` structs (unreadable seeds).
 - **Pre-release break-it run on a rented sandbox.** `break-it cloud` runs the long stages (1,000,000 property cases, every fuzz

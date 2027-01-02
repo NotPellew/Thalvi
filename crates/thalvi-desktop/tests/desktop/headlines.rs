@@ -25,6 +25,7 @@ fn device(kind: cpal::ErrorKind) -> cpal::Error {
     cpal::Error::with_message(kind, "device")
 }
 
+#[expect(clippy::disallowed_methods, reason = "it only makes an error")]
 fn download() -> reqwest::Error {
     reqwest::Client::new()
         .get("not a url")

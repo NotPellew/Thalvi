@@ -37,14 +37,16 @@ pub use linux::{
     status_announcer,
 };
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{memory_held, return_freed_memory, spawn_helper};
+pub(crate) use linux::{hold_port, memory_held, return_freed_memory, spawn_helper, spawn_on};
 /// The host for the desktop Thalvi runs on, and its status overlay's own surface and waker.
 #[cfg(target_os = "windows")]
 pub use windows::{
     Desktop, OverlayPlan, OverlaySurface, OverlayWaker, pid_running, status_announcer,
 };
 #[cfg(target_os = "windows")]
-pub(crate) use windows::{memory_held, return_freed_memory, spawn_helper};
+pub(crate) use windows::{
+    hold_port, loopback_server, memory_held, return_freed_memory, spawn_helper, spawn_on,
+};
 
 /// One overlay frame: `width` × `height` pixels of premultiplied BGRA, row by row.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

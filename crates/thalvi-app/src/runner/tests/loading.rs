@@ -14,6 +14,7 @@ use thalvi_desktop::device::{Download, Export, Step};
 use thalvi_desktop::local::{LocalRecognizer, ModelSource};
 use thalvi_desktop::metrics::{Metrics, Recorder};
 use thalvi_desktop::models::{self, CatalogHead, CatalogSpeech, ListedSpeech, ModelStore};
+use thalvi_desktop::secondary::client::ProviderClient;
 use thalvi_desktop::wake::WakeConfig;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, LocalSet};
@@ -438,7 +439,7 @@ impl Rig for WakeLab {
             wake,
             cues,
             recorder: Recorder::disabled(),
-            http: reqwest::Client::new(),
+            http: ProviderClient::new().unwrap(),
             chat: None,
             local: None,
         }))

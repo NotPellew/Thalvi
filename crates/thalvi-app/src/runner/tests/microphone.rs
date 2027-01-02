@@ -8,6 +8,7 @@ use thalvi_desktop::capture::EndingPauses;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::engine::EngineState;
 use thalvi_desktop::metrics::{Event, Recorder};
+use thalvi_desktop::secondary::client::ProviderClient;
 use tokio::sync::{mpsc, watch};
 use tokio::task::LocalSet;
 
@@ -927,7 +928,7 @@ impl Rig for ChosenLab {
         let recognizer = Chosen::new(
             config,
             self.store.clone(),
-            reqwest::Client::new(),
+            ProviderClient::new().unwrap(),
             recorder.metrics(),
             thalvi_desktop::device::Adapters::default(),
             std::path::Path::new("unused"),
@@ -938,7 +939,7 @@ impl Rig for ChosenLab {
             wake,
             cues,
             recorder,
-            http: reqwest::Client::new(),
+            http: ProviderClient::new().unwrap(),
             chat: None,
             local: None,
         })

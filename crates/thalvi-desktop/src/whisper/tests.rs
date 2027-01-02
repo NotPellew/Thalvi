@@ -1,6 +1,7 @@
 //! Tests for the Whisper helper and recognizer, on a scripted helper and, ignored, the packaged one.
 
 use std::collections::VecDeque;
+use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::Router;
@@ -15,10 +16,12 @@ use tokio::sync::Notify;
 
 use super::*;
 use crate::frame::FRAME_SAMPLES;
+use crate::host::spawn_helper;
 use crate::metrics::{RecordKinds, Recorder};
 use crate::models::{Asset, ModelKind};
 
 mod app_end;
+mod port;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -300,6 +303,8 @@ enum Reply {
     WithLanguage(&'static str, &'static str),
     Status(u16),
     Garbage,
+    /// A readable answer, but of more than the 4 MiB that are read.
+    Oversized,
     /// The connection breaks before any answer.
     Dropped,
     /// Answers once the test says so, unless its helper was killed: a dead process answers nothing.
@@ -365,6 +370,11 @@ async fn inference(State(server): State<Arc<Server>>, body: Bytes) -> axum::resp
         | Reply::HeldWithLanguage(text, _) => ok(json!({"text": text})),
         Reply::Status(code) => (StatusCode::from_u16(code).unwrap(), String::new()).into_response(),
         Reply::Garbage => (StatusCode::OK, "not json".to_owned()).into_response(),
+        Reply::Oversized => {
+            let mut body = r#"{"text": "hello"}"#.to_owned();
+            body.push_str(&" ".repeat(4 << 20));
+            (StatusCode::OK, body).into_response()
+        }
         Reply::Dropped => axum::body::Body::from_stream(futures_util::stream::once(async {
             Err::<Bytes, _>(std::io::Error::other("connection reset"))
         }))
@@ -455,17 +465,11 @@ impl Fake {
 impl Launcher for Fake {
     type Process = FakeProcess;
 
-    fn launch(&self, launch: &Launch) -> Result<FakeProcess, HelperError> {
+    fn launch(&self, launch: &Launch, listener: &TcpListener) -> Result<FakeProcess, HelperError> {
         let mut plans = locked(&self.plans);
         let listener = match plans.front().and_then(|plan| plan.exits_with) {
             Some(_) => None,
-            None => match std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, launch.port)) {
-                // Another test's socket took the free port first; the real helper exits so, and is retried.
-                Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
-                    return Ok(FakeProcess::port_taken());
-                }
-                listener => Some(listener.unwrap()),
-            },
+            None => Some(listener.try_clone().unwrap()),
         };
         let plan = plans.pop_front().unwrap_or_default();
         drop(plans);
@@ -506,17 +510,6 @@ impl Launcher for Fake {
             server: Mutex::new(handle),
             killed,
         })
-    }
-}
-
-impl FakeProcess {
-    fn port_taken() -> Self {
-        Self {
-            output: vec!["couldn't bind to server socket: hostname=127.0.0.1".to_owned()],
-            exit: Arc::new(Mutex::new(Some(Exit(Some(1))))),
-            server: Mutex::new(None),
-            killed: Arc::default(),
-        }
     }
 }
 
@@ -700,7 +693,6 @@ fn the_helper_is_started_with_the_pinned_arguments_for_each_backend() {
             executable: "whisper-server".into(),
             model: "/m/model.bin".into(),
             vad: "/m/vad.bin".into(),
-            port: 4242,
             threads: 6,
         };
         let mut expected = vec![
@@ -711,10 +703,7 @@ fn the_helper_is_started_with_the_pinned_arguments_for_each_backend() {
             "/m/vad.bin",
             "-vp",
             "400",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "4242",
+            "--listen-on-stdin",
             "-t",
             "6",
             "-bo",
@@ -908,6 +897,7 @@ async fn a_failed_vulkan_warm_up_explains_why_the_helper_cannot_start() {
     for (reply, reason) in [
         (Reply::Status(503), "it answered HTTP 503"),
         (Reply::Garbage, "its answer was unreadable"),
+        (Reply::Oversized, "its answer was unreadable"),
     ] {
         let scratch = Scratch::with_files("warm-up-failed");
         let fake = Fake::new([Plan {
@@ -949,25 +939,6 @@ async fn a_helper_that_ends_before_it_is_ready_is_reported_with_its_last_message
     assert_eq!(fake.launches(), 2, "the next load starts another helper");
 }
 
-#[tokio::test]
-async fn a_port_another_program_took_is_tried_again_once() {
-    let taken = || Plan {
-        exits_with: Some(1),
-        output: vec!["couldn't bind to server socket: hostname=127.0.0.1 port=4242"],
-        ..Plan::default()
-    };
-    for (case, plans, loads, launches) in [
-        ("taken once", vec![taken()], true, 2),
-        ("taken twice", vec![taken(), taken()], false, 2),
-    ] {
-        let scratch = Scratch::with_files("port");
-        let fake = Fake::new(plans);
-        let recognizer = recognizer(&fake, WhisperBackend::Cpu, &scratch);
-        assert_eq!(within(recognizer.load()).await.is_ok(), loads, "{case}");
-        assert_eq!(fake.launches(), launches, "{case}");
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_helper_that_never_becomes_healthy_explains_its_readiness_timeout() {
     let scratch = Scratch::with_files("not-ready");
@@ -1004,11 +975,9 @@ async fn readiness_at_the_deadline_still_gets_one_more_health_check() {
             .join(format!("whisper-server{}", std::env::consts::EXE_SUFFIX)),
         model: scratch.store().path(&FAKE_FILES.model),
         vad: scratch.store().path(&FAKE_FILES.vad),
-        port: free_port().unwrap(),
         threads: 1,
     };
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let loading = recognizer.shared.try_start(&launch, &client);
+    let loading = recognizer.shared.try_start(&launch);
     tokio::pin!(loading);
     let began = Instant::now();
     within(async {
@@ -2326,6 +2295,13 @@ mod real {
                 .unwrap(),
             RecognizerEvent::Final(String::new().into())
         );
+        let running = within(recognizer.shared.running()).await.unwrap();
+        let asked = Command::new("kill")
+            .arg(running.process.id().to_string())
+            .status();
+        assert!(asked.unwrap().success());
+        within(while_alive(&running.process, std::future::pending::<()>())).await;
+        assert!(port::rival(&running).is_err(), "a helper's exit frees it");
     }
 
     /// Use the rig's recorded speech.wav from the #723 reproduction as whisper-language-switch.wav.

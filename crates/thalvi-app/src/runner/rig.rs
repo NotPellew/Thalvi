@@ -19,6 +19,7 @@ use thalvi_desktop::host::{Desktop, Host};
 use thalvi_desktop::metrics::{Event, Metrics, Recorder};
 use thalvi_desktop::models::ModelStore;
 use thalvi_desktop::recognizer::Recognizer;
+use thalvi_desktop::secondary::client::ProviderClient;
 use thalvi_desktop::speech_device::SpeechDevices;
 use thalvi_desktop::wake::{WakeConfig, WakeEngine};
 use tokio::sync::watch;
@@ -113,13 +114,13 @@ pub(crate) struct Loaded<S: Rig> {
     pub(super) wake: S::Wake,
     pub(super) cues: S::Cues,
     pub(super) recorder: Recorder,
-    pub(super) http: reqwest::Client,
+    pub(super) http: ProviderClient,
     pub(super) chat: Option<thalvi_desktop::chat::Chat>,
     pub(super) local: Option<Arc<dyn Preload>>,
 }
 
 pub(super) struct DesktopRig {
-    pub(super) http: reqwest::Client,
+    pub(super) http: ProviderClient,
     pub(super) devices: Arc<SpeechDevices>,
     pub(super) whisper_helpers: PathBuf,
 }

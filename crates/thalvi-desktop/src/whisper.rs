@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::future::Future;
 use std::io::{self, BufRead, BufReader};
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Child, ChildStderr, Command, Stdio};
@@ -12,14 +12,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle as Thread;
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::{Notify, OnceCell, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::chosen::{Preload, Unloaded};
 use crate::device::{self, Device, Download, Export, Fallback, Gpu, Step};
 use crate::frame::Frame;
-use crate::host::{memory_held, spawn_helper};
+use crate::host::{hold_port, memory_held, spawn_on};
 use crate::metrics::{Event, Metrics, wav};
 use crate::models::{ModelStore, WHISPER_TURBO, WhisperAssets};
 use crate::phrases::WordList;
@@ -27,7 +27,8 @@ use crate::recognizer::{
     FINAL_MARGIN, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
     TranscriptionFailure,
 };
-use crate::secondary::Language;
+use crate::secondary::client::HelperClient;
+use crate::secondary::{Language, answer};
 use crate::sync::locked;
 use crate::whole_clip;
 
@@ -124,7 +125,6 @@ pub struct Launch {
     pub executable: PathBuf,
     pub model: PathBuf,
     pub vad: PathBuf,
-    pub port: u16,
     pub threads: usize,
 }
 
@@ -135,8 +135,7 @@ impl Launch {
         // decoder from skipping sentences after the first 30 s window (#481 measurements).
         arguments.extend(["--vad".into(), "-vm".into(), self.vad.clone().into()]);
         arguments.extend(["-vp".into(), "400".into()]);
-        arguments.extend(["--host".into(), "127.0.0.1".into()]);
-        arguments.extend(["--port".into(), self.port.to_string().into()]);
+        arguments.push("--listen-on-stdin".into());
         arguments.extend(["-t".into(), self.threads.to_string().into()]);
         // Greedy single candidate (`-bo 1`) and `-nlp` keep `verbose_json` language detection free.
         arguments.extend(["-bo".into(), "1".into(), "-nlp".into()]);
@@ -166,6 +165,8 @@ pub enum HelperError {
     Spawn(#[source] io::Error),
     #[error("Thalvi could not find a free port on this computer for the Whisper helper: {0}")]
     Port(#[source] io::Error),
+    #[error("Thalvi could not prepare to talk to its Whisper helper: {0}")]
+    Client(#[source] io::Error),
     #[error("{}", exit_message(*.backend, *.exit, .tail))]
     Exited {
         backend: WhisperBackend,
@@ -181,13 +182,6 @@ pub enum HelperError {
         "The Vulkan helper found no usable GPU, so Whisper would not run on one. Pick Whisper Turbo \u{b7} CPU under Settings \u{2192} Speech & spelling."
     )]
     NoGpu,
-}
-
-impl HelperError {
-    /// The helper could not take the port it was given, which another program took after it was found free.
-    fn port_taken(&self) -> bool {
-        matches!(self, Self::Exited { tail, .. } if tail.iter().any(|line| line.contains("couldn't bind")))
-    }
 }
 
 /// What the user is told when the helper ended before it was ready.
@@ -255,11 +249,11 @@ pub trait Process: Send + Sync + 'static {
 pub trait Launcher: Send + Sync + 'static {
     type Process: Process;
 
-    /// Starts a helper that listens on `launch.port`.
+    /// Starts a helper that serves on a copy of `port`.
     ///
     /// # Errors
     /// Fails when the executable is missing or cannot start.
-    fn launch(&self, launch: &Launch) -> Result<Self::Process, HelperError>;
+    fn launch(&self, launch: &Launch, port: &TcpListener) -> Result<Self::Process, HelperError>;
 }
 
 /// Starts the packaged `whisper-server`.
@@ -276,14 +270,13 @@ pub struct HelperProcess {
 impl Launcher for ProcessLauncher {
     type Process = HelperProcess;
 
-    fn launch(&self, launch: &Launch) -> Result<HelperProcess, HelperError> {
+    fn launch(&self, launch: &Launch, port: &TcpListener) -> Result<HelperProcess, HelperError> {
         let mut command = Command::new(&launch.executable);
         command
             .args(launch.arguments())
-            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        let mut child = spawn_helper(&mut command).map_err(|error| {
+        let mut child = spawn_on(&mut command, port).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
                 HelperError::Missing(launch.executable.clone())
             } else {
@@ -371,9 +364,11 @@ impl Drop for HelperProcess {
 /// A helper that has answered, and the device it reported.
 struct Running<P: Process> {
     process: P,
-    port: u16,
+    /// The helper's port, kept open here for as long as anything can be sent to it: once free, another program
+    /// could take it, and a helper that ends gives up its port before its end can be seen.
+    _listener: TcpListener,
     device: Device,
-    client: reqwest::Client,
+    client: HelperClient,
     /// How long it took to become ready once its files were on disk.
     ready_in: Duration,
 }
@@ -381,6 +376,20 @@ struct Running<P: Process> {
 impl<P: Process> Running<P> {
     fn alive(&self) -> bool {
         self.process.exit().is_none()
+    }
+}
+
+/// What `request` ends with, or `None` once the helper has ended, which its port, still open, would not show.
+async fn while_alive<T>(process: &impl Process, request: impl Future<Output = T>) -> Option<T> {
+    let ended = async {
+        while process.exit().is_none() {
+            tokio::time::sleep(POLL).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = ended => None,
+        answer = request => Some(answer),
     }
 }
 
@@ -464,14 +473,13 @@ struct Transcript {
 
 /// The text of one inference, with its lines run together, plus the detected language if reported.
 async fn infer(
-    client: &reqwest::Client,
-    port: u16,
+    client: &HelperClient,
     fields: &[(&str, &str)],
     wav: &[u8],
     timeout: Duration,
 ) -> Result<Transcript, Failure> {
     let request = client
-        .post(format!("http://127.0.0.1:{port}/inference"))
+        .post("/inference")
         .header(
             "Content-Type",
             format!("multipart/form-data; boundary={BOUNDARY}"),
@@ -483,33 +491,25 @@ async fn infer(
         if !status.is_success() {
             return Err(Failure::Status(status.as_u16()));
         }
-        response
-            .json::<Value>()
-            .await
-            .map_err(|_| Failure::BadReply)
+        answer::read(response).await.ok_or(Failure::BadReply)
     };
-    let answer = tokio::time::timeout(timeout, answer)
+    let body = tokio::time::timeout(timeout, answer)
         .await
         .map_err(|_| Failure::Timeout)??;
-    let text = answer
-        .get("text")
-        .and_then(Value::as_str)
-        .ok_or(Failure::BadReply)?;
-    let language = answer
-        .get("language")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|language| !language.is_empty() && !language.eq_ignore_ascii_case("auto"))
-        .map(str::to_owned);
+    let answer = answer::parse(&body).ok_or(Failure::BadReply)?;
+    let text = answer::string(answer.text).ok_or(Failure::BadReply)?;
+    let language = answer::string(answer.language)
+        .map(|language| language.trim().to_owned())
+        .filter(|language| !language.is_empty() && !language.eq_ignore_ascii_case("auto"));
     Ok(Transcript {
         text: text.split_whitespace().collect::<Vec<_>>().join(" "),
         language,
     })
 }
 
-async fn healthy(client: &reqwest::Client, port: u16) -> bool {
+async fn healthy(client: &HelperClient) -> bool {
     client
-        .get(format!("http://127.0.0.1:{port}/health"))
+        .get("/health")
         .timeout(HEALTH_TIMEOUT)
         .send()
         .await
@@ -705,7 +705,7 @@ impl<L: Launcher> Shared<L> {
         Ok((self.store.path(&assets.model), self.store.path(&assets.vad)))
     }
 
-    /// Fetches the files and starts a helper, which a taken port gets one more try at.
+    /// Fetches the files and starts a helper.
     async fn start(&self) -> Result<Running<L::Process>, RecognizerError> {
         let started = Instant::now();
         let result = self.bring_up().await;
@@ -729,37 +729,26 @@ impl<L: Launcher> Shared<L> {
             .helpers
             .join(self.backend.folder())
             .join(format!("whisper-server{}", std::env::consts::EXE_SUFFIX));
-        let client = reqwest::Client::builder().no_proxy().build().map_err(|_| {
-            RecognizerError::said("Thalvi could not prepare to talk to its Whisper helper.")
-        })?;
         let threads = helper_threads(std::thread::available_parallelism().map_or(1, usize::from));
-        let mut tried = 0;
-        loop {
-            let launch = Launch {
-                backend: self.backend,
-                executable: executable.clone(),
-                model: model.clone(),
-                vad: vad.clone(),
-                port: free_port()?,
-                threads,
-            };
-            match self.try_start(&launch, &client).await {
-                Err(error) if tried == 0 && error.port_taken() => tried += 1,
-                started => {
-                    return started.map_err(|error| RecognizerError::said(error.to_string()));
-                }
-            }
-        }
+        let launch = Launch {
+            backend: self.backend,
+            executable,
+            model: model.clone(),
+            vad: vad.clone(),
+            threads,
+        };
+        self.try_start(&launch)
+            .await
+            .map_err(|error| RecognizerError::said(error.to_string()))
     }
 
-    async fn try_start(
-        &self,
-        launch: &Launch,
-        client: &reqwest::Client,
-    ) -> Result<Running<L::Process>, HelperError> {
+    async fn try_start(&self, launch: &Launch) -> Result<Running<L::Process>, HelperError> {
         let began = tokio::time::Instant::now();
-        let process = self.launcher.launch(launch)?;
-        loop {
+        let listener = hold_port().map_err(HelperError::Port)?;
+        let port = listener.local_addr().map_err(HelperError::Port)?.port();
+        let client = HelperClient::at_port(port).map_err(HelperError::Client)?;
+        let process = self.launcher.launch(launch, &listener)?;
+        while while_alive(&process, healthy(&client)).await != Some(true) {
             if let Some(exit) = process.exit() {
                 let output = process.output();
                 let from = output.len().saturating_sub(SHOWN_LINES);
@@ -768,9 +757,6 @@ impl<L: Launcher> Shared<L> {
                     exit,
                     tail: output[from..].to_vec(),
                 });
-            }
-            if healthy(client, launch.port).await {
-                break;
             }
             if began.elapsed() > READY_TIMEOUT {
                 return Err(HelperError::NotReady);
@@ -786,15 +772,17 @@ impl<L: Launcher> Shared<L> {
                 ("language", "auto"),
                 ("vad", "false"),
             ];
-            infer(client, launch.port, &fields, &silence, READY_TIMEOUT)
+            let request = infer(&client, &fields, &silence, READY_TIMEOUT);
+            while_alive(&process, request)
                 .await
+                .unwrap_or(Err(Failure::Unreachable))
                 .map_err(|failure| HelperError::WarmUp(describe(&failure)))?;
         }
         Ok(Running {
             device: device_of(launch.backend, &process.output())?,
             process,
-            port: launch.port,
-            client: client.clone(),
+            _listener: listener,
+            client,
             ready_in: began.elapsed(),
         })
     }
@@ -807,13 +795,6 @@ fn describe(failure: &Failure) -> String {
         Failure::Status(code) => format!("it answered HTTP {code}"),
         Failure::BadReply => "its answer was unreadable".to_owned(),
     }
-}
-
-fn free_port() -> Result<u16, RecognizerError> {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .and_then(|listener| listener.local_addr())
-        .map(|address| address.port())
-        .map_err(|error| RecognizerError::said(HelperError::Port(error).to_string()))
 }
 
 impl<L: Launcher> Preload for WhisperRecognizer<L> {
@@ -1024,7 +1005,10 @@ impl<L: Launcher> WhisperSession<L> {
                     fields.push(("prompt", prompt.as_str()));
                 }
                 let timeout = reading.timeout(frames.len());
-                infer(&running.client, running.port, &fields, &audio, timeout).await
+                let request = infer(&running.client, &fields, &audio, timeout);
+                while_alive(&running.process, request)
+                    .await
+                    .unwrap_or(Err(Failure::Unreachable))
             };
             shared.transcription_metric(
                 &running,

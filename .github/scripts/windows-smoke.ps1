@@ -95,14 +95,31 @@ Add-Type -AssemblyName System.Speech
 "@
 if (-not (Test-Path $wav)) { throw 'no spoken phrase was generated' }
 
+# As the app starts it: the helper opens its copy of a port opened here with what it reads from its standard input.
 function Start-Helper([string]$Variant, [string[]]$Device) {
-  $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
-  $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
+  $socket = [System.Net.Sockets.Socket]::new('InterNetwork', 'Stream', 'Tcp')
+  $socket.ExclusiveAddressUse = $true
+  $socket.Bind([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Loopback, 0))
+  $socket.Listen(16)
+  $port = $socket.LocalEndPoint.Port
   $log = Join-Path $OutDir "whisper-$Variant-$port"
-  $process = Start-Process "$whisper\$Variant\whisper-server.exe" -PassThru -WindowStyle Hidden `
-    -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err" -ArgumentList (@(
-      '-m', (Join-Path $files 'ggml-tiny.en-q5_1.bin'), '--vad', '-vm', (Join-Path $files 'ggml-silero-v6.2.0.bin'),
-      '--host', '127.0.0.1', '--port', $port, '-nt', '-t', '2') + $Device)
+  $start = [System.Diagnostics.ProcessStartInfo]::new("$whisper\$Variant\whisper-server.exe")
+  $start.Arguments = (@(
+      '-m', "`"$(Join-Path $files 'ggml-tiny.en-q5_1.bin')`"", '--vad', '-vm', "`"$(Join-Path $files 'ggml-silero-v6.2.0.bin')`"",
+      '--listen-on-stdin', '-nt', '-t', '2') + $Device) -join ' '
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $start.RedirectStandardInput = $true
+  $start.RedirectStandardError = $true
+  $process = [System.Diagnostics.Process]::Start($start)
+  $null = $process.StandardError.BaseStream.CopyToAsync([System.IO.FileStream]::new("$log.err", 'Create', 'Write', 'ReadWrite', 1))
+  # A helper that lacks a DLL may have ended by now; its exit code tells. One that gets no socket ends by itself.
+  try {
+    $copy = $socket.DuplicateAndClose($process.Id).ProtocolInformation
+    $process.StandardInput.BaseStream.Write($copy, 0, $copy.Length)
+  } catch { "The $Variant helper got no socket: $_" | Out-Host }
+  try { $process.StandardInput.Close() } catch { "The $Variant helper's input was closed: $_" | Out-Host }
+  $socket.Dispose()
   @{ Process = $process; Port = $port; Log = $log }
 }
 function Test-Ready($Helper) {

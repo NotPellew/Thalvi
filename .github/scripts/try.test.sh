@@ -287,6 +287,28 @@ npm run layout
 true
 LONG
 where free 0 127 "$here" -- .github/scripts/gates docs
+while IFS= read -r command; do
+  start "not public: $command"
+  try 120 -- bash -c "$command"
+  says 'nothing was uploaded, because the log is public'
+  ran_on nowhere
+done <<'PRIVATE'
+tar cf - src | ssh somewhere 'tar xf -'
+/usr/bin/scp file somewhere:
+rsync -a . somewhere:/tmp
+curl http://192.168.0.7:8000/v1
+echo ws://100.64.0.1:80
+echo 10.1.2.3
+curl https://box.tail0000.ts.net/
+PRIVATE
+while IFS= read -r command; do
+  start "public: $command"
+  try 0 -- bash -c "$command"
+  ran_on "$here"
+done <<'PUBLIC'
+echo 127.0.0.1:80 100.128.0.1 172.32.0.1
+echo 10.0.26200.1 tests/ssh/keys.rs ssh_keys open-ssh
+PUBLIC
 start 'at the limit it waits for a place'
 echo 6 > "$STATE/active"
 printf '15 down\n30 6\n45 5\n' > "$STATE/later"

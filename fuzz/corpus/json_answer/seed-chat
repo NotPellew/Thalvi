@@ -1,0 +1,1 @@
+{"choices":[{"index":0,"message":{"role":"assistant","content":"Hallo."},"finish_reason":"stop"},{"message":{"content":"Nein."}}],"usage":{"total_tokens":5}}

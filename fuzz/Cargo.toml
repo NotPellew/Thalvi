@@ -44,3 +44,17 @@ path = "fuzz_targets/asr_frame.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "streamed_reply"
+path = "fuzz_targets/streamed_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json_answer"
+path = "fuzz_targets/json_answer.rs"
+test = false
+doc = false
+bench = false

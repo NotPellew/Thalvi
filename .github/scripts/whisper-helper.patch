@@ -1,3 +1,60 @@
+diff --git a/examples/server/server.cpp b/examples/server/server.cpp
+index b745f4d..12f2a48 100644
+--- a/examples/server/server.cpp
++++ b/examples/server/server.cpp
+@@ -56,2 +56,20 @@ inline void signal_handler(int signal) {
+ 
++// Serves on a listening socket that its parent opened and keeps, so no other program can get the port.
++struct helper_server : httplib::Server {
++    bool listen_on_stdin() {
++#ifdef _WIN32
++        WSAPROTOCOL_INFOW info;
++        DWORD size = 0;
++        if (!ReadFile(GetStdHandle(STD_INPUT_HANDLE), &info, sizeof(info), &size, nullptr) || size != sizeof(info)) {
++            return false;
++        }
++        svr_sock_ = WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, &info, 0,
++                               WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
++#else
++        svr_sock_ = STDIN_FILENO;
++#endif
++        return svr_sock_ != INVALID_SOCKET;
++    }
++};
++
+ struct server_params
+@@ -65,2 +83,3 @@ struct server_params
+     int32_t port          = 8080;
++    bool listen_on_stdin  = false;
+     int32_t read_timeout  = 600;
+@@ -251,2 +270,3 @@ bool whisper_params_parse(int argc, char ** argv, whisper_params & params, serve
+         else if (                   arg == "--port")            { sparams.port        = std::stoi(argv[++i]); }
++        else if (                   arg == "--listen-on-stdin") { sparams.listen_on_stdin = true; }
+         else if (                   arg == "--host")            { sparams.hostname    = argv[++i]; }
+@@ -722,3 +742,3 @@ int main(int argc, char ** argv) {
+ 
+-    std::unique_ptr<httplib::Server> svr = std::make_unique<httplib::Server>();
++    std::unique_ptr<helper_server> svr = std::make_unique<helper_server>();
+     std::atomic<server_state> state{SERVER_STATE_LOADING_MODEL};
+@@ -1174,2 +1194,3 @@ int main(int argc, char ** argv) {
+     });
++#if 0 // Any local program could swap the model or end the helper with it.
+     svr->Post(sparams.request_path + "/load", [&](const Request &req, Response &res){
+@@ -1216,2 +1237,3 @@ int main(int argc, char ** argv) {
+     });
++#endif
+ 
+@@ -1255,3 +1277,3 @@ int main(int argc, char ** argv) {
+ 
+-    if (!svr->bind_to_port(sparams.hostname, sparams.port))
++    if (!(sparams.listen_on_stdin ? svr->listen_on_stdin() : svr->bind_to_port(sparams.hostname, sparams.port)))
+     {
+@@ -1269,2 +1291,5 @@ int main(int argc, char ** argv) {
+     shutdown_handler = [&](int signal) {
++        if (sparams.listen_on_stdin) {
++            std::_Exit(1); // stop() would shut down the parent's socket too, which frees the port.
++        }
+         printf("\nCaught signal %d, shutting down gracefully...\n", signal);
 diff --git a/src/whisper.cpp b/src/whisper.cpp
 index 1675f33..5358b9d 100644
 --- a/src/whisper.cpp

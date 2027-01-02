@@ -23,6 +23,7 @@ use thalvi_desktop::local::{
 };
 use thalvi_desktop::metrics::{Metrics, RecordKinds, Recorder};
 use thalvi_desktop::recognizer::{Recognizer, RecognizerError, RecognizerEvent};
+use thalvi_desktop::secondary::client::ProviderClient;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::LocalSet;
 
@@ -145,7 +146,7 @@ impl Rig for IdleLab {
             wake: FakeWake::new().0,
             cues: FakeCuePlayer::new().0,
             recorder: self.recorder.borrow_mut().take().unwrap(),
-            http: reqwest::Client::new(),
+            http: ProviderClient::new().unwrap(),
             chat: None,
             local: Some(Arc::clone(&self.local) as Arc<dyn Preload>),
         }))

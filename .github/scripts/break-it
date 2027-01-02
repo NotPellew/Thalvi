@@ -252,8 +252,8 @@ stage_fuzz() {
     dir=$OUT/fuzz/$target
     mkdir -p "$dir" "$WORK/corpus/$target"
     ASAN_OPTIONS=detect_odr_violation=0 timeout --kill-after=60 $((seconds + 120)) "$(fuzz_bin "$target")" \
-      -fork="$forks" -ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1 -timeout=30 \
-      -max_total_time="$seconds" -artifact_prefix="$dir/" \
+      -fork="$forks" -ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1 \
+      -max_len=65536 -timeout=10 -rss_limit_mb=2048 -malloc_limit_mb=64 -max_total_time="$seconds" -artifact_prefix="$dir/" \
       "$WORK/corpus/$target" "fuzz/corpus/$target" > "$WORK/fuzz-$target.log" 2>&1 &
     pids+=($!)
   done

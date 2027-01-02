@@ -18,6 +18,7 @@ use thalvi_desktop::history::Store as History;
 use thalvi_desktop::host::{AudioDelivery, CopyKind, Host, StatusAnnouncer, WindowApp};
 use thalvi_desktop::learn::Learning;
 use thalvi_desktop::metrics::{Event, Metrics, Recorder};
+use thalvi_desktop::secondary::client::ProviderClient;
 use thalvi_desktop::wake::WakeEngine;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -541,7 +542,7 @@ impl Rig for MicLab {
                 .borrow_mut()
                 .take()
                 .unwrap_or_else(Recorder::disabled),
-            http: reqwest::Client::new(),
+            http: ProviderClient::new().unwrap(),
             chat: None,
             local: self.local.clone(),
         }))
