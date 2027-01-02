@@ -57,6 +57,7 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   Blood. A model chosen in the released Thalvi then counts only for that one; a speech server chosen there counts in both. Blood keeps
   this in `blood.json` (`choices.blood`), because the released Thalvi ignores everything under `stt`, the speech servers too, when one
   model there is unknown to it, and its next save drops them. An entry without a model is otherwise for Nemotron in both.
+  Who used Nemotron only as the earlier default, with no entry in the settings, moves to TinyASR and downloads it once.
   A setting under `stt` that cannot be used has Blood run TinyASR meanwhile, but that is not noted as a choice.
 - **`thalvi speech FILE.wav`** prints what the speech model in the settings hears in a recording, played at its own speed
   (`overheard.blood`), and when each part came. It needs no keys, microphone or clipboard.
