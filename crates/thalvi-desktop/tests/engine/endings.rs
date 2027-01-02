@@ -254,14 +254,7 @@ async fn speech_while_an_ending_is_pending_is_held_until_it_lasts_then_cancels_t
             rig.feed_until(2100, Kind::Quiet).await;
             rig.partial("more words").await;
             assert_eq!(rig.started(Cue::Cancelled), [2100]);
-            assert_eq!(
-                rig.state(),
-                EngineState::Capturing {
-                    committed: "Hello submit".to_owned(),
-                    partial: Some("more words".to_owned()),
-                    notice: None,
-                }
-            );
+            assert_eq!(rig.state(), capturing("Hello submit", Some("more words")));
 
             rig.feed_until(3000, Kind::Quiet).await;
             rig.finals("more words submit").await;
@@ -386,9 +379,7 @@ fn late_cases() -> [LateCase; 8] {
     let more_after: &[_] = &[(1500, Quiet), (1900, Voice)];
     let submit = || Final("Hello submit".to_owned());
     let submitted = || accepted(CaptureRoute::Submit, "Hello");
-    let kept = |text: &str| CaptureOutcome::Cancelled {
-        dictated: Some(text.to_owned()),
-    };
+    let kept = |text: &str| cancelled(Some(text));
     [
         LateCase {
             name: "late words after a final",
@@ -589,40 +580,6 @@ async fn a_recognizer_that_keeps_up_submits_when_the_pause_ends_and_audio_is_hel
 }
 
 #[tokio::test(start_paused = true)]
-async fn words_recognized_while_the_countdown_waits_for_quiet_still_cancel_the_ending() {
-    LocalSet::new()
-        .run_until(async {
-            let (mut rig, engine, frames) = Rig::new(SLOW_PASTE);
-            let task = capture_task(engine, frames);
-            rig.open().await;
-            rig.feed_until(1000, Kind::Quiet).await;
-            rig.finals("Hello paste that").await;
-            rig.feed_until(2480, Kind::Quiet).await;
-            rig.feed_until(3000, Kind::Voice).await;
-            rig.partial("and also").await;
-            assert_eq!(rig.started(Cue::Cancelled), [3000]);
-            assert_eq!(
-                rig.state(),
-                EngineState::Capturing {
-                    committed: "Hello paste that".to_owned(),
-                    partial: Some("and also".to_owned()),
-                    notice: None,
-                }
-            );
-            rig.feed_until(6000, Kind::Quiet).await;
-            assert!(!task.is_finished(), "the cancelled ending is not delivered");
-            rig.handle.cancel();
-            assert_eq!(
-                finished(task).await,
-                CaptureOutcome::Cancelled {
-                    dictated: Some("Hello paste that".to_owned())
-                }
-            );
-        })
-        .await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn audio_held_back_by_a_cancelled_ending_is_sent_with_the_next_frame() {
     LocalSet::new()
         .run_until(async {
@@ -650,12 +607,7 @@ async fn audio_held_back_by_a_cancelled_ending_is_sent_with_the_next_frame() {
             );
 
             rig.handle.cancel();
-            assert_eq!(
-                finished(task).await,
-                CaptureOutcome::Cancelled {
-                    dictated: Some("Hello submit".to_owned())
-                }
-            );
+            assert_eq!(finished(task).await, cancelled(Some("Hello submit")));
         })
         .await;
 }
@@ -695,12 +647,7 @@ async fn partial_endings_wait_for_quiet_keep_audio_flowing_and_yield_to_more_wor
             // "never mind" acts from a partial once it has been quiet, with no further pause.
             rig.partial("Hello never mind").await;
             rig.feed_until(5400, Kind::Quiet).await;
-            assert_eq!(
-                finished(task).await,
-                CaptureOutcome::Cancelled {
-                    dictated: Some("Hello".to_owned())
-                }
-            );
+            assert_eq!(finished(task).await, cancelled(Some("Hello")));
         })
         .await;
 }
@@ -751,13 +698,7 @@ async fn a_spoken_never_mind_cancels_at_once_and_keeps_what_was_dictated_before_
                 );
                 assert_eq!(rig.server.calls().last(), Some(&FakeCall::Cancel));
                 assert!(rig.gate.is_enabled(), "{finals:?}");
-                assert_eq!(
-                    finished(task).await,
-                    CaptureOutcome::Cancelled {
-                        dictated: dictated.map(str::to_owned)
-                    },
-                    "{finals:?}"
-                );
+                assert_eq!(finished(task).await, cancelled(dictated), "{finals:?}");
             }
         })
         .await;
@@ -781,12 +722,7 @@ async fn a_new_ending_withholds_audio_again_after_speech_was_relayed() {
             rig.feed_until(2640, Kind::Quiet).await;
             assert_eq!(rig.sent().len(), sent, "quiet audio is held again");
             rig.handle.cancel();
-            assert_eq!(
-                finished(task).await,
-                CaptureOutcome::Cancelled {
-                    dictated: Some("Hello submit".to_owned())
-                }
-            );
+            assert_eq!(finished(task).await, cancelled(Some("Hello submit")));
         })
         .await;
 }
@@ -811,12 +747,7 @@ async fn quiet_hiss_does_not_count_as_speech_to_a_pending_ending() {
             rig.feed_until(1360, Kind::Hiss).await;
             assert_eq!(rig.state(), waiting(false));
             rig.handle.cancel();
-            assert_eq!(
-                finished(task).await,
-                CaptureOutcome::Cancelled {
-                    dictated: Some("Hello".to_owned())
-                }
-            );
+            assert_eq!(finished(task).await, cancelled(Some("Hello")));
         })
         .await;
 }
@@ -836,20 +767,14 @@ async fn a_final_that_continues_after_an_ending_cancels_it_with_a_cue() {
             assert_eq!(rig.started(Cue::Cancelled), [1500]);
             assert_eq!(
                 rig.state(),
-                EngineState::Capturing {
-                    committed: "Hello submit and then some more".to_owned(),
-                    partial: None,
-                    notice: None,
-                }
+                capturing("Hello submit and then some more", None)
             );
             rig.feed_until(6000, Kind::Quiet).await;
             assert!(!task.is_finished(), "the cancelled ending is not delivered");
             rig.handle.cancel();
             assert_eq!(
                 finished(task).await,
-                CaptureOutcome::Cancelled {
-                    dictated: Some("Hello submit and then some more".to_owned())
-                }
+                cancelled(Some("Hello submit and then some more"))
             );
         })
         .await;

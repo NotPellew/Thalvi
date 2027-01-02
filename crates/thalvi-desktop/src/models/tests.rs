@@ -3,6 +3,10 @@
 use super::*;
 
 use crate::sync::locked;
+use std::net::Ipv4Addr;
+use std::sync::atomic::AtomicUsize;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::sync::Notify;
 
 #[tokio::test]
 async fn wake_models_report_each_catalog_head_and_whether_it_is_cached() {
@@ -43,21 +47,40 @@ fn response(body: &[u8]) -> Vec<u8> {
     message
 }
 
-#[tokio::test]
-async fn two_fetches_of_one_file_share_one_download_and_both_get_the_stored_path() {
-    use std::net::Ipv4Addr;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
+struct WakeServer {
+    dir: PathBuf,
+    url: String,
+    sha256: String,
+    connections: Arc<AtomicUsize>,
+    requested: Arc<Notify>,
+    release: Arc<Notify>,
+    server: tokio::task::JoinHandle<()>,
+}
 
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    use tokio::sync::Notify;
+impl WakeServer {
+    fn store(&self) -> ModelStore {
+        ModelStore::in_dir(&self.dir)
+    }
 
-    const BODY: &[u8] = b"one pinned wake model";
+    async fn wait_requested(&self) {
+        tokio::time::timeout(Duration::from_secs(10), self.requested.notified())
+            .await
+            .expect("the fetch asked the server for the file");
+    }
 
-    let dir = std::env::temp_dir().join(format!("thalvi-shared-fetch-{}", std::process::id()));
+    fn finish(self) {
+        self.server.abort();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Serves `body` as a wake model; the first connection sends `sent_before_hold` body bytes and
+/// waits for `release`.
+async fn serve_wake(name: &str, body: &'static [u8], sent_before_hold: usize) -> WakeServer {
+    let dir = std::env::temp_dir().join(format!("thalvi-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
-    let sha256 = hex(&Sha256::digest(BODY));
+    let sha256 = hex(&Sha256::digest(body));
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .expect("bind a test server");
@@ -73,6 +96,10 @@ async fn two_fetches_of_one_file_share_one_download_and_both_get_the_stored_path
         let requested = Arc::clone(&requested);
         let release = Arc::clone(&release);
         async move {
+            let reply = response(body);
+            let split = reply.len() - body.len() + sent_before_hold;
+            let (part, rest) = reply.split_at(split);
+            let (part, rest) = (part.to_vec(), rest.to_vec());
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
                     return;
@@ -80,39 +107,58 @@ async fn two_fetches_of_one_file_share_one_download_and_both_get_the_stored_path
                 let first = connections.fetch_add(1, Ordering::SeqCst) == 0;
                 let requested = Arc::clone(&requested);
                 let release = Arc::clone(&release);
+                let (part, rest) = (part.clone(), rest.clone());
                 tokio::spawn(async move {
                     let mut head = [0; 1024];
                     let _ = socket.read(&mut head).await;
                     requested.notify_one();
+                    let _ = socket.write_all(&part).await;
                     if first {
                         release.notified().await;
                     }
-                    let _ = socket.write_all(&response(BODY)).await;
+                    let _ = socket.write_all(&rest).await;
                 });
             }
         }
     });
-    let fetch = |store: ModelStore| {
-        let url = url.clone();
-        let sha256 = sha256.clone();
-        async move {
-            let asset = Asset {
-                kind: ModelKind::Wake,
-                file_name: "wake.onnx",
-                url: &url,
-                size: u64::try_from(BODY.len()).expect("body size fits"),
-                sha256: &sha256,
-            };
-            store.fetch(&asset).await
-        }
+    WakeServer {
+        dir,
+        url,
+        sha256,
+        connections,
+        requested,
+        release,
+        server,
+    }
+}
+
+async fn fetch_wake(
+    store: ModelStore,
+    url: String,
+    sha256: String,
+    size: usize,
+) -> Result<PathBuf, ModelError> {
+    let asset = Asset {
+        kind: ModelKind::Wake,
+        file_name: "wake.onnx",
+        url: &url,
+        size: u64::try_from(size).expect("body size fits"),
+        sha256: &sha256,
     };
-    let first = tokio::spawn(fetch(ModelStore::in_dir(&dir)));
-    let second = tokio::spawn(fetch(ModelStore::in_dir(&dir)));
-    tokio::time::timeout(Duration::from_secs(10), requested.notified())
-        .await
-        .expect("the first fetch asked the server for the file");
-    release.notify_one();
-    let path = dir.join("wake.onnx");
+    store.fetch(&asset).await
+}
+
+#[tokio::test]
+async fn two_fetches_of_one_file_share_one_download_and_both_get_the_stored_path() {
+    const BODY: &[u8] = b"one pinned wake model";
+
+    let server = serve_wake("shared-fetch", BODY, 0).await;
+    let fetch = |store| fetch_wake(store, server.url.clone(), server.sha256.clone(), BODY.len());
+    let first = tokio::spawn(fetch(server.store()));
+    let second = tokio::spawn(fetch(server.store()));
+    server.wait_requested().await;
+    server.release.notify_one();
+    let path = server.dir.join("wake.onnx");
     for fetch in [first, second] {
         let got = tokio::time::timeout(Duration::from_secs(10), fetch)
             .await
@@ -120,30 +166,18 @@ async fn two_fetches_of_one_file_share_one_download_and_both_get_the_stored_path
             .expect("the fetch ran");
         assert_eq!(got.expect("the fetch found the file"), path);
     }
-    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert_eq!(server.connections.load(Ordering::SeqCst), 1);
     assert_eq!(std::fs::read(&path).expect("the stored file"), BODY);
 
     // The file gone, the next fetch downloads it again rather than waiting on anything left over.
     std::fs::remove_file(&path).expect("remove the stored file");
-    let asset = Asset {
-        kind: ModelKind::Wake,
-        file_name: "wake.onnx",
-        url: &url,
-        size: u64::try_from(BODY.len()).expect("body size fits"),
-        sha256: &sha256,
-    };
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        ModelStore::in_dir(&dir).fetch(&asset),
-    )
-    .await
-    .expect("the next fetch returned")
-    .expect("the next fetch downloaded the file");
-    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    tokio::time::timeout(Duration::from_secs(10), fetch(server.store()))
+        .await
+        .expect("the next fetch returned")
+        .expect("the next fetch downloaded the file");
+    assert_eq!(server.connections.load(Ordering::SeqCst), 2);
     assert_eq!(std::fs::read(&path).expect("the stored file"), BODY);
-
-    server.abort();
-    let _ = std::fs::remove_dir_all(&dir);
+    server.finish();
 }
 
 /// Waits until a second fetch of `path` has subscribed to the attempt in flight.
@@ -203,71 +237,22 @@ async fn fetch_counting(
 
 #[tokio::test]
 async fn two_fetches_of_one_corrupt_file_share_one_download_and_a_later_retry_fetches_again() {
-    use std::net::Ipv4Addr;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
-
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    use tokio::sync::Notify;
-
     const GOOD: &[u8] = b"one pinned wake model";
     const CORRUPT: &[u8] = b"one pinned wake modeX";
 
-    let dir = std::env::temp_dir().join(format!(
-        "thalvi-shared-corrupt-fetch-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    let sha256 = hex(&Sha256::digest(GOOD));
-    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .expect("bind a test server");
-    let url = format!(
-        "http://{}/wake.onnx",
-        listener.local_addr().expect("its address")
-    );
-    let connections = Arc::new(AtomicUsize::new(0));
-    let requested = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
-    let server = tokio::spawn({
-        let connections = Arc::clone(&connections);
-        let requested = Arc::clone(&requested);
-        let release = Arc::clone(&release);
-        async move {
-            loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
-                    return;
-                };
-                let first = connections.fetch_add(1, Ordering::SeqCst) == 0;
-                let requested = Arc::clone(&requested);
-                let release = Arc::clone(&release);
-                tokio::spawn(async move {
-                    let mut head = [0; 1024];
-                    let _ = socket.read(&mut head).await;
-                    requested.notify_one();
-                    let reply = response(CORRUPT);
-                    let (part, rest) = reply.split_at(reply.len() - CORRUPT.len() / 2);
-                    let _ = socket.write_all(part).await;
-                    if first {
-                        release.notified().await;
-                    }
-                    let _ = socket.write_all(rest).await;
-                });
-            }
-        }
-    });
-    let fetch = |store| fetch_counting(store, url.clone(), sha256.clone(), GOOD.len());
-    let first = tokio::spawn(fetch(ModelStore::in_dir(&dir)));
-    tokio::time::timeout(Duration::from_secs(10), requested.notified())
-        .await
-        .expect("the first fetch asked the server for the file");
-    let path = dir.join("wake.onnx");
-    let part = (CORRUPT.len() - CORRUPT.len() / 2) as u64;
+    let before_hold = CORRUPT.len() - CORRUPT.len() / 2;
+    let mut server = serve_wake("shared-corrupt-fetch", CORRUPT, before_hold).await;
+    server.sha256 = hex(&Sha256::digest(GOOD));
+    let fetch =
+        |store| fetch_counting(store, server.url.clone(), server.sha256.clone(), GOOD.len());
+    let first = tokio::spawn(fetch(server.store()));
+    server.wait_requested().await;
+    let path = server.dir.join("wake.onnx");
+    let part = before_hold as u64;
     leader_received(&path, part).await;
-    let second = tokio::spawn(fetch(ModelStore::in_dir(&dir)));
+    let second = tokio::spawn(fetch(server.store()));
     follower_joined(&path).await;
-    release.notify_one();
+    server.release.notify_one();
     let (second, told) = tokio::time::timeout(Duration::from_secs(10), second)
         .await
         .expect("the second fetch returned")
@@ -286,100 +271,38 @@ async fn two_fetches_of_one_corrupt_file_share_one_download_and_a_later_retry_fe
         assert!(matches!(err, ModelError::Checksum { .. }), "{err}");
     }
     assert_eq!(
-        connections.load(Ordering::SeqCst),
+        server.connections.load(Ordering::SeqCst),
         2,
         "both fetches share one download and its one retry"
     );
     assert!(!path.exists());
 
     // An explicit retry after the failure starts a fresh attempt.
-    let err = tokio::time::timeout(Duration::from_secs(10), fetch(ModelStore::in_dir(&dir)))
+    let err = tokio::time::timeout(Duration::from_secs(10), fetch(server.store()))
         .await
         .expect("retry returned")
         .0
         .expect_err("corrupt retry fails checksum");
     assert!(matches!(err, ModelError::Checksum { .. }), "{err}");
-    assert_eq!(connections.load(Ordering::SeqCst), 4);
-
-    server.abort();
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(server.connections.load(Ordering::SeqCst), 4);
+    server.finish();
 }
 
 #[tokio::test]
 async fn cancelling_the_leading_fetch_lets_a_waiting_follower_finish() {
-    use std::net::Ipv4Addr;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
-
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    use tokio::sync::Notify;
-
     const BODY: &[u8] = b"recovered wake model";
 
-    let dir = std::env::temp_dir().join(format!(
-        "thalvi-cancel-handoff-fetch-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    let sha256 = hex(&Sha256::digest(BODY));
-    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .expect("bind a test server");
-    let url = format!(
-        "http://{}/wake.onnx",
-        listener.local_addr().expect("its address")
-    );
-    let connections = Arc::new(AtomicUsize::new(0));
-    let first_started = Arc::new(Notify::new());
-    let server = tokio::spawn({
-        let connections = Arc::clone(&connections);
-        let first_started = Arc::clone(&first_started);
-        async move {
-            loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
-                    return;
-                };
-                let first = connections.fetch_add(1, Ordering::SeqCst) == 0;
-                let first_started = Arc::clone(&first_started);
-                tokio::spawn(async move {
-                    let mut head = [0; 1024];
-                    let _ = socket.read(&mut head).await;
-                    if first {
-                        first_started.notify_one();
-                        std::future::pending::<()>().await;
-                    } else {
-                        let _ = socket.write_all(&response(BODY)).await;
-                    }
-                });
-            }
-        }
-    });
-    let fetch = |store: ModelStore| {
-        let url = url.clone();
-        let sha256 = sha256.clone();
-        async move {
-            let asset = Asset {
-                kind: ModelKind::Wake,
-                file_name: "wake.onnx",
-                url: &url,
-                size: u64::try_from(BODY.len()).expect("body size fits"),
-                sha256: &sha256,
-            };
-            store.fetch(&asset).await
-        }
-    };
-    let leader = tokio::spawn(fetch(ModelStore::in_dir(&dir)));
-    tokio::time::timeout(Duration::from_secs(10), first_started.notified())
-        .await
-        .expect("leader requested file");
+    let server = serve_wake("cancel-handoff-fetch", BODY, 0).await;
+    let fetch = |store| fetch_wake(store, server.url.clone(), server.sha256.clone(), BODY.len());
+    let leader = tokio::spawn(fetch(server.store()));
+    server.wait_requested().await;
     let follower = tokio::spawn(fetch_counting(
-        ModelStore::in_dir(&dir),
-        url.clone(),
-        sha256.clone(),
+        server.store(),
+        server.url.clone(),
+        server.sha256.clone(),
         BODY.len(),
     ));
-    let path = dir.join("wake.onnx");
+    let path = server.dir.join("wake.onnx");
     follower_joined(&path).await;
 
     leader.abort();
@@ -393,11 +316,9 @@ async fn cancelling_the_leading_fetch_lets_a_waiting_follower_finish() {
         !told.contains(&0) && told.last() == Some(&(BODY.len() as u64)),
         "a fetch that joined before any byte arrived is told only of bytes that did: {told:?}"
     );
-    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    assert_eq!(server.connections.load(Ordering::SeqCst), 2);
     assert_eq!(std::fs::read(&path).expect("saved"), BODY);
-
-    server.abort();
-    let _ = std::fs::remove_dir_all(&dir);
+    server.finish();
 }
 
 #[test]

@@ -26,7 +26,6 @@ use thalvi_desktop::hold::{Action, HoldInput, KeyBind, KeyMode, KeyName};
 use thalvi_desktop::host::WindowApp;
 use thalvi_desktop::metrics::{RecordKinds, Recorder};
 use thalvi_desktop::recognizer::{FakeCall, FakeControl, FakeRecognizer, RecognizerEvent};
-use thalvi_desktop::wake::WakeEvent;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -226,45 +225,7 @@ impl Rig {
         recorder: Recorder,
         chat: thalvi_desktop::chat::Chat,
     ) -> (Self, TestEngine, FakeFrames) {
-        let gate = InputGate::default();
-        let (frames, feed) = FakeFrames::new(&gate);
-        let (wake_detector, wake) = FakeWake::new();
-        let (cue_player, cues) = FakeCuePlayer::new();
-        let notices = Rc::new(RefCell::new(Vec::new()));
-        let sink = Rc::clone(&notices);
-        let status_log = StatusLog::default();
-        let (key, hold) = HoldInput::new();
-        let (recognizer, server) = FakeRecognizer::new();
-        let (engine, handle) = Engine::new(
-            Parts {
-                recognizer,
-                wake: wake_detector,
-                cues: cue_player,
-                gate: gate.clone(),
-                chat: Some(chat),
-                http: reqwest::Client::new(),
-                hold,
-                notice: Box::new(move |notice| sink.borrow_mut().push(notice.to_owned())),
-                status: status_log.sink(),
-            },
-            config,
-            recorder,
-        );
-        (
-            Self {
-                feed,
-                wake,
-                cues,
-                server,
-                handle,
-                gate,
-                notices,
-                status_log,
-                key,
-            },
-            engine,
-            frames,
-        )
+        Self::assemble_with(config, recorder, FakeRecognizer::new(), None, Some(chat))
     }
 
     /// A rig whose recognizer loads a model on this computer, which the test steps through.
@@ -292,6 +253,16 @@ impl Rig {
         queue: Option<usize>,
     ) -> (Self, TestEngine, FakeFrames) {
         let config = DesktopConfig::from_json_str(config).unwrap();
+        Self::assemble_with(&config, recorder, (recognizer, server), queue, None)
+    }
+
+    fn assemble_with(
+        config: &DesktopConfig,
+        recorder: Recorder,
+        (recognizer, server): (FakeRecognizer, FakeControl),
+        queue: Option<usize>,
+        chat: Option<thalvi_desktop::chat::Chat>,
+    ) -> (Self, TestEngine, FakeFrames) {
         let gate = InputGate::default();
         let (frames, feed) = match queue {
             Some(limit) => FakeFrames::capped(&gate, limit),
@@ -309,13 +280,13 @@ impl Rig {
                 wake: wake_detector,
                 cues: cue_player,
                 gate: gate.clone(),
-                chat: None,
+                chat,
                 http: reqwest::Client::new(),
                 hold,
                 notice: Box::new(move |notice| sink.borrow_mut().push(notice.to_owned())),
                 status: status_log.sink(),
             },
-            &config,
+            config,
             recorder,
         );
         (
@@ -374,7 +345,7 @@ impl Rig {
 
     /// The wake word is heard at the current time.
     async fn wake_word(&self) {
-        self.wake.fire(WakeEvent::Capture);
+        self.wake.fire();
         self.feed.send(audible(0));
         settle().await;
     }
@@ -514,6 +485,20 @@ fn accepted(route: CaptureRoute, text: &str) -> CaptureOutcome {
         route,
         text: text.to_owned(),
     })
+}
+
+fn capturing(committed: &str, partial: Option<&str>) -> EngineState {
+    EngineState::Capturing {
+        committed: committed.to_owned(),
+        partial: partial.map(str::to_owned),
+        notice: None,
+    }
+}
+
+fn cancelled(dictated: Option<&str>) -> CaptureOutcome {
+    CaptureOutcome::Cancelled {
+        dictated: dictated.map(str::to_owned),
+    }
 }
 
 /// Scripts for the commands that run without a spoken ending.

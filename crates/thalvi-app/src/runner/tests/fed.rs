@@ -88,11 +88,10 @@ async fn capture_started(script: &mut FedRun) {
 
 async fn deliver(script: &mut FedRun) {
     use thalvi_desktop::recognizer::RecognizerEvent;
-    use thalvi_desktop::wake::WakeEvent;
 
     let prior_pastes = script.pasted().len();
     script.server.ready();
-    script.wake.fire(WakeEvent::Capture);
+    script.wake.fire();
     let (feed, mut ended) = Feed::new(spoken_clip());
     script.link.send(Control::Feed(feed));
     feed_started(&mut ended, &script.feeding)
@@ -244,10 +243,8 @@ async fn cant_keep_up(script: &mut FedRun, model: &str) {
 
 /// Starts a file's capture and ends it with the recognizer's `error`.
 async fn fail_capture(script: &mut FedRun, error: RecognizerError) {
-    use thalvi_desktop::wake::WakeEvent;
-
     script.server.ready();
-    script.wake.fire(WakeEvent::Capture);
+    script.wake.fire();
     let (feed, mut ended) = Feed::new(spoken_clip());
     script.link.send(Control::Feed(feed));
     feed_started(&mut ended, &script.feeding)
@@ -506,7 +503,7 @@ async fn scripted_feed_reaches_delivery_without_a_microphone_unless_it_is_stoppe
                 assert_eq!(script.opens.get(), 1, "{label}");
                 assert!(script.audio.borrow().active.is_none(), "{label}");
                 let (feed, mut ended) = Feed::new(spoken_clip());
-                script.wake.fire(thalvi_desktop::wake::WakeEvent::Capture);
+                script.wake.fire();
                 script.server.ready();
                 script.link.send(Control::Feed(feed));
                 feed_started(&mut ended, &script.feeding)

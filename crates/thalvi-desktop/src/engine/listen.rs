@@ -13,7 +13,7 @@ use crate::frame::{FRAME_SAMPLES, Frame, Queued};
 use crate::hold::{Action, KeyMode, Press, Refusal};
 use crate::metrics::{Dictation, Event};
 use crate::recognizer::Recognizer;
-use crate::wake::{WakeEvent, WakeFrame};
+use crate::wake::WakeFrame;
 use crate::wake_stats::{Latency, LatencySummary, NearMisses};
 
 /// A score to three decimals.
@@ -163,19 +163,16 @@ where
             if self.refuse_quiet(&wake) {
                 continue;
             }
-            match wake.event {
-                Some(WakeEvent::Capture) => {
-                    let dictation = self.recorder.begin();
-                    self.clip_wake(&dictation);
-                    self.woke = Some(Woke {
-                        at: Instant::now(),
-                        dictation,
-                    });
-                    self.gate.set_enabled(false);
-                    self.level.send_replace(0.0);
-                    return Ok(WakeTrigger::Capture);
-                }
-                None => {}
+            if wake.event {
+                let dictation = self.recorder.begin();
+                self.clip_wake(&dictation);
+                self.woke = Some(Woke {
+                    at: Instant::now(),
+                    dictation,
+                });
+                self.gate.set_enabled(false);
+                self.level.send_replace(0.0);
+                return Ok(WakeTrigger::Capture);
             }
         }
     }
@@ -248,7 +245,7 @@ where
     /// run of refused wakes.
     fn refuse_quiet(&mut self, wake: &WakeFrame) -> bool {
         let level = self.wake_peak();
-        if wake.event.is_none() || level >= WAKE_FLOOR_PEAK {
+        if !wake.event || level >= WAKE_FLOOR_PEAK {
             self.refused = false;
             return false;
         }

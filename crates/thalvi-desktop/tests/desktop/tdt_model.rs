@@ -3,54 +3,23 @@
 #![cfg(test)]
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use thalvi_desktop::audio::Framer;
+use thalvi_desktop::feed::Clip;
 use thalvi_desktop::frame::{FRAME_SAMPLES, Frame};
 use thalvi_desktop::local::{SpeechModel, SpeechStream};
 use thalvi_desktop::phrases::WordList;
 use thalvi_desktop::recognizer::RecognizerEvent;
+use thalvi_desktop::recognizer::prefix::words;
 use thalvi_desktop::transducer::{Transducer, TransducerFiles};
 
 const ENGLISH: &str =
     "ask not what your country can do for you ask what you can do for your country";
 
-fn words(text: &str) -> String {
-    text.to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 fn wav_frames(path: &Path) -> Vec<Frame> {
-    let wav = std::fs::read(path).expect("local WAV");
-    let rate = u32::from_le_bytes(wav[24..28].try_into().expect("sample rate"));
-    let mut offset = 12;
-    while &wav[offset..offset + 4] != b"data" {
-        let size = u32::from_le_bytes(
-            wav[offset + 4..offset + 8]
-                .try_into()
-                .expect("chunk length"),
-        );
-        offset += 8
-            + usize::try_from(size).expect("chunk fits")
-            + usize::try_from(size % 2).expect("padding");
-    }
-    let size = u32::from_le_bytes(wav[offset + 4..offset + 8].try_into().expect("data length"));
-    let mut down = Framer::new(rate);
-    let mut frames = Vec::new();
-    for pair in wav[offset + 8..offset + 8 + usize::try_from(size).expect("data fits")]
-        .as_chunks::<2>()
-        .0
-    {
-        down.push(
-            f32::from(i16::from_le_bytes(*pair)) / 32768.0,
-            &mut |frame| frames.push(*frame),
-        );
-    }
-    frames
+    Clip::from_wav(path, Duration::from_mins(1))
+        .expect("local WAV")
+        .into_frames()
 }
 
 fn model() -> Transducer {
@@ -72,7 +41,9 @@ fn recognize(model: &Transducer, frames: &[Frame]) -> (Vec<String>, usize) {
             .expect("frame recognized")
         {
             match event {
-                RecognizerEvent::Final(text) if !text.is_empty() => finals.push(words(&text)),
+                RecognizerEvent::Final(text) if !text.is_empty() => {
+                    finals.push(words(&text).join(" "));
+                }
                 RecognizerEvent::Partial(text) if !text.is_empty() => partials += 1,
                 _ => {}
             }
@@ -136,7 +107,7 @@ fn the_tentative_text_of_a_twelve_second_dictation_holds_all_three_sentences() {
     for frame in wav_frames(&wavs.join("dict12.wav")) {
         for event in stream.accept(&[frame]).expect("frame recognized") {
             match event {
-                RecognizerEvent::Partial(text) if !text.is_empty() => last = words(&text),
+                RecognizerEvent::Partial(text) if !text.is_empty() => last = words(&text).join(" "),
                 RecognizerEvent::Final(text) => panic!("ended early with {text:?}"),
                 RecognizerEvent::Partial(_) | RecognizerEvent::Ended => {}
             }
@@ -157,7 +128,7 @@ fn the_tentative_text_of_a_twelve_second_dictation_holds_all_three_sentences() {
             .expect("frame recognized")
         {
             if let RecognizerEvent::Final(text) = event {
-                finals.push(words(&text));
+                finals.push(words(&text).join(" "));
             }
         }
     }

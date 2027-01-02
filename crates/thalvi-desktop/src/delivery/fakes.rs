@@ -1,6 +1,6 @@
 //! A host double that records every call and fails or panics the methods a test names.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -10,7 +10,7 @@ use crate::host::{
     App, AppMatchLimit, AudioDelivery, CopyKind, Delivered, Host, HostError, InputCall, Linking,
     PasteKeys, PasteText, Reference, Restored, WebUrl, WindowApp,
 };
-use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
+use crate::learn::{FieldLimit, FieldProbe};
 
 /// The window the fake host binds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,15 +19,6 @@ pub struct FakeWindow(pub &'static str);
 impl fmt::Display for FakeWindow {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.0)
-    }
-}
-
-/// A field that gives these reads in turn, then stays empty.
-pub struct FakeField(pub VecDeque<Result<String, FieldEnd>>);
-
-impl Field for FakeField {
-    fn text(&mut self) -> Result<String, FieldEnd> {
-        self.0.pop_front().unwrap_or_else(|| Ok(String::new()))
     }
 }
 

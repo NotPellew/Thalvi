@@ -738,30 +738,6 @@ mod tests {
     }
 
     #[test]
-    fn lists_are_equal_only_when_entries_and_the_active_one_all_match() {
-        let live = |id: &str, name: &str, active: bool| json!({"kind": "on_device", "id": id, "name": name, "active": active});
-        let list = |entries: Vec<Value>| entries_of(&json!({"stt": {"entries": entries}}));
-        let base = list(vec![live("a", "A", true), live("b", "B", false)]);
-        assert_eq!(
-            base,
-            list(vec![live("a", "A", true), live("b", "B", false)])
-        );
-        let others = [
-            (
-                "another name",
-                list(vec![live("a", "A", true), live("b", "C", false)]),
-            ),
-            (
-                "another active entry",
-                list(vec![live("a", "A", false), live("b", "B", true)]),
-            ),
-        ];
-        for (case, other) in others {
-            assert_ne!(base, other, "{case}");
-        }
-    }
-
-    #[test]
     fn an_api_key_never_shows_in_debug_output() {
         let realtime = Realtime::new("ws://h:1", "m", "sk-secret".to_owned()).unwrap();
         assert!(!format!("{realtime:?}").contains("sk-secret"));

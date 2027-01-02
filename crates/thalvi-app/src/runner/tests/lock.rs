@@ -3,7 +3,6 @@
 use thalvi_desktop::frame::FRAME_SAMPLES;
 use thalvi_desktop::hold::{Action, KeyBind, KeyMode, KeyName, Refusal};
 use thalvi_desktop::recognizer::RecognizerEvent;
-use thalvi_desktop::wake::WakeEvent;
 use tokio::task::LocalSet;
 
 use super::*;
@@ -107,7 +106,7 @@ async fn a_lock_stops_a_dictation_and_tells_it_after_the_unlock_where_the_next_p
                 let screen = script.link.screen_lock();
                 script.server.ready();
                 if by == By::Wake {
-                    script.wake.fire(WakeEvent::Capture);
+                    script.wake.fire();
                     script.send_frame(&[1_500; FRAME_SAMPLES]);
                 } else {
                     key.key(0, &row, true);
@@ -136,7 +135,7 @@ async fn a_lock_stops_a_dictation_and_tells_it_after_the_unlock_where_the_next_p
                 key.key(0, &row, true);
                 key.key(0, &row, false);
                 key.key(0, &row, true);
-                script.wake.fire(WakeEvent::Capture);
+                script.wake.fire();
                 script.send_frame(&[1_500; FRAME_SAMPLES]);
                 stay_locked(&script, &label).await;
 
@@ -220,7 +219,7 @@ async fn a_lock_between_two_pieces_stops_the_paste_and_tells_how_it_ended_after_
                     }
                 }));
                 script.server.ready();
-                script.wake.fire(WakeEvent::Capture);
+                script.wake.fire();
                 script.send_frame(&[1_500; FRAME_SAMPLES]);
                 capturing(&mut script, "the capture never started").await;
                 script

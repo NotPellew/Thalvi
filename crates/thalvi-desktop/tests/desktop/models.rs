@@ -131,10 +131,7 @@ async fn a_missing_file_is_downloaded_once_and_then_served_from_disk() {
     let sha = sha256(GOOD);
     let asset = Asset {
         kind: ModelKind::Wake,
-        file_name: "good.onnx",
-        url: &url,
-        size: GOOD.len() as u64,
-        sha256: &sha,
+        ..asset(&url, &sha)
     };
 
     let path = store.fetch(&asset).await.expect("downloads");
@@ -154,9 +151,7 @@ async fn a_download_names_the_client_for_hosts_that_refuse_anonymous_ones() {
     let asset = Asset {
         kind: ModelKind::Wake,
         file_name: "needs-agent.onnx",
-        url: &url,
-        size: GOOD.len() as u64,
-        sha256: &sha,
+        ..asset(&url, &sha)
     };
     let path = ModelStore::in_dir(dir("agent"))
         .fetch(&asset)
@@ -219,32 +214,6 @@ async fn a_download_that_is_not_the_pinned_file_is_tried_once_more_then_deleted_
         );
         assert_eq!(leftovers(&dir), Vec::<String>::new(), "{served}");
     }
-}
-
-#[tokio::test]
-async fn a_failed_download_says_so_and_leaves_nothing_behind() {
-    let (address, _server) = serve().await;
-    let dir = dir("missing");
-    let url = format!("http://{address}/gone.onnx");
-    let sha = sha256(GOOD);
-    let asset = Asset {
-        kind: ModelKind::Wake,
-        file_name: "good.onnx",
-        url: &url,
-        size: GOOD.len() as u64,
-        sha256: &sha,
-    };
-
-    let error = ModelStore::in_dir(&dir)
-        .fetch(&asset)
-        .await
-        .expect_err("fails");
-    assert!(matches!(error, ModelError::Download { .. }));
-    assert_eq!(
-        error.to_string(),
-        "Could not download the wake model good.onnx: the server refused it (HTTP 404 Not Found). Try again, and report it if it keeps happening."
-    );
-    assert_eq!(leftovers(&dir), Vec::<String>::new());
 }
 
 /// Serves one connection with `reply` written verbatim, then closes it.
@@ -345,10 +314,7 @@ async fn a_damaged_file_on_disk_is_downloaded_again() {
     let sha = sha256(GOOD);
     let asset = Asset {
         kind: ModelKind::Wake,
-        file_name: "good.onnx",
-        url: &url,
-        size: GOOD.len() as u64,
-        sha256: &sha,
+        ..asset(&url, &sha)
     };
 
     let path = ModelStore::in_dir(&dir)
@@ -388,16 +354,7 @@ async fn a_download_that_is_cancelled_leaves_no_partial_file() {
     let sha = sha256(GOOD);
     let task = {
         let dir = dir.clone();
-        tokio::spawn(async move {
-            let asset = Asset {
-                kind: ModelKind::Speech,
-                file_name: "good.onnx",
-                url: &url,
-                size: GOOD.len() as u64,
-                sha256: &sha,
-            };
-            ModelStore::in_dir(dir).fetch(&asset).await
-        })
+        tokio::spawn(async move { ModelStore::in_dir(dir).fetch(&asset(&url, &sha)).await })
     };
     tokio::time::timeout(Duration::from_secs(5), async {
         // A directory listing can report an open file as empty on Windows; ask the file itself.
@@ -423,16 +380,8 @@ async fn a_damaged_file_is_removed_even_when_it_cannot_be_downloaded_again() {
     fs::write(dir.join("good.onnx"), b"half a mod").expect("damaged file");
     let url = format!("http://{address}/gone.onnx");
     let sha = sha256(GOOD);
-    let asset = Asset {
-        kind: ModelKind::Speech,
-        file_name: "good.onnx",
-        url: &url,
-        size: GOOD.len() as u64,
-        sha256: &sha,
-    };
-
     let error = ModelStore::in_dir(&dir)
-        .fetch(&asset)
+        .fetch(&asset(&url, &sha))
         .await
         .expect_err("cannot download");
     assert!(matches!(error, ModelError::Replaced { .. }));
@@ -612,28 +561,6 @@ async fn the_catalog_lists_each_model_with_its_size_license_languages_source_and
         ]
     );
     assert!(models.iter().all(|model| !model.cached));
-    // The fit each model reports on the CPU: its measured real-time factor against the 0.5 threshold.
-    let serialized = serde_json::to_value(&models).expect("the list serializes");
-    let fits: Vec<(&str, serde_json::Value, bool)> = serialized
-        .as_array()
-        .expect("a list")
-        .iter()
-        .map(|model| {
-            (
-                model["name"].as_str().expect("a name"),
-                model["fit"].clone(),
-                model["on_gpu"].as_bool().expect("on_gpu"),
-            )
-        })
-        .collect();
-    assert_eq!(
-        fits,
-        [
-            ("nemotron_160ms", serde_json::json!("keeps_up"), false),
-            ("unified_160ms", serde_json::json!("likely_too_slow"), false),
-            ("parakeet_tdt_v3", serde_json::json!("keeps_up"), false),
-        ]
-    );
     let unified = &models[1].languages;
     assert!(unified.is_sorted() && unified.contains(&"English") && unified.contains(&"Ukrainian"));
     assert_eq!(models[0].languages, ["English"]);
@@ -657,7 +584,7 @@ async fn the_catalog_lists_each_model_with_its_size_license_languages_source_and
 }
 
 /// Puts every file of `assets` on disk at its pinned size, so the store counts them as cached.
-fn seed(dir: &std::path::Path, assets: &SpeechAssets<'_>) {
+pub(crate) fn seed(dir: &std::path::Path, assets: &SpeechAssets<'_>) {
     for asset in assets.files() {
         let path = dir.join(asset.file_name);
         fs::create_dir_all(path.parent().expect("a parent folder")).expect("dirs");

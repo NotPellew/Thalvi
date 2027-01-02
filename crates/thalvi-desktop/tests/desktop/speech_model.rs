@@ -6,12 +6,15 @@
 #![cfg(test)]
 
 use std::path::PathBuf;
+use std::time::Duration;
 
+use thalvi_desktop::feed::Clip;
 use thalvi_desktop::frame::{FRAME_SAMPLES, Frame};
 use thalvi_desktop::local::{SpeechModel, SpeechStream};
 use thalvi_desktop::models::{Asset, ModelKind, ModelStore};
 use thalvi_desktop::phrases::WordList;
 use thalvi_desktop::recognizer::RecognizerEvent;
+use thalvi_desktop::recognizer::prefix::words;
 use thalvi_desktop::transducer::{Transducer, TransducerFiles};
 
 /// A `LibriSpeech` test utterance (CC BY 4.0) shipped with sherpa-onnx's model repositories.
@@ -25,35 +28,23 @@ const CLIP: Asset<'static> = Asset {
 
 async fn clip_frames() -> Vec<Frame> {
     let store = ModelStore::in_dir(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("models"));
-    let wav = std::fs::read(store.fetch(&CLIP).await.expect("clip downloads")).expect("readable");
-    let data_at = wav
-        .windows(4)
-        .position(|w| w == b"data")
-        .expect("data chunk");
-    let mut samples: Vec<i16> = wav[data_at + 8..]
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| i16::from_le_bytes(*pair))
-        .collect();
-    samples.resize(samples.len() + 24_000, 0);
-    samples.as_chunks::<FRAME_SAMPLES>().0.to_vec()
+    let path = store.fetch(&CLIP).await.expect("clip downloads");
+    let mut frames = Clip::from_wav(&path, Duration::from_mins(1))
+        .expect("readable")
+        .into_frames();
+    frames.extend(std::iter::repeat_n(
+        [0; FRAME_SAMPLES],
+        24_000 / FRAME_SAMPLES,
+    ));
+    frames
 }
 
 #[tokio::test]
 #[ignore = "needs the speech model files in THALVI_SPEECH_MODEL"]
 async fn the_clip_is_recognized_in_full_as_partials_that_grow_and_a_final() {
     let dir = PathBuf::from(std::env::var("THALVI_SPEECH_MODEL").expect("THALVI_SPEECH_MODEL"));
-    let model = Transducer::load(
-        &TransducerFiles {
-            encoder: dir.join("encoder.int8.onnx"),
-            decoder: dir.join("decoder.int8.onnx"),
-            joiner: dir.join("joiner.int8.onnx"),
-            tokens: dir.join("tokens.txt"),
-        },
-        &WordList::default(),
-    )
-    .expect("model loads");
+    let model = Transducer::load(&TransducerFiles::in_folder(&dir), &WordList::default())
+        .expect("model loads");
     let mut stream = model.stream();
     let mut events = Vec::new();
     for frame in clip_frames().await {
@@ -94,15 +85,7 @@ fn spoken(frames: &[Frame]) -> Vec<String> {
             .expect("frame is recognized")
         {
             if let RecognizerEvent::Final(text) = event {
-                finals.push(
-                    text.to_lowercase()
-                        .chars()
-                        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-                        .collect::<String>()
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                );
+                finals.push(words(&text).join(" "));
             }
         }
     }

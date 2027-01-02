@@ -354,7 +354,6 @@ async fn an_idle_tap_is_told_once_and_leaves_the_next_wake_capture_alone() {
     use thalvi_desktop::frame::FRAME_SAMPLES;
     use thalvi_desktop::hold::Refusal;
     use thalvi_desktop::recognizer::RecognizerEvent;
-    use thalvi_desktop::wake::WakeEvent;
 
     LocalSet::new()
         .run_until(async {
@@ -384,7 +383,7 @@ async fn an_idle_tap_is_told_once_and_leaves_the_next_wake_capture_alone() {
                 tokio::time::advance(Duration::from_secs(1)).await;
 
                 script.server.ready();
-                script.wake.fire(WakeEvent::Capture);
+                script.wake.fire();
                 let mut heard = [0_i16; FRAME_SAMPLES];
                 heard[1] = 1_500;
                 script.send_frame(&heard);
@@ -446,7 +445,6 @@ async fn a_final_cut_short_by_the_speech_server_says_so_in_the_done_notice() {
     use thalvi_desktop::capture::CaptureRoute;
     use thalvi_desktop::frame::FRAME_SAMPLES;
     use thalvi_desktop::recognizer::RecognizerEvent;
-    use thalvi_desktop::wake::WakeEvent;
 
     LocalSet::new()
         .run_until(async {
@@ -464,7 +462,7 @@ async fn a_final_cut_short_by_the_speech_server_says_so_in_the_done_notice() {
                 .await;
                 script.server.ready();
                 script.server.length_stop(cut_short);
-                script.wake.fire(WakeEvent::Capture);
+                script.wake.fire();
                 let mut heard = [0_i16; FRAME_SAMPLES];
                 heard[1] = 1_500;
                 script.send_frame(&heard);
@@ -507,7 +505,6 @@ async fn a_cut_short_final_after_the_microphone_fails_marks_the_notice_and_histo
     use thalvi_desktop::audio::AudioError;
     use thalvi_desktop::history::Outcome;
     use thalvi_desktop::recognizer::RecognizerEvent;
-    use thalvi_desktop::wake::WakeEvent;
 
     LocalSet::new()
         .run_until(async {
@@ -537,7 +534,7 @@ async fn a_cut_short_final_after_the_microphone_fails_marks_the_notice_and_histo
             script.server.ready();
             script.server.buffer_audio();
             script.server.length_stop(true);
-            script.wake.fire(WakeEvent::Capture);
+            script.wake.fire();
             let voice = super::fed::spoken_clip().into_frames();
             script.send_frame(&voice[0]);
             status_until(
@@ -670,9 +667,8 @@ async fn settled(script: &FedRun) {
 /// Starts a dictation by wake word and cancels it.
 async fn cancelled_capture(script: &mut FedRun, during: Vec<Control>) {
     use thalvi_desktop::frame::FRAME_SAMPLES;
-    use thalvi_desktop::wake::WakeEvent;
 
-    script.wake.fire(WakeEvent::Capture);
+    script.wake.fire();
     let mut heard = [0_i16; FRAME_SAMPLES];
     heard[1] = 1_500;
     script.send_frame(&heard);

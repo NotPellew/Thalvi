@@ -12,7 +12,6 @@ use thalvi_desktop::hold::{
 };
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::recognizer::FakeCall;
-use thalvi_desktop::wake::WakeEvent;
 use tokio::task::LocalSet;
 
 use super::*;
@@ -287,24 +286,12 @@ async fn cancelling_a_hold_from_outside_ends_it_cancelled_and_the_release_does_n
                 !task.is_finished(),
                 "never mind is dictated text during a hold"
             );
-            assert_eq!(
-                rig.state(),
-                EngineState::Capturing {
-                    committed: "draft words never mind".to_owned(),
-                    partial: None,
-                    notice: None,
-                }
-            );
+            assert_eq!(rig.state(), capturing("draft words never mind", None));
             rig.handle.cancel();
             settle().await;
             rig.release(2000).await;
             let (outcome, kept_listening) = finished(task).await;
-            assert_eq!(
-                outcome,
-                CaptureOutcome::Cancelled {
-                    dictated: Some("draft words never mind".to_owned())
-                }
-            );
+            assert_eq!(outcome, cancelled(Some("draft words never mind")));
             assert!(
                 kept_listening,
                 "neither the release nor the held key started a capture"
@@ -326,9 +313,7 @@ async fn spoken_endings_are_text_during_a_hold_and_act_after_the_wake_word() {
         (
             "{}",
             "fix the bug never mind",
-            CaptureOutcome::Cancelled {
-                dictated: Some("fix the bug".to_owned()),
-            },
+            cancelled(Some("fix the bug")),
         ),
         (
             "{}",
@@ -348,9 +333,7 @@ async fn spoken_endings_are_text_during_a_hold_and_act_after_the_wake_word() {
         (
             CUSTOM,
             "fix the bug forget it",
-            CaptureOutcome::Cancelled {
-                dictated: Some("fix the bug".to_owned()),
-            },
+            cancelled(Some("fix the bug")),
         ),
         (
             CUSTOM,
@@ -684,10 +667,7 @@ async fn a_hold_sends_what_is_said_over_its_start_cue() {
             settle().await;
             assert_eq!(tags(&rig.sent()), [5, 9]);
             rig.handle.cancel();
-            assert_eq!(
-                finished(task).await,
-                CaptureOutcome::Cancelled { dictated: None }
-            );
+            assert_eq!(finished(task).await, cancelled(None));
         })
         .await;
 }
@@ -734,7 +714,7 @@ async fn the_wake_word_starts_a_capture_only_with_wake_words_on_and_the_hold_key
                     );
                 hear(&rig, 1, 3).await;
                 if matches!(input, Wake | WakeThenHold) {
-                    rig.wake.fire(WakeEvent::Capture);
+                    rig.wake.fire();
                     hear(&rig, 4, 5).await;
                 }
                 if matches!(input, Hold | WakeThenHold) {
@@ -800,10 +780,7 @@ async fn a_hold_that_waited_to_be_told_from_a_chord_keeps_the_words_said_meanwhi
             settle().await;
             assert_eq!(tags(&rig.sent()), [3, 4, 5, 9]);
             rig.handle.cancel();
-            assert_eq!(
-                finished(task).await,
-                CaptureOutcome::Cancelled { dictated: None }
-            );
+            assert_eq!(finished(task).await, cancelled(None));
         })
         .await;
 }
@@ -831,10 +808,7 @@ async fn an_immediate_key_start_keeps_six_frames_of_pre_roll_heard_before_the_pr
                 settle().await;
                 assert_eq!(tags(&rig.sent()), [3, 4, 5, 6, 7, 8, 10, 11], "{mode:?}");
                 rig.handle.cancel();
-                assert_eq!(
-                    finished(task).await,
-                    CaptureOutcome::Cancelled { dictated: None }
-                );
+                assert_eq!(finished(task).await, cancelled(None));
             }
         })
         .await;
@@ -1045,12 +1019,7 @@ async fn presses_that_start_nothing_are_told_counted_and_left_to_the_caller() {
             settle().await;
             rig.finals("never mind").await;
             let (outcome, ignored) = finished(task).await;
-            assert_eq!(
-                outcome,
-                CaptureOutcome::Cancelled {
-                    dictated: Some("Hello".to_owned())
-                }
-            );
+            assert_eq!(outcome, cancelled(Some("Hello")));
             assert_eq!(
                 ignored,
                 [Refusal::Capturing, Refusal::Capturing],
@@ -1064,10 +1033,8 @@ async fn presses_that_start_nothing_are_told_counted_and_left_to_the_caller() {
                     Refusal::Capturing.notice()
                 ]
             );
-            let lines = read_lines(&dir.join("metrics.jsonl"));
-            let refused: Vec<(String, u64)> = lines
-                .iter()
-                .filter(|line| line["event"] == "desktop_hold_start")
+            let refused: Vec<(String, u64)> = wake_lines(&dir, "desktop_hold_start")
+                .into_iter()
                 .map(|line| {
                     assert_eq!(line["outcome"], "refused");
                     (

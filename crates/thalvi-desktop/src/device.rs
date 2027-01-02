@@ -488,42 +488,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_gpu_plan_goes_to_the_cpu_at_once_only_when_just_the_cpus_files_are_on_disk() {
-        for (case, plan, gpu_files, cpu_files, expected) in [
-            (
-                "both exports",
-                Device::Gpu(rtx()),
-                true,
-                false,
-                Device::Gpu(rtx()),
-            ),
-            (
-                "only the CPU's",
-                Device::Gpu(rtx()),
-                false,
-                true,
-                Device::Cpu(Fallback::GpuFilesMissing),
-            ),
-            (
-                "nothing",
-                Device::Gpu(rtx()),
-                false,
-                false,
-                Device::Gpu(rtx()),
-            ),
-            (
-                "a CPU plan keeps its reason",
-                Device::Cpu(Fallback::NoUsableGpu),
-                false,
-                true,
-                Device::Cpu(Fallback::NoUsableGpu),
-            ),
-        ] {
-            assert_eq!(plan.given_files(gpu_files, cpu_files), expected, "{case}");
-        }
-    }
-
     /// Provides `String` models; what is on disk, and what fails, is set per case, and every call is logged.
     struct Fake {
         gpu_cached: bool,

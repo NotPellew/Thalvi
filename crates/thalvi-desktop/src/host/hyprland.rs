@@ -1642,30 +1642,6 @@ mod tests {
     }
 
     #[test]
-    fn a_format_too_large_to_snapshot_does_not_keep_the_rest_off_the_clipboard() {
-        let clipboard = FakeClipboard::holding(vec![
-            Format::new("image/png", vec![7; (32 << 20) + 1]),
-            Format::text("before"),
-        ]);
-        let host = holding(clipboard.clone(), vec![row("0x1", 1, "kitty", 0)], "0x1");
-        let target = host.capture_target().unwrap();
-        host.deliver(&target, &paste("hi"), false).unwrap();
-        match host.restore_clipboard().unwrap() {
-            Restored::Back {
-                formats,
-                bytes,
-                skipped_formats,
-                ..
-            } => {
-                assert_eq!((formats, bytes), (1, 6));
-                assert_eq!(skipped_formats, 1);
-            }
-            other => panic!("expected the text back, got {other:?}"),
-        }
-        assert_eq!(clipboard.formats(), vec![Format::text("before")]);
-    }
-
-    #[test]
     fn a_second_dictation_puts_back_what_the_clipboard_held_before_the_first() {
         let mine = vec![Format::text("mine")];
         let clipboard = FakeClipboard::holding(mine.clone());

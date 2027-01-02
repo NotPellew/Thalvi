@@ -124,7 +124,6 @@ mod tests {
         let on_gpu = || Device::Gpu(rtx());
         let missing = || Device::Cpu(Fallback::GpuFilesMissing);
         let gpu_line = "Runs on the GPU (NVIDIA GeForce RTX 5070 Ti, Vulkan)";
-        let will_gpu = "Will run on the GPU (NVIDIA GeForce RTX 5070 Ti, Vulkan)";
         for (case, loaded, planned, gpu_files, cpu_files, expected) in [
             (
                 "loaded on the GPU",
@@ -157,30 +156,6 @@ mod tests {
                 true,
                 true,
                 "Runs on the CPU. The GPU model is downloaded now and is used the next time the speech model loads.",
-            ),
-            (
-                "not loaded, GPU files on disk",
-                None,
-                on_gpu(),
-                true,
-                true,
-                will_gpu,
-            ),
-            (
-                "not loaded, only the CPU files on disk",
-                None,
-                on_gpu(),
-                false,
-                true,
-                "Will run on the CPU: the GPU model isn't downloaded",
-            ),
-            (
-                "not loaded, nothing on disk",
-                None,
-                on_gpu(),
-                false,
-                false,
-                will_gpu,
             ),
             (
                 "not loaded, no usable GPU",

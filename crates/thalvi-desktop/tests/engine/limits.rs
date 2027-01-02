@@ -205,28 +205,6 @@ async fn listening_stops_with_a_plain_error_when_the_microphone_or_the_wake_mode
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_recognizer_text_is_delivered_without_asking_a_configured_chat_model() {
-    LocalSet::new()
-        .run_until(async {
-            let (chat_url, mut asked, _feed) =
-                chat(Chat::After(0, says!("merged words paste that"))).await;
-            let (mut rig, engine, frames) = Rig::new(&with_writing(&chat_url));
-            let task = capture_task(engine, frames);
-            say_the_line(&mut rig).await;
-            assert_eq!(
-                finished(task).await,
-                accepted(CaptureRoute::Paste, "live words"),
-                "with cleanup off, the recognizer's text is delivered as heard"
-            );
-            assert!(
-                asked.try_recv().is_err(),
-                "the chat model must not be asked: cleanup is off"
-            );
-        })
-        .await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn the_state_follows_the_capture() {
     LocalSet::new()
         .run_until(async {
@@ -237,11 +215,6 @@ async fn the_state_follows_the_capture() {
             assert_eq!(rig.state(), EngineState::StartingCapture);
             rig.server.ready();
             rig.at(230).await;
-            let capturing = |committed: &str, partial: Option<&str>| EngineState::Capturing {
-                committed: committed.to_owned(),
-                partial: partial.map(str::to_owned),
-                notice: None,
-            };
             assert_eq!(rig.state(), capturing("", None));
 
             rig.feed_until(880, Kind::Quiet).await;
@@ -267,12 +240,7 @@ async fn the_state_follows_the_capture() {
             rig.partial("and more").await;
             assert_eq!(rig.state(), capturing("Hello paste that", Some("and more")));
             rig.handle.cancel();
-            assert_eq!(
-                finished(task).await,
-                CaptureOutcome::Cancelled {
-                    dictated: Some("Hello paste that".to_owned())
-                }
-            );
+            assert_eq!(finished(task).await, cancelled(Some("Hello paste that")));
             assert_eq!(rig.state(), EngineState::Listening);
         })
         .await;

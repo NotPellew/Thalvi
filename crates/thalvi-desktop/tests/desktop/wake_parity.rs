@@ -9,7 +9,7 @@ use serde::Deserialize;
 use thalvi_desktop::engine::WakeDetector;
 use thalvi_desktop::frame::{FRAME_SAMPLES, Frame};
 use thalvi_desktop::models::{Asset, ModelKind, ModelStore};
-use thalvi_desktop::wake::{WakeConfig, WakeEngine, WakeEvent, WakeFrame};
+use thalvi_desktop::wake::{WakeConfig, WakeEngine, WakeFrame};
 
 /// Largest accepted absolute difference between a Rust and a Python score (scores are 0 to 1).
 const TOLERANCE: f32 = 1e-4;
@@ -165,8 +165,12 @@ async fn dictation_scores_match_openwakeword_for_catalog_and_path_heads() {
 #[tokio::test]
 async fn the_desktop_only_wakes_for_its_selected_dictation_head() {
     let input = clip_frames().await;
-    let events = |frames: Vec<WakeFrame>| -> Vec<WakeEvent> {
-        frames.into_iter().filter_map(|f| f.event).collect()
+    let events = |frames: Vec<WakeFrame>| -> Vec<usize> {
+        frames
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, f)| f.event.then_some(i))
+            .collect()
     };
 
     let mut default = engine("{}").await;
@@ -179,7 +183,7 @@ async fn the_desktop_only_wakes_for_its_selected_dictation_head() {
     let mut mycroft = engine(r#"{"capture":{"model":"hey_mycroft"}}"#).await;
     let capture = events(run(&mut mycroft, &input, &[]));
     assert!(
-        !capture.is_empty() && capture.iter().all(|e| *e == WakeEvent::Capture),
+        !capture.is_empty(),
         "the same clip should wake the capture route when hey_mycroft is the capture head, got {capture:?}"
     );
 }
@@ -188,25 +192,22 @@ async fn the_desktop_only_wakes_for_its_selected_dictation_head() {
 async fn only_the_dictation_threshold_controls_wakes() {
     // hey_mycroft peaks at 0.528 on this signal, at frame 51 (see the reference fixture).
     let input = formula_frames(80);
-    let woken = |frames: Vec<WakeFrame>| -> Vec<(usize, WakeEvent)> {
+    let woken = |frames: Vec<WakeFrame>| -> Vec<usize> {
         frames
             .iter()
             .enumerate()
-            .filter_map(|(i, f)| f.event.map(|e| (i, e)))
+            .filter_map(|(i, f)| f.event.then_some(i))
             .collect()
     };
 
     let mut default = engine("{}").await;
-    assert_eq!(woken(run(&mut default, &input, &[40])), []);
+    assert_eq!(woken(run(&mut default, &input, &[40])), [] as [usize; 0]);
 
     let mut at_half = engine(r#"{"capture":{"model":"hey_mycroft","threshold":0.5}}"#).await;
-    assert_eq!(
-        woken(run(&mut at_half, &input, &[40])),
-        [(51, WakeEvent::Capture)]
-    );
+    assert_eq!(woken(run(&mut at_half, &input, &[40])), [51]);
 
     let mut at_sixty = engine(r#"{"capture":{"model":"hey_mycroft","threshold":0.6}}"#).await;
-    assert_eq!(woken(run(&mut at_sixty, &input, &[40])), []);
+    assert_eq!(woken(run(&mut at_sixty, &input, &[40])), [] as [usize; 0]);
 }
 
 #[tokio::test]
