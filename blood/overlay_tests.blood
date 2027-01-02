@@ -187,6 +187,34 @@ test "a new look shows while a dictation goes on" {
     }
 }
 
+test "the cancel button shows only while there is something to cancel, and where the desktop takes clicks" {
+    provide { std.sys.Host } {
+        let o = Overlay.new()
+        o.paint = .Some(Paint.new(150)?)
+        let cases: Vec<(Stage, bool)> = [
+            (.Listening, true), (.Recording, true), (.Finishing, true), (.Working(.Writing), true), (.Pending("SUBMIT IN 2 s"), true)
+            (.Working(.Asking), false), (.Done("Pasted"), false), (.Failed("It broke."), false), (.Picking { rows: [], selected: 0 }, false)
+        ]
+        for look in ["plain", "neon", "holo", "gunmetal"] {
+            read_settings(mut o, "{\"look\": \"$look\"}")?
+            for (stage, cancellable) in cases {
+                o.stage = stage.clone()
+                o.clickable = false
+                std.test.assert_eq("$look ${stage.label()}: without clicks", draw_picture(mut o, Transcript {}) is .Some(_), false)
+                o.clickable = true
+                let button = draw_picture(mut o, Transcript {})
+                std.test.assert_eq("$look ${stage.label()}", button is .Some(_), cancellable)
+                let .Some(area) = button else { continue }
+                let place = area.pixels(1.5)
+                // It lies on the pill or the panel, whose corners it does not reach.
+                for (x, y) in [(place[0], place[1]), (place[0] + place[2] - 1, place[1] + place[3] - 1)] {
+                    std.test.assert_eq("$look ${stage.label()} at $x, $y", color_at(o, x.to_u64(), y.to_u64()) != 0, true)
+                }
+            }
+        }
+    }
+}
+
 test "the countdown's bar follows the seconds it names" {
     // (says, ms since it started, the pause, percent left)
     let cases: Vec<(str, u64, u64, u64)> = [

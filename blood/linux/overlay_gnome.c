@@ -1,5 +1,5 @@
 // The overlay's window on GNOME: one of XWayland that GNOME does not manage, so it stays on top, never gets the focus and is
-// only there while something is shown. Clicks pass through it.
+// only there while something is shown. Clicks pass through it, except on its button.
 #include "desktop.h"
 #include "gnome.h"
 #include <stdio.h>
@@ -14,6 +14,11 @@ enum { WIDTH = 460, HEIGHT = 200 };
 enum { STRIP_BYTES = 200000 };
 enum { MIN_DPI = 48, USUAL_DPI = 96 };
 
+typedef struct {
+    int16_t x, y;
+    uint16_t width, height;
+} area_t;
+
 static struct {
     xcb_connection_t *x;
     const xcb_screen_t *screen;
@@ -21,6 +26,8 @@ static struct {
     xcb_gcontext_t gc;
     uint8_t *picture;  // Premultiplied BGRA, `width` x `height` pixels.
     uint32_t width, height;
+    area_t button;  // In the picture's pixels. Without a width there is none.
+    bool clicked;
 } way;
 
 static void disconnect(void) {
@@ -31,11 +38,6 @@ static void disconnect(void) {
 }
 
 // --- Two requests of extensions whose libraries are not worth another dependency.
-
-typedef struct {
-    int16_t x, y;
-    uint16_t width, height;
-} area_t;
 
 // The primary monitor in pixels.
 static bool primary_monitor(area_t *out) {
@@ -75,8 +77,8 @@ static bool primary_monitor(area_t *out) {
     return found;
 }
 
-// Lets clicks through to the window below.
-static void pass_clicks(void) {
+// Takes the clicks on `button` and lets the others through to the window below.
+static void take_clicks(area_t button) {
     static xcb_extension_t SHAPE = {.name = "SHAPE"};
     static const xcb_protocol_request_t RECTANGLES = {.count = 2, .ext = &SHAPE, .opcode = 1, .isvoid = 1};
     enum { SET = 0, INPUT = 2 };
@@ -86,8 +88,10 @@ static void pass_clicks(void) {
         uint8_t operation, kind, ordering, unused;
         uint32_t window;
         int16_t x, y;
-    } request = {.operation = SET, .kind = INPUT, .window = way.window};
-    struct iovec parts[4] = {[2] = {.iov_base = &request, .iov_len = sizeof request}, [3] = {}};
+        area_t area;
+    } request = {.operation = SET, .kind = INPUT, .window = way.window, .area = button};
+    const size_t length = button.width ? sizeof request : sizeof request - sizeof request.area;
+    struct iovec parts[4] = {[2] = {.iov_base = &request, .iov_len = length}, [3] = {}};
     xcb_send_request(way.x, 0, parts + 2, &RECTANGLES);
 }
 
@@ -142,11 +146,11 @@ static bool open_window(void) {
     if (visual == 0) return false;
     xcb_colormap_t colors = xcb_generate_id(way.x);
     xcb_create_colormap(way.x, XCB_COLORMAP_ALLOC_NONE, colors, way.screen->root, visual);
-    const uint32_t values[] = {0, 0, true, colors};
+    const uint32_t values[] = {0, 0, true, XCB_EVENT_MASK_BUTTON_PRESS, colors};
     way.window = xcb_generate_id(way.x);
     xcb_create_window(way.x, 32, way.window, way.screen->root, 0, 0, WIDTH, HEIGHT, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, visual,
-        XCB_CW_BACK_PIXEL | XCB_CW_BORDER_PIXEL | XCB_CW_OVERRIDE_REDIRECT | XCB_CW_COLORMAP, values);
-    pass_clicks();
+        XCB_CW_BACK_PIXEL | XCB_CW_BORDER_PIXEL | XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK | XCB_CW_COLORMAP, values);
+    take_clicks((area_t){});
     static const char NAME[] = "Thalvi overlay";
     const xcb_atom_t kind = x11_atom(way.x, "_NET_WM_WINDOW_TYPE_NOTIFICATION");
     xcb_change_property(way.x, XCB_PROP_MODE_REPLACE, way.window, x11_atom(way.x, "_NET_WM_WINDOW_TYPE"), XCB_ATOM_ATOM, 32, 1, &kind);
@@ -209,12 +213,35 @@ int32_t gnome_overlay_show(uint32_t w, uint32_t h, const uint8_t *rgba, size_t l
 void gnome_overlay_catch_up(void) {
     if (!way.x) return;
     // Errors of requests arrive here too, and none of them can be helped.
-    for (xcb_generic_event_t *event; (event = xcb_poll_for_event(way.x));) free(event);
+    for (xcb_generic_event_t *event; (event = xcb_poll_for_event(way.x));) {
+        if ((event->response_type & 0x7F) == XCB_BUTTON_PRESS && event->pad0 == XCB_BUTTON_INDEX_1) way.clicked = true;
+        free(event);
+    }
     if (xcb_connection_has_error(way.x)) disconnect();
+}
+
+int32_t gnome_overlay_clickable(void) {
+    return 1;
+}
+
+void gnome_overlay_button(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    const area_t button = {(int16_t)x, (int16_t)y, (uint16_t)w, (uint16_t)h};
+    if (!way.x || memcmp(&button, &way.button, sizeof button) == 0) return;
+    way.button = button;
+    if (w == 0) way.clicked = false;
+    take_clicks(button);
+}
+
+int32_t gnome_overlay_clicked(void) {
+    gnome_overlay_catch_up();
+    const bool clicked = way.clicked;
+    way.clicked = false;
+    return clicked;
 }
 
 void gnome_overlay_hide(void) {
     if (!way.x) return;
+    gnome_overlay_button(0, 0, 0, 0);
     xcb_unmap_window(way.x, way.window);
     xcb_flush(way.x);
 }

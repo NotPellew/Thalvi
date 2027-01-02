@@ -198,7 +198,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 - A proxy from `HTTPS_PROXY` and the like, for speech servers, chat servers and downloads.
 - The settings `desktop_control` and `control_key`: Blood has no Control key, and refuses `control-toggle`.
 - Hold keys on GNOME.
-- What a screen reader says about a dictation, and the overlay's Cancel button: clicks pass through.
+- What a screen reader says about a dictation.
 - The report of the last error, in the tray and as `copy-error`, which is refused.
 - `thalvi watch`, the live view in a terminal.
 - In the recordings: the device's part of a sound's delay and the stage at which a microphone failed (both `null`); and the metrics `desktop_interrupted_wait`, `desktop_word_list` and `desktop_update`,

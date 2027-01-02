@@ -1,5 +1,5 @@
-// The overlay's window: on top of everything, never focused, and clicks pass through it. Every call
-// comes from one thread.
+// The overlay's window: on top of everything and never focused. Clicks pass through it unless it has a button; then
+// they pass only where nothing is drawn. Every call comes from one thread.
 #include <windows.h>
 #include <shellscalingapi.h>
 #include <stdint.h>
@@ -11,12 +11,25 @@ static struct {
     uint8_t *pixels;  // Premultiplied BGRA, top row first.
     SIZE size;
     RECT area;  // Of the monitor in use, without the taskbar.
+    RECT button;  // In the picture's pixels; empty when there is none.
+    bool clicked;
     bool visible;
 } overlay;
 
+static LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM word, LPARAM place) {
+    if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (message == WM_LBUTTONDOWN) {
+        const POINT at = {(short)LOWORD(place), (short)HIWORD(place)};
+        if (PtInRect(&overlay.button, at)) overlay.clicked = true;
+        return 0;
+    }
+    return DefWindowProcW(window, message, word, place);
+}
+
 static bool create_window(void) {
     const WNDCLASSW class = {
-        .lpfnWndProc = DefWindowProcW, .hInstance = GetModuleHandleW(nullptr), .lpszClassName = L"ThalviBloodOverlay"};
+        .lpfnWndProc = on_message, .hInstance = GetModuleHandleW(nullptr), .hCursor = LoadCursorW(nullptr, IDC_ARROW),
+        .lpszClassName = L"ThalviBloodOverlay"};
     RegisterClassW(&class);
     overlay.dc = CreateCompatibleDC(nullptr);
     overlay.window = CreateWindowExW(
@@ -55,6 +68,12 @@ static bool resize(LONG width, LONG height) {
     return true;
 }
 
+// Windows calls a window hung when nobody reads its messages.
+static void read_messages(void) {
+    MSG message;
+    while (PeekMessageW(&message, overlay.window, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+}
+
 // Shows premultiplied RGBA pixels at the top of the monitor `thalvi_overlay_place` picked. Negative on failure.
 int32_t thalvi_overlay_show(uint32_t width, uint32_t height, const uint8_t *rgba, size_t length) {
     if (!overlay.window || length != (size_t)width * height * 4 || !resize((LONG)width, (LONG)height)) return -1;
@@ -73,9 +92,7 @@ int32_t thalvi_overlay_show(uint32_t width, uint32_t height, const uint8_t *rgba
         overlay.visible = SetWindowPos(overlay.window, HWND_TOPMOST, 0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
     }
-    // Windows calls a window hung when nobody reads its messages.
-    MSG message;
-    while (PeekMessageW(&message, overlay.window, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+    read_messages();
     return overlay.visible ? 0 : -1;
 }
 
@@ -86,7 +103,28 @@ int32_t thalvi_overlay_dark(void) {
     return light == 0;
 }
 
+int32_t thalvi_overlay_clickable(void) { return 1; }
+
+void thalvi_overlay_button(uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
+    if (!overlay.window) return;
+    const bool had = !IsRectEmpty(&overlay.button);
+    overlay.button = (RECT){(LONG)x, (LONG)y, (LONG)(x + width), (LONG)(y + height)};
+    const bool has = !IsRectEmpty(&overlay.button);
+    if (!has) overlay.clicked = false;
+    if (has == had) return;
+    const LONG_PTR style = GetWindowLongPtrW(overlay.window, GWL_EXSTYLE);
+    SetWindowLongPtrW(overlay.window, GWL_EXSTYLE, has ? style & ~(LONG_PTR)WS_EX_TRANSPARENT : style | WS_EX_TRANSPARENT);
+}
+
+int32_t thalvi_overlay_clicked(void) {
+    if (overlay.window) read_messages();
+    const bool clicked = overlay.clicked;
+    overlay.clicked = false;
+    return clicked;
+}
+
 void thalvi_overlay_hide(void) {
     if (overlay.window) ShowWindow(overlay.window, SW_HIDE);
+    thalvi_overlay_button(0, 0, 0, 0);
     overlay.visible = false;
 }

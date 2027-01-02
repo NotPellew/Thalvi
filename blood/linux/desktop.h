@@ -29,6 +29,9 @@
     CALL(uint32_t, overlay_place, (void), ()) \
     CALL(int32_t, overlay_show, (uint32_t w, uint32_t h, const uint8_t *rgba, size_t length), (w, h, rgba, length)) \
     CALL(void, overlay_hide, (void), ()) \
+    CALL(int32_t, overlay_clickable, (void), ()) \
+    CALL(void, overlay_button, (uint32_t x, uint32_t y, uint32_t w, uint32_t h), (x, y, w, h)) \
+    CALL(int32_t, overlay_clicked, (void), ()) \
     CALL(void, screen_watch, (void), ()) \
     CALL(void, field_listen, (int32_t on), (on)) \
     CALL(void, field_arm, (uint64_t window), (window)) \

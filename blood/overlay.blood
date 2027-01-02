@@ -5,12 +5,18 @@ namespace thalvi
 pub extern service OverlaySys {
     /// Picks the monitor in use and returns its scale in percent, or 0 when it cannot show an overlay.
     fn overlay_place() -> u32 = "thalvi_overlay_place"
-    /// Shows premultiplied RGBA pixels at the top of that monitor, without taking focus or clicks.
+    /// Shows premultiplied RGBA pixels at the top of that monitor, without taking focus.
     /// Negative when that failed.
     fn overlay_show(width: u32, height: u32, pixels: [u8]) -> i32 = "thalvi_overlay_show"
     /// Whether the system uses dark colours: 1 or 0. It is asked twice a second, so it must answer at once.
     fn overlay_dark() -> i32 = "thalvi_overlay_dark"
     fn overlay_hide() = "thalvi_overlay_hide"
+    /// Whether the overlay can have a button here: 1 or 0.
+    fn overlay_clickable() -> i32 = "thalvi_overlay_clickable"
+    /// Where the picture's button is, in its pixels. Without a width there is none, and clicks go through the overlay.
+    fn overlay_button(x: u32, y: u32, width: u32, height: u32) = "thalvi_overlay_button"
+    /// 1 when the button was clicked since the last call, else 0.
+    fn overlay_clicked() -> i32 = "thalvi_overlay_clicked"
 }
 
 priv const FRAME_MS: u64 = 16
@@ -116,6 +122,8 @@ pub struct Overlay {
     pub stage: Stage
     /// What the user is to see once the screen is unlocked.
     pub later: Option<Stage>
+    /// Whether this desktop hands on clicks on the cancel button.
+    priv clickable: bool
     priv visible: bool
     /// Whether showing it failed the last time.
     priv failed: bool
@@ -148,6 +156,7 @@ pub fn Overlay.new() -> Overlay needs { std.sys.Fs } {
         endings: .None
         stage: .Done("")
         later: .None
+        clickable: false
         visible: false
         failed: false
         tray: Tray {}
@@ -191,6 +200,7 @@ pub fn Overlay.follow_system(mut o: Overlay) needs { OverlaySys } { o.system_dar
 priv fn Overlay.place(mut o: Overlay, wanted: bool) needs { OverlaySys } {
     let percent = if wanted { OverlaySys.overlay_place() } else { 0 }
     let fits = o.paint is .Some(p) && p.scale == percent.to_f64() / 100.0
+    o.clickable = wanted && OverlaySys.overlay_clickable() != 0
     if percent == 0 { o.paint = .None } else if !fits {
         o.paint = try { .Some(Paint.new(percent)?) } catch { _ => .None }
     }
@@ -243,7 +253,7 @@ pub fn Overlay.note(mut o: Overlay, move stage: Stage, transcript: Transcript) n
 pub fn Overlay.hear(mut o: Overlay, samples: [f32]) { o.ripple.hear(samples) }
 
 /// Draws the next frame when it is due.
-pub fn Overlay.tick(mut o: Overlay, transcript: Transcript) needs { OverlaySys, TraySys, std.sys.Fs, std.sys.Clock } {
+pub fn Overlay.tick(mut o: Overlay, transcript: Transcript) needs { OverlaySys, TraySys, Control, std.sys.Fs, std.sys.Clock } {
     let waited = since_ms(o.drawn)
     if !o.visible || waited < FRAME_MS { return }
     o.ripple.step(waited.to_f64())
@@ -313,10 +323,12 @@ priv fn share_left(text: str, passed: u64, pause: u64) -> f64 {
     unit(known.to_f64() / pause.to_f64())
 }
 
-priv fn Overlay.draw_look(o: Overlay, mut p: Paint, view: View) {
+/// Returns where the cancel button is, if there is one.
+priv fn Overlay.draw_look(o: Overlay, mut p: Paint, view: View) -> Option<Area> {
     if view.stage is .Picking { rows, selected } {
         if o.sheet is .Some(sheet) { draw_module_list(mut p, o.fonts, rows, selected, sheet) }
             else { draw_pill_list(mut p, o.fonts, rows, selected, PillColors.of(o.skin.look, o.is_dark())) }
+        .None
     } else if o.panel is .Some(panel) {
         draw_module(mut p, o.fonts, view, o.words, panel)
     } else {
@@ -326,17 +338,21 @@ priv fn Overlay.draw_look(o: Overlay, mut p: Paint, view: View) {
 
 priv fn Overlay.is_dark(o: Overlay) -> bool { match o.skin.scheme { .System => o.system_dark, .Light => false, .Dark => true } }
 
-priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys, TraySys, std.sys.Fs, std.sys.Clock } {
-    draw_picture(mut o, transcript)
+/// A click on the cancel button cancels like a key of another program.
+priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys, TraySys, Control, std.sys.Fs, std.sys.Clock } {
+    if o.visible && OverlaySys.overlay_clicked() != 0 && is_busy(o.stage.phase()) { Control.press(.Of(.Cancel), true) }
+    let button = draw_picture(mut o, transcript)
     let .Some(p) = o.paint.take() else { return }
+    let place = (button ?? Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }).pixels(p.scale)
+    OverlaySys.overlay_button(place[0], place[1], place[2], place[3])
     o.visible = OverlaySys.overlay_show(p.canvas.width.to_u32(), p.canvas.height.to_u32(), p.canvas.pixels) >= 0
     o.paint = .Some(move p)
 }
 
-/// Draws the picture without showing it.
-priv fn draw_picture(mut o: Overlay, transcript: Transcript) needs { std.sys.Fs, std.sys.Clock } {
+/// Draws the picture without showing it, and returns where its cancel button is.
+priv fn draw_picture(mut o: Overlay, transcript: Transcript) -> Option<Area> needs { std.sys.Fs, std.sys.Clock } {
     o.dress()
-    let .Some(p) = o.paint.take() else { return }
+    let .Some(p) = o.paint.take() else { return .None }
     if o.stage is .Picking { rows, .. } {
         for row in rows { o.fonts.fetch(row.text) }
         let fits = o.sheet is .Some(sheet) && sheet.look == o.skin.look && sheet.scale == p.scale && sheet.rows == rows.len()
@@ -358,7 +374,9 @@ priv fn draw_picture(mut o: Overlay, transcript: Transcript) needs { std.sys.Fs,
         seconds: std.sys.Clock.now().to_f64() / 1_000_000_000.0
         caret: listens && since_ms(o.changed) / CARET_MS % 2 == 0
         left: o.left()
+        cancellable: o.clickable && is_busy(o.stage.phase())
     }
-    o.draw_look(mut p, view)
+    let button = o.draw_look(mut p, view)
     o.paint = .Some(move p)
+    button
 }

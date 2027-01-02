@@ -13,6 +13,8 @@ pub struct View {
     caret: bool
     /// How much of a countdown is left, 0 to 1.
     left: f64
+    /// Whether there is a button that cancels.
+    cancellable: bool
 }
 
 priv const PILL_TOP: f64 = 26.0
@@ -25,6 +27,7 @@ priv const MARKS_HEIGHT: f64 = 22.0
 priv const MARKS_WIDTH: f64 = 71.0
 priv const PART_GAP: f64 = 10.0
 priv const DOT_SIZE: f64 = 10.0
+priv const CANCEL_SIZE: f64 = 20.0
 priv const BARS: u64 = 9
 priv const BAR_WIDTH: f64 = 3.0
 priv const BAR_REST: f64 = 4.0
@@ -39,16 +42,24 @@ priv const COUNTDOWN_GAP: f64 = 8.0
 priv const COUNTDOWN_HEIGHT: f64 = 4.0
 
 priv const LABEL: Face = Face { typeface: .Label, size: 11.0, line: 14.0, tracking: 1.32 }
+priv const CANCEL: Face = Face { typeface: .Words, size: 16.0, line: 20.0 }
 pub const MESSAGE: Face = Face { typeface: .Message, size: 13.0, line: 17.0 }
 pub const DRAFT: Face = Face { typeface: .Words, size: 13.0, line: 18.85 }
 
-pub fn draw_pill(mut p: Paint, fonts: Fonts, view: View, words: Laid, colors: PillColors) {
+/// Draws the button's sign in the middle of `a`.
+pub fn Paint.cancel_sign(mut p: Paint, fonts: Fonts, face: Face, a: Area, color: svg.Rgba8) {
+    let sign = fonts.letters(face, "×")
+    p.text(fonts, face, sign, a.x + (a.w - width_of(sign)) / 2.0, a.y + (a.h - face.line) / 2.0, color)
+}
+
+/// Returns where the cancel button is, if there is one.
+pub fn draw_pill(mut p: Paint, fonts: Fonts, view: View, words: Laid, colors: PillColors) -> Option<Area> {
     let tone = view.stage.tone()
     let live = view.stage.is_live()
     let text = view.stage.label()
     let (ink, border) = colors.tone(tone)
     let marks = if live { MARKS_WIDTH + PART_GAP } else { 0.0 }
-    let around = 2.0 * EDGE + PILL_LEFT + PILL_RIGHT + marks
+    let around = 2.0 * EDGE + PILL_LEFT + PILL_RIGHT + marks + (if view.cancellable { PART_GAP + CANCEL_SIZE } else { 0.0 })
     let room = WIDTH - 2.0 * PILL_SIDE - around
     // The label while something goes on is one line; a result wraps.
     let face = if live { LABEL } else { MESSAGE }
@@ -68,6 +79,10 @@ pub fn draw_pill(mut p: Paint, fonts: Fonts, view: View, words: Laid, colors: Pi
     }
     p.fill(ink, 1.0)
     if view.has_words { p.card(fonts, view, words, colors, pill.y + pill.h + CARD_GAP) }
+    if !view.cancellable { return .None }
+    let button = Area { x: pill.x + pill.w - EDGE - PILL_RIGHT - CANCEL_SIZE, y: middle - CANCEL_SIZE / 2.0, w: CANCEL_SIZE, h: CANCEL_SIZE }
+    p.cancel_sign(fonts, CANCEL, button, colors.muted)
+    .Some(button)
 }
 
 /// A box with its shadow and border.
