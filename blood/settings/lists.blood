@@ -407,7 +407,7 @@ priv const EUROPE: str = "Bulgarian, Croatian, Czech, Danish, Dutch, English, Es
 
 priv fn models() -> Vec<Model> {
     [
-        Model { id: TINY, title: "TinyASR", languages: "English, German", about: "From Telegram: by far the smallest and the lightest on the CPU, with punctuation and capitals. Text may change while you speak. It finds out by itself whether you speak English or German, one language for each dictation. The default. Only Thalvi in Blood has it: the released Thalvi goes on with a model of its own, and what you choose there does not change this. Needs a processor with AVX. Languages: English, German. License: Apache-2.0." },
+        Model { id: TINY, title: "TinyASR", languages: "over 70 languages", about: "From Telegram: by far the smallest and the lightest on the CPU, with punctuation and capitals. Text may change while you speak. It finds out by itself which of the languages above you speak, one for each dictation. Without a choice those are English and the language of your system. The default. Only Thalvi in Blood has it: the released Thalvi goes on with a model of its own, and what you choose there does not change this. Needs a processor with AVX. License: Apache-2.0." },
         Model { id: "nemotron_160ms", title: "Nemotron Streaming", languages: "English", about: "From NVIDIA: light on the CPU. Mostly without punctuation. Languages: English. License: NVIDIA Open Model License." },
         Model { id: "unified_160ms", title: "Nemotron Unified", languages: "25 languages", about: "From NVIDIA: fewest word errors in our tests, with punctuation and capitals. It reads the last six seconds again every 160 ms, so it runs on a discrete GPU, and otherwise needs a fast CPU. Text appears about half a second later. Exported by Thalvi. Languages: $EUROPE. License: OpenMDW-1.1." },
         Model { id: "parakeet_tdt_v3", title: "Parakeet TDT v3", languages: "25 languages", about: "From NVIDIA: light on the CPU, with punctuation and capitals. Text may change while you speak and settles when you pause. More word errors than Nemotron Unified in German and Spanish. Languages: $EUROPE. License: CC BY 4.0." },
@@ -523,6 +523,7 @@ priv fn on_device(s: App, mut v: ui.View<Msg>, f: Frame, id: str, name: str, mod
     }
     paragraph(mut v, "place", if own { "Your own model folder: $model · audio stays here" } else { "Audio stays here." }, f.p.muted, font(f.small, ui.FACE_REGULAR))
     if !own && !shows { runs_on(s, mut v, f, model) }
+    if model == TINY && !shows { languages(s, mut v, f, w) }
     if s.live.doubted.lookup(id) is .Some(slow) && !shows { slow_question(s, mut v, f, id, slow) }
     else if !own { speech_download(s, mut v, f, id, model, wanted, w) }
     if known is .Some(about) && !shows {

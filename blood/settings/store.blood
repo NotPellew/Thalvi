@@ -167,7 +167,7 @@ pub fn Store.apply(mut s: Store, edits: Vec<Edit>) needs { std.sys.Fs, Secrets }
 }
 
 /// Saves Blood's own choices when they changed.
-priv fn Store.keep_own(mut s: Store, own: std.json.Value) needs { std.sys.Fs } fails { Refused } {
+pub fn Store.keep_own(mut s: Store, own: std.json.Value) needs { std.sys.Fs } fails { Refused } {
     if own.encode() != s.own.encode() {
         let text = own.encode()
         try {

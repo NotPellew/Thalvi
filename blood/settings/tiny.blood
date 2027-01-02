@@ -5,6 +5,8 @@ namespace thalvi_settings
 pub const TINY: str = "tinyasr"
 /// Whether that is only the default, whose model has not come yet.
 priv const AWAITED: str = "tinyasr_awaited"
+/// The keys of the languages it hears.
+priv const TINY_LANGUAGES: str = "tinyasr_languages"
 
 pub fn own_path(desktop_path: str) -> str { std.path.join(std.path.parent(desktop_path) ?? "", "blood.json") }
 
@@ -49,5 +51,107 @@ pub fn without_tiny(root: std.json.Value, before: std.json.Value, own: std.json.
     let kept = if chosen.len() > 0 { edited(own, set_to([TINY], .List { items: move chosen })) } else { edited(edited(own, removal([TINY])), removal([AWAITED])) }
     // The default went into the file with another setting. Blood fetches its model, or finds it there.
     if (lookup(before, at("stt.entries")) ?? .Null) is .Null && lookup(own, [TINY]) is .None && lookup(kept, [TINY]) is .Some(_) { kept = edited(kept, set_to([AWAITED], known_json("true"))) }
+    // Without this, Blood would take it for a choice from before there were languages to choose, when TinyASR heard English and German.
+    if items_at(own, [TINY]).len() == 0 && items_at(kept, [TINY]).len() > 0 && lookup(own, [TINY_LANGUAGES]) is .None { kept = edited(kept, set_to([TINY_LANGUAGES], texts_value([]))) }
     (out, kept)
+}
+
+/// A language that TinyASR can hear, as the helper told it.
+priv struct Spoken { key: str, name: str, group: str, shown: bool }
+
+priv fn App.spoken(s: App) -> Vec<Spoken> {
+    let out: Vec<Spoken> = []
+    for l in items_at(s.live.languages, ["all"]) { out.push(Spoken { key: text_at(l, ["key"], ""), name: text_at(l, ["name"], ""), group: text_at(l, ["group"], ""), shown: flag_at(l, ["shown"], true) }) }
+    out
+}
+
+priv fn group_of(all: [Spoken], key: str) -> str {
+    for l in all { if l.key == key { return l.group.clone() } }
+    key.clone()
+}
+
+/// The keys of those it is set to hear: what was chosen, or what the helper says is heard without a choice.
+priv fn App.hears(s: App) -> Vec<str> {
+    let chosen = texts_at(s.store.own, [TINY_LANGUAGES])
+    if chosen.is_empty() { texts_at(s.live.news, ["hears"]) } else { chosen }
+}
+
+/// Adds the language `key` in place of one that TinyASR cannot tell from it, or removes it when it is there.
+pub fn App.change_language(mut s: App, key: str) needs { std.sys.Fs, Helper, Secrets } {
+    let all = s.spoken()
+    // A running Thalvi writes there too.
+    let _ = s.store.reload()
+    let before = s.hears()
+    let next: Vec<str> = []
+    for k in before { if k != key { next.push(if group_of(all, k) == group_of(all, key) { key.clone() } else { k.clone() }) } }
+    if !before.contains(key) && !next.contains(key) { next.push(key.clone()) }
+    try { s.store.keep_own(edited(s.store.own, set_to([TINY_LANGUAGES], texts_value(next))))?; s.unsay(TINY_LANGUAGES) } catch { Refused { reason } => { s.say(TINY_LANGUAGES, false, reason); return } }
+    // A running Thalvi that uses it gets what is missing by itself.
+    let used = false
+    for e in items_at(s.store.used, at("stt.entries")) { if flag_at(e, ["active"], false) && text_at(e, ["model"], "") == TINY { used = true } }
+    if !(s.live.running && used) { s.fetch("speech $TINY") }
+}
+
+priv const FIND_LANGUAGE: str = "new.language"
+
+/// What TinyASR hears, to change.
+pub fn languages(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
+    let all = s.spoken()
+    if all.is_empty() { return }
+    let quiet = font(f.small, ui.FACE_REGULAR)
+    let most = std.num.parse_u64(number_at(s.live.languages, ["most"], "1")) ?? 1
+    let (chosen, heard) = (s.hears(), texts_at(s.live.news, ["heard"]))
+    v.col("languages", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+        label(mut v, "title", "Languages you speak", f.p.muted, font(13.0, ui.FACE_REGULAR))
+        for l in all {
+            if !chosen.contains(l.key) { continue }
+            v.row("has ${l.key}", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.row("name", ui.Box { w: .Fixed { pt: 170.0 }, h: .Hug }) { mut v => label(mut v, "words", l.name, f.p.text, font(14.0, ui.FACE_SEMIBOLD)) }
+                // It has to hear something.
+                if chosen.len() > 1 {
+                    button(mut v, f, "remove", "Remove", .Soft, true, .Act { act: .ChangeLanguage { key: l.key.clone() } })
+                    v.describe(0u8, "Remove ${l.name}")
+                }
+                if !heard.contains(l.key) { label(mut v, "waits", "not downloaded yet", f.p.muted, quiet) }
+            }
+        }
+        for l in all { if !l.shown && chosen.contains(l.key) { paragraph(mut v, "unshown ${l.key}", "The overlay cannot show ${l.name} properly yet. What is pasted is right.", f.p.muted, quiet) } }
+        note_beside(s, mut v, f, TINY_LANGUAGES)
+        paragraph(mut v, "how", if chosen.len() > 1 { "TinyASR finds out by itself which of these you speak, one for each dictation. The fewer there are, the surer it is from the first words." } else { "TinyASR listens for this language only." }, f.p.muted, quiet)
+        fold(mut v, f, "languages.add", "Add a language", s.is_open("languages.add"), false, true)
+        if s.is_open("languages.add") { more_languages(s, mut v, f, all, chosen, chosen.len() >= most, w) }
+    }
+}
+
+/// The languages that can be added, unless it is `full`.
+priv fn more_languages(s: App, mut v: ui.View<Msg>, f: Frame, all: Vec<Spoken>, chosen: Vec<str>, full: bool, w: f32) {
+    let quiet = font(f.small, ui.FACE_REGULAR)
+    if full { paragraph(mut v, "full", "These are as many as TinyASR can tell apart reliably. Remove one to add another.", f.p.muted, quiet); return }
+    let query = s.draft(FIND_LANGUAGE, "")
+    let st = v.style(field_style(f, false, false, query))
+    v.stack("box $FIND_LANGUAGE", ui.Box { w: .Fixed { pt: std.num.min(w, 260.0) }, h: .Fixed { pt: LINE } }) { mut v =>
+        v.field(FIND_LANGUAGE, "Search languages", query, ui.FieldSpec { h: .Fixed { pt: LINE }, style: st }) { move text => .Typed { id: FIND_LANGUAGE, text } }
+        v.on_key(.Escape, ui.Mods {}, .Typed { id: FIND_LANGUAGE, text: "" })
+    }
+    let rows: Vec<Vec<Spoken>> = []
+    let x: f32 = 0.0
+    for l in all {
+        if chosen.contains(l.key) || !std.text.lower(l.name).contains(std.text.lower(query.trim())) { continue }
+        let wide = button_width(mut v, l.name, font(14.0, ui.FACE_REGULAR)) + CHIP_GAP
+        if rows.is_empty() || x + wide > w { rows.push([]); x = 0.0 }
+        let row = rows.pop() ?? []
+        row.push(l.clone())
+        rows.push(row)
+        x += wide
+    }
+    if rows.is_empty() { paragraph(mut v, "none", "No such language", f.p.muted, quiet) }
+    for i in 0..rows.len() {
+        v.row_ix(i, ui.Box { h: .Hug, gap: CHIP_GAP }) { mut v =>
+            for l in rows[i] {
+                button(mut v, f, "add ${l.key}", l.name, .Soft, true, .Act { act: .ChangeLanguage { key: l.key.clone() } })
+                v.describe(0u8, "Add ${l.name}")
+            }
+        }
+    }
+    paragraph(mut v, "size", "A language is 30 to 38 MB to download. Related ones, such as French and German, share one. One that sounds too much like another, such as Serbian and Croatian, takes its place.", f.p.muted, quiet)
 }

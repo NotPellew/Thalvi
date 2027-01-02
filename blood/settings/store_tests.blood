@@ -133,10 +133,10 @@ test "choosing TinyASR leaves the released Thalvi the file it can read" {
     let mine = r#"{"start_at_login":true}"#
     let (after, own, shown) = models_after(parakeet, mine, [pick(TINY)])?
     assert after == parakeet && shown == TINY
-    assert own == r#"{"start_at_login":true,"tinyasr":["d"]}"#
+    assert own == r#"{"start_at_login":true,"tinyasr":["d"],"tinyasr_languages":[]}"#
     // The model the file names anyway is a choice too.
     let (again, left, now) = models_after(parakeet, own, [pick("parakeet_tdt_v3")])?
-    assert again == parakeet && left == mine && now == "parakeet_tdt_v3"
+    assert again == parakeet && left == r#"{"start_at_login":true,"tinyasr_languages":[]}"# && now == "parakeet_tdt_v3"
     // Another setting keeps it, and so does a model that Thalvi chose in the meantime.
     let (other, kept, same) = models_after(parakeet, own, [set_to(at("stt.entries.0.name"), text_value("Desk"))])?
     assert other.contains("Desk") && !other.contains(TINY) && kept == own && same == TINY
@@ -157,7 +157,7 @@ test "another setting keeps TinyASR awaited, and another model ends that" {
 
 test "a new settings file gets TinyASR without naming it" {
     let (after, own, shown) = models_after("{}", "", [set_to(at("stt.entries.0.name"), text_value("Desk"))])?
-    assert shown == TINY && own == r#"{"tinyasr":["on-device"],"tinyasr_awaited":true}"#
+    assert shown == TINY && own == r#"{"tinyasr":["on-device"],"tinyasr_awaited":true,"tinyasr_languages":[]}"#
     let entry = lookup(std.json.Value.parse(after)?, at("stt.entries.0")) ?? .Null
     assert text_at(entry, ["name"], "") == "Desk" && lookup(entry, ["model"]) is .None
 }
