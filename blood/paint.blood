@@ -14,13 +14,13 @@ pub struct Area {
     h: f64
 }
 
-/// The area `by` wider on every side.
 /// Left, top, width and height of the pixels it touches at the scale `scale`.
 pub fn Area.pixels(a: Area, scale: f64) -> [u32; 4] {
     let (left, top) = ((a.x * scale).floor(), (a.y * scale).floor())
     [left.to_u32(), top.to_u32(), (((a.x + a.w) * scale).ceil() - left).to_u32(), (((a.y + a.h) * scale).ceil() - top).to_u32()]
 }
 
+/// The area `by` wider on every side.
 pub fn Area.grown(a: Area, by: f64) -> Area { Area { x: a.x - by, y: a.y - by, w: a.w + 2.0 * by, h: a.h + 2.0 * by } }
 
 /// A colour somewhere along a gradient, 0 to 1.

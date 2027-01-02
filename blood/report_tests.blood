@@ -16,3 +16,10 @@ test "the error report says what failed and where, without keys" {
         std.test.assert_eq("the report", text, "$head\nSettings:\n- Speech recognition: the speech server \"Den\" at wss://den:8013/v1\n- Microphone: system default\n- Not a Thalvi setting: \"sttt\"\n")
     }
 }
+
+test "a speech server's address stays out of the reason why it failed" {
+    let address = "ws://someone:SECRET@den/v1"
+    for err in [http.WsConnError.Protocol(.BadUrl { url: address.clone() }), .Transport(.BadUrl { url: address.clone() }), .Transport(.Insecure { url: address.clone() })] {
+        std.test.assert_eq("the reason", broken(err).reason, "the speech server connection failed: its address cannot be used")
+    }
+}

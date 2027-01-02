@@ -20,9 +20,11 @@ pub fn Server.from_settings(json: str) -> Server fails { std.json.Bad, NoServer 
     let entries = std.json.Cursor.new(json).field("stt")?.field("entries")?
     while entries.next_elem()? is .Some(entry) {
         if entry.bool_or("active", false)? && entry.str_or("kind", "")? == "realtime" {
+            let model = entry.field("model")?.as_str()?.trim()
+            if model.is_empty() { fail refused_server(entry.str_or("name", "")?, "the model must be nonempty text.") }
             return Server {
-                address: entry.field("address")?.as_str()?
-                model: entry.field("model")?.as_str()?
+                address: live_address(entry)?
+                model
                 api_key: entry.str_or("api_key", "")?
                 phrases: word_list(json)?
             }
@@ -30,6 +32,20 @@ pub fn Server.from_settings(json: str) -> Server fails { std.json.Bad, NoServer 
     }
     fail NoServer { reason: "no speech recognizer that Blood has is active" }
 }
+
+/// The address of the realtime server `entry`, without a slash at the end.
+pub fn live_address(entry: std.json.Cursor) -> str fails { std.json.Bad, NoServer } {
+    let given = entry.field("address")?.as_str()?.trim()
+    let scheme = given.find("://") ?? 0
+    let secure = std.text.eq_fold(given[0..scheme], "wss")
+    let plain = try {
+        if !secure && !std.text.eq_fold(given[0..scheme], "ws") { fail WritingRefused { reason: "" } }
+        base_url("http${given[scheme..]}")?
+    } catch { WritingRefused { .. } => fail refused_server(entry.str_or("name", "")?, "the address must be a ws or wss URL with a host and no credentials, query or fragment.") }
+    "${if secure { "wss" } else { "ws" }}${plain[4..]}"
+}
+
+priv fn refused_server(name: str, why: str) -> NoServer { NoServer { reason: "Speech server \"$name\": $why" } }
 
 /// What to send a server that accepted the session with `answer`: the word list, if it says that it favours one.
 pub fn Server.words_for(s: Server, answer: str) -> Option<str> {

@@ -10,7 +10,7 @@ test "the active realtime server comes from the settings" {
     let json = r#"{"wake": {}, "stt": {"entries": [
         {"kind": "on_device", "active": false, "model": "nemotron"},
         {"kind": "realtime", "active": false, "address": "ws://old:1", "model": "a"},
-        {"kind": "realtime", "active": true, "address": "ws://host:8013", "model": "qwen", "name": "Home"}]}}"#
+        {"kind": "realtime", "active": true, "address": " WS://host:8013/ ", "model": " qwen ", "name": "Home"}]}}"#
     let server = Server.from_settings(json)?
     assert server.address == "ws://host:8013" && server.model == "qwen" && server.api_key == ""
 }

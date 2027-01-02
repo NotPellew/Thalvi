@@ -11,6 +11,8 @@ priv const THERE_MS: u64 = 3_000
 /// More than any answer to 30 s of speech.
 priv const ANSWER_BYTES: u64 = 1_048_576
 priv const BOUNDARY: str = "thalvi-capture-boundary-7d1f0c2a9b3e"
+/// The languages that Thalvi takes, as in `settings/check.blood`.
+priv const LANGUAGES: str = " aa ab ae af ak am an ar as av ay az ba be bg bi bm bn bo br bs ca ce ch co cr cs cu cv cy da de dv dz ee el en eo es et eu fa ff fi fj fo fr fy ga gd gl gn gu gv ha he hi ho hr ht hu hy hz ia id ie ig ii ik io is it iu ja jv ka kg ki kj kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv mg mh mi mk ml mn mr ms mt my na nb nd ne ng nl nn no nr nv ny oc oj om or os pa pi pl ps pt qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so sq sr ss st su sv sw ta te tg th ti tk tl tn to tr ts tt tw ty ug uk ur uz ve vi vo wa wo xh yi yo za zh zu "
 
 /// An OpenAI-compatible speech server.
 pub struct Uploads {
@@ -39,19 +41,26 @@ pub fn Uploads.from_settings(json: str) -> Uploads fails { std.json.Bad, Transcr
 priv fn uploads_to(entry: std.json.Cursor, words: Vec<str>) -> Uploads fails { std.json.Bad, TranscriptFailed } {
     let kind = entry.str_or("kind", "")?
     if kind != "open_ai" && kind != "realtime" { fail no_uploads(entry.str_or("name", "")?) }
-    let address = entry.field("address")?.as_str()?
-    let base = try { base_url(if kind == "realtime" { uploads_beside(address) } else { address })? } catch { _ =>
-        fail TranscriptFailed { reason: "The speech server's address must be an http or https URL with a host, no credentials, query or fragment." }
+    let base = try { if kind == "realtime" { uploads_beside(live_address(entry)?) } else { base_url(entry.field("address")?.as_str()?)? } } catch {
+        NoServer { reason } => fail TranscriptFailed { reason }
+        WritingRefused { .. } => fail TranscriptFailed { reason: "The speech server's address must be an http or https URL with a host, no credentials, query or fragment." }
+        _ => ?
     }
     let model = entry.field("model")?.as_str()?.trim()
     if model.is_empty() { fail TranscriptFailed { reason: "The speech server model must be nonempty text." } }
+    let request = entry.str_or("request", "transcriptions")?
+    if request != "transcriptions" && request != "chat" { fail TranscriptFailed { reason: "unknown request `$request`" } }
+    let language = std.text.ascii_lower_str(entry.str_or("language", "")?.trim())
+    if !language.is_empty() && (language.len() != 2 || !LANGUAGES.contains(" $language ")) {
+        fail TranscriptFailed { reason: "Speech server \"${entry.str_or("name", "")?}\": the language must be a two-letter ISO 639-1 code such as de, or empty." }
+    }
     Uploads {
         name: entry.str_or("name", "")?
         address: base
         model
         key: entry.str_or("api_key", "")?
-        chat: kind == "open_ai" && entry.str_or("request", "")? == "chat"
-        language: if kind == "open_ai" { std.text.ascii_lower_str(entry.str_or("language", "")?.trim()) } else { "" }
+        chat: kind == "open_ai" && request == "chat"
+        language: if kind == "open_ai" { language } else { "" }
         words: words.clone()
     }
 }
@@ -62,7 +71,7 @@ priv fn no_uploads(name: str) -> TranscriptFailed {
 
 /// `wss://host/v1/realtime` as `https://host/v1`.
 priv fn uploads_beside(address: str) -> str {
-    let url = if address.starts_with("ws") { "http${address[2..address.len()]}" } else { address.clone() }
+    let url = "http${address[2..address.len()]}"
     let host = (url.find("://") ?? 0) + 3
     let end = url.find_from("/", std.num.min(host, url.len())) ?? url.len()
     "${url[0..end]}/v1"

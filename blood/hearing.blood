@@ -13,6 +13,12 @@ pub enum Recognizer {
 
 /// The active recognizer in Thalvi's settings.
 pub fn Recognizer.from_settings(json: str) -> Recognizer fails { std.json.Bad, NoServer } {
+    if std.json.Cursor.new(json).opt_field("stt")? is .Some(stt) && stt.opt_field("entries")? is .Some(entries) {
+        let active: u64 = 0
+        let rest = entries
+        while rest.next_elem()? is .Some(entry) { if entry.bool_or("active", false)? { active += 1 } }
+        if active != 1 { fail NoServer { reason: "Exactly one live speech server must be active: a realtime recognizer or this computer." } }
+    }
     let local: Option<LocalSettings> = try { LocalSettings.from_settings(json)? } catch {
         // A model that does not run in Blood.
         SpeechError { reason } => fail NoServer { reason }

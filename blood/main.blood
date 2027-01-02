@@ -70,6 +70,8 @@ priv fn data_folder() -> str needs { std.sys.Env } {
     std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? data, "thalvi")
 }
 
+priv fn damaged_settings() -> str needs { std.sys.Env } { "${settings_path()} is damaged. Correct or remove it, then start Thalvi again." }
+
 /// The user's own documents.
 priv fn documents() -> str needs { TapeSys, std.sys.Env, std.sys.Fs } {
     let known: Vec<u8> = Vec.filled(1_024, 0u8)
@@ -173,7 +175,10 @@ pub fn main() -> u8 {
             if args.len() != 2 { try { Login.here(config).restore()? } catch { LoginFailed { reason } => std.sys.Stdio.eprintln(reason) } }
             let clip: Option<audio.WavClip> = if args.len() == 2 { .Some(audio.decode_wav_mono(std.sys.Fs.read(args[1])?)?) } else { .None }
             provide { std.tasks.PoolTasks, http.Client.Live, ChatRuntime.Live, Installer.Live } {
-                dictate(SettingsFile { path: settings_path(), data: data_folder(), clips: clips_folder() }, clip, notes)?
+                try { dictate(SettingsFile { path: settings_path(), data: data_folder(), clips: clips_folder() }, clip, notes)? } catch {
+                    std.Malformed { .. } => return give_up(damaged_settings())
+                    _ => ?
+                }
             }
             0
         } catch {
@@ -183,7 +188,7 @@ pub fn main() -> u8 {
             BadModel {} => give_up("the wake word model cannot be used")
             NoServer { reason } => give_up("Thalvi's settings choose no speech recognizer that runs in Blood: $reason")
             WritingRefused { reason } => give_up(reason)
-            std.json.Bad { .. } => give_up("${settings_path()} is damaged. Correct or remove it, then start Thalvi again.")
+            std.json.Bad { .. } => give_up(damaged_settings())
             MicError { code } => give_up("the microphone failed: error $code")
             MicStalled {} => give_up("the microphone stopped delivering audio")
             audio.Error { .. } => give_up("the audio could not be encoded or decoded")

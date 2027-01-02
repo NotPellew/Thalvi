@@ -60,8 +60,8 @@ priv fn trouble_in(json: str) -> Option<str> {
         .None
     } catch {
         std.json.Bad { field, expected, .. } => {
-            // The parser names only a field that is missing.
-            let wanted = if expected == "bool" { "true or false" } else { expected.clone() }
+            if expected == "field" && field is .Some(name) { return .Some("`$name` is missing") }
+            let wanted = match expected { "bool" => "true or false", "str" => "text", "u64" | "i64" => "a whole number", "f64" => "a number", _ => expected.clone() }
             .Some(if field is .Some(name) { "`$name` must be $wanted" } else { "a value in it must be $wanted" })
         }
         NoServer { reason } | WritingRefused { reason } => .Some(reason)
@@ -110,5 +110,7 @@ priv fn microphone_of(json: str) -> str fails { std.json.Bad } {
 priv fn idle_ms(json: str) -> Option<u64> fails { std.json.Bad } {
     let .Some(stt) = std.json.Cursor.new(json).opt_field("stt")? else { return .None }
     let .Some(minutes) = stt.opt_field("unload_after_minutes")? else { return .None }
-    .Some(minutes.decode<u64>()? * 60_000)
+    let after = minutes.decode<u64>()?
+    if after != 5 && after != 15 && after != 30 && after != 60 { fail bad_setting("unload_after_minutes", "5, 15, 30 or 60") }
+    .Some(after * 60_000)
 }
