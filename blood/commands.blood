@@ -306,8 +306,9 @@ pub fn Reception.take(mut r: Reception, id: u64, request: Request) -> Option<str
             r.awaits(id, .FileRead, now)
         }
         .Quit => {
-            let _ = Control.cancel()
+            // First, so that who is cancelled knows why.
             Control.want(.Quit)
+            let _ = Control.cancel()
             .Some(granted([("took_effect", yes_no(true))]))
         }
         .Models | .Download { .. } | .Metrics | .Settings(_) | .Switch { .. } | .FetchTiny => .Some(declined("Thalvi is busy. Try again in a moment."))
@@ -315,8 +316,8 @@ pub fn Reception.take(mut r: Reception, id: u64, request: Request) -> Option<str
 }
 
 priv fn Reception.set_paused(mut r: Reception, id: u64, paused: bool, d: Doings, now: u64) -> Option<str> needs { Control } {
-    if paused { let _ = Control.cancel() }
     Control.want(.Pause(paused))
+    if paused { let _ = Control.cancel() }
     r.awaits(id, .Paused(paused), now)
 }
 

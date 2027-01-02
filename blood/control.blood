@@ -151,7 +151,7 @@ pub shareable service Control {
     fn pressed() -> Option<Press>;
     fn want(move what: Wanted);
     fn wanted() -> Option<Wanted>;
-    /// Whether a wish waits that must not wait for the open list.
+    /// Whether a wish waits that must wait for nothing: to pause or to quit.
     fn presses_on() -> bool;
     fn read(move news: ClipNews);
     fn clip() -> Option<ClipNews>;

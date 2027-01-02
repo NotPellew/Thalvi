@@ -1906,7 +1906,12 @@ priv fn catch_up(mut session: Hearing, mut framer: Framer, mut quiet: Quiet, mut
 /// Has the last words written of a dictation that ends in the middle. Behind the lock only those of one that is sent as a whole.
 priv fn rest_of(answered: Option<u64>, mut session: Hearing, mut framer: Framer, mut source: Source, mut packet: Vec<f32>, mut transcript: Transcript, mut capture: Capture, mut overlay: Overlay, screen: Unlocked, keys: Keys)
     needs { MicSys, Network, ScreenSys, OverlaySys, TraySys, Control, Recording, std.sys.Fs } fails { SpeechError, ScreenLocked, Abandoned } {
-    if answered is .None && (session.keeps() || !screen.over()) { let _ = finish(mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, screen, keys, std.sys.Clock.now())? }
+    if answered is .Some(_) || (!session.keeps() && screen.over()) { return }
+    try { let _ = finish(mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, screen, keys, std.sys.Clock.now())? } catch {
+        // Who quits or pauses has no time for the last words, but dropped none of the others.
+        Abandoned {} => if !Control.presses_on() { fail Abandoned {} }
+        _ => ?
+    }
 }
 
 /// Waits for the text of everything said before `released`; false when the server never finished it.

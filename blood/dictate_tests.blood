@@ -345,10 +345,18 @@ test "a key that the desktop has not given is told on the overlay" {
     }
 }
 
-/// A speech model that has the last words of a dictation only once it is asked for them.
-priv fn owe_the_last(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>, over: std.sync.Atomic<bool>) {
+/// A speech model that has the last words of a dictation only once it is asked for them. With `instead` the user
+/// asks for that then, and the words never come.
+priv fn owe_the_last(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>, over: std.sync.Atomic<bool>, instead: Option<Request>) needs { Control, std.sys.Clock } {
     while !over.load(.Acquire) {
-        if orders.recv_timeout(5_000_000) is .Ok(.End) { let _ = heard.try_send(Heard { id: 1, news: .Ended { frames: 0, events: [.Final("And Bob.")] } }) }
+        if orders.recv_timeout(5_000_000) is .Ok(.End) {
+            if instead is .Some(request) {
+                let reception = Reception {}
+                let _ = reception.take(1, request)
+                continue
+            }
+            let _ = heard.try_send(Heard { id: 1, news: .Ended { frames: 0, events: [.Final("And Bob.")] } })
+        }
     }
 }
 
@@ -357,16 +365,18 @@ test "only what may go on without anybody ends by itself, and then with its last
     let at: u64 = 500
     while at < 15_000 { held.push(at); at += 30 }
     // (whether GNOME gives the key, when it goes down again, when GNOME's settings say that no key repeats, when it comes up, and whether
-    // the limit ends it)
-    let cases: Vec<(str, bool, Vec<u64>, Option<u64>, Option<u64>, bool)> = [
-        ("without key repeat", true, [], .Some(0), .None, true)
+    // the limit ends it, and what the user asks for while the last words are awaited)
+    let cases: Vec<(str, bool, Vec<u64>, Option<u64>, Option<u64>, bool, Option<Request>)> = [
+        ("without key repeat", true, [], .Some(0), .None, true, .None)
+        ("quit before the last words", true, [], .Some(0), .None, true, .Some(.Quit))
+        ("cancelled before the last words", true, [], .Some(0), .None, true, .Some(.Cancel))
         // It repeats, comes up unseen and is held again. So the words that follow belong to the same dictation.
-        ("held again after a lost release", true, [500, 530, 2_000], .Some(2_700), .None, true)
-        ("held on GNOME", true, held, .None, .Some(15_000), false)
-        ("held elsewhere", false, [], .None, .Some(15_000), false)
-        ("tapped elsewhere", false, [], .None, .Some(100), true)
+        ("held again after a lost release", true, [500, 530, 2_000], .Some(2_700), .None, true, .None)
+        ("held on GNOME", true, held, .None, .Some(15_000), false, .None)
+        ("held elsewhere", false, [], .None, .Some(15_000), false, .None)
+        ("tapped elsewhere", false, [], .None, .Some(100), true, .None)
     ]
-    for (name, gnome, again, off, up, stops) in cases {
+    for (name, gnome, again, off, up, stops, instead) in cases {
         provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.os.Libc, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, http.LiteralLookup, tls.Disabled, FakePortal.Script, std.tasks.PoolTasks, OverlaySys, TraySys, ScreenSys, AppSys, LiveSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), Room.Of(Scene { said: [] }) } {
             std.sys.Fs.make_dir_all("/d")?
             let settings = Settings.parse("{$STT, $QUIET, \"capture_limits\": {\"idle\": 10, \"max\": 60}}", "/d")?
@@ -400,12 +410,14 @@ test "only what may go on without anybody ends by itself, and then with its last
             let orders = speech.orders
             let heard = speech.heard
             scope {
-                let model = fork { owe_the_last(orders, heard, over) }
+                let model = fork { owe_the_last(orders, heard, over, instead.clone()) }
                 defer { over.store(true, .Release); std.tasks.Task.join_ok(move model) }
-                let _ = take(settings, file, speech, chat, start, keys, mut capture, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)?
+                let dropped = try { let _ = take(settings, file, speech, chat, start, keys, mut capture, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)?; false } catch { Abandoned {} => true, _ => ? }
+                assert dropped == (instead is .Some(.Cancel))
             }
+            if instead is .Some(.Cancel) { assert Room.done().is_empty(); continue }
             std.test.assert_eq(name, Control.doings().failure, if stops { "Stopped after 10 seconds without words. The text is copied." } else { "" })
-            std.test.assert_eq(name, Room.done(), [if stops { "copy Hello Anna. And Bob." } else { "paste Hello Anna. And Bob." }])
+            std.test.assert_eq(name, Room.done(), [if instead is .Some(_) { "copy Hello Anna." } else if stops { "copy Hello Anna. And Bob." } else { "paste Hello Anna. And Bob." }])
             assert since_ms(begun) < (up ?? 0) + 11_000
         }
     }
