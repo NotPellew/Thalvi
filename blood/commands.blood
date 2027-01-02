@@ -538,13 +538,21 @@ priv fn settled_reply(reply: str) -> std.json.Value fails { Refusal } {
     root
 }
 
-/// The request that changes the recognizer in use in the settings `form` to `model`, and nothing else.
+/// The request that changes the recognizer in use in the settings `form` to `model`, and nothing else. The user may have chosen
+/// another one during the download.
 priv fn switch_line(form: std.json.Value, model: SpeechModel) -> str fails { Refusal } {
     let entries = std.buf.new<std.json.Value>()
     let found = false
     for entry in w_items_at(w_lookup(form, "stt") ?? .Null, "entries") {
         let suits = w_flag_at(entry, "active", false) && w_str_at(entry, "kind", "") == "on_device"
-        if suits { found = true }
+        if suits {
+            found = true
+            let name = w_str_at(entry, "model", SpeechModel.Nemotron.key())
+            let used = speech_named(name)
+            if !(used is .Some(u) && u.lighter() is .Some(lighter) && lighter == model) {
+                fail Refusal { reason: "${model.title()} is not a lighter model for ${if used is .Some(u) { u.title() } else { name }}." }
+            }
+        }
         entries.push(if suits { w_set_member(entry, "model", w_text_value(model.key())) } else { entry.clone() })
     }
     if !found { fail Refusal { reason: "The recognizer in use is not on this computer, so there is no model to switch." } }

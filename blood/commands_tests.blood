@@ -108,6 +108,11 @@ test "switching the model changes only the recognizer in use, when it is on this
     let server = form.replace("\"active\": true", "\"active\": false")
     let why = try { switch_line(std.json.Value.parse(server)?, .Parakeet)? } catch { Refusal { reason } => reason, _ => "" }
     assert why.contains("not on this computer")
+    for (chosen, refused) in [("nemotron_160ms", false), ("unified_160ms", false), ("parakeet_tdt_v3", true), ("C:/models/mine", true)] {
+        let now = form.replace("\"name\": \"Here\"", "\"name\": \"Here\", \"model\": \"$chosen\"")
+        let told = try { switch_line(std.json.Value.parse(now)?, .Parakeet)? } catch { Refusal { reason } => reason, _ => "" }
+        std.test.assert_eq(chosen, if told.contains("is not a lighter model for") { "refused" } else if told.contains("settings-set") { "switched" } else { told }, if refused { "refused" } else { "switched" })
+    }
 }
 
 test "a file is heard to its end unless someone cancels it" {
