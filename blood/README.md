@@ -76,11 +76,14 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   would leave arithmetic to the processor, the model runs on the processor and the settings say why. A note beside the models then has the
   next download bring the files for the processor too; each load still tries the card first.
 - **Whisper Turbo**, on the processor or through Vulkan (`whisper.blood`), experimental as in Thalvi. It runs in Thalvi's own build of whisper.cpp's server,
-  which Blood starts on the loopback address with Thalvi's arguments and time limits. The helper ends when the model is switched or unloaded, and with Blood, also when that
-  crashes. A dictation is kept until its end, as for the servers below, and without a voice in it nothing is transcribed. Only the Vulkan one shows words
+  which Blood starts with Thalvi's arguments and time limits on a loopback port that Blood opens and keeps, so no other program can get a recording through it
+  (`win/serve_win.c`, `linux/serve_linux.c`). Requests from web pages are refused. The helper ends when the model is switched or unloaded, and with Blood, also when that
+  crashes. One that ended by itself is started again for the next dictation. While the settings name Whisper and it is not downloaded, TinyASR hears and a notice
+  says so. A dictation is kept until its end, as for the servers below, and without a voice in it nothing is transcribed. Only the Vulkan one shows words
   meanwhile. A cancel while it works restarts it. The model is 575 MB, the helper 1.2 MB (processor) or 15 MB (Vulkan) on Windows; each comes only when it is chosen.
   On an i7-10510U with UHD Graphics neither is usable: 2.1 s of speech took longer than the 22 s it may take. Nor is the processor of GitHub's
   4-core machines fast enough, so CI runs a small Whisper model in its place.
+  Whether the Vulkan one keeps up is not said, because nobody has measured it on a fast card.
 - **Where a speech model runs** is in the settings window and in `thalvi models`, with Thalvi's warning before a switch to one that will likely be too slow.
 - **Speech servers that take uploads** (`open_ai`, OpenAI's interface or a chat model that hears): the dictation is kept until the key comes up, then sent
   as one WAV, and its words show as they arrive (`uploads.blood`, `Clip` in `hearing.blood`). After the wake word, the pause before "paste that" ends it, because
@@ -243,6 +246,8 @@ to an `extern service` changes both C files, and a change that was tried on only
 - Transcripts of calls with the speech models on this computer.
 - Calls on Windows that play to its default *communications* device when that is not the default device: only the latter is recorded. And
   `thalvi quit`, which the installer uses, waits for a running recording and then says that Thalvi still runs; on Linux it leaves one alone.
+- A port that is safe from other programs for the chat model on this computer: llama.cpp's server opens its port itself once the model is loaded, and until then another
+  program could take it and get the words and the key. The prebuilt server takes no open socket. Thalvi has the same gap on Windows.
 - The language that an upload server says it heard: numbers and style follow only the one in its settings.
 - Words while a recording that will be pasted as a file is taken.
 - A proxy from `HTTPS_PROXY` and the like, for speech servers, chat servers and downloads.
@@ -341,7 +346,10 @@ cp package/out/tinyasr/release/tinyasr.dll .       # on Linux libtinyasr.so
 
 `whisper.blood` downloads them from the release `whisper-helpers-v1` of this repository and pins their sizes and hashes. To make them anew, for
 example after a change of `.github/scripts/whisper-helper`, take the artifacts `whisper-helpers-linux` and `whisper-helpers-windows` of the workflow `blood.yml`, which
-packs them with `package/whisper-helpers.sh`, publish them under a new tag and change the pins. Each archive has whisper.cpp's MIT license in it; the WebGPU plugin's license and
+packs them with `package/whisper-helpers.sh`, publish them under a new tag and change the pins: the archives' and, in `program_hash`, the
+programs', which are looked at before each start. The Linux archives are built on Ubuntu 24.04, so that it can start them.
+`.github/scripts/whisper-helper.patch` is the one of #1472, and also refuses requests with an `Origin`. If #1472 changes that patch before it is merged, the archives are built
+and pinned anew when `main` comes in here. Each archive has whisper.cpp's MIT license and the notices of what else is in it; the WebGPU plugin's license and
 notices are unpacked beside it.
 
 ## Packages
