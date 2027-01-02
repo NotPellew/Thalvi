@@ -292,6 +292,89 @@ async fn every_server_listens_in_its_own_folder_that_no_other_user_can_enter() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn words_reach_only_the_server_that_was_started_and_pass_by_any_proxy() {
+    use tokio::io::AsyncReadExt;
+    const NAME: &str =
+        "chat::tests::words_reach_only_the_server_that_was_started_and_pass_by_any_proxy";
+    const ADDRESS: &str = "THALVI_CHAT_TEST_ADDRESS";
+    const PROXIED: &str = "THALVI_CHAT_TEST_PROXIED";
+    if let Ok(address) = std::env::var(ADDRESS) {
+        let listener = tokio::net::TcpListener::bind(address).await.expect("bind");
+        let answer = axum::Router::new().fallback(|| async { "the server" });
+        axum::serve(listener, answer).await.expect("serves");
+    }
+    if std::env::var_os(PROXIED).is_none() {
+        // A proxy setting holds for the whole process, so only a child gets one. Nothing answers it.
+        let child = tokio::process::Command::new(std::env::current_exe().expect("test program"))
+            .args(["--exact", NAME])
+            .env(PROXIED, "1")
+            .env("HTTP_PROXY", "http://127.0.0.1:9")
+            .env("ALL_PROXY", "http://127.0.0.1:9")
+            .env_remove("NO_PROXY")
+            .output()
+            .await
+            .expect("runs");
+        let printed = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && printed.contains("1 passed"),
+            "{printed}"
+        );
+        return;
+    }
+    let start = |line: &Line| {
+        let mut command = Command::new(std::env::current_exe().expect("test program"));
+        command
+            .args(["--exact", NAME])
+            .env(ADDRESS, line.origin.trim_start_matches("http://"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        Child::start(&mut command, line).expect("starts")
+    };
+    let words = |server: &Child, line: &Line| {
+        server
+            .client()
+            .post(&line.origin)
+            .body("made-up words")
+            .timeout(Duration::from_secs(2))
+            .send()
+    };
+
+    let own = line().expect("a port");
+    let server = start(&own);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !server.healthy().await {
+            tokio::time::sleep(POLL).await;
+        }
+    })
+    .await
+    .expect("its own server answers");
+    let answer = words(&server, &own).await.expect("answers");
+    assert_eq!(answer.text().await.expect("text"), "the server");
+
+    let taken = line().expect("a port");
+    let mut server = start(&taken);
+    server.process.kill().expect("killed");
+    server.process.wait().expect("ended");
+    let rival = tokio::net::TcpListener::bind(taken.origin.trim_start_matches("http://"))
+        .await
+        .expect("the port is free");
+    assert!(!server.healthy().await);
+    assert!(words(&server, &taken).await.is_err());
+    for request in ["health", "words"] {
+        let mut got = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut connection, _) = rival.accept().await.expect("accepts");
+            // A connection closed without a goodbye is an error here; what came before it is kept.
+            let _ = connection.read_to_end(&mut got).await;
+        })
+        .await
+        .expect(request);
+        assert_eq!(String::from_utf8_lossy(&got), "", "{request}");
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn the_runtime_follows_the_vulkan_device_check_unless_the_cpu_was_asked_for() {

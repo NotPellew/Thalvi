@@ -1,22 +1,27 @@
-//! Windows: hides a helper's console window, ties its life to the app's through a job object, and reads a process's memory.
+//! Windows: hides a helper's console window, ties its life to the app's through a job object, tells which process answers a
+//! connection, and reads a process's memory.
 
 #![expect(
     unsafe_code,
-    reason = "platform: managing the Windows helper processes requires Win32 job object FFI; each block states its safety conditions"
+    reason = "platform: managing the Windows helper processes requires Win32 job object, socket and TCP table FFI; each block states its safety conditions"
 )]
 
 use std::ffi::c_void;
 use std::io::{self, Write};
 use std::mem::size_of;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::os::windows::io::{AsRawHandle, AsRawSocket, RawSocket};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 
-use ::windows::Win32::Foundation::HANDLE;
+use ::windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE, NO_ERROR};
+use ::windows::Win32::NetworkManagement::IpHelper::{
+    GetExtendedTcpTable, TCP_TABLE_OWNER_PID_CONNECTIONS,
+};
 use ::windows::Win32::Networking::WinSock::{
-    SO_EXCLUSIVEADDRUSE, SOCKET, SOL_SOCKET, WSADuplicateSocketW, WSAPROTOCOL_INFOW, setsockopt,
+    AF_INET, SO_EXCLUSIVEADDRUSE, SOCKET, SOL_SOCKET, WSADuplicateSocketW, WSAPROTOCOL_INFOW,
+    setsockopt,
 };
 use ::windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -93,6 +98,62 @@ fn copy_for(pid: u32, listener: &TcpListener) -> io::Result<Vec<u8>> {
 
 fn winsock(raw: RawSocket) -> io::Result<SOCKET> {
     usize::try_from(raw).map(SOCKET).map_err(io::Error::other)
+}
+
+/// The process that holds the `server` end of the IPv4 connection from `client`, also before it accepted it.
+pub(crate) fn loopback_server(server: SocketAddr, client: SocketAddr) -> io::Result<Option<u32>> {
+    let (SocketAddr::V4(server), SocketAddr::V4(client)) = (server, client) else {
+        return Ok(None);
+    };
+    let address = |end: SocketAddrV4| {
+        [
+            u32::from_ne_bytes(end.ip().octets()),
+            u32::from(end.port().to_be()),
+        ]
+    };
+    let ([server, server_port], [client, client_port]) = (address(server), address(client));
+    // A `MIB_TCPTABLE_OWNER_PID`: the number of rows, then each row's state, local address and port,
+    // remote address and port, and process.
+    Ok(connections()?
+        .get(1..)
+        .unwrap_or_default()
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .find_map(|&[_, local, local_port, remote, remote_port, pid]| {
+            ([local, local_port & 0xffff, remote, remote_port & 0xffff]
+                == [server, server_port, client, client_port])
+            .then_some(pid)
+        }))
+}
+
+/// The IPv4 connections of this computer as Windows writes them.
+fn connections() -> io::Result<Vec<u32>> {
+    let mut table = vec![0_u32; 1024];
+    loop {
+        let mut size = u32::try_from(size_of_val(table.as_slice())).map_err(io::Error::other)?;
+        // SAFETY: `table` is writable for the `size` bytes it is said to hold and aligned for the table's u32 fields.
+        let result = unsafe {
+            GetExtendedTcpTable(
+                Some(table.as_mut_ptr().cast()),
+                &raw mut size,
+                false,
+                u32::from(AF_INET.0),
+                TCP_TABLE_OWNER_PID_CONNECTIONS,
+                0,
+            )
+        };
+        if result == NO_ERROR.0 {
+            let rows = table.first().map_or(0, |&rows| rows as usize);
+            table.truncate(1 + rows * 6);
+            return Ok(table);
+        }
+        if result != ERROR_INSUFFICIENT_BUFFER.0 {
+            return Err(io::Error::from_raw_os_error(result.cast_signed()));
+        }
+        // Connections may open before the next call.
+        table.resize(size as usize / 4 + 256, 0);
+    }
 }
 
 /// The job that every helper joins. It is never closed, so Windows closes it when the app ends

@@ -1,12 +1,14 @@
 //! Linux process setup for the local chat runtime.
 
-use super::Line;
+use super::{Line, direct};
 use crate::models::{Asset, ModelKind, hex};
 use std::fs::DirBuilder;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, Command};
+
+const SOCKET: &str = "llama.sock";
 
 pub(super) fn no_window(_command: &mut Command) {}
 
@@ -21,16 +23,21 @@ pub(super) fn line() -> io::Result<Line> {
         .unwrap_or_else(std::env::temp_dir)
         .join(format!("thalvi-writing-{}", hex(&name)));
     DirBuilder::new().mode(0o700).create(&folder)?;
-    let socket = folder.join("llama.sock");
     Ok(Line {
-        listen: vec!["--host".into(), socket.clone().into()],
+        listen: vec!["--host".into(), folder.join(SOCKET).into()],
         origin: "http://localhost".to_owned(),
-        client: reqwest::Client::builder()
-            .unix_socket(socket)
-            .build()
-            .map_err(io::Error::other)?,
         folder: Some(folder),
     })
+}
+
+/// Reaches the server on `line`; nobody else can listen in its folder.
+pub(super) fn client(line: &Line, _server: &Child) -> io::Result<reqwest::Client> {
+    match &line.folder {
+        Some(folder) => direct().unix_socket(folder.join(SOCKET)),
+        None => direct(),
+    }
+    .build()
+    .map_err(io::Error::other)
 }
 
 pub(super) const CPU_ARCHIVE: Asset<'static> = archive!(

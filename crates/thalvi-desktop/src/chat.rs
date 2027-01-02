@@ -357,9 +357,14 @@ mod linux;
 mod windows;
 pub use line::Line;
 #[cfg(target_os = "linux")]
-use linux::{CPU_ARCHIVE, VULKAN_ARCHIVE, line, no_window};
+use linux::{CPU_ARCHIVE, VULKAN_ARCHIVE, client, line, no_window};
 #[cfg(target_os = "windows")]
-use windows::{CPU_ARCHIVE, VULKAN_ARCHIVE, line, no_window};
+use windows::{CPU_ARCHIVE, VULKAN_ARCHIVE, client, line, no_window};
+
+/// What a client of a server on this computer starts from: it ignores any proxy a user set.
+fn direct() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().no_proxy()
+}
 
 /// The arguments of `llama-server`: only on `line`, behind `key`, with thinking off.
 fn arguments(model: &Path, line: &Line, key: &str, build: Build) -> Vec<OsString> {
@@ -402,6 +407,9 @@ pub trait Process {
 
     /// The bytes of memory the process resides in, when the system tells.
     fn memory_held(&self) -> Option<u64>;
+
+    /// The client that reaches this server, ignoring any proxy.
+    fn client(&self) -> &reqwest::Client;
 
     /// Whether the server answers its health request with success.
     fn healthy(&self) -> Pin<Box<dyn Future<Output = bool> + '_>>;
@@ -448,11 +456,7 @@ impl Launch for Spawn {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        Ok(Box::new(Child {
-            process: spawn_helper(&mut command)?,
-            health: format!("{}/health", line.origin),
-            client: line.client.clone(),
-        }))
+        Ok(Box::new(Child::start(&mut command, line)?))
     }
 }
 
@@ -462,6 +466,25 @@ struct Child {
     client: reqwest::Client,
 }
 
+impl Child {
+    /// Starts a server that will listen on `line`.
+    fn start(command: &mut Command, line: &Line) -> io::Result<Self> {
+        let mut process = spawn_helper(command)?;
+        match client(line, &process) {
+            Ok(client) => Ok(Self {
+                process,
+                health: format!("{}/health", line.origin),
+                client,
+            }),
+            Err(error) => {
+                let _ = process.kill();
+                let _ = process.wait();
+                Err(error)
+            }
+        }
+    }
+}
+
 impl Process for Child {
     fn exited(&mut self) -> bool {
         !matches!(self.process.try_wait(), Ok(None))
@@ -469,6 +492,10 @@ impl Process for Child {
 
     fn memory_held(&self) -> Option<u64> {
         memory_held(self.process.id())
+    }
+
+    fn client(&self) -> &reqwest::Client {
+        &self.client
     }
 
     fn healthy(&self) -> Pin<Box<dyn Future<Output = bool> + '_>> {
@@ -656,7 +683,7 @@ impl Chat {
             return Ok(Ready {
                 endpoint,
                 started: None,
-                client: server.line.client.clone(),
+                client: server.process.client().clone(),
             });
         }
         starting(server.again);
@@ -666,7 +693,7 @@ impl Chat {
                 return Ok(Ready {
                     endpoint,
                     started: Some(server.spawned.elapsed()),
-                    client: server.line.client.clone(),
+                    client: server.process.client().clone(),
                 });
             }
             if server.process.exited() || server.spawned.elapsed() >= Duration::from_secs(60) {
