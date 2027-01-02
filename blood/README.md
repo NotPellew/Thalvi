@@ -34,7 +34,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   folder with a model of the same kinds works too, as in Thalvi; for it the command gets only ONNX Runtime. It needs
   a fast processor. On Linux, a 9800X3D works 0.35 s (Nemotron) to 0.55 s (Unified) for each second of speech, and Blood uses
   about 0.8 GB with a model loaded. An i7-10510U keeps up with Nemotron while
-  little else runs.
+  little else runs. When the computer falls three seconds behind, the message and the tray offer a lighter model
+  (`SpeechModel.lighter` in `models.blood`) until a dictation works; choosing it in the tray downloads it and changes the recognizer in use.
 - **Speech servers that take uploads** (`open_ai`, OpenAI's interface or a chat model that hears): the dictation is kept until the key comes up, then sent
   as one WAV, and its words show as they arrive (`uploads.blood`, `Clip` in `hearing.blood`). After the wake word, the pause before "paste that" ends it, because
   no words tell sooner; "submit" and tasks still count down after that. Without 240 ms of a voice nothing is sent. Cancel works
@@ -194,7 +195,7 @@ to an `extern service` changes both C files, and a change that was tried on only
   `thalvi quit`, which the installer uses, waits for a running recording and then says that Thalvi still runs; on Linux it leaves one alone.
 - Whisper Turbo, and the graphics card for speech models.
 - The language that an upload server says it heard: numbers and style follow only the one in its settings.
-- Words while a recording that will be pasted as a file is taken, and the offer of a lighter model when this computer cannot keep up.
+- Words while a recording that will be pasted as a file is taken.
 - A proxy from `HTTPS_PROXY` and the like, for speech servers, chat servers and downloads.
 - The settings `desktop_control` and `control_key`: Blood has no Control key, and refuses `control-toggle`.
 - Hold keys on GNOME.

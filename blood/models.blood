@@ -117,6 +117,14 @@ pub fn WakeSettings.files(s: WakeSettings) -> Vec<ModelFile> {
     out
 }
 
+/// The model to offer when this computer cannot keep up with `m`, if there is one. The offer, its download and the switch all go by this.
+pub fn SpeechModel.lighter(m: SpeechModel) -> Option<SpeechModel> {
+    match m {
+        .Nemotron | .Unified => .Some(.Parakeet)
+        _ => .None
+    }
+}
+
 /// What is downloaded for the model. Of a folder of the user's own that is nothing.
 pub fn SpeechModel.files(m: SpeechModel) -> Vec<ModelFile> {
     match m {

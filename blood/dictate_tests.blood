@@ -157,6 +157,8 @@ test "while the last words are awaited, a cancel drops them and a refused press 
         defer std.sync.Channel.release(move news)
         let unlocked: std.sync.Channel<bool> = std.sync.Channel.new(1)
         defer std.sync.Channel.release(move unlocked)
+        let downloads: std.sync.Channel<Errand> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move downloads)
         let answers: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
         defer { let _ = std.sync.Atomic.into_inner(move answers) }
         let over: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
@@ -169,7 +171,7 @@ test "while the last words are awaited, a cancel drops them and a refused press 
             let model = fork { hear_nothing(orders, heard, answers, over) }
             defer { over.store(true, .Release); std.tasks.Task.join_ok(move model) }
             let other = fork { disturb(answers) }
-            let ran = try { listen(file, .Some(silence), speech, chat, updates, false, wanted, news, unlocked)?; true } catch { _ => false }
+            let ran = try { listen(file, .Some(silence), speech, chat, updates, false, wanted, news, unlocked, downloads)?; true } catch { _ => false }
             told = std.tasks.Task.join(move other)?
             assert ran
         }

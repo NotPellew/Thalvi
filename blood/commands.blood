@@ -50,6 +50,8 @@ pub enum Request {
     Metrics
     /// `settings-get`, `settings-check`, `settings-set` or `speech-check`, for the settings program, which has the rules.
     Settings(str)
+    /// To download this speech model and use it in place of the active one. Only the tray asks for it.
+    Switch(SpeechModel)
     Quit
 }
 
@@ -306,7 +308,7 @@ pub fn Reception.take(mut r: Reception, id: u64, request: Request) -> Option<str
             Control.want(.Quit)
             .Some(granted([("took_effect", yes_no(true))]))
         }
-        .Models | .Download { .. } | .Metrics | .Settings(_) => .Some(declined("Thalvi is busy. Try again in a moment."))
+        .Models | .Download { .. } | .Metrics | .Settings(_) | .Switch(_) => .Some(declined("Thalvi is busy. Try again in a moment."))
     }
 }
 
@@ -503,6 +505,11 @@ pub fn run_errands(errands: std.sync.Channel<Errand>, chat: LocalChat, places: E
     while true {
         let next: Option<Errand> = try { .Some(errands.recv()?) } catch { _ => .None }
         let .Some(errand) = next.take() else { return }
+        if errand.request is .Switch(model) {
+            let failed = try { switch_model(chat, model, places, over)?; "" } catch { Refusal { reason } => reason }
+            Control.want(.Switched(failed))
+            continue
+        }
         let reply = match errand.request {
             .Settings(line) => ask_settings(line, errand.busy, over)
             .Metrics => metrics_reply(places)
@@ -515,6 +522,33 @@ pub fn run_errands(errands: std.sync.Channel<Errand>, chat: LocalChat, places: E
         }
         PortSys.port_answer(errand.id, reply)
     }
+}
+
+/// Has the settings name `model` for the recognizer in use, once it is here.
+priv fn switch_model(chat: LocalChat, model: SpeechModel, places: ErrandPlaces, over: std.sync.Atomic<bool>)
+    needs { Control, ChatRuntime, Recording, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refusal } {
+    download(chat, "speech", model.key(), places)?
+    let form = w_lookup(settled_reply(ask_settings("{\"command\": \"settings-get\"}", false, over))?, "settings") ?? .Null
+    let _ = settled_reply(ask_settings(switch_line(form, model)?, false, over))?
+}
+
+priv fn settled_reply(reply: str) -> std.json.Value fails { Refusal } {
+    let root = std.json.Value.parse(reply) ?? .Null
+    if !w_flag_at(root, "ok", false) { fail Refusal { reason: w_str_at(root, "error", "The settings program gave no answer.") } }
+    root
+}
+
+/// The request that changes the recognizer in use in the settings `form` to `model`, and nothing else.
+priv fn switch_line(form: std.json.Value, model: SpeechModel) -> str fails { Refusal } {
+    let entries = std.buf.new<std.json.Value>()
+    let found = false
+    for entry in w_items_at(w_lookup(form, "stt") ?? .Null, "entries") {
+        let suits = w_flag_at(entry, "active", false) && w_str_at(entry, "kind", "") == "on_device"
+        if suits { found = true }
+        entries.push(if suits { w_set_member(entry, "model", w_text_value(model.key())) } else { entry.clone() })
+    }
+    if !found { fail Refusal { reason: "The recognizer in use is not on this computer, so there is no model to switch." } }
+    "{\"command\": \"settings-set\", \"settings\": {\"stt\": {\"entries\": ${std.json.Value.List { items: move entries }.encode()}}}}"
 }
 
 /// How long the settings program may take. The system may ask the user to unlock its store of keys.

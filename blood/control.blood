@@ -109,6 +109,8 @@ pub enum Wanted {
     StopFeed
     /// To copy the error report.
     CopyTrouble
+    /// What came of switching to the lighter model: why it failed, or nothing.
+    Switched(str)
     /// To look for the wake word's models again.
     Wake
     Quit

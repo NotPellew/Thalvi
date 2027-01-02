@@ -340,11 +340,11 @@ priv fn attend(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             PortSys.port_close()
             std.tasks.Task.join_ok(move serving)
         }
-        listen(file, clip, speech, chat, updates, was_paused, wanted, news, unlocked)?
+        listen(file, clip, speech, chat, updates, was_paused, wanted, news, unlocked, downloads)?
     }
 }
 
-priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpeech, chat: LocalChat, updates: Updates, was_paused: bool, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>, unlocked: std.sync.Channel<bool>)
+priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpeech, chat: LocalChat, updates: Updates, was_paused: bool, wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Supply>, unlocked: std.sync.Channel<bool>, downloads: std.sync.Channel<Errand>)
     needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, StartSys, CueSys, Recording, LiveSys, AppSys, TapeSys, Secrets, Network, Installer, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.os.Libc }
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     let uses_mic = clip is .None
@@ -407,6 +407,9 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     // Whether the screen was locked at the last look, and a recording that waits for the unlock to be copied.
     let away = false
     let waiting: Option<Vec<i16>> = .None
+    // The model this computer could not keep up with the last time, and whether a lighter one is on its way.
+    let behind: Option<SpeechModel> = .None
+    let switching = false
     let live = Live {}
     let looked: u64 = 0
     let calls = CallWatch.new(file.data)
@@ -428,6 +431,14 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 .Feed { clip, until } => if std.sys.Clock.now() < until && !is_locked() { played = .Some(clip) }
                 .StopFeed => stop = true
                 .CopyTrouble => report = true
+                .Switched(why) => {
+                    switching = false
+                    if !why.is_empty() {
+                        overlay.show(.Failed("Could not switch model"), Transcript {})
+                        Control.blame("Could not switch model", why)
+                        std.sys.Stdio.eprintln("Could not switch model: $why")
+                    }
+                }
                 .Wake => if detector is .None { detector = load_wake(settings.wake, file.data, wanted) }
                 .Quit => return
             }
@@ -512,6 +523,13 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 told = true
             } }
         }
+        // Another model, chosen meanwhile, may keep up.
+        let lighter: Option<SpeechModel> = if behind is .Some(slow) && settings.recognizer.local() is .Some(l) && l.model == slow { slow.lighter() } else { .None }
+        if TrayItem.Lighter.clicked() && lighter is .Some(model) && !switching {
+            switching = downloads.try_send(Errand { id: 0, request: .Switch(model.clone()), busy: false }) is .Ok(_)
+        }
+        overlay.offers.lighter = if lighter is .Some(model) { .Some(model.title()) } else { .None }
+        overlay.offers.switching = if switching { .Some(if Control.doings().fetching is .Some((_, percent)) { percent } else { 0 }) } else { .None }
         overlay.offers.can_copy = !last.is_empty()
         let has_report = Control.doings().trouble is .Some(_) || !strange.is_empty()
         if has_report && overlay.offers.report == .Nothing { overlay.offers.report = .Ready }
@@ -694,13 +712,23 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         let transcript = Transcript {}
         tell_hearing(true)
         try {
-            match take(settings, file, speech, chat, start, keys, mut capture, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)? {
+            let landed = take(settings, file, speech, chat, start, keys, mut capture, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)?
+            if !(landed is .Nowhere) { behind = .None }
+            match landed {
                 .Nowhere | .Copied => ()
                 .Pasted | .Unsent => { pasted = .Some(std.sys.Clock.now()); recent.add(window, std.sys.Clock.now()) }
                 .Sent => { pasted = .Some(std.sys.Clock.now()); recent.forget(window) }
             }
         } catch {
-            SpeechError { reason } => rescue(settings, start, settings.recognizer.failure(reason), reason, if reason.starts_with(TOO_SLOW) { "cant_keep_up" } else { "recognizer" }, mut transcript, mut capture, mut overlay)
+            SpeechError { reason } => {
+                let slow = reason.starts_with(TOO_SLOW)
+                let what = settings.recognizer.failure(reason)
+                if slow && settings.recognizer.local() is .Some(l) {
+                    behind = .Some(l.model.clone())
+                    what.push(if l.model.lighter() is .Some(model) { " ${model.title()} is lighter: choose it in the tray menu or the settings." } else { " Pick a server recognizer in the settings." })
+                }
+                rescue(settings, start, what, reason, if slow { "cant_keep_up" } else { "recognizer" }, mut transcript, mut capture, mut overlay)
+            }
             ScreenLocked {} => {
                 capture.read(mut transcript)
                 capture.read_rest(transcript)
