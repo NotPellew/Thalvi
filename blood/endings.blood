@@ -96,9 +96,16 @@ pub fn Endings.pause(e: Endings, ending: Ending) -> u64 {
 /// What `text` ends with, and the text before that phrase. The longest phrase wins.
 pub fn Endings.find(e: Endings, text: str) -> Option<(Ending, str)> {
     let said = words(text)
-    let best: u64 = 0
+    let (best, glued): (u64, u64) = (0, 0)
     let found: Option<(Ending, str)> = .None
     for (phrase, ending) in e.phrases {
+        // Without spaces nothing tells where its first word begins.
+        if is_unspaced(last_char(unmarked(phrase))) {
+            let (whole, tail) = (unmarked(text), unmarked(phrase))
+            if whole.ends_with(tail) && tail.len() > glued { glued = tail.len(); found = .Some((ending, whole[0..whole.len() - tail.len()].trim())) }
+            continue
+        }
+        if glued > 0 { continue }
         let wanted = words(phrase)
         let n = wanted.len()
         if n <= best || n > said.len() { continue }
@@ -137,12 +144,12 @@ pub fn Endings.nearly(e: Endings, text: str) -> bool {
 pub fn Endings.corrected(e: Endings, text: str) -> str {
     let kept: Vec<str> = []
     let start: u64 = 0
-    for at in 0..text.len() {
-        let last = at + 1 == text.len()
-        let b = text.byte(at)
-        if !last && !((b == 46 || b == 33 || b == 63) && text.byte(at + 1) == 32) { continue }
-        let sentence = text[start..at + 1].trim()
-        start = at + 1
+    for (at, c) in text.char_indices() {
+        let end = at + std.text.scalar_len(text.byte(at))
+        let stops = is_far_stop(c) || (c == 46 || c == 33 || c == 63) && end < text.len() && text.byte(end) == 32
+        if end < text.len() && !stops { continue }
+        let sentence = text[start..end].trim()
+        start = end
         if e.find(sentence) is .Some((ending, before)) && ending is .Scratch {
             // On its own it means the sentence before.
             if before.is_empty() { let _ = kept.try_pop() }
@@ -150,7 +157,7 @@ pub fn Endings.corrected(e: Endings, text: str) -> str {
     }
     let out = ""
     for sentence in kept {
-        if !out.is_empty() { out.push(" ") }
+        if !out.is_empty() && !stands_close(out, sentence) { out.push(" ") }
         out.push(sentence)
     }
     out
@@ -160,18 +167,24 @@ pub fn Endings.corrected(e: Endings, text: str) -> str {
 priv fn words(text: str) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     let start: u64 = 0
-    for at in 0..text.len() {
-        if is_separator(text.byte(at)) {
+    for (at, c) in text.char_indices() {
+        if is_separator(c) {
             if at > start { out.push((start, at)) }
-            start = at + 1
+            start = at + std.text.scalar_len(text.byte(at))
         }
     }
     if text.len() > start { out.push((start, text.len())) }
     out
 }
 
-priv fn is_separator(b: u8) -> bool {
-    b <= 32 || b == 46 || b == 33 || b == 63 || b == 44 || b == 59 || b == 58
+priv fn is_separator(c: u32) -> bool {
+    c <= 32 || c == 46 || c == 33 || c == 63 || c == 44 || c == 59 || c == 58 || is_far_mark(c)
+}
+
+/// `text` without the punctuation around it.
+priv fn unmarked(text: str) -> str {
+    let said = words(text)
+    if said.is_empty() { "" } else { text[said[0].0..said[said.len() - 1].1].clone() }
 }
 
 /// How long nobody has spoken.

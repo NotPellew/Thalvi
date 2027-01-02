@@ -150,6 +150,8 @@ priv fn before_quotes(text: str) -> str { text[0..skip_backward(text, 0, text.le
 priv fn ends_in_mark(line: str) -> bool {
     let end = before_quotes(line)
     end.ends_with(".") || end.ends_with("!") || end.ends_with("?") || end.ends_with("…") || end.ends_with(":") || end.ends_with(";")
+        // Languages with a full stop of their own write it themselves, and those without spaces in Southeast Asia have none.
+        || is_far_mark(last_char(end)) || is_unspaced(last_char(end))
 }
 
 /// Where the sentences of `line` end. An ellipsis can count as an end too. The period of an abbreviation ends none while more

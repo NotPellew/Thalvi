@@ -155,10 +155,10 @@ pub fn Transcript.settled(t: Transcript) -> u64 {
 }
 
 /// `text` as it goes right after other text: with a space, unless it starts with one, with a line break
-/// or with punctuation that belongs to the word before.
+/// or with punctuation that belongs to the word before. Chinese and Japanese take none.
 pub fn continued(text: str) -> str {
     for mark in [" ", "\n", "\t", ".", ",", ";", ":", "!", "?", ")", "…"] { if text.starts_with(mark) { return text.clone() } }
-    " $text"
+    if stands_close("", text) { text.clone() } else { " $text" }
 }
 
 priv fn joined(a: str, b: str) -> str {
@@ -166,5 +166,5 @@ priv fn joined(a: str, b: str) -> str {
     let right = b.trim()
     if left.is_empty() { return right }
     if right.is_empty() { return left }
-    "$left $right"
+    if stands_close(left, right) { "$left$right" } else { "$left $right" }
 }
