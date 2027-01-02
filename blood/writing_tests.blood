@@ -322,3 +322,20 @@ test "without a server there is no writer, and a saved one is not used in place 
         assert server.turns == 0
     }
 }
+
+test "a request moves only on the same server, and never away from https" {
+    let cases = [
+        ("http://nas:8000/v1/a", "/b?c=d", "http://nas:8000/b?c=d")
+        ("https://nas/v1/a", "https://NAS:443/v1/a/", "https://nas/v1/a/")
+        ("http://nas/v1/a", "https://nas/v1/a", "https://nas/v1/a")
+        ("http://nas:80/v1/a", "https://nas/v1/a", "https://nas/v1/a")
+        ("http://nas:8000/v1/a", "https://nas:8000/v1/a", "https://nas:8000/v1/a")
+        ("https://nas/v1/a", "http://nas/v1/a", "")
+        ("http://nas:8000/v1/a", "http://nas:9000/v1/a", "")
+        ("http://nas:8000/v1/a", "https://nas/v1/a", "")
+        ("http://nas/v1/a", "https://nas:8443/v1/a", "")
+        ("https://api.example/v1/a", "https://example/v1/a", "")
+        ("http://localhost:8000/a", "http://127.0.0.1:8000/a", "")
+    ]
+    for (from, to, expected) in cases { std.test.assert_eq("$from to $to", moved_to(from, 308, to) ?? "", expected) }
+}

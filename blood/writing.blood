@@ -425,8 +425,14 @@ priv fn moved_to(url: str, status: u16, location: str) -> Option<str> {
     try {
         let here = http.parse_url(url)?
         let there = http.resolve_location(here, location)?
-        if there.scheme != here.scheme || there.port != here.port || !std.text.eq_fold(there.host, here.host) { return .None }
-        let origin = url[0..url.find_from("/", url.find("://")? + 3) ?? url.len()]
+        let secured = here.scheme is http.Scheme.Http && there.scheme is http.Scheme.Https
+        if !std.text.eq_fold(there.host, here.host) || (there.scheme != here.scheme && !secured) { return .None }
+        // A server's https side has the same port too, unless each has its usual one.
+        let usual = secured && here.port == 80 && there.port == 443
+        if there.port != here.port && !usual { return .None }
+        let origin = url[0..url.find_from("/", url.find("://")? + 3) ?? url.len()].clone()
+        if usual && origin.ends_with(":80") { origin = origin[0..origin.len() - 3].clone() }
+        if secured { origin = "https${origin[4..]}" }
         .Some("$origin${there.target}")
     } catch { _ => .None }
 }
