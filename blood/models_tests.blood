@@ -65,11 +65,17 @@ test "a packed file is unpacked, and refused when it is another" {
     let gz = std.compress.gzip.compress(std.bytes.of_str(BODY))
     for (unpacked, says) in [(BODY.len(), ""), (BODY.len() - 1, "could not be unpacked"), (BODY.len() + 1, "could not be unpacked")] {
         provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty().with_default_reply(.Ok { status: 200, body: gz.clone() })) } {
-            let file = ModelFile { kind: .Speech, name: "m.bin", url: "https://models.example/m.bin.gz", size: gz.len(), sha256: hex(std.crypto.sha256(gz)), unpacked: .Some(unpacked) }
+            let file = ModelFile { kind: .Speech, name: "m.bin", url: "https://models.example/m.bin.gz", size: gz.len(), sha256: hex(std.crypto.sha256(gz)), unpacked: .Some(Contents { size: unpacked, sha256: hex(std.crypto.sha256(BODY)) }) }
             let why = try { fetch_models([file.clone()], "/data") { _ => () }?; "" } catch { e => e.message() }
             assert why.contains(says) && why.is_empty() == says.is_empty()
-            assert models_ready([file], "/data") == says.is_empty()
+            assert models_ready([file.clone()], "/data") == says.is_empty()
             assert std.sys.Fs.list("/data/models")?.len() == (if says.is_empty() { 1 } else { 0 })
+            if !says.is_empty() { continue }
+            // A file of the right size with other contents only goes once the model has failed to load.
+            assert remove_damaged([file.clone()], "/data").is_empty()
+            std.sys.Fs.write(file.path("/data"), std.bytes.of_str("?".repeat(BODY.len())))?
+            assert models_ready([file.clone()], "/data")
+            assert remove_damaged([file.clone()], "/data") == ["m.bin"] && !models_ready([file], "/data")
         }
     }
 }

@@ -83,7 +83,9 @@ pub fn TinyModel.load(data: str, library: str, phrases: [str]) -> TinyModel need
     let languages = try { std.sys.Fs.read(files[3].path(data))? } catch { _ => fail missing_model(title) }
     let handle: u64 = 0
     if TinySys.tiny_open(files[0].path(data), files[1].path(data), files[2].path(data), voice, languages, mut handle, mut why) != 0 {
-        fail SpeechError { reason: "the speech model $title could not be loaded: ${reason_in(why)}" }
+        let damaged = remove_damaged(files, data)
+        fail SpeechError { reason: if damaged.is_empty() { "the speech model $title could not be loaded: ${reason_in(why)}" }
+            else { "the speech model $title was damaged, so ${std.text.join(damaged, " and ")} was removed. Download it again in the settings" } }
     }
     TinyModel { handle, words: std.text.join(phrases.to_vec(), "\n") }
 }
