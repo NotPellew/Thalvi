@@ -84,6 +84,28 @@ async fn the_written_text_streams_into_the_state_after_any_thinking_and_only_it_
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_very_long_text_shows_its_newest_part_and_is_pasted_whole() {
+    LocalSet::new()
+        .run_until(async {
+            let (url, mut asked, feed) = chat(Chat::Live).await;
+            let (mut rig, engine, frames) = Rig::new(&with_writing(&url));
+            let task = Ask::Ending.start(engine, frames);
+            Ask::Ending.say(&mut rig, WORDS).await;
+            request(&mut asked).await;
+            // The cut lands inside a two-byte letter, which is left out.
+            let text = format!("first {}", "é".repeat(10_000)) + "!";
+            feed.text(&text);
+            rig.state_is(EngineState::Writing {
+                text: "é".repeat(8_191) + "!",
+            })
+            .await;
+            feed.finish();
+            assert_eq!(finished(task).await, accepted(CaptureRoute::Paste, &text));
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn only_the_spoken_words_are_sent_with_the_default_prompt() {
     LocalSet::new()
         .run_until(async {
