@@ -27,8 +27,7 @@ use lock::Lock;
 use references::Links;
 use spacing::Continuable;
 
-#[cfg(test)]
-pub(crate) mod fakes;
+pub mod fakes;
 
 /// The window a capture started in, or why none could be bound.
 pub struct Bound<T> {

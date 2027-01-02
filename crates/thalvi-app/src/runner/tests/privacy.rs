@@ -53,7 +53,7 @@ async fn dictate(script: &mut FedRun, words: String) {
     script
         .server
         .emit(Ok(RecognizerEvent::Partial(WORD.to_owned())));
-    script.server.emit(Ok(RecognizerEvent::Final(words)));
+    script.server.emit(Ok(RecognizerEvent::Final(words.into())));
     pump_until("nothing was pasted", || script.pasted().len() > before).await;
     pump_until("the file did not end", || !*script.feeding.borrow()).await;
     script.server.connect_again();

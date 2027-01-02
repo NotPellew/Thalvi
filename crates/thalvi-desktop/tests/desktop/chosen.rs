@@ -209,7 +209,7 @@ async fn a_buffered_entry_sends_its_audio_once_finished_and_closing_or_cancellin
             let (event, language) = heard.expect("task");
             assert_eq!(
                 event.expect("final"),
-                RecognizerEvent::Final("Heard.".to_owned())
+                RecognizerEvent::Final("Heard.".into())
             );
             assert_eq!(
                 language.map(|language| language.to_string()).as_deref(),

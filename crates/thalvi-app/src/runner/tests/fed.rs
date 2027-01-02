@@ -101,7 +101,7 @@ async fn deliver(script: &mut FedRun) {
     capture_started(script).await;
     script
         .server
-        .emit(Ok(RecognizerEvent::Final("Hello paste that".to_owned())));
+        .emit(Ok(RecognizerEvent::Final("Hello paste that".into())));
     pump_until("the file was not delivered", || {
         script.pasted().len() > prior_pastes
     })
@@ -119,7 +119,7 @@ async fn pasted_twice(mut script: FedRun, mut ended: oneshot::Receiver<FeedEnd>,
     script
         .server
         .emit(Ok(thalvi_desktop::recognizer::RecognizerEvent::Final(
-            "Hello paste that".to_owned(),
+            "Hello paste that".into(),
         )));
     pump_until(&format!("{label}: nothing was pasted"), || {
         script.pasted() == ["Hello"]
@@ -208,7 +208,7 @@ async fn a_fed_hold_announces_finishing_once_at_release_then_where_the_words_wen
                 key.set(false);
                 script
                     .server
-                    .emit(Ok(RecognizerEvent::Final("Hello".to_owned())));
+                    .emit(Ok(RecognizerEvent::Final("Hello".into())));
                 if !buffered {
                     script.server.emit(Ok(RecognizerEvent::Ended));
                 }

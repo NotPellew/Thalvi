@@ -1184,7 +1184,7 @@ async fn a_capture_is_sent_as_one_16_khz_wav_with_automatic_language_and_no_prom
     session.finish_audio().await.unwrap();
     assert_eq!(
         within(session.next_event()).await.unwrap(),
-        RecognizerEvent::Final("Priyanka Vasquez.".to_owned())
+        RecognizerEvent::Final("Priyanka Vasquez.".into())
     );
 
     let seen = fake.helper(0).seen();
@@ -1304,7 +1304,7 @@ async fn silence_is_a_normal_empty_final() {
     for _ in 0..2 {
         assert_eq!(
             dictate(&recognizer, &[frame(0)]).await.unwrap(),
-            RecognizerEvent::Final(String::new())
+            RecognizerEvent::Final(String::new().into())
         );
     }
     assert_eq!(fake.launches(), 1, "silence does not cost the helper");
@@ -1342,7 +1342,7 @@ async fn cancelling_a_request_in_flight_kills_the_helper_and_the_next_capture_ge
     stuck.server.release.notify_waiters();
 
     let event = dictate(&recognizer, &[frame(9), frame(9)]).await.unwrap();
-    assert_eq!(event, RecognizerEvent::Final("second text".to_owned()));
+    assert_eq!(event, RecognizerEvent::Final("second text".into()));
     assert_eq!(fake.launches(), 2);
     let fresh = fake.helper(1).seen();
     assert_eq!(fresh.len(), 1, "the new capture only");
@@ -1415,7 +1415,7 @@ async fn a_helper_that_exited_is_started_again_for_the_next_capture_without_read
         );
 
         let event = dictate(&recognizer, &[frame(1)]).await.unwrap();
-        assert_eq!(event, RecognizerEvent::Final("again".to_owned()));
+        assert_eq!(event, RecognizerEvent::Final("again".into()));
         assert_eq!(fake.launches(), 2);
     }
 }
@@ -1632,7 +1632,7 @@ fn partial(text: &str) -> RecognizerEvent {
 }
 
 fn the_final(text: &str) -> RecognizerEvent {
-    RecognizerEvent::Final(text.to_owned())
+    RecognizerEvent::Final(text.into())
 }
 
 #[test]
@@ -1888,7 +1888,7 @@ async fn a_german_dictation_with_a_number_word_is_written_with_digits() {
     let RecognizerEvent::Final(text) = within(session.next_event()).await.unwrap() else {
         panic!("the capture ended as one final");
     };
-    let formatted = crate::numbers::format(&text, session.language(), &[]);
+    let formatted = crate::numbers::format(text.text(), session.language(), &[]);
     assert_eq!(
         formatted.text, "Ich habe 15 offene Tickets.",
         "the detected German formats the number word as digits"
@@ -2275,7 +2275,7 @@ mod real {
         else {
             panic!("the capture did not end in a final text");
         };
-        assert!(spoken.contains("Priyanka Vasquez"), "{spoken}");
+        assert!(spoken.text().contains("Priyanka Vasquez"), "{spoken:?}");
         let device = recognizer.device().expect("the helper is loaded");
         eprintln!("{}: {}", backend.name(), device.line(true));
         assert_eq!(
@@ -2286,7 +2286,7 @@ mod real {
             dictate(&recognizer, &files.frames("silence-3s.wav"))
                 .await
                 .unwrap(),
-            RecognizerEvent::Final(String::new())
+            RecognizerEvent::Final(String::new().into())
         );
         let running = within(recognizer.shared.running()).await.unwrap();
         let asked = Command::new("kill")
@@ -2321,11 +2321,12 @@ mod real {
             und erinnere alle daran dass das treffen auf dienstag verschoben wurde";
         assert!(
             spoken
+                .text()
                 .to_lowercase()
                 .split(|c: char| !c.is_alphanumeric())
                 .filter(|word| !word.is_empty())
                 .eq(expected.split_whitespace()),
-            "{spoken}"
+            "{spoken:?}"
         );
     }
 
@@ -2362,7 +2363,7 @@ mod real {
             &words,
         );
         let heard = |case: &str, event: Result<RecognizerEvent, RecognizerError>| match event {
-            Ok(RecognizerEvent::Final(text)) => text,
+            Ok(RecognizerEvent::Final(text)) => text.text().to_owned(),
             other => panic!("{case}: {other:?}"),
         };
         let spoken = heard(
@@ -2432,7 +2433,7 @@ mod real {
                             eprintln!("preview {}: {text}", partials.len());
                             partials.push(text);
                         }
-                        RecognizerEvent::Final(text) => break text,
+                        RecognizerEvent::Final(text) => break text.text().to_owned(),
                         RecognizerEvent::Ended => {}
                     },
                     _ = pace.tick(), if ended.is_none() => {

@@ -96,7 +96,7 @@ fn finals(events: &[(usize, RecognizerEvent)]) -> Vec<(usize, &str)> {
     events
         .iter()
         .filter_map(|(at, event)| match event {
-            RecognizerEvent::Final(text) => Some((*at, text.as_str())),
+            RecognizerEvent::Final(text) => Some((*at, text.text())),
             RecognizerEvent::Partial(_) | RecognizerEvent::Ended => None,
         })
         .collect()
@@ -152,7 +152,7 @@ fn end_input_flushes_words_held_in_the_look_ahead_without_trailing_silence() {
     assert_eq!(segments.accept(&[frame]).expect("frame is accepted"), []);
     assert_eq!(
         segments.end_input().expect("end flushes look-ahead"),
-        [RecognizerEvent::Final("one".to_owned())]
+        [RecognizerEvent::Final("one".into())]
     );
 }
 
@@ -221,7 +221,7 @@ fn finish_batch_and_endpoint_checks_use_the_decoders_single_pass_hooks() {
     for _ in 0..4 {
         saw_final.extend(segments.accept(&[frame]).expect("frame"));
     }
-    assert!(saw_final.contains(&RecognizerEvent::Final("one".to_owned())));
+    assert!(saw_final.contains(&RecognizerEvent::Final("one".into())));
     assert_eq!(pending_checks.load(Ordering::SeqCst), 1);
     assert_eq!(
         lookaheads.load(Ordering::SeqCst),
@@ -233,7 +233,7 @@ fn finish_batch_and_endpoint_checks_use_the_decoders_single_pass_hooks() {
         .finish_batch(&[frame, frame])
         .expect("fused supported")
         .expect("fused succeeds");
-    assert_eq!(finished, [RecognizerEvent::Final("two".to_owned())]);
+    assert_eq!(finished, [RecognizerEvent::Final("two".into())]);
     assert_eq!(combined.load(Ordering::SeqCst), 1);
     assert_eq!(lookaheads.load(Ordering::SeqCst), 0);
 }
