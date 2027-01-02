@@ -1,32 +1,44 @@
 /// Dictations in a room whose microphone hears the speakers. Nothing here reaches the computer's own ones or its clipboard.
 namespace thalvi
 
+/// What the microphone hears.
+pub struct Scene {
+    /// What is said, at 16 kHz, and after it what is said `later_ms` after the first sound was asked for.
+    said: Vec<f32>
+    later: Vec<f32> = []
+    later_ms: u64 = 0
+    /// How loud and how late the sounds are in it.
+    level: f32 = 0.3
+    delay_ms: u64 = 60
+    /// What the room itself sounds like, over and over.
+    hum: Vec<f32> = [0.0]
+}
+
 priv struct Echoes {
     begun: u64
-    /// What is said, at 16 kHz, and how much of it and of the quiet after it was read.
-    said: Vec<f32>
+    /// How much of it was read.
     at: u64 = 0
-    /// How loud and how late the microphone hears the sounds, and where in its audio each began.
-    level: f32
-    delay_ms: u64
+    /// Where in the audio each sound began.
     sounds: Vec<(u64, Vec<f32>)> = []
-    /// What is said `later_ms` after the first sound was asked for.
-    later: Vec<f32>
-    later_ms: u64
+    /// Up to where somebody talks over the first one.
+    talks: u64 = 0
     /// When the last one is over.
     ends: u64 = 0
+    /// From the last sound to Enter.
+    waited_ms: u64 = 0
     done: Vec<str> = []
 }
 
 pub service Room {
     /// What reached the desktop, and the sounds.
     fn done() -> Vec<str>;
+    fn waited_ms() -> u64;
 }
 
-priv fn echoes(said: Vec<f32>, level: f32, delay_ms: u64, later: Vec<f32>, later_ms: u64) -> std.sync.Shared<std.sync.Mutex<Echoes>> { std.sync.Shared.new_mutex<Echoes>(Echoes { begun: 0, said: said.clone(), level, delay_ms, later: later.clone(), later_ms }) }
+priv fn echoes() -> std.sync.Shared<std.sync.Mutex<Echoes>> { std.sync.Shared.new_mutex<Echoes>(Echoes { begun: 0 }) }
 
-pub layer Room.Of(said: Vec<f32>, level: f32, delay_ms: u64, later: Vec<f32>, later_ms: u64): MicSys, CueSys, DesktopSys, Room needs { std.sys.Clock } {
-    let state: std.sync.Shared<std.sync.Mutex<Echoes>> = echoes(said, level, delay_ms, later, later_ms)
+pub layer Room.Of(scene: Scene): MicSys, CueSys, DesktopSys, Room needs { std.sys.Clock } {
+    let state: std.sync.Shared<std.sync.Mutex<Echoes>> = echoes()
     fn open(name: [u8], mut handle: u64, mut rate: u32) -> i32 {
         std.sync.Shared.with_mutex(state) { mut s => s.begun = std.sys.Clock.now() }
         rate = SAMPLE_RATE
@@ -39,7 +51,7 @@ pub layer Room.Of(said: Vec<f32>, level: f32, delay_ms: u64, later: Vec<f32>, la
             let n = std.num.min((now - s.begun) / 1_000_000 * 16 - s.at, out.len())
             for i in 0..n {
                 let k = s.at + i
-                out[i] = if k < s.said.len() { s.said[k] } else { 0.0 }
+                out[i] = scene.hum[k % scene.hum.len()] + (if k < scene.said.len() { scene.said[k] } else { 0.0 })
                 for (from, sound) in s.sounds { if k >= from && k - from < sound.len() { out[i] = out[i] + sound[k - from] } }
             }
             s.at += n
@@ -55,9 +67,13 @@ pub layer Room.Of(said: Vec<f32>, level: f32, delay_ms: u64, later: Vec<f32>, la
         std.sync.Shared.with_mutex(state) { mut s =>
             let heard: Vec<f32> = []
             let step = (rate / SAMPLE_RATE).to_u64()
-            for i in 0..samples.len() / step { heard.push(samples[i * step].to_f32() / 32_768.0 * s.level) }
-            if s.ends == 0 { s.sounds.push((((now - s.begun) / 1_000_000 + s.later_ms) * 16, s.later.clone())) }
-            s.sounds.push((((now - s.begun) / 1_000_000 + s.delay_ms) * 16, move heard))
+            for i in 0..samples.len() / step { heard.push(samples[i * step].to_f32() / 32_768.0 * scene.level) }
+            if s.ends == 0 {
+                let from = ((now - s.begun) / 1_000_000 + scene.later_ms) * 16
+                s.sounds.push((from, scene.later.clone()))
+                s.talks = from + scene.later.len()
+            }
+            s.sounds.push((((now - s.begun) / 1_000_000 + scene.delay_ms) * 16, move heard))
             s.ends = now + samples.len() * 1_000_000_000 / rate.to_u64()
             s.done.push("sound")
         }
@@ -76,12 +92,20 @@ pub layer Room.Of(said: Vec<f32>, level: f32, delay_ms: u64, later: Vec<f32>, la
     fn window_paste_keys(on: i32) { }
     fn window_paste_file(window: u64, path: [u8]) -> i32 { 1 }
     fn clipboard_restore(mut told: [u64]) -> i32 { 3 }
-    fn window_enter(window: u64) -> i32 { std.sync.Shared.with_mutex(state) { mut s => s.done.push("enter") }; 0 }
+    fn window_enter(window: u64) -> i32 {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(state) { mut s =>
+            s.waited_ms = (now + Cue.Provisional.ms() * 1_000_000 - s.ends) / 1_000_000
+            s.done.push(if (now - s.begun) / 1_000_000 * 16 < s.talks { "enter while somebody talks" } else { "enter" })
+        }
+        0
+    }
     fn window_name(window: u64, mut out: [u8]) -> u64 { 0 }
     fn window_title(window: u64, mut out: [u8]) -> u64 { 0 }
     fn window_terminal(window: u64) -> i32 { 0 }
     fn app_lacks(what: i32, mut out: [u8]) -> u64 { 0 }
     fn done() -> Vec<str> { std.sync.Shared.with_mutex(state) { mut s => s.done.clone() } }
+    fn waited_ms() -> u64 { std.sync.Shared.with_mutex(state) { mut s => s.waited_ms } }
 }
 
 /// A speech server that always hears the same words, until the dictation is `over`. It cancels one that takes 20 seconds. Returns how
@@ -134,8 +158,26 @@ priv fn speech_of(parts: [(bool, u64)]) -> Vec<f32> {
     out
 }
 
+/// Ten seconds of a room's own noise, hissing or like a fan, this far below the loudest.
+priv fn hum_of(fan: bool, dbfs: f64, seed: u64) -> Vec<f32> {
+    let (state, slow, power) = (seed, 0.0f64, 0.0f64)
+    let raw: Vec<f64> = []
+    for i in 0..160_000u64 {
+        state = (state * 1_103_515_245 + 12_345) % 2_147_483_648
+        let white = (state >> 8).to_f64() / 4_194_304.0 - 1.0
+        slow += (white - slow) * 0.11
+        let sample = if fan { slow + (i.to_f64() / 16_000.0 * 6.2832 * 120.0).sin() * 0.1 } else { white }
+        raw.push(sample)
+        power += sample * sample
+    }
+    let scale = 10.0f64.pow(dbfs / 20.0) / (power / 160_000.0).sqrt()
+    let out: Vec<f32> = []
+    for s in raw { out.push((s * scale).to_f32()) }
+    out
+}
+
 /// What a dictation after the wake word comes to, and how long each request to the server was.
-priv fn in_a_room(live: bool, text: str) -> (str, Vec<u64>)
+priv fn in_a_room(live: bool, submit: str, text: str) -> (str, Vec<u64>)
     needs { Room, MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, CueSys, Recording, LiveSys, AppSys, Network, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.tasks.Tasks } {
     try {
         let dir = std.r#test.TempDir.with_prefix("blood-room")?
@@ -152,7 +194,7 @@ priv fn in_a_room(live: bool, text: str) -> (str, Vec<u64>)
         let trouble = ""
         scope {
             let server = fork { hears_the_same(live, text, port, over) ?? [] }
-            trouble = try { let _ = dictated_to(live, port.recv()?, Source.microphone("")?, dir.path(), speech, chat)?; "" } catch { _ => "failed " }
+            trouble = try { let _ = dictated_to(live, submit, port.recv()?, Source.microphone("")?, dir.path(), speech, chat)?; "" } catch { _ => "failed " }
             over.store(true, .Release)
             asked = std.tasks.Task.join(move server)?
         }
@@ -160,12 +202,41 @@ priv fn in_a_room(live: bool, text: str) -> (str, Vec<u64>)
     } catch { _ => ("failed", []) }
 }
 
-test "the sound of the countdown in the microphone neither holds it up nor has anything sent again" {
-    for live in [false, true] { for (level, delay) in [(0.3f32, 60u64), (0.1, 250)] {
-        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, KeySys, OverlaySys, TraySys, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(speech_of([(true, 14)]), level, delay, [], 0) } {
-            let (done, asked) = in_a_room(live, "Hello Anna. Submit.")
-            std.test.assert_eq("live $live at $level after $delay ms", done, "sound, paste Hello Anna., enter")
-            assert asked.len() == 1
+/// Rooms whose microphone hears the countdown's sound, and a hiss or a fan all along.
+priv fn noisy_rooms() -> Vec<Scene> {
+    let out: Vec<Scene> = []
+    for (level, delay_ms, fan, dbfs) in [(0.3f32, 60u64, false, -55.0f64), (0.1, 250, true, -55.0), (0.3, 60, true, -45.0), (0.1, 250, false, -45.0)] {
+        out.push(Scene { said: speech_of([(true, 14)]), level, delay_ms, hum: hum_of(fan, dbfs, 7_919) })
+    }
+    out
+}
+
+test "neither its own sound nor a noisy room holds a countdown up or has an upload sent again" {
+    for scene in noisy_rooms() {
+        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, KeySys, OverlaySys, TraySys, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(scene) } {
+            let (done, asked) = in_a_room(false, "2.5", "Hello Anna. Submit.")
+            std.test.assert_eq("at ${scene.level} after ${scene.delay_ms} ms", done, "sound, paste Hello Anna., enter")
+            assert asked.len() == 1 && Room.waited_ms() < 4_500
+        }
+    }
+}
+
+test "neither its own sound nor a noisy room holds a countdown up with a live server" {
+    for scene in noisy_rooms() {
+        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, KeySys, OverlaySys, TraySys, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(scene) } {
+            let (done, asked) = in_a_room(true, "2.5", "Hello Anna. Submit.")
+            std.test.assert_eq("at ${scene.level} after ${scene.delay_ms} ms", done, "sound, paste Hello Anna., enter")
+            assert asked.len() == 1 && Room.waited_ms() < 4_500
+        }
+    }
+}
+
+test "who talks over the sound of a short countdown is not cut off" {
+    for live in [false, true] { for submit in ["0", "0.5"] {
+        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, KeySys, OverlaySys, TraySys, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(Scene { said: speech_of([(true, 14)]), later: speech_of([(true, 20)]), hum: hum_of(false, -55.0, 7_919) }) } {
+            let (done, asked) = in_a_room(live, submit, "Hello Anna. Submit.")
+            std.test.assert_eq("live $live after $submit s", done, if live { "sound, paste Hello Anna., enter" } else { "sound, sound, paste Hello Anna., enter" })
+            assert asked.len() == (if live { 1u64 } else { 2 })
         }
     } }
 }
@@ -179,8 +250,8 @@ test "a short \"No\" right after the sound takes a \"submit\" back, and a noise 
         ("noise", noise, "sound, sound, sound, sound, copy Hello Anna. Submit.", 5),
     ]
     for (name, later, expected, requests) in cases {
-        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, KeySys, OverlaySys, TraySys, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(speech_of([(true, 14)]), 0.3, 60, speech_of(later), 360) } {
-            let (done, asked) = in_a_room(false, "Hello Anna. Submit.")
+        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, KeySys, OverlaySys, TraySys, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(Scene { said: speech_of([(true, 14)]), later: speech_of(later), later_ms: 360, hum: hum_of(true, -55.0, 7_919) }) } {
+            let (done, asked) = in_a_room(false, "2.5", "Hello Anna. Submit.")
             std.test.assert_eq(name, done, expected)
             assert asked.len() == requests && asked[1] > asked[0] + 16_000
         }

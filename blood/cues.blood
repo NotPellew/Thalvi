@@ -73,8 +73,8 @@ pub fn Cues.play(c: Cues, cue: Cue) needs { CueSys, Recording, std.sys.Clock } {
     let _ = CueSys.cue_play(cue.samples(CUE_RATE), CUE_RATE)
 }
 
-/// How much longer than the system says a sound may be in the microphone: wireless speakers play a quarter of a second late, and a
-/// room echoes.
+/// How much longer than the system says a voice detector must not hear the microphone: wireless speakers play a quarter of a second
+/// late, and a room echoes.
 priv const ECHO_MS: i64 = 320
 /// The same where its remains are only heard by a recognizer, which the first words after it are worth more to.
 priv const REST_MS: i64 = 60
@@ -97,7 +97,7 @@ pub fn Mute.next(mut m: Mute, got: u64, rate: u32, now: u64, left: i32) -> Optio
     let from = m.read
     m.read += got
     // What was read before it begins cannot hold it.
-    if left == 2_147_483_647 { return .Some((0, 0, 0)) }
+    if left == 2_147_483_647 { return if (now - m.asked) / 1_000_000 < LATEST_MS.to_u64() { .Some((0, 0, 0)) } else { .None } }
     let ends = std.num.min((now - m.asked).to_i64() / 1_000_000 + left.to_i64(), m.cue.ms().to_i64() + LATEST_MS)
     let places: [u64; 3] = [0; 3]
     let bounds = [ends - m.cue.ms().to_i64(), ends + REST_MS, ends + ECHO_MS]

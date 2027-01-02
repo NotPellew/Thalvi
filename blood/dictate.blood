@@ -99,7 +99,7 @@ priv const CONTINUES_MS: u64 = 300_000
 
 /// Apps read a faster Enter as a line break in the pasted text.
 priv const ENTER_AFTER_MS: i64 = 250
-/// The quiet after which an ending that waits is announced.
+/// The quiet after which an ending that waits is announced, and how long nobody may have spoken once its sound is over.
 priv const ANNOUNCE_MS: u64 = 240
 /// How often a voice may stop a countdown and have the whole dictation sent to its server again. The next time ends it, so that no
 /// noise keeps it going.
@@ -1173,9 +1173,6 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
     let framer = Framer.new(source.rate(), session.rate())
     let quiet = Quiet.new(source.rate())
     let pcm: Vec<i16> = []
-    // The same audio without the sound of the countdown.
-    let ears_framer = Framer.new(source.rate(), session.rate())
-    let ears: Vec<i16> = []
     let hands_free = !holds
     // When the key went down last, and whether that was again after a tap.
     let (down_at, again) = (pressed, false)
@@ -1235,7 +1232,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
             if !tapped || again {
                 capture.let_go("released", let_go_at)
                 ended = std.sys.Clock.now()
-                catch_up(mut session, mut framer, mut capture, source.rest(mut packet, let_go_at)?)?
+                catch_up(mut session, mut framer, mut quiet, mut capture, source.rest(mut packet, let_go_at)?)?
                 complete = finish(mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, screen, keys, ended)?
                 break
             }
@@ -1247,8 +1244,8 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
             give_back(mut pasted)
             if ends {
                 let at = std.sys.Clock.now()
-                // While it is deaf, the rest holds the sound that answers the wake word.
-                if !deaf { catch_up(mut session, mut framer, mut capture, source.rest(mut packet, let_go_at)?)? }
+                // Otherwise the rest holds a sound of Thalvi's.
+                if !deaf && mute is .None { catch_up(mut session, mut framer, mut quiet, mut capture, source.rest(mut packet, let_go_at)?)? }
                 if answered is .Some(_) && !session.clip.goes_on() { due = settings.due(transcript.text()); break }
                 ended = at
                 complete = finish(mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, screen, keys, ended)?
@@ -1268,7 +1265,6 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
                     keep(settings.history, capture, endings.corrected(transcript.text()), start.name, .Cancelled)
                     return .Nowhere
                 }
-                ears_framer.flush() { _ => }
                 // The user can still stop these, as with words that come at once.
                 answered = .Some(std.sys.Clock.now())
                 overlay.show(if keyless { .Listening } else { .HandsFree }, transcript)
@@ -1298,7 +1294,9 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
             }
             // Words said after "submit" take it back, and a slow model has them late.
             let late = !action.is_empty() && session.owes(quiet.ms(), wait)
-            if !(due is .Nothing) && still >= wait && !late {
+            // Somebody may be talking over the sound of the countdown, or have talked while a server wrote.
+            let unheard = !action.is_empty() && (!announced || mute is .Some(_) || source.waiting() > 0 || quiet.listened_ms() < ANNOUNCE_MS)
+            if !(due is .Nothing) && still >= wait && !late && !unheard {
                 // The words stood through the quiet, so there is nothing left to wait for.
                 ended = std.sys.Clock.now()
                 capture.taken(due, still)
@@ -1324,7 +1322,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
                 sounded = now
                 announced = true
                 let to = if action == "SUBMIT" && !start.name.is_empty() { " TO ${std.text.upper(start.name)}" } else { "" }
-                let stage = Stage.Pending("$action$to IN ${std.num.max((wait - still) / 1_000, 1)} s")
+                let stage = Stage.Pending("$action$to IN ${std.num.max((wait - std.num.min(still, wait)) / 1_000, 1)} s")
                 if ready is .Some(p) { overlay.note(move stage, Transcript.of(p.text)) } else { overlay.note(move stage, transcript) }
             }
             if holds && !session.spoke() && slipped(transcript.text(), std.num.min(since_ms(down_at), still)) {
@@ -1353,18 +1351,19 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
             MicError { code } => { rest_of(answered, mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, screen, keys)?; fail MicError { code } }
             MicStalled {} => { rest_of(answered, mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, screen, keys)?; fail MicStalled {} }
         }
+        // Where a sound of Thalvi's is: up to where nothing may hear it, and up to where no voice detector may.
+        let sound: (u64, u64, u64) = (0, 0, 0)
         let muted: u64 = 0
         if deaf {
             // The microphone may hand out what it heard a while ago, so this goes by the place in the audio.
-            let sound = since_ms(pressed).to_i64() + CueSys.cue_left().to_i64()
-            let until = std.num.min(sound, Cue.Wake.ms().to_i64() + CUE_START_MS) + CUE_TAIL_MS
+            let over = since_ms(pressed).to_i64() + CueSys.cue_left().to_i64()
+            let until = std.num.min(over, Cue.Wake.ms().to_i64() + CUE_START_MS) + CUE_TAIL_MS
             let end = std.num.max(until, 0).to_u64() * source.rate().to_u64() / 1_000
             deaf = taken < end
             muted = std.num.min(std.num.max(end, taken) - taken, got)
-            for i in 0..muted { packet[i] = 0.0 }
+            sound = (0, muted, muted)
             taken += got
         }
-        let sound: (u64, u64, u64) = (0, 0, 0)
         if mute is .Some(asked) {
             let m = asked
             let playing = m.next(got, source.rate(), std.sys.Clock.now(), CueSys.cue_left())
@@ -1374,17 +1373,22 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
         for i in starts..rests { packet[i] = 0.0 }
         framer.push(packet[0..got]) { frame => for s in frame { pcm.push(s) } }
         capture.hear(packet[muted..got])
-        for i in rests..ends_at { packet[i] = 0.0 }
-        if session.keeps() { ears_framer.push(packet[0..got]) { frame => for s in frame { ears.push(s) } } }
         overlay.hear(packet[0..got])
         LiveSys.live_level(loudness(packet[0..got]))
         look.follow(mut overlay)
         if ready is .Some(p) { overlay.tick(Transcript.of(p.text)) } else { overlay.tick(transcript) }
-        quiet.hear(packet[0..got])
+        if pcm.len() > 0 { session.send(pcm)? }
+        let skipped = (ends_at - starts) * SAMPLE_RATE.to_u64() / source.rate().to_u64()
+        let before = quiet.hear(packet[0..starts])
+        quiet.skip(skipped)
+        let after = quiet.hear(packet[ends_at..got])
+        if session.keeps() {
+            session.clip.listen(before)
+            session.clip.skip(skipped)
+            session.clip.listen(after)
+        }
         if pcm.len() == 0 { continue }
-        session.send_beside(pcm, ears)?
         pcm.clear()
-        ears.clear()
         // That takes a "submit" back. The next pause has all of it written again.
         if answered is .Some(_) && session.clip.goes_on() {
             answered = .None
@@ -1693,11 +1697,13 @@ priv fn stop_forgotten(why: str, endings: Endings, capture: Capture, transcript:
 }
 
 /// Takes in what was said before the end and not read yet: connecting can take longer than the whole dictation.
-priv fn catch_up(mut session: Hearing, mut framer: Framer, mut capture: Capture, samples: [f32]) needs { Network } fails { SpeechError } {
+priv fn catch_up(mut session: Hearing, mut framer: Framer, mut quiet: Quiet, mut capture: Capture, samples: [f32]) needs { Network } fails { SpeechError } {
     let pcm: Vec<i16> = []
     capture.hear(samples)
     framer.push(samples) { frame => for s in frame { pcm.push(s) } }
     session.send(pcm)?
+    let heard = quiet.hear(samples)
+    if session.keeps() { session.clip.listen(heard) }
 }
 
 /// Has the words written of a dictation that ends in the middle, if its server gets it only as a whole and has not had it yet.

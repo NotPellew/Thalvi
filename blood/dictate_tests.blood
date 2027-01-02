@@ -183,12 +183,12 @@ test "while the last words are awaited, a cancel drops them and a refused press 
     }
 }
 
-/// What is left of a dictation after the wake word that the server at `port` writes.
-priv fn dictated_to(live: bool, port: u16, move source: Source, data: str, speech: LocalSpeech, chat: LocalChat) -> str
+/// What is left of a dictation after the wake word that the server at `port` writes, with so many seconds before a "submit".
+priv fn dictated_to(live: bool, submit: str, port: u16, move source: Source, data: str, speech: LocalSpeech, chat: LocalChat) -> str
     needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, CueSys, Recording, LiveSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { NoServer, std.json.Bad, WritingRefused, SpeechError, MicError, MicStalled, ScreenLocked, Abandoned, std.sys.IoError } {
     defer Source.close(move source)
     let entry = "{\"kind\": \"${if live { "realtime" } else { "open_ai" }}\", \"active\": true, \"address\": \"${if live { "ws" } else { "http" }}://127.0.0.1:$port/v1\", \"model\": \"m\"}"
-    let settings = Settings.parse("{\"stt\": {\"entries\": [$entry]}, \"cues\": {\"wake\": false, \"cancelled\": false, \"accepted\": false, \"error\": false}}", data)?
+    let settings = Settings.parse("{\"stt\": {\"entries\": [$entry]}, \"cues\": {\"wake\": false, \"cancelled\": false, \"accepted\": false, \"error\": false}, \"ending_pause\": {\"submit\": $submit}}", data)?
     let file = SettingsFile { path: std.path.join(data, "desktop.json"), data: data.clone(), clips: data.clone() }
     let keys = Keys.open([])
     defer Keys.close(move keys)

@@ -147,20 +147,20 @@ priv fn stretch(loud: bool) -> Vec<i16> {
 test "the end of the wake word is no dictation yet" {
     let c = Clip { voice: Voice.eager() }
     c.follow_call()
-    for _ in 0..6u64 { c.take(stretch(true), stretch(true)) }
+    for _ in 0..6u64 { c.keep(stretch(true)); c.listen(stretch(true)) }
     assert !c.spoke() && c.pcm.len() == 6 * 1_280
-    for _ in 0..3u64 { c.take(stretch(true), stretch(true)) }
+    for _ in 0..3u64 { c.keep(stretch(true)); c.listen(stretch(true)) }
     assert c.spoke()
 }
 
 test "only a dictation with a voice in it is sent, with two seconds of the silence before" {
     let c = Clip { voice: Voice.eager() }
-    for _ in 0..100u64 { c.take(stretch(false), stretch(false)) }
+    for _ in 0..100u64 { c.keep(stretch(false)); c.listen(stretch(false)) }
     assert !c.spoke() && c.quiet_ms() == 8_000 && c.pcm.len() == 32_000
-    for _ in 0..2u64 { c.take(stretch(true), stretch(true)) }
+    for _ in 0..2u64 { c.keep(stretch(true)); c.listen(stretch(true)) }
     assert !c.spoke() && c.quiet_ms() == 0
-    c.take(stretch(true), stretch(true))
+    c.keep(stretch(true)); c.listen(stretch(true))
     assert c.spoke()
-    for _ in 0..50u64 { c.take(stretch(false), stretch(false)) }
+    for _ in 0..50u64 { c.keep(stretch(false)); c.listen(stretch(false)) }
     assert c.spoke() && c.quiet_ms() >= 3_500 && c.pcm.len() == 32_000 + 53 * 1_280
 }

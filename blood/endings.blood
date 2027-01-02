@@ -178,17 +178,32 @@ priv fn is_separator(b: u8) -> bool {
 pub struct Quiet {
     priv framer: Framer
     priv voice: Voice
-    priv parts: u64 = 0
+    /// The samples since the last speech, and those of them it listened to without a break.
+    priv silent: u64 = 0
+    priv listened: u64 = 0
 }
 
 pub fn Quiet.new(rate: u32) -> Quiet { Quiet { framer: Framer.new(rate, SAMPLE_RATE), voice: Voice.new() } }
 
-pub fn Quiet.hear(mut q: Quiet, samples: [f32]) {
+/// Returns what it judged of it by now, at `SAMPLE_RATE`.
+pub fn Quiet.hear(mut q: Quiet, samples: [f32]) -> Vec<i16> {
     let pcm: Vec<i16> = []
     q.framer.push(samples) { frame => for s in frame { pcm.push(s) } }
     for i in 0..pcm.len() / VOICE_PART {
-        q.parts = if q.voice.hears(pcm[i * VOICE_PART..(i + 1) * VOICE_PART]) { 0 } else { q.parts + 1 }
+        if q.voice.hears(pcm[i * VOICE_PART..(i + 1) * VOICE_PART]) { q.silent = 0; q.listened = 0 } else { q.silent += VOICE_PART; q.listened += VOICE_PART }
     }
+    pcm
 }
 
-pub fn Quiet.ms(q: Quiet) -> u64 { q.parts * 20 }
+/// Lets `count` samples at `SAMPLE_RATE` pass as silent. The detector must not get zeros for them: it would take them for the
+/// room, and the room's own noise for speech.
+pub fn Quiet.skip(mut q: Quiet, count: u64) {
+    if count == 0 { return }
+    q.silent += count
+    q.listened = 0
+}
+
+pub fn Quiet.ms(q: Quiet) -> u64 { q.silent * 1_000 / SAMPLE_RATE.to_u64() }
+
+/// The same since it last had to skip something.
+pub fn Quiet.listened_ms(q: Quiet) -> u64 { q.listened * 1_000 / SAMPLE_RATE.to_u64() }

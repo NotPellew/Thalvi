@@ -49,8 +49,11 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   "Gemini four Neon" is written once (`names.blood`). There can be 1,000 replacements. Text with line breaks is only copied when a terminal is in front, unless it is submitted.
 - **Audio:** the recording key pastes what was said while it was down as a WAV file, by default with Alt+X or F10. The file is
   deleted after five minutes. Terminals and the apps the settings skip get it only on the clipboard (`clips.blood`).
-- **Sounds:** Thalvi's five, each with its own switch in the settings. The countdown's plays once per ending, and the microphone
-  counts as silent while it plays and 320 ms longer, for wireless speakers and echoes (`Mute` in `cues.blood`).
+- **Sounds:** Thalvi's five, each with its own switch in the settings. The countdown's plays once per ending. The voice
+  detectors skip the microphone while it plays and 320 ms longer, for wireless speakers and echoes (`Mute` in `cues.blood`).
+  Nothing is sent before they have then heard 240 ms without a voice, so a pause before "submit" or a task that is set shorter
+  than about 0.9 s takes up to 0.7 s longer. With a server that takes uploads, a "No" that is over within about 0.5 s of the start of
+  the sound is not noticed.
 - **History:** every dictation goes into Thalvi's own history file. When the speech server fails, the words so far are copied.
 - **Paste a recent dictation:** a tap of the key for "Paste last dictation" pastes the last one. Held, it lists the newest eight on the
   overlay (`list.blood`), also when that is switched off: the arrow keys move, letting go or Enter pastes, and Escape, another window, the
