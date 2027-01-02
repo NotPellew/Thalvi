@@ -54,6 +54,8 @@ pub struct BloodChoices {
     tinyasr: Vec<str> = []
     /// Whether the first of them is only the default, whose model has not come yet.
     tinyasr_awaited: bool = false
+    /// The languages that TinyASR hears, as `TinyLanguage.key`: empty until it is first used, and `.None` from before there was a choice.
+    tinyasr_languages: Option<Vec<str>> = .None
 }
 
 /// Where they are, in the folder `config` of Thalvi's settings.

@@ -2,8 +2,8 @@
 /// window starts it unseen and reads a line for each piece of news. It ends once its input closes, so also when the window
 /// is gone.
 ///
-/// - `window watch` tells what goes on: `level N` for the microphone, and everything else as one JSON object. Its input takes
-///   wishes for the running program.
+/// - `window watch` tells what goes on: first `languages OBJECT` with what TinyASR could hear, then `level N` for the microphone, and
+///   everything else as one JSON object. Its input takes wishes for the running program.
 /// - `window fetch KIND NAME` downloads: `percent N`, then `done` or `failed REASON`. Closing the input cancels it.
 /// - `window remove KIND NAME` deletes a speech or chat model: `done` or `failed REASON`. Wake words share files and are small,
 ///   so they stay.
@@ -24,6 +24,39 @@ priv struct WindowNews {
     ready: Vec<str>
     names: Vec<LiveName>
     models: Vec<ModelNews>
+    /// The keys of the languages that TinyASR is set to hear, and of those whose files are here.
+    hears: Vec<str>
+    heard: Vec<str>
+}
+
+/// The languages that the window offers, and how many may be chosen.
+@derive(std.Json)
+priv struct LanguagesNews { most: u64, all: Vec<LanguageNews> }
+
+@derive(std.Json)
+priv struct LanguageNews {
+    key: str
+    name: str
+    /// Languages in the same pack need one download.
+    pack: str
+    /// The bytes to download for that pack.
+    size: u64
+    /// Of two in one group only one can be chosen.
+    group: str
+    /// Whether the overlay can show it.
+    shown: bool
+}
+
+priv fn language_news() -> str {
+    let out: Vec<LanguageNews> = []
+    for l in tiny_languages() { out.push(LanguageNews { key: l.key.clone(), name: l.name.clone(), pack: l.pack.clone(), size: tiny_file("${l.pack}.tzf").size, group: l.group(), shown: l.is_shown() }) }
+    std.json.encode(LanguagesNews { most: MOST_LANGUAGES, all: out })
+}
+
+priv fn keys_of(languages: [TinyLanguage]) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in languages { out.push(l.key.clone()) }
+    out
 }
 
 /// What the window shows of a speech model besides its name.
@@ -40,15 +73,16 @@ pub struct ModelNews {
     judged: bool
 }
 
-/// The same for all of them. `loaded` and `line` are what the running program says of the one it has loaded.
-pub fn model_news(card: Option<Card>, loaded: str, line: str, data: str) -> Vec<ModelNews> needs { std.sys.Fs } {
+/// The same for all of them. `hears` is what TinyASR is set to hear, and `loaded` and `line` are what the running program says of the
+/// model it has loaded.
+pub fn model_news(hears: [TinyLanguage], card: Option<Card>, loaded: str, line: str, data: str) -> Vec<ModelNews> needs { std.sys.Fs } {
     let out: Vec<ModelNews> = []
     for name in SPEECH_NAMES {
         let .Some(model) = speech_named(name) else { continue }
         let here = if loaded == name { line.clone() } else { "" }
         // A model that fell back to the processor is judged by that.
         let plan = if here.starts_with("Runs on the CPU") { Device.Cpu(.CpuModel) } else { model.plan(card, data) }
-        out.push(ModelNews { name: name.clone(), size: size_of(model.wanted(card, data)), runs_on: model.runs_on(card, here, data), on_gpu: plan is .Gpu { .. }, slow: model.slow_on(plan), judged: !(model is .WhisperTurbo { on: .Vulkan }) })
+        out.push(ModelNews { name: name.clone(), size: size_of(model.files_for(hears, card, data)), runs_on: model.runs_on(card, here, data), on_gpu: plan is .Gpu { .. }, slow: model.slow_on(plan), judged: !(model is .WhisperTurbo { on: .Vulkan }) })
     }
     out
 }
@@ -78,10 +112,13 @@ priv fn speech_named(name: str) -> Option<SpeechModel> {
 priv fn build_named(name: str) -> Option<ChatBuild> { match name { "vulkan" => .Some(.Vulkan), "cpu" => .Some(.Cpu), _ => .None } }
 
 /// Everything that is downloaded, as `KIND NAME`. `chat model` is the model without a llama.cpp.
-priv fn downloaded(chat: LocalChat, card: Option<Card>, data: str) -> Vec<str> needs { std.sys.Fs } {
+priv fn downloaded(chat: LocalChat, hears: [TinyLanguage], card: Option<Card>, data: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
     for name in WAKE_NAMES { if files_named("wake", name) is .Some(files) { if models_ready(files, data) { out.push("wake $name") } } }
-    for name in SPEECH_NAMES { if speech_named(name) is .Some(model) { if model.is_there(card, data) { out.push("speech $name") } } }
+    for name in SPEECH_NAMES {
+        let .Some(model) = speech_named(name) else { continue }
+        if if model == .TinyAsr { models_ready(tiny_files(hears), data) } else { model.is_there(card, data) } { out.push("speech $name") }
+    }
     if models_ready([chat.vulkan.model.clone()], data) {
         out.push("chat model")
         if chat.vulkan.server(data) is .Some(_) { out.push("chat vulkan") }
@@ -125,7 +162,7 @@ priv fn wish_named(name: str) -> Option<Wish> {
 /// The window is gone when nothing can be written, and then the input closes too.
 priv fn say_line(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
 
-priv fn watch_for_window(chat: LocalChat, data: str, settings: str, lines: std.sync.Channel<str>) needs { Cards, LiveSys, DesktopSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn watch_for_window(chat: LocalChat, data: str, settings: str, lines: std.sync.Channel<str>) needs { Cards, Locale, LiveSys, DesktopSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let card = fast_card()
     let history = std.path.join(data, "history.json")
     let told = ""
@@ -134,6 +171,8 @@ priv fn watch_for_window(chat: LocalChat, data: str, settings: str, lines: std.s
     let ready: Vec<str> = []
     let names: Vec<LiveName> = []
     let models: Vec<ModelNews> = []
+    let (hears, heard): (Vec<str>, Vec<str>) = ([], [])
+    say_line("languages ${language_news()}")
     let (front, app, title): (u64, str, str) = (0, "", "")
     loop {
         match lines.recv_timeout(LOOK_LIVE_MS * 1_000_000) {
@@ -144,8 +183,11 @@ priv fn watch_for_window(chat: LocalChat, data: str, settings: str, lines: std.s
         let running = Running.look(data)
         if disk == 0 || since_ms(disk) >= LOOK_DISK_MS {
             disk = std.sys.Clock.now()
-            ready = downloaded(chat, card, data)
-            models = if running is .Some(r) { model_news(card, r.status.loaded, r.status.runs_on, data) } else { model_news(card, "", "", data) }
+            let chosen = tiny_languages_at(settings, data)
+            hears = keys_of(chosen)
+            heard = keys_of(heard_with(chosen, tiny_files_here(data)))
+            ready = downloaded(chat, chosen, card, data)
+            models = if running is .Some(r) { model_news(chosen, card, r.status.loaded, r.status.runs_on, data) } else { model_news(chosen, card, "", "", data) }
             let now = (modified(history), modified(settings), modified(words_path_for(settings)))
             if now != stamps {
                 stamps = now
@@ -168,7 +210,7 @@ priv fn watch_for_window(chat: LocalChat, data: str, settings: str, lines: std.s
         let news = std.json.encode(WindowNews {
             running: running is .Some(_), version: VERSION.clone(), status, last, ready: ready.clone(), names: names.clone()
             app: if app.is_empty() { target } else { app.clone() }, title: title.clone()
-            models: models.clone()
+            models: models.clone(), hears: hears.clone(), heard: heard.clone()
         })
         if news != told { told = news; say_line(told) }
     }
@@ -177,10 +219,10 @@ priv fn watch_for_window(chat: LocalChat, data: str, settings: str, lines: std.s
 /// Why something was not done, on one line.
 priv fn failed_line(why: str) -> str { "failed ${why.replace("\r", "").replace("\n", " ")}" }
 
-priv fn fetch_for_window(chat: LocalChat, kind: str, name: str, data: str, tar: str) needs { Cards, http.Client, ChatRuntime, Recording, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+priv fn fetch_for_window(chat: LocalChat, kind: str, name: str, data: str, settings: str, tar: str) needs { Cards, Locale, http.Client, ChatRuntime, Recording, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     try {
         if kind == "chat" { chat.install(build_named(name)) { percent => say_line("percent $percent") }? }
-        else if kind == "speech" && speech_named(name) is .Some(model) { install_speech(model, data, tar) { percent => say_line("percent $percent") }? }
+        else if kind == "speech" && speech_named(name) is .Some(model) { install_speech(model, tiny_languages_at(settings, data), data, tar) { percent => say_line("percent $percent") }? }
         else if files_named(kind, name) is .Some(files) {
             let begun = std.sys.Clock.now()
             let failed: Option<ModelError> = try { fetch_models(files, data) { percent => say_line("percent $percent") }?; .None } catch { e => .Some(e) }
@@ -214,7 +256,7 @@ priv fn remove_for_window(chat: LocalChat, kind: str, name: str, data: str) need
 
 /// Runs one of the commands above. `data` is Thalvi's data folder and `settings` its settings file.
 pub fn help_window(args: [str], data: str, settings: str) -> u8
-    needs { Cards, LiveSys, DesktopSys, ChatRuntime, Recording, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    needs { Cards, Locale, LiveSys, DesktopSys, ChatRuntime, Recording, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let known = args.len() == 3 && (files_named(args[1], args[2]) is .Some(_) || (args[1] == "chat" && build_named(args[2]) is .Some(_)))
     let watches = args.len() == 1 && args[0] == "watch"
     if !watches && !(known && (args[0] == "fetch" || (args[0] == "remove" && args[1] != "wake"))) { return 2 }
@@ -229,7 +271,7 @@ pub fn help_window(args: [str], data: str, settings: str) -> u8
             watch_for_window(chat, data, settings, lines)
             std.tasks.Task.join_ok(move reader)
         } else if args[0] == "fetch" {
-            let work = fork { fetch_for_window(chat, args[1], args[2], data, tar) }
+            let work = fork { fetch_for_window(chat, args[1], args[2], data, settings, tar) }
             hear_lines(lines)
             std.tasks.Task.cancel(move work)
         } else {

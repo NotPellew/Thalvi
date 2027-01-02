@@ -11,5 +11,5 @@ dependencies = [
 
 [[package]]
 name = "tinyasr"
-version = "0.1.0"
-source = "git+https://github.com/dkaraush/tinyasr?rev=82df8aaa266baacd80f54f80459028dd24e55b31#82df8aaa266baacd80f54f80459028dd24e55b31"
+version = "0.2.0"
+source = "git+https://github.com/dkaraush/tinyasr?rev=1aeee83863b9fd795a8b994965d379735dfdab67#1aeee83863b9fd795a8b994965d379735dfdab67"

@@ -34,7 +34,7 @@ pub bundle ModelHosts = { OnnxSys, TinySys, TinyEars, WhisperHelper, Cards, Netw
 /// `over` tells whether loading is to end, where nothing else ends it.
 pub fn LoadedModel.load(settings: LocalSettings, places: ModelPlaces, over: || -> bool) -> LoadedModel needs { ModelHosts } fails { SpeechError } {
     match settings.model {
-        .TinyAsr => .Tiny(TinyModel.load(places.data, places.tiny, settings.phrases)?)
+        .TinyAsr => .Tiny(TinyModel.load(places.data, places.tiny, settings.phrases, settings.languages)?)
         .WhisperTurbo { on } => .Whisper(WhisperModel.load(on, places.data, settings.phrases) { over() }?)
         // Only Unified uses a card, and looking for one takes a while.
         .Unified => .Nemo(Transducer.load(.Unified, fast_card(), places.data, places.runtime, settings.phrases)?)
@@ -71,14 +71,17 @@ pub fn LoadedModel.favour(move m: LoadedModel, phrases: [str]) -> LoadedModel {
 /// Whether audio that has piled up is heard at once.
 pub fn LoadedModel.batches(m: LoadedModel) -> bool { if m is .Nemo(model) { model.batches() } else { true } }
 
-/// Whether the dictation is German, as far as the model tells.
-pub fn Dictation.german(d: Dictation) -> bool { if d.tiny is .Some(t) { t.german } else { false } }
+/// The number of the language that the dictation is taken for, for a model that hears one at a time.
+pub fn Dictation.language(d: Dictation) -> Option<u64> { if d.tiny is .Some(t) { .Some(t.language) } else { .None } }
 
-/// Begins a dictation. `german` is the language to expect, for a model that hears one at a time.
-pub fn LoadedModel.begin(m: LoadedModel, german: bool) -> Dictation {
+/// What the text rules call that language.
+pub fn LoadedModel.tag(m: LoadedModel, language: u64) -> Option<str> { if m is .Tiny(model) { .Some(model.languages[language].key.split("-")[0].clone()) } else { .None } }
+
+/// Begins a dictation. `language` is the one to expect, for a model that hears one at a time.
+pub fn LoadedModel.begin(m: LoadedModel, language: u64) -> Dictation {
     match m {
         .Nemo(model) => Dictation { nemo: .Some(Recognition.new(model)) }
-        .Tiny(_) => Dictation { tiny: .Some(TinyHearing { german }) }
+        .Tiny(_) => Dictation { tiny: .Some(TinyHearing { language }) }
         .Whisper(_) => Dictation { whisper: .Some(WhisperHearing {}) }
     }
 }

@@ -321,12 +321,12 @@ test "TinyASR stands in for Whisper until that is downloaded" {
         let desktop = r#"{"stt": {"unload_after_minutes": 5, "phrases": ["Anna"], "entries": [{"kind": "on_device", "id": "d", "name": "Here", "active": true, "model": "whisper_turbo_cpu"}]}}"#
         let whisper = SpeechModel.WhisperTurbo { on: .Cpu }
         // Without TinyASR nothing hears, and it is not awaited either: the user chose another one.
-        let alone = file.understand(desktop, "", [], Defaults { tiny: false, nemotron: true })?
+        let alone = file.understand(desktop, "", [], Defaults { nemotron: true })?
         assert alone.settings.recognizer.local() is .Some(l) && l.model == whisper && alone.missing == .Some(whisper.clone()) && !alone.awaits_tiny
         std.test.assert_eq("nothing hears", stand_in_notice(whisper, alone.settings.recognizer), "Whisper Turbo · CPU is not downloaded yet, so it hears no dictations. Download it in the settings, under Recognition, or choose another model there.")
-        let here = Defaults { tiny: true, nemotron: false }
+        let here = Defaults { tiny: files_of(["en"]) }
         let before = file.understand(desktop, "", [], here)?
-        assert before.settings.recognizer.local() == .Some(LocalSettings { model: .TinyAsr, phrases: ["Anna"] }) && before.missing == .Some(whisper.clone())
+        assert before.settings.recognizer.local() == .Some(LocalSettings { model: .TinyAsr, phrases: ["Anna"], languages: usable_languages(["en"]) }) && before.missing == .Some(whisper.clone())
         // The rest of these settings counts.
         assert before.settings.unload_ms == .Some(300_000) && before.ignored.is_empty()
         assert stand_in_notice(whisper, before.settings.recognizer).starts_with("Whisper Turbo · CPU is not downloaded yet, so TinyASR hears")

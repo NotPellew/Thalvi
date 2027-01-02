@@ -11,7 +11,7 @@ name = "tinyasr"
 crate-type = ["cdylib"]
 
 [dependencies]
-upstream = { package = "tinyasr", git = "https://github.com/dkaraush/tinyasr", rev = "82df8aaa266baacd80f54f80459028dd24e55b31", features = ["c-api"] }
+upstream = { package = "tinyasr", git = "https://github.com/dkaraush/tinyasr", rev = "1aeee83863b9fd795a8b994965d379735dfdab67", features = ["c-api"] }
 
 [profile.release]
 codegen-units = 1

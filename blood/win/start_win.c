@@ -123,3 +123,14 @@ int32_t thalvi_start_quit(void) {
     for (DWORD i = 0; i < others.count; i++) CloseHandle(others.handles[i]);
     return gone ? 0 : 1;
 }
+
+// Writes the languages that Windows shows its menus in, the user's first choice first, one to a line, and returns their length.
+uint64_t thalvi_start_languages(char *out, size_t room) {
+    wchar_t names[1024];
+    ULONG count = 0, units = ARRAYSIZE(names);
+    size_t length = 0;
+    if (!GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, names, &units)) return 0;
+    // Tags are plain ASCII.
+    for (ULONG i = 0; i + 1 < units && length < room; ++i) out[length++] = names[i] ? (char)names[i] : '\n';
+    return length;
+}

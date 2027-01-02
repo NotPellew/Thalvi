@@ -55,6 +55,9 @@ pub fn Recognizer.missing_whisper(r: Recognizer, data: str) -> Option<SpeechMode
     if r is .Local(l) && l.model is .WhisperTurbo { .. } && !l.model.is_there(.None, data) { .Some(l.model.clone()) } else { .None }
 }
 
+/// The same with the languages for TinyASR.
+pub fn Recognizer.hearing(r: Recognizer, languages: [TinyLanguage]) -> Recognizer { if r is .Local(l) { .Local(l.hearing(languages)) } else { r.clone() } }
+
 /// TinyASR with the same words, which hears until then.
 pub fn Recognizer.stand_in(r: Recognizer) -> Recognizer { if r is .Local(l) { .Local(LocalSettings { model: .TinyAsr, phrases: l.phrases.clone() }) } else { r.clone() } }
 
