@@ -14,7 +14,8 @@ use tokio::time::Instant;
 use crate::host::{memory_held, spawn_helper};
 use crate::metrics::Metrics;
 use crate::models::{Asset, ModelError, ModelKind, ModelStore, SpeechProgress};
-use crate::writing::{Endpoint, WritingError};
+use crate::secondary::client::HelperClient;
+use crate::writing::{WritingError, WritingServer};
 
 pub mod fakes;
 
@@ -450,7 +451,6 @@ impl Launch for Spawn {
             .stderr(Stdio::null());
         Ok(Box::new(Child {
             process: spawn_helper(&mut command)?,
-            health: format!("{}/health", line.origin),
             client: line.client.clone(),
         }))
     }
@@ -458,8 +458,7 @@ impl Launch for Spawn {
 
 struct Child {
     process: std::process::Child,
-    health: String,
-    client: reqwest::Client,
+    client: HelperClient,
 }
 
 impl Process for Child {
@@ -474,7 +473,7 @@ impl Process for Child {
     fn healthy(&self) -> Pin<Box<dyn Future<Output = bool> + '_>> {
         Box::pin(async move {
             self.client
-                .get(&self.health)
+                .get("/health")
                 .timeout(Duration::from_secs(2))
                 .send()
                 .await
@@ -504,11 +503,9 @@ struct Server {
 /// A server that answers, and what starting it took.
 #[derive(Debug)]
 pub struct Ready {
-    pub endpoint: Endpoint,
+    pub server: WritingServer<'static>,
     /// How long it took from spawn to its first healthy answer, when this call saw that.
     pub started: Option<Duration>,
-    /// The client that reaches this server, ignoring any proxy.
-    pub client: reqwest::Client,
 }
 
 /// Why no server answers.
@@ -647,16 +644,15 @@ impl Chat {
         let Some(server) = self.server.as_mut() else {
             return fail(WritingError::StartFailed, None);
         };
-        let endpoint = Endpoint {
-            url: format!("{}/v1", server.line.origin),
-            model: self.files.model.file_name.to_owned(),
+        let writer = WritingServer::Helper {
+            model: self.files.model.file_name,
             key: server.key.clone().into(),
+            client: server.line.client.clone(),
         };
         if server.ready {
             return Ok(Ready {
-                endpoint,
+                server: writer,
                 started: None,
-                client: server.line.client.clone(),
             });
         }
         starting(server.again);
@@ -664,9 +660,8 @@ impl Chat {
             if server.process.healthy().await {
                 server.ready = true;
                 return Ok(Ready {
-                    endpoint,
+                    server: writer,
                     started: Some(server.spawned.elapsed()),
-                    client: server.line.client.clone(),
                 });
             }
             if server.process.exited() || server.spawned.elapsed() >= Duration::from_secs(60) {

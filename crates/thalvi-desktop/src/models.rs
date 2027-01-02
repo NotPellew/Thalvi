@@ -1025,6 +1025,10 @@ impl ModelStore {
             std::process::id(),
             DOWNLOADS.fetch_add(1, Ordering::Relaxed)
         )));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a download sends nothing private, and its host redirects to others"
+        )]
         let mut response = reqwest::Client::builder()
             .user_agent(concat!("thalvi/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
@@ -1039,6 +1043,10 @@ impl ModelStore {
         let mut file = tokio::fs::File::create(&part.0).await.map_err(io)?;
         let mut hasher = Sha256::new();
         let mut total = 0;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the loop stops at the size of the file"
+        )]
         let written = async {
             while let Some(chunk) = response.chunk().await.map_err(net)? {
                 total += chunk.len() as u64;

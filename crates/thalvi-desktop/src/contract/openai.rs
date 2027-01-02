@@ -16,6 +16,7 @@ use crate::metrics::Recorder;
 use crate::openai_live::{OpenAiRecognizer, OpenAiSession};
 use crate::phrases::WordList;
 use crate::recognizer::Recognizer;
+use crate::secondary::client::ProviderClient;
 use crate::secondary::{LiveRequest, OpenAiLive, SecondaryStt};
 use crate::whisper::ProcessLauncher;
 
@@ -118,7 +119,7 @@ impl Adapter for OpenAi {
         let recognizer = OpenAiRecognizer::new(
             "Scripted",
             live,
-            reqwest::Client::new(),
+            ProviderClient::new().unwrap(),
             Recorder::disabled().metrics(),
             &WordList::new(Vec::new()).expect("an empty list"),
         );

@@ -43,6 +43,7 @@ use crate::models::CatalogSpeech;
 use crate::recognizer::{Recognizer, RecognizerSession, SpeechSource};
 use crate::replacements::Replacements;
 use crate::secondary::Language;
+use crate::secondary::client::ProviderClient;
 use crate::spoken;
 use crate::style::Style;
 use crate::transducer::SpeechChoice;
@@ -366,7 +367,7 @@ pub struct Parts<R, W, C> {
     pub cues: C,
     /// The gate of the microphone `frames` come from.
     pub gate: InputGate,
-    pub http: reqwest::Client,
+    pub http: ProviderClient,
     pub chat: Option<crate::chat::Chat>,
     /// Whether the dictation key is down.
     pub hold: watch::Receiver<KeyState>,
@@ -429,7 +430,7 @@ pub struct Engine<R, W, C> {
     speech: SpeechSource,
     /// The live recognizer's bearing on an ending spoken in another language.
     ending_listener: EndingListener,
-    http: reqwest::Client,
+    http: ProviderClient,
     recorder: Recorder,
     notice: Rc<dyn Fn(&str)>,
     status: Rc<dyn Fn(Feedback<'_>)>,
@@ -788,7 +789,7 @@ mod tests {
                 wake,
                 cues,
                 gate,
-                http: reqwest::Client::new(),
+                http: ProviderClient::new().unwrap(),
                 chat: None,
                 hold,
                 notice: Box::new(|_| {}),
@@ -924,7 +925,7 @@ mod tests {
                 wake,
                 cues,
                 gate,
-                http: reqwest::Client::new(),
+                http: ProviderClient::new().unwrap(),
                 chat: None,
                 hold,
                 notice: Box::new(|_| {}),
