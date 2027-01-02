@@ -111,8 +111,10 @@ pub enum Wanted {
     CopyTrouble
     /// What came of switching to the lighter model: why it failed, or nothing.
     Switched(str)
-    /// To look for the wake word's models again.
-    Wake
+    /// To look for the models again: one was downloaded.
+    Models
+    /// What came of fetching TinyASR for who chose no recognizer: why it failed, or nothing, and whether to try again.
+    Fetched { why: str, again: bool }
     Quit
 }
 

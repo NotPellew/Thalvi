@@ -60,6 +60,9 @@ pub struct LiveStatus {
     unloaded: bool = false
     /// How the keys stand where the desktop asks the user for them.
     keys: LiveKeys = LiveKeys {}
+    /// The model that the running program downloads, as `KIND NAME`, and how much of it is here in percent.
+    fetching: str = ""
+    percent: u64 = 0
 }
 
 /// The last dictation, also one that failed or was cancelled.

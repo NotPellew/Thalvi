@@ -169,6 +169,8 @@ pub struct Offers {
     lighter: Option<SpeechModel> = .None
     /// While that is switched to, how much of it is downloaded in percent.
     switching: Option<u64> = .None
+    /// While TinyASR is fetched for who chose no recognizer, how much of it is here in percent.
+    fetching: Option<u64> = .None
 }
 
 /// What the icon shows now.
@@ -185,6 +187,7 @@ pub fn Tray.show(mut t: Tray, mood: Mood, offers: Offers) needs { TraySys } {
         let (title, caution) = (model.title(), model.caution())
         menu.push(if offers.switching is .Some(percent) { TrayItem.Lighter.line(false, "Switching to $title · $percent %") } else { TrayItem.Lighter.line(true, "Use $title (lighter${if caution.is_empty() { "" } else { ", $caution" }})") })
     }
+    if offers.fetching is .Some(percent) { menu.push(TrayItem.Lighter.line(false, "Downloading ${SpeechModel.TinyAsr.title()} · $percent %")) }
     menu.push(TrayItem.Copy.line(offers.can_copy, "Copy last dictation"))
     let calls = offers.calls
     if calls.recording { menu.push(TrayItem.StopCall.line(true, "Stop transcript")) }

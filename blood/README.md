@@ -58,7 +58,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   Blood. A model chosen in the released Thalvi then counts only for that one; a speech server chosen there counts in both. Blood keeps
   this in `blood.json` (`choices.blood`), because the released Thalvi ignores everything under `stt`, the speech servers too, when one
   model there is unknown to it, and its next save drops them. An entry without a model is otherwise for Nemotron in both.
-  Who used Nemotron only as the earlier default, with no entry in the settings, moves to TinyASR and downloads it once.
+  Where nobody chose a recognizer, Blood downloads TinyASR in the background when it starts, and the tray shows how far that is. Who
+  has Nemotron from when that was the default goes on with it until then. Without the network it tries again every minute.
   A setting under `stt` that cannot be used has Blood run TinyASR meanwhile, but that is not noted as a choice.
 - **`thalvi speech FILE.wav`** prints what the speech model in the settings hears in a recording, played at its own speed
   (`overheard.blood`), and when each part came. It needs no keys, microphone or clipboard.
@@ -129,7 +130,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   (`references.blood`).
 - Half a second after a paste, the clipboard gets back everything it held, unless something newer was copied. Text that was not
   pasted stays on it. Clipboard histories leave dictations out: Windows' own, and on Hyprland those that heed KDE's hint for
-  passwords, such as cliphist with wl-clipboard 2.3 or later.
+  passwords, such as cliphist with wl-clipboard 2.3 or later. On GNOME the clipboard does not get back what it held: the dictation
+  stays on it (`linux/clipboard_gnome.c`).
 - **Overlay:** Thalvi's four looks, Plain and Neon also in light colours, with the words as they are heard. Blood draws them, text
   included (`overlay.blood`, `looks.blood`); C only opens the window. Chinese, Japanese and Korean use Windows' own fonts or Noto Sans
   CJK, read once such text comes up (`lettering.blood`, `cff.blood`).

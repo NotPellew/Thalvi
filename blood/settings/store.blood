@@ -59,7 +59,7 @@ priv fn Store.show(mut s: Store, move read: Result<str, str>) {
             if root is .Object { .. } { s.root = move root }
             else { s.problem = "The settings file ${s.path} does not hold a JSON object. Nothing is changed here until it is corrected." }
         } catch {
-            e => s.problem = "The settings file ${s.path} is damaged (${e.format()}). Nothing is changed here until it is corrected."
+            _ => s.problem = "The settings file ${s.path} is damaged: it is not valid JSON. Look for a missing quote, comma or bracket. Nothing is changed here until it is corrected."
         }
     }
     s.settle()
