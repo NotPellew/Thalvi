@@ -18,8 +18,8 @@ priv const HELPERS: str = "https://github.com/NotPellew/Thalvi/releases/download
 priv fn helper_runtime(b: WhisperBackend, data: str) -> Runtime {
     let windows = std.os.target() is .Windows
     let (size, sha256): (u64, str) = match b {
-        .Cpu => if windows { (0, "") } else { (0, "") }
-        .Vulkan => if windows { (0, "") } else { (0, "") }
+        .Cpu => if windows { (1_206_427, "3262a202f4c9121c5d082a06b11728a549d732f160d4201d70604d736c3f09af") } else { (1_587_461, "8358f72eaa89c0205e04f813fad481591bcb64523dfa80aced63a4c3b73c4ff8") }
+        .Vulkan => if windows { (15_178_222, "6f151908b3ffdcf06b714d3b963e11fa4a452a23eabdb34a61e96239798582a5") } else { (15_440_990, "2ce41f685b4dbb6d46b7c60d0c4332829af3dbc518ab92ef7b4ed214a6d086cf") }
     }
     let name = "whisper-helper-${if windows { "windows" } else { "linux" }}-x64-${b.key()}.tar.gz"
     Runtime {
