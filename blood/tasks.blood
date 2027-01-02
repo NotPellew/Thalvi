@@ -1,15 +1,30 @@
 /// What "do that" can do: the phrases in Thalvi's settings, and "open" with a web address.
 namespace thalvi
 
-pub extern service AppSys {
-    /// Brings an app to the front and presses its shortcut. All lists are lines: window classes for
-    /// Linux, program names for Windows, and the shortcut's keys. Returns 0, or why it failed.
+/// As the system does it. Tests stand in for `AppSys` instead.
+pub extern service SystemApps {
     fn app_focus(classes: [u8], programs: [u8], keys: [u8]) -> i32 = "thalvi_app_focus"
-    /// Opens the settings window; nonzero when it is not there.
     fn app_settings(page: [u8]) -> i32 = "thalvi_app_settings"
-    /// Runs `thalvi transcript` with these arguments, a line each, on its own; nonzero when it cannot be started.
     fn app_transcript(arguments: [u8]) -> i32 = "thalvi_app_transcript"
     fn url_open(url: [u8]) -> i32 = "thalvi_url_open"
+}
+
+pub layer AppSys.Live: AppSys needs { SystemApps } {
+    fn app_focus(classes: [u8], programs: [u8], keys: [u8]) -> i32 { SystemApps.app_focus(classes, programs, keys) }
+    fn app_settings(page: [u8]) -> i32 { SystemApps.app_settings(page) }
+    fn app_transcript(arguments: [u8]) -> i32 { SystemApps.app_transcript(arguments) }
+    fn url_open(url: [u8]) -> i32 { SystemApps.url_open(url) }
+}
+
+pub service AppSys {
+    /// Brings an app to the front and presses its shortcut. All lists are lines: window classes for
+    /// Linux, program names for Windows, and the shortcut's keys. Returns 0, or why it failed.
+    fn app_focus(classes: [u8], programs: [u8], keys: [u8]) -> i32;
+    /// Opens the settings window; nonzero when it is not there.
+    fn app_settings(page: [u8]) -> i32;
+    /// Runs `thalvi transcript` with these arguments, a line each, on its own; nonzero when it cannot be started.
+    fn app_transcript(arguments: [u8]) -> i32;
+    fn url_open(url: [u8]) -> i32;
 }
 
 @derive(Eq, Show)

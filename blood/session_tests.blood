@@ -1,0 +1,132 @@
+/// The end of a dictation with a live server on this computer.
+namespace thalvi
+
+/// What the server does once the audio is over.
+priv struct LastWords {
+    name: str
+    /// Whether it says that it tells when every text is out.
+    tells: bool
+    /// The messages, and how many milliseconds each comes after the one before.
+    says: Vec<(u64, str)>
+    then: Then
+    /// What comes of the dictation, and between which times it is over.
+    result: str
+    ms: (u64, u64)
+}
+
+@derive(Copy)
+priv enum Then { Stay, HangUp, UserCancels }
+
+priv const ALL_SAID: str = r#"{"type":"streamComplete"}"#
+priv fn phrase(text: str) -> str { "{\"type\":\"speechComplete\",\"transcript\":\"$text\"}" }
+
+/// Plays the server for one dictation until it is `over`. Returns the silences and endings it got, in their order.
+priv fn hears_the_end(e: LastWords, port: std.sync.Channel<u16>, over: std.sync.Atomic<bool>) -> Vec<str> needs { Control, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let server = FakeChat.new([], .Stay)?
+    defer FakeChat.close(move server)
+    let _ = port.try_send(std.sys.Net.local_port(server.listener)?)
+    let got: Vec<str> = []
+    let (joined, answered): (bool, bool) = (false, false)
+    loop {
+        // Looked at first, so that what came before it is still read.
+        let last = over.load(.Acquire)
+        if server.client.len_linear() == 0 && !answered { server.accept() ?? () }
+        for fd in server.client { let _ = std.sys.Net.recv_upto(fd, mut server.request, 1_048_576) ?? 0 }
+        if !joined {
+            joined = server.greet("{\"sessionId\": \"a\", \"streamComplete\": ${e.tells}}")
+            if joined { server.request = std.bytes.Bytes.new() }
+        }
+        let at: u64 = 0
+        while joined && http.ws_decode_frame(server.request.view_of()[at..server.request.len()], 1_048_576) is .Frame { frame, consumed } {
+            at += consumed
+            if frame.opcode == 2 && frame.payload.len() == SERVER_SILENCE * 2 { got.push("silence") }
+            if frame.opcode == 1 && std.text.from_utf8_lossy(frame.payload) == END_STREAM { got.push("endStream") }
+        }
+        if at > 0 {
+            let rest = server.request.view_of()[at..server.request.len()].to_vec()
+            server.request = std.bytes.Bytes.new()
+            for b in rest { server.request.push_byte(b) }
+        }
+        // The first silence is only a pause.
+        if !answered && got.len() == (if e.tells { 3u64 } else { 2 }) {
+            answered = true
+            for (wait, message) in e.says {
+                std.sys.Clock.sleep(std.time.millis(wait.to_i64()))
+                server.say(message)
+            }
+            match e.then {
+                .HangUp => server.hang_up() ?? ()
+                .UserCancels => { let _ = Control.cancel() }
+                .Stay => ()
+            }
+        }
+        if last { return got }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+}
+
+/// Dictates to the server at `port` with a pause in the middle. Returns what comes of it and how long the last words took.
+priv fn dictated_with_pause(port: u16, dir: str, speech: LocalSpeech) -> (str, u64)
+    needs { KeySys, OverlaySys, TraySys, ScreenSys, Control, Recording, Network, std.sys.Fs, std.sys.Stdio } fails { SpeechError } {
+    let keys = Keys.open([], dir)
+    defer Keys.close(move keys)
+    let session = Hearing.open(.Server(Server { address: "ws://127.0.0.1:$port", model: "m", api_key: "", phrases: [] }), speech)?
+    defer Hearing.close(move session)
+    let (framer, overlay, transcript) = (Framer.new(16_000, session.rate()), Overlay.new(), Transcript {})
+    let capture = Capture.start(.None, "file", "", 16_000)
+    defer Capture.save(move capture)
+    overlay.show(.Listening, transcript)
+    session.send(Vec.filled(2_400, 0i16))?
+    session.end()?
+    session.send(Vec.filled(2_400, 0i16))?
+    let released = std.sys.Clock.now()
+    let result = try { if last_words(mut session, mut framer, mut transcript, mut capture, mut overlay, Unlocked.now(), keys, released)? { transcript.text() } else { "never whole" } } catch {
+        SpeechError { .. } => "broken after: ${transcript.text()}"
+        ScreenLocked {} => "locked"
+        Abandoned {} => "cancelled"
+    }
+    (result, since_ms(released))
+}
+
+test "the last words are there as soon as the server says so, and otherwise after its quiet" {
+    let (one, two) = (phrase("One."), phrase("Two."))
+    let cases: Vec<LastWords> = [
+        LastWords { name: "it says so", tells: true, says: [(20, one.clone()), (40, two.clone()), (0, ALL_SAID)], then: .HangUp, result: "One. Two.", ms: (60, 250) }
+        LastWords { name: "nothing was said", tells: true, says: [(20, ALL_SAID)], then: .HangUp, result: "", ms: (20, 250) }
+        LastWords { name: "a noise without words", tells: true, says: [(20, phrase("")), (0, ALL_SAID)], then: .HangUp, result: "", ms: (20, 250) }
+        LastWords { name: "it fails", tells: true, says: [(20, one.clone()), (0, r#"{"type":"error","message":"Speech recognition failed."}"#)], then: .HangUp, result: "broken after: One.", ms: (20, 250) }
+        LastWords { name: "it never told", tells: false, says: [(20, one.clone()), (150, two.clone())], then: .Stay, result: "One. Two.", ms: (320, 2_000) }
+        LastWords { name: "it says so without having told", tells: false, says: [(20, one.clone()), (0, ALL_SAID)], then: .Stay, result: "One.", ms: (250, 2_000) }
+        LastWords { name: "it told and stays silent", tells: true, says: [(20, one.clone())], then: .Stay, result: "One.", ms: (250, 650) }
+        LastWords { name: "it told and says nothing at all", tells: true, says: [], then: .Stay, result: "", ms: (700, 2_000) }
+        LastWords { name: "it hangs up between two phrases", tells: true, says: [(20, one.clone())], then: .HangUp, result: "broken after: One.", ms: (20, 250) }
+        LastWords { name: "the user cancels meanwhile", tells: true, says: [(20, one)], then: .UserCancels, result: "cancelled", ms: (20, 250) }
+    ]
+    provide { std.sys.Host, http.LiteralLookup, tls.Disabled, Stage.Keys, Stage.Empty, Control.Live, Recording.Off, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("blood-session")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let speech = LocalSpeech.new()
+        defer LocalSpeech.release(move speech)
+        for e in cases {
+            let port: std.sync.Channel<u16> = std.sync.Channel.new(1)
+            defer std.sync.Channel.release(move port)
+            let over: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+            defer { let _ = std.sync.Atomic.into_inner(move over) }
+            let got: Vec<str> = []
+            let (result, took) = ("", 0u64)
+            scope {
+                let server = fork { hears_the_end(e, port, over)? }
+                let (r, t) = try { dictated_with_pause(port.recv()?, dir.path(), speech)? } catch { _ => ("failed", 0u64) }
+                over.store(true, .Release)
+                got = std.tasks.Task.join(move server)?
+                result = r.clone()
+                took = t
+            }
+            std.test.assert_eq(e.name, result, e.result)
+            // Not at the pause, and never twice.
+            std.test.assert_eq("${e.name}: what it got", std.text.join(got, ", "), "silence, silence, endStream")
+            let (least, most) = e.ms
+            if took < least || took > most { std.test.assert_eq("${e.name}: milliseconds", "$took", "$least to $most") }
+        }
+    }
+}

@@ -8,6 +8,10 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - **Hold to talk:** `thalvi` streams the microphone to the active realtime server in Thalvi's settings while the key is held,
   then pastes the text if the same window is still in front, and otherwise only copies it. As with Thalvi, the 480 ms before the
   press belong to it (`source.blood`); a recording to be pasted as a file begins at the press.
+- **The end of a dictation:** a server that answers the session with `"streamComplete": true` gets `{"type":"endStream"}` after the
+  last audio. It sends every text that is still to come, then `{"type":"streamComplete"}`, and the text is pasted at once. Another
+  server does not say whether a phrase is still to come, so Blood waits for its quiet: 250 ms after the last audio at least, and
+  700 ms when no text came. The same holds when a server promised the message and does not send it (`session.blood`).
 - **Wake word:** "Hey Thalvi" starts a hands-free dictation. `wake.blood` runs openWakeWord's three models in pure Blood
   (`onnx.blood` reads the files), and its scores match ONNX Runtime's to 0.00003. "Hey Mycroft" and "Hey Jarvis" work too. It
   shares Thalvi's models and downloads missing ones in the background (`models.blood`). It takes the wake word, the
@@ -250,6 +254,9 @@ started with `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility`. Ter
 
 On Linux, whoever copied something has to stay to serve it. A small process, `blood-clipboard`, does that for dictations and
 for what they replaced. It stays after `thalvi` exits, until something else is copied.
+
+`blood test` shows nothing, takes no key and leaves the clipboard alone: each C function behind a `System…` service has a stand-in
+(`stage_tests.blood`, `room_tests.blood`), and no test may name such a service. CI checks that.
 
 **Every change must keep working on Linux and Windows.** Both build from the same `package.blood` and `package.lock`. A change
 to an `extern service` changes both C files, and a change that was tried on only one system says so in its commit.

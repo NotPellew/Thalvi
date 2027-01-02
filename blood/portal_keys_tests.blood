@@ -77,7 +77,7 @@ priv fn Keys.look(k: Keys) -> Vec<str> needs { KeySys, TraySys, Control, Recordi
 }
 
 test "the user is asked once, a start asks only for what was granted, and changed rows ask again" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, TraySys, Control.Live, Recording.Off, FakePortal.Script } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Stage.Empty, Control.Live, Recording.Off, FakePortal.Script } {
         let rows = keys_from_settings(ROWS, false)?
         let keys = Keys.open(rows, "/d")
         defer Keys.close(move keys)
@@ -120,7 +120,7 @@ test "the user is asked once, a start asks only for what was granted, and change
 }
 
 test "keys that the user took away in GNOME are asked for once, and a closed dialog costs no other" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, TraySys, Control.Live, Recording.Off, FakePortal.Script } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Stage.Empty, Control.Live, Recording.Off, FakePortal.Script } {
         let asks = "dictate-hold-F9\tDictate: Hold\tF9\naudio-hold-F10\tRecord audio: Hold\tF10"
         // (what GNOME still has, what is asked for after the dialog was closed)
         let cases: [(str, Vec<str>); 3] = [
@@ -148,7 +148,7 @@ test "keys that the user took away in GNOME are asked for once, and a closed dia
 }
 
 test "without keys the user hears why, in the settings after asking for them and on the overlay after a start" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, TraySys, Control.Live, Recording.Off, FakePortal.Script } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Stage.Empty, Control.Live, Recording.Off, FakePortal.Script } {
         std.sys.Fs.make_dir_all("/d")?
         let rows = keys_from_settings("{}", false)?
         // (what the portal says, the start of why, whether it is asked again by itself)
@@ -177,7 +177,7 @@ test "without keys the user hears why, in the settings after asking for them and
 }
 
 test "a dialog that nobody answers is told after ten minutes, and its answer counts all the same" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, TraySys, Control.Live, Recording.Off, FakePortal.Script } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Stage.Empty, Control.Live, Recording.Off, FakePortal.Script } {
         let keys = Keys.open(keys_from_settings(ROWS, false)?, "/d")
         defer Keys.close(move keys)
         keys.set_up()
@@ -194,7 +194,7 @@ test "a dialog that nobody answers is told after ten minutes, and its answer cou
 }
 
 test "a portal that ends during a hold ends the hold, and gives the keys back once it runs again" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, TraySys, Control.Live, Recording.Off, FakePortal.Script } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Stage.Empty, Control.Live, Recording.Off, FakePortal.Script } {
         let keys = Keys.open(keys_from_settings(ROWS, false)?, "/d")
         defer Keys.close(move keys)
         keys.set_up()
@@ -234,7 +234,7 @@ test "a portal that ends during a hold ends the hold, and gives the keys back on
 }
 
 test "a key that the user changed in GNOME or that something else has is shown, and a dead one is told" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, TraySys, Control.Live, Recording.Off, FakePortal.Script } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Stage.Empty, Control.Live, Recording.Off, FakePortal.Script } {
         let keys = Keys.open(keys_from_settings("{}", false)?, "/d")
         defer Keys.close(move keys)
         keys.set_up()
@@ -288,7 +288,7 @@ test "a suggested key is written as the portal reads it" {
 }
 
 test "changed rows take the place of the old ones at once where the desktop gives keys without asking" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, TraySys, Control.Live, Recording.Off, FakePortal.Script } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, Stage.Empty, Control.Live, Recording.Off, FakePortal.Script } {
         let rows = keys_from_settings(ROWS, false)?
         FakePortal.answer(0, "")
         let keys = Keys.open(rows[0..1], "/d")

@@ -224,9 +224,19 @@ pub fn Hearing.is_ready(h: Hearing) -> bool { !h.local || !h.here.is_loading() }
 /// The words are wanted, so that closing it now does not count as a cancelled recognition.
 pub fn Hearing.accept(mut h: Hearing) { h.here.ending = .Accepted }
 
-/// Asks for the last words, because the speaker paused or is done.
+/// Asks for the words so far, because the speaker paused.
 pub fn Hearing.end(mut h: Hearing) needs { Network } fails { SpeechError } {
     if h.local { h.here.end() } else { h.send(Vec.filled(SERVER_SILENCE, 0i16))? }
+}
+
+/// Asks for the last words, because the dictation is over. Nothing may be sent after it.
+pub fn Hearing.finish(mut h: Hearing) needs { Network } fails { SpeechError } {
+    h.end()?
+    if h.remote.take() is .Some(session) {
+        let bad: Option<SpeechError> = try { session.finish()?; .None } catch { e => .Some(e) }
+        h.back(move session)
+        if bad is .Some(e) { fail SpeechError { reason: e.reason.clone() } }
+    }
 }
 
 /// Has a model on this computer that takes a dictation only as a whole write it; `is_done` tells when the words are there.
@@ -238,8 +248,11 @@ pub fn Hearing.language(h: Hearing) -> Option<str> { h.here.language.clone() }
 /// Whether words from before the last `quiet_ms` may still come, as `LocalSession.owes`. A server does not say how far it is.
 pub fn Hearing.owes(h: Hearing, quiet_ms: u64, settles_ms: u64) -> bool needs { std.sys.Clock } { h.local && h.here.owes(quiet_ms, settles_ms) }
 
-/// Whether every word before `end` is there. A server does not say, so for it this is `.None`.
-pub fn Hearing.is_done(h: Hearing) -> Option<bool> { if h.local { .Some(h.here.is_done()) } else { .None } }
+/// Whether every word before `end` or `finish` is there. `.None` for a server that has not said so: it may never do.
+pub fn Hearing.is_done(h: Hearing) -> Option<bool> {
+    if h.local { return .Some(h.here.is_done()) }
+    if h.remote is .Some(session) && session.is_complete() { .Some(true) } else { .None }
+}
 
 pub fn Hearing.close(move h: Hearing) needs { Network } {
     let Hearing { remote, here, .. } = move h

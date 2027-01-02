@@ -115,6 +115,22 @@ pub layer Room.Of(scene: Scene): MicSys, CueSys, DesktopSys, Room needs { std.sy
     fn waited_ms() -> u64 { std.sync.Shared.with_mutex(state) { mut s => s.waited_ms } }
 }
 
+/// Accepts the live session that was asked for with `answer`; false until all of the request is here.
+pub fn FakeChat.greet(mut f: FakeChat, answer: str) -> bool needs { std.sys.Net } {
+    let asks = std.text.from_utf8_lossy(f.request.view_of())
+    if !asks.contains("\r\n\r\n") { return false }
+    let from = (std.text.lower(asks).find("sec-websocket-key:") ?? 0) + 18
+    let key = asks[from..asks.find_from("\r\n", from) ?? from]
+    for fd in f.client { std.sys.Net.send(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${http.websocket_accept_key(key)}\r\n\r\n") ?? () }
+    f.say(answer)
+    true
+}
+
+/// Sends a live client the message `text`.
+pub fn FakeChat.say(f: FakeChat, text: str) needs { std.sys.Net } {
+    for fd in f.client { std.sys.Net.send(fd, http.ws_encode_frame(true, 1, std.bytes.of_str(text), .None).view_of()) ?? () }
+}
+
 /// A speech server that always hears the same words, until the dictation is `over`. It cancels one that takes 20 seconds. Returns how
 /// long each request was; a live one is one.
 priv fn hears_the_same(live: bool, text: str, port: std.sync.Channel<u16>, over: std.sync.Atomic<bool>) -> Vec<u64> needs { Control, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
@@ -138,14 +154,7 @@ priv fn hears_the_same(live: bool, text: str, port: std.sync.Channel<u16>, over:
             continue
         }
         if !joined {
-            let asks = std.text.from_utf8_lossy(server.request.view_of())
-            if !asks.contains("\r\n\r\n") { continue }
-            let from = (std.text.lower(asks).find("sec-websocket-key:") ?? 0) + 18
-            let key = asks[from..asks.find_from("\r\n", from) ?? from]
-            for fd in server.client {
-                std.sys.Net.send(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${http.websocket_accept_key(key)}\r\n\r\n") ?? ()
-                std.sys.Net.send(fd, http.ws_encode_frame(true, 1, std.bytes.of_str(r#"{"sessionId": "a"}"#), .None).view_of()) ?? ()
-            }
+            if !server.greet(r#"{"sessionId": "a"}"#) { continue }
             joined = true
         }
         heard += server.request.len()
@@ -153,7 +162,7 @@ priv fn hears_the_same(live: bool, text: str, port: std.sync.Channel<u16>, over:
         // After 1.2 seconds of sound.
         if asked.is_empty() && heard > 57_600 {
             asked.push(heard)
-            for fd in server.client { std.sys.Net.send(fd, http.ws_encode_frame(true, 1, std.bytes.of_str("{\"type\": \"speechComplete\", \"transcript\": \"$text\"}"), .None).view_of()) ?? () }
+            server.say("{\"type\": \"speechComplete\", \"transcript\": \"$text\"}")
         }
     }
     asked
@@ -220,7 +229,7 @@ priv fn noisy_rooms() -> Vec<Scene> {
 
 test "neither its own sound nor a noisy room holds a countdown up or has an upload sent again" {
     for scene in noisy_rooms() {
-        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemKeys, KeySys.Live, OverlaySys, TraySys, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(scene) } {
+        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Stage.Keys, Stage.Empty, LiveSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(scene) } {
             let (done, asked) = in_a_room(false, "2.5", "Hello Anna. Submit.")
             std.test.assert_eq("at ${scene.level} after ${scene.delay_ms} ms", done, "sound, paste Hello Anna., enter")
             assert asked.len() == 1 && Room.waited_ms() < 4_500
@@ -230,7 +239,7 @@ test "neither its own sound nor a noisy room holds a countdown up or has an uplo
 
 test "neither its own sound nor a noisy room holds a countdown up with a live server" {
     for scene in noisy_rooms() {
-        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemKeys, KeySys.Live, OverlaySys, TraySys, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(scene) } {
+        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Stage.Keys, Stage.Empty, LiveSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(scene) } {
             let (done, asked) = in_a_room(true, "2.5", "Hello Anna. Submit.")
             std.test.assert_eq("at ${scene.level} after ${scene.delay_ms} ms", done, "sound, paste Hello Anna., enter")
             assert asked.len() == 1 && Room.waited_ms() < 4_500
@@ -240,7 +249,7 @@ test "neither its own sound nor a noisy room holds a countdown up with a live se
 
 test "a sound that begins late, as from speakers that were asleep, is no voice either" {
     for live in [false, true] {
-        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemKeys, KeySys.Live, OverlaySys, TraySys, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(Scene { said: speech_of([(true, 14)]), idle_ms: 1_400, hum: hum_of(false, -55.0, 7_919) }) } {
+        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Stage.Keys, Stage.Empty, LiveSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(Scene { said: speech_of([(true, 14)]), idle_ms: 1_400, hum: hum_of(false, -55.0, 7_919) }) } {
             let (done, asked) = in_a_room(live, "2.5", "Hello Anna. Submit.")
             std.test.assert_eq("live $live", done, "sound, paste Hello Anna., enter")
             assert asked.len() == 1
@@ -250,7 +259,7 @@ test "a sound that begins late, as from speakers that were asleep, is no voice e
 
 test "who talks over the sound of a short countdown is not cut off" {
     for live in [false, true] { for submit in ["0", "0.5"] {
-        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemKeys, KeySys.Live, OverlaySys, TraySys, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(Scene { said: speech_of([(true, 14)]), later: speech_of([(true, 20)]), hum: hum_of(false, -55.0, 7_919) }) } {
+        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Stage.Keys, Stage.Empty, LiveSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(Scene { said: speech_of([(true, 14)]), later: speech_of([(true, 20)]), hum: hum_of(false, -55.0, 7_919) }) } {
             let (done, asked) = in_a_room(live, submit, "Hello Anna. Submit.")
             std.test.assert_eq("live $live after $submit s", done, if live { "sound, paste Hello Anna., enter" } else { "sound, sound, paste Hello Anna., enter" })
             assert asked.len() == (if live { 1u64 } else { 2 })
@@ -267,7 +276,7 @@ test "a short \"No\" right after the sound takes a \"submit\" back, and a noise 
         ("noise", noise, "sound, sound, sound, sound, copy Hello Anna. Submit.", 5),
     ]
     for (name, later, expected, requests) in cases {
-        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemKeys, KeySys.Live, OverlaySys, TraySys, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(Scene { said: speech_of([(true, 14)]), later: speech_of(later), later_ms: 360, hum: hum_of(true, -55.0, 7_919) }) } {
+        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Stage.Keys, Stage.Empty, LiveSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(Scene { said: speech_of([(true, 14)]), later: speech_of(later), later_ms: 360, hum: hum_of(true, -55.0, 7_919) }) } {
             let (done, asked) = in_a_room(false, "2.5", "Hello Anna. Submit.")
             std.test.assert_eq(name, done, expected)
             assert asked.len() == requests && asked[1] > asked[0] + 16_000

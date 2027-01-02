@@ -2,32 +2,67 @@
 /// Sides are 0 for the computer's sound and 1 for the microphone, moments are microseconds since `tape_start`.
 namespace thalvi
 
-pub extern service TapeSys {
-    /// Starts recording both sides; nonzero when this system cannot.
+/// As the system does it. Tests stand in for `TapeSys` instead.
+pub extern service SystemTape {
     fn tape_start() -> i32 = "thalvi_tape_start"
-    /// Opens again what is not open. To be called about once a second.
     fn tape_tend() = "thalvi_tape_tend"
-    /// Closes a side that is open but delivers nothing, and opens it again.
     fn tape_reopen(side: u32) = "thalvi_tape_reopen"
     fn tape_stop() = "thalvi_tape_stop"
     fn tape_now() -> u64 = "thalvi_tape_now"
-    /// 1 when the side is being recorded, 0 while it is being opened, -1 when that failed; then `out` gets the reason.
     fn tape_state(side: u32, mut out: [u8], mut length: u64) -> i32 = "thalvi_tape_state"
-    /// Copies the next packet, heard from `at` on, and returns its length; 0 when there is none yet.
     fn tape_read(side: u32, mut at: u64, mut out: [i16]) -> u64 = "thalvi_tape_read"
-    /// From now on Ctrl+C and being told to quit only make `tape_ended` say so.
     fn tape_attend() = "thalvi_tape_attend"
-    /// Has the recording of another process end, as Ctrl+C does; nonzero when there is none.
     fn tape_tell(process: u64) -> i32 = "thalvi_tape_tell"
-    /// 1 after Ctrl+C, 2 when the session or the terminal goes away, 0 before.
     fn tape_ended() -> i32 = "thalvi_tape_ended"
-    /// From now on both end the program at once, with `text` as its last words.
     fn tape_farewell(text: [u8]) = "thalvi_tape_farewell"
     fn tape_notify(title: [u8], text: [u8]) = "thalvi_tape_notify"
-    /// Asks a released Thalvi for its state and returns the answer's length: -1 when none runs, -2 when it does not say.
     fn tape_ask(mut out: [u8]) -> i64 = "thalvi_tape_ask"
-    /// Writes where the system keeps the user's documents and returns the length; 0 when it does not say.
     fn tape_documents(mut out: [u8]) -> u64 = "thalvi_tape_documents"
+}
+
+pub layer TapeSys.Live: TapeSys needs { SystemTape } {
+    fn tape_start() -> i32 { SystemTape.tape_start() }
+    fn tape_tend() { SystemTape.tape_tend() }
+    fn tape_reopen(side: u32) { SystemTape.tape_reopen(side) }
+    fn tape_stop() { SystemTape.tape_stop() }
+    fn tape_now() -> u64 { SystemTape.tape_now() }
+    fn tape_state(side: u32, mut out: [u8], mut length: u64) -> i32 { SystemTape.tape_state(side, mut out, mut length) }
+    fn tape_read(side: u32, mut at: u64, mut out: [i16]) -> u64 { SystemTape.tape_read(side, mut at, mut out) }
+    fn tape_attend() { SystemTape.tape_attend() }
+    fn tape_tell(process: u64) -> i32 { SystemTape.tape_tell(process) }
+    fn tape_ended() -> i32 { SystemTape.tape_ended() }
+    fn tape_farewell(text: [u8]) { SystemTape.tape_farewell(text) }
+    fn tape_notify(title: [u8], text: [u8]) { SystemTape.tape_notify(title, text) }
+    fn tape_ask(mut out: [u8]) -> i64 { SystemTape.tape_ask(mut out) }
+    fn tape_documents(mut out: [u8]) -> u64 { SystemTape.tape_documents(mut out) }
+}
+
+pub service TapeSys {
+    /// Starts recording both sides; nonzero when this system cannot.
+    fn tape_start() -> i32;
+    /// Opens again what is not open. To be called about once a second.
+    fn tape_tend();
+    /// Closes a side that is open but delivers nothing, and opens it again.
+    fn tape_reopen(side: u32);
+    fn tape_stop();
+    fn tape_now() -> u64;
+    /// 1 when the side is being recorded, 0 while it is being opened, -1 when that failed; then `out` gets the reason.
+    fn tape_state(side: u32, mut out: [u8], mut length: u64) -> i32;
+    /// Copies the next packet, heard from `at` on, and returns its length; 0 when there is none yet.
+    fn tape_read(side: u32, mut at: u64, mut out: [i16]) -> u64;
+    /// From now on Ctrl+C and being told to quit only make `tape_ended` say so.
+    fn tape_attend();
+    /// Has the recording of another process end, as Ctrl+C does; nonzero when there is none.
+    fn tape_tell(process: u64) -> i32;
+    /// 1 after Ctrl+C, 2 when the session or the terminal goes away, 0 before.
+    fn tape_ended() -> i32;
+    /// From now on both end the program at once, with `text` as its last words.
+    fn tape_farewell(text: [u8]);
+    fn tape_notify(title: [u8], text: [u8]);
+    /// Asks a released Thalvi for its state and returns the answer's length: -1 when none runs, -2 when it does not say.
+    fn tape_ask(mut out: [u8]) -> i64;
+    /// Writes where the system keeps the user's documents and returns the length; 0 when it does not say.
+    fn tape_documents(mut out: [u8]) -> u64;
 }
 
 /// How often dictations, the display and the devices are looked at, in microseconds.
