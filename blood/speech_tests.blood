@@ -25,6 +25,12 @@ test "the word list goes to a server that says it favours one" {
     for other in [r#"{"sessionId": "x"}"#, r#"{"sessionId": "x", "phraseBoosting": false}"#] { assert listed.words_for(other) is .None }
 }
 
+test "only a plain true says that the server tells when every text is out" {
+    for (more, tells) in [("", false), (r#", "streamComplete": true"#, true), (r#", "streamComplete": false"#, false), (r#", "streamComplete": "yes""#, false)] {
+        assert says_complete("{\"sessionId\": \"x\"$more}") == tells
+    }
+}
+
 test "an active on-device model is not a server" {
     let json = r#"{"stt": {"entries": [{"kind": "on_device", "active": true, "model": "nemotron"}]}}"#
     let refused = try { let _ = Server.from_settings(json)?; false } catch { NoServer { .. } => true, std.json.Bad { .. } => false }

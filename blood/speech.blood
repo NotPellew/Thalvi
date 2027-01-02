@@ -54,6 +54,9 @@ pub fn Server.words_for(s: Server, answer: str) -> Option<str> {
     .Some(std.json.encode(WordsRequest { type: "phrases", phrases: s.phrases.clone() }))
 }
 
+/// Whether the server that accepted the session with `answer` says when every text is out.
+pub fn says_complete(answer: str) -> bool { std.json.Cursor.new(answer).bool_or("streamComplete", false) ?? false }
+
 @derive(std.Json)
 priv struct WordsRequest { type: str, phrases: Vec<str> }
 
@@ -67,6 +70,8 @@ pub enum SpeechEvent {
     Final(str)
     /// One that the server cut short at its limit, because it repeated itself.
     CutFinal(str)
+    /// Every text of the stream was sent.
+    Complete
     Failed(str)
     Ignored
 }
@@ -81,6 +86,7 @@ pub fn SpeechEvent.parse(message: str) -> SpeechEvent fails { std.json.Bad } {
         // Another type than true or false does not cost the user the text.
         return if event.bool_or("lengthStop", false) ?? false { .CutFinal(text) } else { .Final(text) }
     }
+    if kind == "streamComplete" { return .Complete }
     if kind == "error" { return .Failed(event.str_or("message", "speech recognition failed")?) }
     .Ignored
 }
@@ -123,6 +129,7 @@ pub fn Transcript.apply(mut t: Transcript, event: SpeechEvent) {
             t.open = false
             t.finals += 1
         }
+        .Complete => ()
         .Failed(_) => ()
         .Ignored => ()
     }

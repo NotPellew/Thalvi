@@ -64,13 +64,17 @@ test "a dictation waits for every phrase the server still writes, and no longer"
         ("the second has begun", [(30, .Final("One.")), (200, .Partial("Tw")), (900, .Final("Two."))], "One. Two.", 1_050),
         ("a slow server", [(400, .Final("One."))], "One.", 550),
         ("nothing more", [], "", 700),
+        ("it says that this was all", [(30, .Final("One.")), (60, .Final("Two.")), (70, .Complete)], "One. Two.", 70),
+        ("it says so late", [(30, .Final("One.")), (300, .Complete)], "One.", 250),
+        ("all of it was silence", [(40, .Complete)], "", 40),
     ]
     for (name, events, text, took) in cases {
         let t = Transcript {}
         let (at, last): (u64, u64) = (0, 0)
-        while !is_whole(t, 0, at - last, at) && at < 5_000 {
+        let done: Option<bool> = .None
+        while !is_whole(done, t, 0, at - last, at) && at < 5_000 {
             at += 10
-            for (when, event) in events { if when == at { t.apply(event.clone()); last = at } }
+            for (when, event) in events { if when == at { if event is .Complete { done = .Some(true) } else { t.apply(event.clone()); last = at } } }
         }
         std.test.assert_eq(name, t.text(), text)
         assert at == took

@@ -48,7 +48,7 @@ pub fn overhear(settings: LocalSettings, places: ModelPlaces, clip: audio.WavCli
                 if session.keeps() { session.clip.listen(pcm[sent..due]) }
                 sent = due
                 if sent == pcm.len() {
-                    if !session.keeps() { session.end()? } else { session.clip.listen_to_rest(); if session.spoke() { session.write() } }
+                    if !session.keeps() { session.finish()? } else { session.clip.listen_to_rest(); if session.spoke() { session.write() } }
                 }
             }
             if session.hear(mut t, 10)? && t.text() != shown {

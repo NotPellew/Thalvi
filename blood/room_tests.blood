@@ -115,6 +115,22 @@ pub layer Room.Of(scene: Scene): MicSys, CueSys, DesktopSys, Room needs { std.sy
     fn waited_ms() -> u64 { std.sync.Shared.with_mutex(state) { mut s => s.waited_ms } }
 }
 
+/// Accepts the live session that was asked for with `answer`; false until all of the request is here.
+pub fn FakeChat.greet(mut f: FakeChat, answer: str) -> bool needs { std.sys.Net } {
+    let asks = std.text.from_utf8_lossy(f.request.view_of())
+    if !asks.contains("\r\n\r\n") { return false }
+    let from = (std.text.lower(asks).find("sec-websocket-key:") ?? 0) + 18
+    let key = asks[from..asks.find_from("\r\n", from) ?? from]
+    for fd in f.client { std.sys.Net.send(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${http.websocket_accept_key(key)}\r\n\r\n") ?? () }
+    f.say(answer)
+    true
+}
+
+/// Sends a live client the message `text`.
+pub fn FakeChat.say(f: FakeChat, text: str) needs { std.sys.Net } {
+    for fd in f.client { std.sys.Net.send(fd, http.ws_encode_frame(true, 1, std.bytes.of_str(text), .None).view_of()) ?? () }
+}
+
 /// A speech server that always hears the same words, until the dictation is `over`. It cancels one that takes 20 seconds. Returns how
 /// long each request was; a live one is one.
 priv fn hears_the_same(live: bool, text: str, port: std.sync.Channel<u16>, over: std.sync.Atomic<bool>) -> Vec<u64> needs { Control, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
@@ -138,14 +154,7 @@ priv fn hears_the_same(live: bool, text: str, port: std.sync.Channel<u16>, over:
             continue
         }
         if !joined {
-            let asks = std.text.from_utf8_lossy(server.request.view_of())
-            if !asks.contains("\r\n\r\n") { continue }
-            let from = (std.text.lower(asks).find("sec-websocket-key:") ?? 0) + 18
-            let key = asks[from..asks.find_from("\r\n", from) ?? from]
-            for fd in server.client {
-                std.sys.Net.send(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${http.websocket_accept_key(key)}\r\n\r\n") ?? ()
-                std.sys.Net.send(fd, http.ws_encode_frame(true, 1, std.bytes.of_str(r#"{"sessionId": "a"}"#), .None).view_of()) ?? ()
-            }
+            if !server.greet(r#"{"sessionId": "a"}"#) { continue }
             joined = true
         }
         heard += server.request.len()
@@ -153,7 +162,7 @@ priv fn hears_the_same(live: bool, text: str, port: std.sync.Channel<u16>, over:
         // After 1.2 seconds of sound.
         if asked.is_empty() && heard > 57_600 {
             asked.push(heard)
-            for fd in server.client { std.sys.Net.send(fd, http.ws_encode_frame(true, 1, std.bytes.of_str("{\"type\": \"speechComplete\", \"transcript\": \"$text\"}"), .None).view_of()) ?? () }
+            server.say("{\"type\": \"speechComplete\", \"transcript\": \"$text\"}")
         }
     }
     asked

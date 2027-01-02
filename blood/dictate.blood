@@ -1962,7 +1962,7 @@ priv fn last_words(mut session: Hearing, mut framer: Framer, mut transcript: Tra
     let pcm: Vec<i16> = []
     framer.flush() { frame => for s in frame { pcm.push(s) } }
     session.send(pcm)?
-    session.end()?
+    session.finish()?
     overlay.show(.Finishing, transcript)
     let finals = transcript.finals
     let last = released
@@ -1978,18 +1978,15 @@ priv fn last_words(mut session: Hearing, mut framer: Framer, mut transcript: Tra
         }
         if session.is_ready() { capture.ready() }
         overlay.tick(transcript)
-        if session.is_done() is .Some(done) {
-            if done { return true }
-            continue
-        }
-        if is_whole(transcript, finals, since_ms(last), since_ms(sent)) { return true }
+        if is_whole(session.is_done(), transcript, finals, since_ms(last), since_ms(sent)) { return true }
     }
     false
 }
 
-/// Whether a server has written everything: `finals` were there when the audio ended `sent_ms` ago, and it said the last thing
-/// `quiet_ms` ago.
-priv fn is_whole(t: Transcript, finals: u64, quiet_ms: u64, sent_ms: u64) -> bool {
+/// Whether every word is there. Unless `done` tells, the quiet of the server has to: `finals` were there when the audio ended
+/// `sent_ms` ago, and it said the last thing `quiet_ms` ago.
+priv fn is_whole(done: Option<bool>, t: Transcript, finals: u64, quiet_ms: u64, sent_ms: u64) -> bool {
+    if done is .Some(told) { return told }
     if t.is_open() { return false }
     if t.finals > finals { quiet_ms >= QUIET_AFTER_FINAL_MS && sent_ms >= LATE_PHRASES_MS } else { quiet_ms >= QUIET_WITHOUT_FINAL_MS }
 }

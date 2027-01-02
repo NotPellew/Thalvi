@@ -24,7 +24,21 @@ priv const HANDSHAKE_MS: u64 = 500
 priv const SEND_MS: u64 = 2_000
 
 /// An open realtime speech session.
-pub linear struct Session { priv conn: http.WsConn }
+pub linear struct Session {
+    priv conn: http.WsConn
+    /// Whether the server says when every text is out.
+    priv tells: bool
+    priv stage: Stream = .Open
+}
+
+@derive(Copy, Eq)
+priv enum Stream {
+    Open
+    /// The server knows that no more audio comes.
+    Ended
+    /// It has sent every text, and hangs up.
+    Complete
+}
 
 priv fn after(ms: u64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + ms * 1_000_000 }
 
@@ -49,7 +63,7 @@ priv fn is_timeout(err: http.WsConnError) -> bool { err is http.WsConnError.Tran
 /// Connects and waits until the server accepts the session.
 pub fn Session.open(server: Server) -> Session needs { Network } fails { SpeechError } {
     let conn = connect(server.address, CONNECT_TRIES)?
-    let s = Session { conn }
+    let s = Session { conn, tells: false }
     errdefer Session.abort(move s)
     let request = SessionRequest {
         authorization: Authorization { accessToken: "Bearer ${server.api_key}" }
@@ -70,6 +84,7 @@ pub fn Session.open(server: Server) -> Session needs { Network } fails { SpeechE
         SpeechError { reason } => fail SpeechError { reason }
     }
     if !accepted { fail SpeechError { reason: "the speech server sent an answer Thalvi does not understand" } }
+    s.tells = says_complete(answer)
     if server.words_for(answer) is .Some(words) {
         try { s.conn.send_text(words, after(HANDSHAKE_MS))? } catch { err => fail broken(err) }
     }
@@ -107,7 +122,9 @@ pub fn Session.hear(mut s: Session, mut t: Transcript, wait_ms: u64) -> bool nee
     while s.next_text(wait)? is .Some(text) {
         let event = SpeechEvent.parse(text) ?? .Failed("the speech server sent a message that is not JSON")
         if event is .Failed(reason) { fail SpeechError { reason: reason.clone() } }
-        if event is .Ignored { continue }
+        // Reading on would find the connection closed.
+        if event is .Complete && s.stage == .Ended { s.stage = .Complete; break }
+        if event is .Ignored | .Complete { continue }
         t.apply(event)
         any = true
         wait = 0
@@ -115,14 +132,27 @@ pub fn Session.hear(mut s: Session, mut t: Transcript, wait_ms: u64) -> bool nee
     any
 }
 
+priv const END_STREAM: str = r#"{"type":"endStream"}"#
+
+/// Tells a server that says when every text is out that no more audio comes. Another one hears that only at the closing, because
+/// it may hang up without the last text.
+pub fn Session.finish(mut s: Session) needs { Network } fails { SpeechError } {
+    if !s.tells || s.stage != .Open { return }
+    s.stage = .Ended
+    try { s.conn.send_text(END_STREAM, after(SEND_MS))? } catch { err => fail broken(err) }
+}
+
+/// Whether the server said that every text is out.
+pub fn Session.is_complete(s: Session) -> bool { s.stage == .Complete }
+
 pub fn Session.close(move s: Session) needs { Network } {
-    let Session { conn } = move s
+    let Session { conn, stage, .. } = move s
     // Closing is best effort: the text has already arrived or failed.
-    try { conn.send_text(r#"{"type":"endStream"}"#, after(200))? } catch { _ => () }
+    if stage == .Open { try { conn.send_text(END_STREAM, after(200))? } catch { _ => () } }
     conn.close(http.WsClose.normal(), 200)
 }
 
 pub fn Session.abort(move s: Session) needs { Network } {
-    let Session { conn } = move s
+    let Session { conn, .. } = move s
     conn.abort()
 }
