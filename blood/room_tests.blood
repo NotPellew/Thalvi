@@ -14,8 +14,9 @@ pub struct Scene {
     idle_ms: u64 = 0
     /// What the room itself sounds like, over and over.
     hum: Vec<f32> = [0.0]
-    /// What a paste into a window comes to.
+    /// What a paste into a window comes to, and one of a recording.
     pastes: i32 = 0
+    files: i32 = 1
 }
 
 priv struct Echoes {
@@ -96,7 +97,7 @@ pub layer Room.Of(scene: Scene): MicSys, CueSys, DesktopSys, Room needs { std.sy
     }
     fn window_settled() -> i32 { 0 }
     fn window_paste_keys(on: i32) { }
-    fn window_paste_file(window: u64, path: [u8]) -> i32 { 1 }
+    fn window_paste_file(window: u64, path: [u8]) -> i32 { scene.files }
     fn clipboard_restore(mut told: [u64]) -> i32 { 3 }
     fn window_enter(window: u64) -> i32 {
         let now = std.sys.Clock.now()

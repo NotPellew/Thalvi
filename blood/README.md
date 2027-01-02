@@ -208,12 +208,14 @@ Wayland window would take the focus. Any other desktop gets a message, and `thal
 
 The keys come from GNOME's global shortcuts portal (GNOME 48 or later; tried on 50), for which Blood needs the menu entry that its `install` makes.
 "Set up keys in GNOME…" in the settings opens GNOME's dialog, and a start asks only for what was given before
-(`blood-gnome-keys` beside the history), so it shows none unless the user removed the keys in GNOME. Changed rows ask again. `portal_keys.blood` keeps track of that, and
+(`blood-gnome-keys` beside the history), so it shows none unless the user removed the keys in GNOME. Changed rows ask again.
+A row that changed while Blood was off, or whose dialog was closed, is left out: the other keys work, and the overlay at the start or the settings name the missing one. `portal_keys.blood` keeps track of that, and
 `gnome_keys.blood` makes presses and releases of what GNOME reports:
 
 - GNOME repeats a held key and may not report its release, for example when another modifier is down by then. A key then
   counts as released once no repeat has come for 3 s, or for 1 s with a modifier. Another key pressed during a hold stops the repeats, too. With key
-  repeat switched off in GNOME, such a release is never noticed: press the key again. A late repeat does not end a hold, unlike in Thalvi.
+  repeat switched off in GNOME, nothing tells of such a release. Press the key again and let go to end the dictation. Otherwise it ends by itself like a hands-free one,
+  after `capture_limits`: a minute without new words, which does not count with an upload server, or five minutes in all. Its words are copied, and in the history. That holds for every hold there, also one whose key is still down. A late repeat does not end a hold, unlike in Thalvi.
 - GNOME gives two programs the same key without a word, and only the one that started first hears it. Blood and the released Thalvi
   are two apps to GNOME, each with keys of its own. Blood says which of its keys something else has, and asks for them again when the other
   program quits. Thalvi, started second, gets its keys after a restart.

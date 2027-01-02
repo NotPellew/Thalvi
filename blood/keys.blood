@@ -289,6 +289,10 @@ pub fn Keys.keyless(k: Keys) -> bool {
     !k.binds.any({ b => b.action == .Dictate && rows.any({ r => r.id == b.id() && !r.key.is_empty() }) })
 }
 
+/// Whether nobody would notice that the key of `row` came up: the desktop may not report it, and with key repeat switched off
+/// nothing else tells.
+pub fn Keys.may_hang(k: Keys, row: u64) -> bool { k.asks && row < k.binds.len() && k.portal.with { mut p => p.repeat is .None } }
+
 /// A key that went down or came up.
 pub struct KeyEvent {
     pub row: u64
