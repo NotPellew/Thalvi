@@ -154,15 +154,15 @@ real engine's outcome through the real admission code.
 A finding prints `FINDING` and exits 1; a resolved replay exits 0; a compile or
 setup failure, a build over 900 s or a replay over 300 s exits 2 and prints the log's last lines. Raw evidence stays outside Git.
 The replay observes a cancelled outcome carrying the
-dictated text with `ended=true`, no host call, and one cancelled history entry
+dictated text with `ended=true`, no host delivery or copy call, and one cancelled history entry
 and draft carrying the text.
 The second replay gates the same shutdown without Cancel, presses and releases
 the hold key while close is pending, and checks one refusal and successful delivery.
 The settings replay extracts `Runner::apply_engine` and `refuse_unheard` the same way,
 gates a fake rebuild, and checks one refusal for a tap or held press just before
 Apply or during the rebuild, through both
-success and failure. It also replays identical and retune-only Apply handoffs with the real engine,
-accepting a held press or reporting a completed tap with a too-quick notice. It checks engine retune/rebuild handoffs, not the outer `Runner::apply` microphone
+success and failure. A settings change without a rebuild must leave a waiting press
+to the engine, unrefused. It checks engine retune/rebuild handoffs, not the outer `Runner::apply` microphone
 switch, model loading or native input. A warm replay takes about 5 s.
 The replay respects an existing `TMPDIR` and `CARGO_TARGET_DIR` for managed jobs.
 
@@ -181,94 +181,6 @@ changes the check's result. When the model changes, update `view.py` with it (ev
 must be in `ACTIONS`), then rerun `chart`.
 
 Compare the chart with what the product should do before reading TLA+.
-
-```mermaid
-stateDiagram-v2
-  state "delivery admitted" as s1
-  state "dictation cleanup before Enter" as s2
-  state "ending cue plays, recognizer releases" as s3
-  state "ending interrupted audio input" as s4
-  state "explicit write request" as s5
-  state "listening [a stop was seen]" as s6
-  state "microphone failed, waiting for the recognizer" as s7
-  state "nothing goes out" as s8
-  state "reading controls queued before the capture" as s9
-  state "recognizer connecting or loading" as s10
-  state "recording [a stop was seen]" as s11
-  state "recording audio" as s12
-  state "sending queued microphone audio" as s13
-  state "settling [a screen lock was seen]" as s14
-  state "settling [a stop was seen]" as s15
-  state "showing the text for approval" as s16
-  state "waiting for the full text on screen" as s17
-  state "waiting for the last words" as s18
-  [*] --> s9
-  s2 --> listening: cleanup returns
-  s2 --> s15: cleanup returns
-  s2 --> s13: the microphone failed
-  s2 --> s18: the microphone failed
-  s3 --> s5: recognizer released
-  s3 --> settling: recognizer released
-  s3 --> s14: recognizer released
-  s3 --> s15: recognizer released
-  s4 --> s18: finishes recognizer input
-  s4 --> settling: recovery finishes
-  s4 --> s14: recovery finishes
-  s4 --> s15: recovery finishes
-  s5 --> settling: write request returns
-  s5 --> s14: write request returns
-  s5 --> s15: write request returns
-  listening --> s2: Enter ending needs cleanup
-  listening --> s17: full text is ready to preview
-  listening --> s6: reads a control
-  listening --> s13: the microphone failed
-  listening --> s18: the microphone failed
-  listening --> s3: user ends the dictation
-  s6 --> s15: capture cancelled
-  s7 --> s13: recognizer is ready
-  s7 --> settling: recovery finishes
-  s7 --> s14: recovery finishes
-  s7 --> s15: recovery finishes
-  s9 --> listening: no controls left
-  s9 --> s8: no controls left
-  s9 --> s10: no controls left
-  s9 --> s12: start recording
-  s10 --> s15: capture cancelled
-  s10 --> settling: load fails
-  s10 --> s14: load fails
-  s10 --> listening: model ready
-  s10 --> s7: the microphone failed
-  s11 --> s15: release, cancel, or error (± kept clip)
-  s12 --> s11: reads a control
-  s12 --> settling: release, cancel, or error (± kept clip)
-  s12 --> s14: release, cancel, or error (± kept clip)
-  s13 --> s4: queued audio reached the recognizer
-  s13 --> settling: recovery finishes
-  s13 --> s14: recovery finishes
-  s13 --> s15: recovery finishes
-  settling --> s1: no controls left
-  settling --> s8: no controls left
-  settling --> s15: reads a queued control
-  settling --> s14: the screen locks
-  s14 --> s8: no controls left
-  s14 --> s15: reads a queued control
-  s15 --> s8: no controls left
-  s16 --> s3: confirmation ends
-  s16 --> settling: confirmation ends
-  s16 --> s14: confirmation ends
-  s16 --> s15: confirmation ends
-  s16 --> s13: the microphone failed
-  s16 --> s18: the microphone failed
-  s17 --> settling: preview is shown or unavailable
-  s17 --> s14: preview is shown or unavailable
-  s17 --> s15: preview is shown or unavailable
-  s17 --> s16: preview is shown or unavailable
-  s17 --> s13: the microphone failed
-  s17 --> s18: the microphone failed
-  s18 --> settling: recovery finishes
-  s18 --> s14: recovery finishes
-  s18 --> s15: recovery finishes
-```
 
 ## Read a result
 

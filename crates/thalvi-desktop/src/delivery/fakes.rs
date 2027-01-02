@@ -11,6 +11,7 @@ use crate::host::{
     PasteKeys, PasteText, Reference, Restored, WebUrl, WindowApp,
 };
 use crate::learn::{Field, FieldEnd, FieldLimit, FieldProbe};
+use crate::sync::locked;
 
 /// The window the fake host binds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,7 +103,7 @@ impl FakeHost {
     /// What the next paste's field answers.
     #[must_use]
     pub fn watching(self, probe: FieldAnswer) -> Self {
-        *self.probe.lock().expect("the fake host's lock") = Some(probe);
+        *locked(&self.probe) = Some(probe);
         self
     }
 
@@ -128,6 +129,7 @@ impl FakeHost {
             .unwrap_or_default()
     }
 
+    #[expect(clippy::panic, reason = "the test asked this method to panic")]
     fn record(&self, method: &'static str, call: String) -> Result<(), HostError> {
         if let Ok(mut calls) = self.calls.lock() {
             calls.push(call);
@@ -163,9 +165,7 @@ impl Host for FakeHost {
     fn watch_field(&self, _target: &FakeWindow) -> Result<Box<dyn FieldProbe>, FieldLimit> {
         self.record("watch_field", "watch_field".to_owned())
             .map_err(|_| FieldLimit::Desktop("The fake host refused the field probe."))?;
-        self.probe
-            .lock()
-            .expect("the fake host's lock")
+        locked(&self.probe)
             .take()
             .unwrap_or(Err(FieldLimit::Desktop("The fake host has no field.")))
     }
@@ -201,14 +201,11 @@ impl Host for FakeHost {
             format!("deliver:{}:{:?}:enter={enter}", target.0, text.as_str()),
         );
         if let (Some(latency), true) = (self.portal_latency, result.is_ok()) {
-            self.input_calls
-                .lock()
-                .expect("the fake host's lock")
-                .push(InputCall {
-                    name: "portal_keys",
-                    outcome: "ok",
-                    latency,
-                });
+            locked(&self.input_calls).push(InputCall {
+                name: "portal_keys",
+                outcome: "ok",
+                latency,
+            });
         }
         result.map(|()| {
             if self.shell_copied {
@@ -279,7 +276,7 @@ impl Host for FakeHost {
     }
 
     fn take_input_calls(&self) -> Vec<InputCall> {
-        std::mem::take(&mut *self.input_calls.lock().expect("the fake host's lock"))
+        std::mem::take(&mut *locked(&self.input_calls))
     }
 
     fn restore_clipboard(&self) -> Result<Restored, HostError> {

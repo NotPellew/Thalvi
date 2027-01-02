@@ -243,17 +243,15 @@ silence, run `ctl write-start` while the silence plays, and `ctl write-end` once
 
 ## Paste with a held modifier (Hyprland, issue #780)
 
-`.github/scripts/e2e/hyprland/held-modifier BIN OUT_DIR` runs the whole proof in one command: it
-brings the hosted rig up offline with the on-device model, proves isolation, checks that keyboard
-input reaches both test targets, then feeds the committed `dictation-feed.wav` (wake word, the
-dictation, "paste that") into a focused GTK 4 text field (`e2e/hyprland/gtk-field.py`, which logs
-every buffer change and clears on SIGUSR1) and into the `victim` terminal, once per row: no second
-keyboard, a second virtual keyboard holding no modifier, one holding Ctrl, Alt or Shift, and one
-holding Ctrl via `wtype`. OUT_DIR receives the measured table, each case's read-back and app
-state, the held-state samples, the isolation proof and the rig logs. Exit 0
-only when every proof case arrives intact with the expected modifier observed held; the `wtype`
-row documents the stub-keymap artifact and does not decide the exit code. BIN is a debug build as
-in [Build the commit](#build-the-commit).
+`.github/scripts/e2e/hyprland/held-modifier`, whose header gives the usage and exit codes, runs the
+whole proof: it brings the hosted rig up offline with the on-device model,
+proves isolation, checks that keyboard input reaches both test targets, then feeds the committed
+`dictation-feed.wav` (wake word, the dictation, "paste that") into a focused GTK 4 text field
+(`e2e/hyprland/gtk-field.py`, which logs every buffer change and clears on SIGUSR1) and into the
+`victim` terminal, once per row: no second keyboard, a second virtual keyboard holding no
+modifier, one holding Ctrl, Alt or Shift, and one holding Ctrl via `wtype`. Besides the table and
+logs the header lists, OUT_DIR holds each case's read-back and app state and the held-state
+samples. The `wtype` row documents the stub-keymap artifact and does not decide the exit code.
 
 A connected keyboard is not proof a modifier is held, so each proof case also asserts the real
 state with `e2e/hyprland/modwatch.c` (built at run time like vkhold): an independent client that
@@ -262,8 +260,7 @@ samples the state at that moment; the expected mask (xkb: shift 1, ctrl 4, alt 8
 before the feed and again after delivery, before the hold is released — a hold that never holds,
 or dies before the paste, is a rig error and fails the run even when the paste arrived intact.
 The samples land in `held-state.txt`. The `wtype` row keeps no assertion (its artifact is the
-keymap, not the modifier). `HELD_TARGETS` and `HELD_MODS` (space-separated) scope the matrix, so
-a planted fault can be demonstrated against this exact script.
+keymap, not the modifier).
 
 The hold tool is `e2e/hyprland/vkhold.c`, built at run time (needs `wayland-scanner`, a C compiler
 and the wayland-client dev files): a virtual keyboard that uploads the seat's own keymap and

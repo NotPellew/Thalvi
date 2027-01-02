@@ -551,29 +551,35 @@ fn describe_locked(history: &[Event], locked: &std::ops::Range<usize>, heard: bo
     text
 }
 
+fn record(
+    found: &mut Vec<(&'static str, String)>,
+    second: Action,
+    outcome: Option<(&'static str, usize, String)>,
+    trace: impl FnOnce(usize) -> String,
+) {
+    if let Some((property, step, what)) = outcome
+        && !found.iter().any(|(known, _)| *known == property)
+    {
+        found.push((property, format!("second row {second:?}\n{}\n=> {what}", trace(step))));
+    }
+}
+
 #[test]
 fn hold_keys_keep_their_promises_for_every_bounded_sequence() {
     let mut found: Vec<(&'static str, String)> = Vec::new();
     let mut scenarios = 0u64;
     for (first, second) in FIRST.into_iter().flat_map(|first| [Action::Write, Action::Audio].map(|action| (first, action))) {
-        let record = |found: &mut Vec<(&'static str, String)>, history: &[Event], order: &[usize], looks: u32, eager: bool| {
-            if let Some((property, step, what)) = play(first, second, history, order, looks, eager)
-                && !found.iter().any(|(known, _)| *known == property)
-            {
-                found.push((property, format!("second row {second:?}\n{}\n=> {what}", describe(history, order, looks, step, first))));
-            }
-        };
         for history in histories(EAGER_EVENTS) {
             for order in arrivals(&history) {
                 scenarios += 1;
-                record(&mut found, &history, &order, u32::MAX, true);
+                record(&mut found, second, play(first, second, &history, &order, u32::MAX, true), |step| describe(&history, &order, u32::MAX, step, first));
             }
         }
         for history in histories(LATE_EVENTS) {
             for order in arrivals(&history) {
                 for looks in 0..(1u32 << history.len()) {
                     scenarios += 1;
-                    record(&mut found, &history, &order, looks, false);
+                    record(&mut found, second, play(first, second, &history, &order, looks, false), |step| describe(&history, &order, looks, step, first));
                 }
             }
         }
@@ -583,20 +589,12 @@ fn hold_keys_keep_their_promises_for_every_bounded_sequence() {
         }
         for history in step_histories(EAGER_EVENTS) {
             scenarios += 1;
-            if let Some((property, step, what)) = play_alone(first, second, &history, u32::MAX, true)
-                && !found.iter().any(|(known, _)| *known == property)
-            {
-                found.push((property, format!("second row {second:?}\n{}\n=> {what}", describe_steps(&history, u32::MAX, step, first))));
-            }
+            record(&mut found, second, play_alone(first, second, &history, u32::MAX, true), |step| describe_steps(&history, u32::MAX, step, first));
         }
         for history in step_histories(LATE_EVENTS) {
             for looks in 0..(1u32 << history.len()) {
                 scenarios += 1;
-                if let Some((property, step, what)) = play_alone(first, second, &history, looks, false)
-                    && !found.iter().any(|(known, _)| *known == property)
-                {
-                    found.push((property, format!("second row {second:?}\n{}\n=> {what}", describe_steps(&history, looks, step, first))));
-                }
+                record(&mut found, second, play_alone(first, second, &history, looks, false), |step| describe_steps(&history, looks, step, first));
             }
         }
     }
@@ -611,11 +609,7 @@ fn hold_keys_keep_their_promises_for_every_bounded_sequence() {
                         }
                         scenarios += 1;
                         let locked = start..end;
-                        if let Some((property, step, what)) = play_locked(first, second, &history, &locked, heard, alone)
-                            && !found.iter().any(|(known, _)| *known == property)
-                        {
-                            found.push((property, format!("second row {second:?}\n{}\n=> {what}", describe_locked(&history, &locked, heard, alone, step, first))));
-                        }
+                        record(&mut found, second, play_locked(first, second, &history, &locked, heard, alone), |step| describe_locked(&history, &locked, heard, alone, step, first));
                     }
                 }
             }
