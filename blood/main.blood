@@ -103,7 +103,7 @@ priv fn print_scores(mut wake: Wake, clip: audio.WavClip) needs { std.sys.Clock,
 pub fn main() -> u8 {
     let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
     defer std.sync.Channel.release(move notes)
-    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, http.DnsLookup, tls.Unaudited, MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, AppSys, OnnxSys, FieldSys, LiveSys, TapeSys, ScreenSys, SecretSys, PortSys, Control.Live, Secrets.System, Fields.Live, Recording.Queued(notes.sink()), Pasting.Live, StartSys, LoginSys, LoginEntry.System } {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, http.DnsLookup, tls.Unaudited, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, KeySys, OverlaySys, TraySys, SystemCues, CueSys.Live, AppSys, OnnxSys, FieldSys, LiveSys, TapeSys, ScreenSys, SecretSys, PortSys, Control.Live, Secrets.System, Fields.Live, Recording.Queued(notes.sink()), Pasting.Live, StartSys, LoginSys, LoginEntry.System } {
         // A download tells how it went too, but has nobody to write that meanwhile.
         defer {
             std.sync.Channel.close(notes)

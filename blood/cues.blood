@@ -1,10 +1,21 @@
 namespace thalvi
 
-pub shareable extern service CueSys {
-    /// Plays 16-bit mono samples on the default output and returns at once. Nonzero when that failed.
+/// As the system does it. Tests stand in for `CueSys` instead.
+pub shareable extern service SystemCues {
     fn cue_play(samples: [i16], rate: u32) -> i32 = "thalvi_cue_play"
-    /// How many milliseconds the last sound goes on; negative once it is over, and the largest number before it starts.
     fn cue_left() -> i32 = "thalvi_cue_left"
+}
+
+pub layer CueSys.Live: CueSys needs { SystemCues } {
+    fn cue_play(samples: [i16], rate: u32) -> i32 { SystemCues.cue_play(samples, rate) }
+    fn cue_left() -> i32 { SystemCues.cue_left() }
+}
+
+pub shareable service CueSys {
+    /// Plays 16-bit mono samples on the default output and returns at once. Nonzero when that failed.
+    fn cue_play(samples: [i16], rate: u32) -> i32;
+    /// How many milliseconds the last sound goes on; negative once it is over, and the largest number before it starts.
+    fn cue_left() -> i32;
 }
 
 priv const CUE_RATE: u32 = 48_000

@@ -139,7 +139,7 @@ priv fn disturb(answers: std.sync.Atomic<bool>) -> Vec<str> needs { Control, std
 }
 
 test "while the last words are awaited, a cancel drops them and a refused press starts nothing" {
-    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, AppSys, LiveSys, TapeSys, ScreenSys, StartSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, KeySys, OverlaySys, TraySys, SystemCues, CueSys.Live, AppSys, LiveSys, TapeSys, ScreenSys, StartSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("blood-loop")?
         defer std.r#test.TempDir.close(move dir)?
         let file = SettingsFile { path: std.path.join(dir.path(), "desktop.json"), data: dir.path(), clips: std.path.join(dir.path(), "clips") }
@@ -226,7 +226,7 @@ priv fn dictated_to(port: u16, samples: Vec<f32>, data: str, speech: LocalSpeech
 }
 
 test "a voice after \"submit\" takes it back, and the next pause has all of it written again" {
-    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, MicSys, DesktopSys, KeySys, OverlaySys, TraySys, CueSys, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, KeySys, OverlaySys, TraySys, SystemCues, CueSys.Live, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("blood-submit")?
         defer std.r#test.TempDir.close(move dir)?
         let chat = LocalChat.new(dir.path())
@@ -254,7 +254,7 @@ test "a voice after \"submit\" takes it back, and the next pause has all of it w
 
 test "a cancel drops the words, but a screen lock before it keeps them" {
     for locked in [false, true] {
-        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.os.Libc, OverlaySys, TraySys, CueSys, LiveSys, Control.Live, Recording.Off } {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.os.Libc, OverlaySys, TraySys, SystemCues, CueSys.Live, LiveSys, Control.Live, Recording.Off } {
             let settings = Settings.parse(r#"{"cues": {"cancelled": false}}"#, "/d")?
             let capture = Capture.start(.None, "file", "", 16_000)
             let (last, overlay, transcript) = ("before", Overlay.new(), Transcript.of("Hello Anna. Submit."))

@@ -1,31 +1,60 @@
 namespace thalvi
 
-pub extern service DesktopSys {
-    /// The window in front, or 0 when nobody can tell or nothing can be pasted. On GNOME, 1 is whichever has the focus.
+/// As the system does it. Tests stand in for `DesktopSys` instead.
+pub extern service SystemDesktop {
     fn window_front() -> u64 = "thalvi_window_front"
+    fn window_paste(window: u64, text: [u8]) -> i32 = "thalvi_window_paste"
+    fn window_settled() -> i32 = "thalvi_window_settled"
+    fn window_paste_keys(on: i32) = "thalvi_window_paste_keys"
+    fn window_paste_file(window: u64, path: [u8]) -> i32 = "thalvi_window_paste_file"
+    fn clipboard_restore(mut told: [u64]) -> i32 = "thalvi_clipboard_restore"
+    fn window_enter(window: u64) -> i32 = "thalvi_window_enter"
+    fn window_name(window: u64, mut out: [u8]) -> u64 = "thalvi_window_name"
+    fn window_title(window: u64, mut out: [u8]) -> u64 = "thalvi_window_title"
+    fn window_terminal(window: u64) -> i32 = "thalvi_window_terminal"
+    fn app_lacks(what: i32, mut out: [u8]) -> u64 = "thalvi_app_lacks"
+}
+
+pub layer DesktopSys.Live: DesktopSys needs { SystemDesktop } {
+    fn window_front() -> u64 { SystemDesktop.window_front() }
+    fn window_paste(window: u64, text: [u8]) -> i32 { SystemDesktop.window_paste(window, text) }
+    fn window_settled() -> i32 { SystemDesktop.window_settled() }
+    fn window_paste_keys(on: i32) { SystemDesktop.window_paste_keys(on) }
+    fn window_paste_file(window: u64, path: [u8]) -> i32 { SystemDesktop.window_paste_file(window, path) }
+    fn clipboard_restore(mut told: [u64]) -> i32 { SystemDesktop.clipboard_restore(mut told) }
+    fn window_enter(window: u64) -> i32 { SystemDesktop.window_enter(window) }
+    fn window_name(window: u64, mut out: [u8]) -> u64 { SystemDesktop.window_name(window, mut out) }
+    fn window_title(window: u64, mut out: [u8]) -> u64 { SystemDesktop.window_title(window, mut out) }
+    fn window_terminal(window: u64) -> i32 { SystemDesktop.window_terminal(window) }
+    fn app_lacks(what: i32, mut out: [u8]) -> u64 { SystemDesktop.app_lacks(what, mut out) }
+}
+
+pub service DesktopSys {
+    /// The window in front, or 0 when nobody can tell or nothing can be pasted. On GNOME, 1 is whichever has the focus.
+    fn window_front() -> u64;
     /// Copies the text and presses the paste keys in `window`. Negative when it could not even be copied. 0: pasted. 1: only
     /// copied, because `window` is not in front. 2: only copied, as always on this desktop. 3: the desktop is asked whether the
     /// keys may be pressed, and `window_settled` says how that went. 4: not pasted, and `app_lacks` says why.
-    fn window_paste(window: u64, text: [u8]) -> i32 = "thalvi_window_paste"
+    fn window_paste(window: u64, text: [u8]) -> i32;
     /// What came of a paste or an Enter that returned 3: that again until it is known.
-    fn window_settled() -> i32 = "thalvi_window_settled"
+    fn window_settled() -> i32;
     /// Whether the user wants a desktop that has to be asked to press the paste keys, which is GNOME.
-    fn window_paste_keys(on: i32) = "thalvi_window_paste_keys"
+    fn window_paste_keys(on: i32);
     /// The same with the file at `path`, which stays on the clipboard.
-    fn window_paste_file(window: u64, path: [u8]) -> i32 = "thalvi_window_paste_file"
+    fn window_paste_file(window: u64, path: [u8]) -> i32;
     /// Puts back what the last paste replaced, unless something newer was copied since. Positive when
     /// that was impossible: 1 when it failed, 2 when something newer is there, 3 when nothing was kept. `told` gets how many
     /// formats and bytes were kept, how many formats were not, and how many microseconds keeping them took.
-    fn clipboard_restore(mut told: [u64]) -> i32 = "thalvi_clipboard_restore"
+    fn clipboard_restore(mut told: [u64]) -> i32;
     /// Presses Enter if `window` is still in front. Nonzero when it was not pressed, with 3 and 4 as for a paste.
-    fn window_enter(window: u64) -> i32 = "thalvi_window_enter"
+    fn window_enter(window: u64) -> i32;
     /// Writes the name of the app `window` belongs to and returns its length.
-    fn window_name(window: u64, mut out: [u8]) -> u64 = "thalvi_window_name"
-    fn window_title(window: u64, mut out: [u8]) -> u64 = "thalvi_window_title"
+    fn window_name(window: u64, mut out: [u8]) -> u64;
+    fn window_title(window: u64, mut out: [u8]) -> u64;
     /// Nonzero when `window` is a terminal, where a pasted line break can run a command.
-    fn window_terminal(window: u64) -> i32 = "thalvi_window_terminal"
+    fn window_terminal(window: u64) -> i32;
     /// Writes in plain words why this desktop lacks something and returns their length, or 0 when it does not lack it.
-    fn app_lacks(what: i32, mut out: [u8]) -> u64 = "thalvi_app_lacks"
+    fn app_lacks(what: i32, mut out: [u8]) -> u64;
 }
 
 /// What a desktop may lack.
