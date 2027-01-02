@@ -40,7 +40,8 @@ Branches, CI, checks and releases.
   every crate, and on a public repo a pushed secret has leaked. Rejected: bans (nothing to ban), flagging
   unmaintained transitive crates (no upgrade exists), a hook that refuses when gitleaks is missing.
 - **Long checks run on GitHub.** `.github/scripts/try` keeps short ones on free local slots, saves no cache and
-  leaves machines for PRs. Why: long ones blocked slots. Rejected: all gates before each push (PR CI repeats them).
+  leaves machines for PRs; no ssh: logs are public. Why: long ones blocked slots. Rejected: all gates before each
+  push (PR CI repeats them).
 - **Save Rust caches on main only.** Why: per-PR copies drove out shared caches. Rejected: saving on every PR.
 - **Scope PR checks by paths using one shared mapping.** Why: routine changes run fewer checks.
   Rejected: a second local mapping and skipping package verification in CI.

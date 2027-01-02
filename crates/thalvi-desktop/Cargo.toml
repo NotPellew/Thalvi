@@ -53,6 +53,9 @@ zbus.workspace = true
 zbus-secret-service-keyring-store.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+http.workspace = true
+hyper-util.workspace = true
+tower.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 windows-native-keyring-store.workspace = true

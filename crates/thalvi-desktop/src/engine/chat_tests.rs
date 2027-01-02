@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::capture::CaptureRequest;
-use crate::chat::{Build, Chat, Launch, Line, Process, Spawn, fakes::FakeLaunch};
+use crate::chat::{Build, Chat, Launch, fakes::FakeLaunch};
 use crate::engine::fakes::{FakeCuePlayer, FakeWake};
 use crate::models::ModelStore;
 use crate::recognizer::FakeRecognizer;
@@ -11,8 +11,7 @@ use crate::writing::{self, WritingError};
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::get, routing::post};
 use serde_json::Value;
 use std::cell::RefCell;
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 /// The requests the fake child's endpoint was sent.
@@ -92,19 +91,6 @@ async fn write(engine: &mut Engine<FakeRecognizer, FakeWake, FakeCuePlayer>) -> 
     engine.writer(cancel).write("hello".to_owned()).await
 }
 
-/// Starts a real process that ends at once, with the health check of the server on this port.
-struct ServerOn(u16);
-
-impl Launch for ServerOn {
-    fn line(&self) -> std::io::Result<Line> {
-        Line::at_port(self.0)
-    }
-
-    fn launch(&self, _: &Path, _: &[OsString], line: &Line) -> std::io::Result<Box<dyn Process>> {
-        Spawn.launch(&std::env::current_exe()?, &["--help".into()], line)
-    }
-}
-
 #[tokio::test]
 async fn a_proxy_is_used_for_the_users_own_server_but_not_for_the_one_on_this_computer() {
     const CHILD: &str = "THALVI_CHAT_PROXY_TEST";
@@ -128,7 +114,9 @@ async fn a_proxy_is_used_for_the_users_own_server_but_not_for_the_one_on_this_co
         return;
     }
     let (port, asked, http) = endpoint().await;
-    let (dir, chat) = installed("proxy", Box::new(ServerOn(port)));
+    let (launch, child) = FakeLaunch::new();
+    child.listen_on(port);
+    let (dir, chat) = installed("proxy", Box::new(launch));
     let mut local = engine(r#"{"writing":{"local":true}}"#, Some(chat), <_>::default());
     assert_eq!(
         write(&mut local).await,

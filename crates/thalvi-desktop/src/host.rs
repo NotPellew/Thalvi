@@ -44,7 +44,9 @@ pub use windows::{
     Desktop, OverlayPlan, OverlaySurface, OverlayWaker, pid_running, status_announcer,
 };
 #[cfg(target_os = "windows")]
-pub(crate) use windows::{hold_port, memory_held, return_freed_memory, spawn_helper, spawn_on};
+pub(crate) use windows::{
+    hold_port, loopback_server, memory_held, return_freed_memory, spawn_helper, spawn_on,
+};
 
 /// One overlay frame: `width` × `height` pixels of premultiplied BGRA, row by row.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
