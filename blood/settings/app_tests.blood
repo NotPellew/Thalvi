@@ -486,6 +486,31 @@ test "another speech model is saved only once it is downloaded" {
     }
 }
 
+test "a model that will likely be too slow is used only once the user says so" {
+    let path = "stt.entries.0.model"
+    // The model, the answer that is clicked, whether it is asked about at all, and the model in the settings then.
+    let cases: Vec<(str, str, bool, str)> = [
+        ("unified_160ms", "use", true, "unified_160ms"), ("unified_160ms", "keep", true, "nemotron_160ms"), ("whisper_turbo_vulkan", "", false, "whisper_turbo_vulkan"),
+    ]
+    for (model, answer, asks, expected) in cases {
+        let (asked, used) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now, Secrets.Test } {
+            let r = Rig.open(SERVERS, "recognition")?
+            let news = r#"{"running": true, "ready": ["speech nemotron_160ms", "speech unified_160ms", "speech whisper_turbo_vulkan"], "models": [
+                {"name": "unified_160ms", "size": 646518349, "runs_on": "Will run on the CPU: no usable GPU", "on_gpu": false, "slow": true},
+                {"name": "whisper_turbo_vulkan", "size": 574926293, "runs_on": "", "on_gpu": true, "slow": false}]}"#
+            r.told("watch", news)
+            r.send(.Choose { id: path.clone(), path: at(path), value: model.clone() })
+            r.told("watch", news)
+            let asked = r.s.live.doubted.contains(path)
+            assert !asked || text_at(r.s.store.used, at(path), "") == "nemotron_160ms"
+            if !answer.is_empty() { r.click(r.at(0, "server/lines/choices/#0/choice/under/slow/answers/$answer")) }
+            (asked, text_at(r.s.store.used, at(path), ""))
+        }
+        std.test.assert_eq("$model $answer", used, expected)
+        assert asked == asks
+    }
+}
+
 test "the last dictation follows the running program, but not over the user's edits" {
     let one = r#"{"running": true, "last": {"text": "first", "heard": "", "target": "notes", "outcome": "accepted"}}"#
     let two = r#"{"running": true, "last": {"text": "second", "heard": "", "target": "", "outcome": "cancelled"}}"#

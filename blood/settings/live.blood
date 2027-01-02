@@ -54,6 +54,8 @@ pub struct Live {
     removing: Set<str> = Set.new()
     /// The model that each recognizer on this computer waits for, by the path of its setting.
     switching: Map<str, str> = Map.new()
+    /// The model that will likely be too slow and was picked for it, until the user says whether to use it.
+    doubted: Map<str, str> = Map.new()
     /// Suggested names the user does not want.
     dismissed: Vec<str> = []
 }
@@ -239,8 +241,15 @@ priv fn App.hear_removal(mut s: App, what: str, line: str) needs { Helper } {
     } else { s.say(what, false, if line.starts_with("failed ") { line[7..line.len()].clone() } else { "It could not be removed." }) }
 }
 
+/// Takes the user's pick of a model, and asks first when it will likely be too slow here.
+pub fn App.pick_model(mut s: App, path: str, model: str) needs { std.sys.Fs, Helper, Secrets } {
+    if model != text_at(s.store.used, at(path), "nemotron_160ms") && is_slow(s, model) { s.live.doubted.insert(path.clone(), model.clone()); return }
+    s.switch_model(path, model)
+}
+
 /// Uses another model for a recognizer on this computer, once it is downloaded; the one it has stays until then.
 pub fn App.switch_model(mut s: App, path: str, model: str) needs { std.sys.Fs, Helper, Secrets } {
+    let _ = s.live.doubted.remove(path)
     if s.live.switching.remove(path) is .Some(was) { if was != model { s.cancel_fetch("speech $was") } }
     let what = "speech $model"
     if model == text_at(s.store.used, at(path), "nemotron_160ms") { s.unsay(what); return }

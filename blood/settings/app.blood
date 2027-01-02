@@ -108,6 +108,8 @@ pub enum Act {
     RemoveFiles { what: str }
     /// Stops the switch to another model that the recognizer at `path` waits for.
     KeepModel { path: str }
+    /// Uses the model it was asked about, although it will likely be too slow.
+    UseModel { path: str }
     PickWakeFile
     PickWordsFolder
     AddName { word: str }
@@ -492,7 +494,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
                 s.writing_key = Secret {}
             }
             let note = if id == "server" { "server.$value" } else { id.clone() }
-            if path.len() == 4 && path[1] == "entries" && path[3] == "model" { s.switch_model(id, value); return }
+            if path.len() == 4 && path[1] == "entries" && path[3] == "model" { s.pick_model(id, value); return }
             let _ = s.save(note, choice_edits(s.store.used, id, path, value))
             if id == "wake.capture.model" && s.live.stand("wake $value") is .Missing { s.fetch("wake $value") }
         }
@@ -874,6 +876,7 @@ priv fn App.act(mut s: App, act: Act, mut c: ui.Cmds<Msg>) needs { std.sys.Clock
         .Fetch { what } => s.fetch(what)
         .CancelFetch { what } => s.cancel_fetch(what)
         .RemoveFiles { what } => s.remove_files(what)
+        .UseModel { path } => if s.live.doubted.lookup(path) is .Some(model) { s.switch_model(path, model.clone()) }
         .KeepModel { path } => s.switch_model(path, text_at(used, at(path), "nemotron_160ms"))
         .PickWakeFile => {
             s.unsay(wake_file().id)

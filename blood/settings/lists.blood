@@ -400,16 +400,18 @@ priv fn wake_model(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
 }
 
 /// A recognizer that runs on this computer.
-pub struct Model { id: str, title: str, facts: str, about: str }
+pub struct Model { id: str, title: str, languages: str, about: str }
 
 priv const EUROPE: str = "Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish, Ukrainian"
 
 priv fn models() -> Vec<Model> {
     [
-        Model { id: TINY, title: "TinyASR", facts: "English, German · 72 MB", about: "From Telegram: by far the smallest and the lightest on the CPU, with punctuation and capitals. Text may change while you speak. It finds out by itself whether you speak English or German, one language for each dictation. The default. Only Thalvi in Blood has it: the released Thalvi goes on with a model of its own, and what you choose there does not change this. Needs a processor with AVX. Languages: English, German. License: Apache-2.0." },
-        Model { id: "nemotron_160ms", title: "Nemotron Streaming", facts: "English · 662 MB", about: "From NVIDIA: light on the CPU. Mostly without punctuation. Languages: English. License: NVIDIA Open Model License." },
-        Model { id: "unified_160ms", title: "Nemotron Unified", facts: "25 languages · 647 MB", about: "From NVIDIA: fewest word errors in our tests, with punctuation and capitals. It reads the last six seconds again every 160 ms, so it runs on a discrete GPU on Linux, and otherwise needs a fast CPU. Text appears about half a second later. Exported by Thalvi. Languages: $EUROPE. License: OpenMDW-1.1." },
-        Model { id: "parakeet_tdt_v3", title: "Parakeet TDT v3", facts: "25 languages · 671 MB", about: "From NVIDIA: light on the CPU, with punctuation and capitals. Text may change while you speak and settles when you pause. More word errors than Nemotron Unified in German and Spanish. Languages: $EUROPE. License: CC BY 4.0." },
+        Model { id: TINY, title: "TinyASR", languages: "English, German", about: "From Telegram: by far the smallest and the lightest on the CPU, with punctuation and capitals. Text may change while you speak. It finds out by itself whether you speak English or German, one language for each dictation. The default. Only Thalvi in Blood has it: the released Thalvi goes on with a model of its own, and what you choose there does not change this. Needs a processor with AVX. Languages: English, German. License: Apache-2.0." },
+        Model { id: "nemotron_160ms", title: "Nemotron Streaming", languages: "English", about: "From NVIDIA: light on the CPU. Mostly without punctuation. Languages: English. License: NVIDIA Open Model License." },
+        Model { id: "unified_160ms", title: "Nemotron Unified", languages: "25 languages", about: "From NVIDIA: fewest word errors in our tests, with punctuation and capitals. It reads the last six seconds again every 160 ms, so it runs on a discrete GPU, and otherwise needs a fast CPU. Text appears about half a second later. Exported by Thalvi. Languages: $EUROPE. License: OpenMDW-1.1." },
+        Model { id: "parakeet_tdt_v3", title: "Parakeet TDT v3", languages: "25 languages", about: "From NVIDIA: light on the CPU, with punctuation and capitals. Text may change while you speak and settles when you pause. More word errors than Nemotron Unified in German and Spanish. Languages: $EUROPE. License: CC BY 4.0." },
+        Model { id: "whisper_turbo_cpu", title: "Whisper Turbo · CPU (experimental)", languages: "English, German", about: "Experimental. OpenAI's Whisper Turbo, run by a helper that Thalvi starts. Text appears only after you stop speaking. On the CPU it is slow: the text can take as long as you spoke, or longer. The language is detected automatically; only English and German have been tried. Whisper Turbo can miss words after you switch languages mid-dictation. End the current dictation and start a new one when you switch languages. Languages: English, German. License: MIT." },
+        Model { id: "whisper_turbo_vulkan", title: "Whisper Turbo · Vulkan GPU (experimental)", languages: "English, German", about: "Experimental. OpenAI's Whisper Turbo, run by a helper that Thalvi starts on your graphics card through Vulkan. Text appears while you speak, because the capture so far is read again on the GPU about every second, which is extra GPU work; the final text replaces it after you stop. Its speed on your GPU is untested. If no GPU is found, it says so; pick the CPU entry then. The language is detected automatically; only English and German have been tried. Whisper Turbo can miss words after you switch languages mid-dictation. End the current dictation and start a new one when you switch languages. Languages: English, German. License: MIT." },
     ]
 }
 
@@ -422,11 +424,7 @@ pub fn model_ids() -> Vec<str> {
 
 priv fn model_title(id: str) -> str {
     for m in models() { if m.id == id { return m.title.clone() } }
-    match id {
-        "whisper_turbo_cpu" => "Whisper Turbo · CPU"
-        "whisper_turbo_vulkan" => "Whisper Turbo · Vulkan GPU"
-        _ => file_name(id)
-    }
+    file_name(id)
 }
 
 priv fn arrives(kind: str) -> str { if kind == "open_ai" { "text arrives after you stop" } else { "text arrives as you speak" } }
@@ -497,7 +495,7 @@ priv fn on_device(s: App, mut v: ui.View<Msg>, f: Frame, id: str, name: str, mod
     let options: Vec<(str, str)> = []
     let known: Option<str> = .None
     for m in models() {
-        options.push((m.id.clone(), "${m.title} · ${m.facts}${model_state(s, m.id, model)}"))
+        options.push((m.id.clone(), "${m.title} · ${m.languages} · ${model_size(s, m.id)}${model_state(s, m.id, model)}${if is_slow(s, m.id) { " · likely too slow here" } else { "" }}"))
         if m.id == model { known = .Some(m.about.clone()) }
     }
     let own = model.contains("/") || model.contains("\\")
@@ -505,7 +503,7 @@ priv fn on_device(s: App, mut v: ui.View<Msg>, f: Frame, id: str, name: str, mod
     if known is .None && !own { options.push((model.clone(), "${model_title(model)} · not in Blood")) }
     let shows = own || s.is_open("$id.own")
     if own { options.push((OWN, "Your own folder · ${file_name(model)} · not in Blood")) }
-    let wanted = s.live.switching.get(id) ?? model.clone()
+    let wanted = s.live.doubted.get(id) ?? s.live.switching.get(id) ?? model.clone()
     choice(s, mut v, f, id, "Model for $name", options, if shows { OWN } else { wanted }, true, std.num.min(w, 431.0)) { value => .Choose { id: id.clone(), path: at(id), value: value.clone() } }
     note(s, mut v, f, id, false)
     if shows {
@@ -515,7 +513,9 @@ priv fn on_device(s: App, mut v: ui.View<Msg>, f: Frame, id: str, name: str, mod
         }
     }
     paragraph(mut v, "place", if own { "Your own model folder: $model · audio stays here" } else { "Audio stays here." }, f.p.muted, font(f.small, ui.FACE_REGULAR))
-    if !own { speech_download(s, mut v, f, id, model, wanted, w) }
+    if !own && !shows { runs_on(s, mut v, f, model) }
+    if s.live.doubted.lookup(id) is .Some(slow) && !shows { slow_question(s, mut v, f, id, slow) }
+    else if !own { speech_download(s, mut v, f, id, model, wanted, w) }
     if known is .Some(about) && !shows {
         fold(mut v, f, "$id.details", "Details", s.is_open("$id.details"), false, true)
         if s.is_open("$id.details") {
