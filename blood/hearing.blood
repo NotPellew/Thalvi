@@ -62,8 +62,10 @@ pub struct Clip {
     /// Stretches of 80 ms with a voice in them, and the samples since the last one.
     priv voiced: u64 = 0
     priv silent: u64 = 0
-    /// Samples to come in which a voice does not count: the wake word can still end in them.
+    /// Samples to come in which a voice does not count: the wake word can still end in them, or a sound of Thalvi's.
     priv called: u64 = 0
+    /// What `voiced` was when its words came.
+    priv written: u64 = 0
 }
 
 priv const CLIP_STRETCH: u64 = 1_280
@@ -74,9 +76,14 @@ priv const CLIP_LEAD: u64 = 32_000
 
 /// What is left of the wake word once it was recognized, at most.
 priv const CALL_TAIL: u64 = 7_680
+/// What a sound leaves in the microphone and the detector once it is over, at most.
+priv const SOUND_TAIL: u64 = 3_840
 
 /// The wake word was just heard.
 pub fn Clip.follow_call(mut c: Clip) { c.called = CALL_TAIL }
+
+/// A sound of Thalvi's plays. The detector takes it for a voice, and is late to notice its end.
+pub fn Clip.overhear(mut c: Clip) { c.called = std.num.max(c.called, SOUND_TAIL) }
 
 /// Takes 16 kHz samples.
 pub fn Clip.take(mut c: Clip, pcm: [i16]) {
@@ -96,6 +103,12 @@ pub fn Clip.take(mut c: Clip, pcm: [i16]) {
 
 /// Whether there is enough of a voice in it.
 pub fn Clip.spoke(c: Clip) -> bool { c.voiced >= VOICED_STRETCHES }
+
+/// The words of all of it are there.
+pub fn Clip.write(mut c: Clip) { c.written = c.voiced }
+
+/// Whether the user went on talking since.
+pub fn Clip.goes_on(c: Clip) -> bool { c.voiced >= c.written + VOICED_STRETCHES }
 
 /// How long it has been quiet.
 pub fn Clip.quiet_ms(c: Clip) -> u64 { c.silent / 16 }

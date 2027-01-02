@@ -86,6 +86,12 @@ pub struct Transcript {
 /// A finished text, to show instead of what was heard.
 pub fn Transcript.of(text: str) -> Transcript { Transcript { done: text.clone() } }
 
+/// Takes the text of everything said so far instead of what was heard.
+pub fn Transcript.replace(mut t: Transcript, text: str) {
+    t.done = ""
+    t.apply(.Final(text.clone()))
+}
+
 pub fn Transcript.apply(mut t: Transcript, event: SpeechEvent) {
     match event {
         .Started => t.open = true

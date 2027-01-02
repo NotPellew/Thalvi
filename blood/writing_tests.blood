@@ -52,18 +52,18 @@ priv fn FakeChat.body(f: FakeChat) -> Option<str> {
 }
 
 /// Whether all of the request is here: a whole JSON body, or a form with its last line.
-priv fn FakeChat.has_request(f: FakeChat) -> bool {
+pub fn FakeChat.has_request(f: FakeChat) -> bool {
     let end = "--\r\n"
     let bytes = f.request.view_of()
     f.body() is .Some(_) || (bytes.len() > 4 && std.text.from_utf8_lossy(bytes[bytes.len() - end.len()..bytes.len()]) == end)
 }
 
-priv fn FakeChat.accept(mut f: FakeChat) needs { std.sys.Net } fails { std.sys.IoError } {
+pub fn FakeChat.accept(mut f: FakeChat) needs { std.sys.Net } fails { std.sys.IoError } {
     let fd = std.sys.Net.accept_nonblocking(f.listener)?
     f.client.push_linear(move fd)
 }
 
-priv fn FakeChat.hang_up(mut f: FakeChat) needs { std.sys.Net } fails { std.NotFound } {
+pub fn FakeChat.hang_up(mut f: FakeChat) needs { std.sys.Net } fails { std.NotFound } {
     let fd = f.client.pop_linear()?
     std.sys.Net.close_quiet(move fd)
 }

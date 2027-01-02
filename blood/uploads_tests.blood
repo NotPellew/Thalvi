@@ -163,3 +163,21 @@ test "only a dictation with a voice in it is sent, with two seconds of the silen
     for _ in 0..50u64 { c.take(stretch(false)) }
     assert c.spoke() && c.quiet_ms() >= 3_500 && c.pcm.len() == 32_000 + 53 * 1_280
 }
+
+test "only a voice takes back what was written, not the sound of the countdown" {
+    let c = Clip { voice: Voice.eager() }
+    for _ in 0..5u64 { c.take(stretch(true)) }
+    assert c.goes_on()
+    c.write()
+    for cue in [Cue.Provisional, .Wake, .Provisional] {
+        for _ in 0..10u64 { c.take(stretch(false)) }
+        let sound = cue.samples(SAMPLE_RATE)
+        while sound.len() % CLIP_STRETCH != 0 { sound.push(0) }
+        // As it plays.
+        for i in 0..sound.len() / 320 { c.overhear(); c.take(sound[i * 320..(i + 1) * 320]) }
+        for _ in 0..4u64 { c.take(stretch(false)) }
+        assert !c.goes_on()
+    }
+    for _ in 0..4u64 { c.take(stretch(true)) }
+    assert c.goes_on()
+}
