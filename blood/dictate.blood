@@ -618,8 +618,9 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             let own_now = modified(own_path)
             let answered = asking && unlocked.try_recv() is .Ok(_)
             if answered { asking = false }
-            let arrived = missing is .Some(model) && model.is_there(.None, file.data)
-            if now != stamp || words_now != words_stamp || own_now != own_stamp || answered && locked || arrived {
+            // Whisper has come, or it has gone, as a damaged helper does.
+            let moved = missing is .Some(model) && model.is_there(.None, file.data) || settings.recognizer.missing_whisper(file.data) is .Some(_)
+            if now != stamp || words_now != words_stamp || own_now != own_stamp || answered && locked || moved {
                 stamp = now
                 words_stamp = words_now
                 own_stamp = own_now
