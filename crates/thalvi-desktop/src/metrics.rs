@@ -32,7 +32,7 @@ const LOG_LIMIT: u64 = 5 * 1024 * 1024;
 /// Held to append to `metrics.jsonl` or rotate it, since one process has several recorders.
 static METRICS_LOG: Mutex<()> = Mutex::new(());
 
-const RECORDING_RATE: u32 = 16_000;
+pub(crate) const RECORDING_RATE: u32 = 16_000;
 
 /// Which kinds of data are recorded; all are off by default because they are personal data.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -551,7 +551,7 @@ impl Writer {
 
     fn audio(&self, dictation: &Dictation, name: &str, pcm: &[i16]) -> io::Result<()> {
         let dir = self.folder(dictation)?;
-        private::open_append(&dir.join(name))?.write_all(&wav(pcm))
+        private::open_append(&dir.join(name))?.write_all(&wav(RECORDING_RATE, pcm))
     }
 
     fn folder(&self, dictation: &Dictation) -> io::Result<PathBuf> {
@@ -567,8 +567,8 @@ fn backup(path: &Path, number: u8) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// 16-bit mono PCM in a WAV container.
-pub(crate) fn wav(pcm: &[i16]) -> Vec<u8> {
+/// 16-bit mono PCM at `rate` samples per second in a WAV container.
+pub(crate) fn wav(rate: u32, pcm: &[i16]) -> Vec<u8> {
     let data_len = u32::try_from(pcm.len() * 2).unwrap_or(u32::MAX);
     let mut bytes = Vec::with_capacity(44 + pcm.len() * 2);
     bytes.extend_from_slice(b"RIFF");
@@ -577,8 +577,8 @@ pub(crate) fn wav(pcm: &[i16]) -> Vec<u8> {
     bytes.extend_from_slice(&16_u32.to_le_bytes());
     bytes.extend_from_slice(&1_u16.to_le_bytes());
     bytes.extend_from_slice(&1_u16.to_le_bytes());
-    bytes.extend_from_slice(&RECORDING_RATE.to_le_bytes());
-    bytes.extend_from_slice(&(RECORDING_RATE * 2).to_le_bytes());
+    bytes.extend_from_slice(&rate.to_le_bytes());
+    bytes.extend_from_slice(&(rate * 2).to_le_bytes());
     bytes.extend_from_slice(&2_u16.to_le_bytes());
     bytes.extend_from_slice(&16_u16.to_le_bytes());
     bytes.extend_from_slice(b"data");
@@ -1029,7 +1029,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read(folder.join("wake.wav")).unwrap(),
-            wav(&[1, -2])
+            wav(RECORDING_RATE, &[1, -2])
         );
         let wav_path = folder.join("speech.wav");
         let mut expected = Vec::new();

@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 use super::{CuePlayer, FrameSource, WakeDetector};
 use crate::audio::{AudioError, InputGate};
-use crate::cues::{Cue, CueError, CueTiming, Mic};
+use crate::cues::{Cue, CueError, CueTiming, Mic, Muted};
 use crate::frame::{Frame, Queued};
 use crate::sync::locked;
 use crate::wake::{self, WakeError, WakeEvent, WakeFrame};
@@ -141,110 +141,95 @@ impl FrameSource for FakeFrames {
     }
 }
 
-/// A wake detector that reports the event a test sets for the next frame.
-pub struct FakeWake {
-    next: Rc<Cell<Option<Result<WakeEvent, ()>>>>,
-    score: Rc<Cell<f32>>,
-    inference: Rc<Cell<Duration>>,
-    resets: Rc<Cell<u32>>,
-    scored: Rc<Cell<u32>>,
+/// What a [`FakeWake`] and its [`WakeControl`] share.
+struct WakeState {
+    next: Cell<Option<Result<WakeEvent, ()>>>,
+    score: Cell<f32>,
+    inference: Cell<Duration>,
+    resets: Cell<u32>,
+    scored: Cell<u32>,
 }
 
+/// A wake detector that reports the event a test sets for the next frame.
+pub struct FakeWake(Rc<WakeState>);
+
 /// Test-side handle of [`FakeWake`].
-pub struct WakeControl {
-    next: Rc<Cell<Option<Result<WakeEvent, ()>>>>,
-    score: Rc<Cell<f32>>,
-    inference: Rc<Cell<Duration>>,
-    resets: Rc<Cell<u32>>,
-    scored: Rc<Cell<u32>>,
-}
+pub struct WakeControl(Rc<WakeState>);
 
 impl FakeWake {
     #[must_use]
     pub fn new() -> (Self, WakeControl) {
-        let next = Rc::new(Cell::new(None));
-        let score = Rc::new(Cell::new(0.0));
-        let inference = Rc::new(Cell::new(Duration::ZERO));
-        let resets = Rc::new(Cell::new(0));
-        let scored = Rc::new(Cell::new(0));
-        (
-            Self {
-                next: Rc::clone(&next),
-                score: Rc::clone(&score),
-                inference: Rc::clone(&inference),
-                resets: Rc::clone(&resets),
-                scored: Rc::clone(&scored),
-            },
-            WakeControl {
-                next,
-                score,
-                inference,
-                resets,
-                scored,
-            },
-        )
+        let state = Rc::new(WakeState {
+            next: Cell::new(None),
+            score: Cell::new(0.0),
+            inference: Cell::new(Duration::ZERO),
+            resets: Cell::new(0),
+            scored: Cell::new(0),
+        });
+        (Self(Rc::clone(&state)), WakeControl(state))
     }
 }
 
 impl WakeControl {
     /// The next frame scored reports `event`.
     pub fn fire(&self, event: WakeEvent) {
-        self.next.set(Some(Ok(event)));
+        self.0.next.set(Some(Ok(event)));
     }
 
     /// The frames scored from now on get this dictation score.
     pub fn score(&self, score: f32) {
-        self.score.set(score);
+        self.0.score.set(score);
     }
 
     /// Scores a frame and lets the dictation threshold decide whether it wakes.
     pub fn score_and_detect(&self, score: f32, threshold: f32) {
-        self.score.set(score);
-        self.next
+        self.0.score.set(score);
+        self.0
+            .next
             .set(wake::dictation_event(score, threshold).map(Ok));
     }
 
     /// The frames scored from now on report taking `took`.
     pub fn inference(&self, took: Duration) {
-        self.inference.set(took);
+        self.0.inference.set(took);
     }
 
     /// The next frame scored fails.
     pub fn fail(&self) {
-        self.next.set(Some(Err(())));
+        self.0.next.set(Some(Err(())));
     }
 
     /// How many frames the wake detector has scored so far.
     #[must_use]
     pub fn scored(&self) -> u32 {
-        self.scored.get()
+        self.0.scored.get()
     }
 
     /// How many times the engine forgot the audio so far.
     #[must_use]
     pub fn resets(&self) -> u32 {
-        self.resets.get()
+        self.0.resets.get()
     }
 }
 
 impl WakeDetector for FakeWake {
     fn process(&mut self, _frame: &Frame) -> Result<WakeFrame, WakeError> {
-        self.scored.set(self.scored.get() + 1);
-        let event = match self.next.take() {
+        self.0.scored.set(self.0.scored.get() + 1);
+        let event = match self.0.next.take() {
             Some(Err(())) => return Err(WakeError::Inference("scripted failure".to_owned())),
             Some(Ok(event)) => Some(event),
             None => None,
         };
-        let capture = self.score.get();
+        let capture = self.0.score.get();
         Ok(WakeFrame {
             capture,
-            inference: self.inference.get(),
+            inference: self.0.inference.get(),
             event,
         })
     }
 
     fn reset(&mut self) {
-        self.resets.set(self.resets.get() + 1);
+        self.0.resets.set(self.0.resets.get() + 1);
     }
 }
 
@@ -354,28 +339,6 @@ impl CueControl {
     }
 }
 
-/// Keeps a gate off while it lives and turns it back on after, if it was on.
-struct MutedGate {
-    gate: InputGate,
-    was_enabled: bool,
-}
-
-impl MutedGate {
-    fn new(gate: InputGate) -> Self {
-        let was_enabled = gate.is_enabled();
-        gate.set_enabled(false);
-        Self { gate, was_enabled }
-    }
-}
-
-impl Drop for MutedGate {
-    fn drop(&mut self) {
-        if self.was_enabled {
-            self.gate.set_enabled(true);
-        }
-    }
-}
-
 /// Logs a cue as cut unless disarmed.
 struct CutOnDrop<'a> {
     player: &'a FakeCuePlayer,
@@ -419,7 +382,7 @@ impl CuePlayer for FakeCuePlayer {
             let gate = script.gate.clone().filter(|_| mic == Mic::Muted);
             (length, script.failing.contains(&cue), script.timing, gate)
         };
-        let _muted = gate.map(MutedGate::new);
+        let _muted = gate.as_ref().map(Muted::new);
         self.record(CueLog::Started(cue));
         let mut cut = CutOnDrop {
             player: self,

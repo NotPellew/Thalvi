@@ -57,7 +57,7 @@ async fn the_clip_is_recognized_in_full_as_partials_that_grow_and_a_final() {
     let mut stream = model.stream();
     let mut events = Vec::new();
     for frame in clip_frames().await {
-        events.extend(stream.accept(&frame).expect("frame is recognized"));
+        events.extend(stream.accept(&[frame]).expect("frame is recognized"));
     }
     let finals: Vec<&str> = events
         .iter()
@@ -89,7 +89,10 @@ fn spoken(frames: &[Frame]) -> Vec<String> {
     let mut stream = unified().stream();
     let mut finals = Vec::new();
     for frame in frames {
-        for event in stream.accept(frame).expect("frame is recognized") {
+        for event in stream
+            .accept(std::slice::from_ref(frame))
+            .expect("frame is recognized")
+        {
             if let RecognizerEvent::Final(text) = event {
                 finals.push(
                     text.to_lowercase()

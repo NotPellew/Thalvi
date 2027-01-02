@@ -1,6 +1,6 @@
 //! `AltGr` in the keyboard hook: a key of its own, and a modifier that types.
 
-use super::{Alone, Decision, HoldHook, KeyEvent, Verdict};
+use super::{Decision, HoldChange, HoldHook, KeyEvent, Verdict};
 use crate::host::Modifier;
 
 impl KeyEvent {
@@ -66,7 +66,7 @@ impl HoldHook {
                         self.altgr = AltGrPhase::Chord;
                     } else {
                         self.altgr = AltGrPhase::Alone { chorded: false };
-                        decision.alone = Some(Alone::Maybe);
+                        decision.change = Some(HoldChange::Maybe);
                     }
                 }
                 (true, _) => {}
@@ -74,7 +74,7 @@ impl HoldHook {
                     self.altgr = AltGrPhase::Up;
                     self.left_ctrl = LeftCtrl::Users;
                     if let AltGrPhase::Alone { chorded } = phase {
-                        decision.change = Some(false);
+                        decision.change = Some(HoldChange::Up);
                         // A lone Alt press and release opens the app's menu bar; a chord does not.
                         if !chorded {
                             decision.verdict = Verdict::Mask;
@@ -91,7 +91,7 @@ impl HoldHook {
                 self.left_ctrl = LeftCtrl::Added;
             } else {
                 self.altgr = AltGrPhase::Alone { chorded: true };
-                decision.alone = Some(Alone::Chord);
+                decision.change = Some(HoldChange::Chord);
             }
         }
         decision
@@ -138,7 +138,7 @@ impl HoldHook {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Action, HoldChange, HoldHooks, KeyBind, KeyMode, KeyName};
+    use super::super::{Action, HoldHooks, KeyBind, KeyMode, KeyName};
     use super::*;
 
     const LEFT_CTRL: u16 = 0xA2;

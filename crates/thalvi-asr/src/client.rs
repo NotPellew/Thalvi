@@ -49,34 +49,13 @@ pub enum Error {
     /// The connection must not be retried (close code 1008).
     Fatal(String),
     /// The connection may be re-established.
-    Retryable(String),
+    Retryable,
     /// The recognizer answered the handshake with an error of its own, in its words.
     Refused(String),
     /// The recognizer did not finish the handshake before the deadline.
     Timeout,
     /// The recognizer sent something that is not the protocol.
-    Protocol(String),
-}
-
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Connect(error) => write!(f, "recognizer connect failed: {error}"),
-            Self::Fatal(message)
-            | Self::Retryable(message)
-            | Self::Refused(message)
-            | Self::Protocol(message) => f.write_str(message),
-            Self::Timeout => f.write_str("recognizer handshake timed out"),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl Error {
-    fn retryable(message: impl Into<String>) -> Self {
-        Self::Retryable(message.into())
-    }
+    Protocol,
 }
 
 /// What a recognizer is asked for, and what it was told to favour.
@@ -127,12 +106,10 @@ impl Connection {
         socket
             .send(Message::Text(init.to_string().into()))
             .await
-            .map_err(|error| Error::retryable(format!("recognizer handshake failed: {error}")))?;
+            .map_err(|_| Error::Retryable)?;
         match socket.next().await {
             Some(Ok(Message::Text(text))) => {
-                let value: Value = serde_json::from_str(&text).map_err(|error| {
-                    Error::Protocol(format!("recognizer handshake was not JSON: {error}"))
-                })?;
+                let value: Value = serde_json::from_str(&text).map_err(|_| Error::Protocol)?;
                 if value.get("sessionId").is_some() {
                     let boosts_phrases =
                         value.get("phraseBoosting").and_then(Value::as_bool) == Some(true);
@@ -142,9 +119,7 @@ impl Connection {
                         socket
                             .send(Message::Text(message.to_string().into()))
                             .await
-                            .map_err(|error| {
-                                Error::retryable(format!("recognizer handshake failed: {error}"))
-                            })?;
+                            .map_err(|_| Error::Retryable)?;
                     }
                     Ok(Self {
                         socket,
@@ -157,17 +132,13 @@ impl Connection {
                         .unwrap_or("recognizer rejected the session");
                     Err(Error::Refused(message.to_string()))
                 } else {
-                    Err(Error::Protocol(
-                        "recognizer handshake did not contain a sessionId".to_string(),
-                    ))
+                    Err(Error::Protocol)
                 }
             }
             Some(Ok(Message::Close(frame))) => Err(close_error(frame.as_ref())),
-            Some(Ok(_)) => Err(Error::Protocol(
-                "recognizer handshake had an unexpected frame".to_string(),
-            )),
-            Some(Err(error)) => Err(read_error("handshake", &error)),
-            None => Err(Error::retryable("recognizer closed during handshake")),
+            Some(Ok(_)) => Err(Error::Protocol),
+            Some(Err(error)) => Err(read_error(&error)),
+            None => Err(Error::Retryable),
         }
     }
 
@@ -185,7 +156,7 @@ impl Connection {
         self.socket
             .send(Message::Binary(audio.into()))
             .await
-            .map_err(|error| Error::retryable(format!("recognizer send failed: {error}")))
+            .map_err(|_| Error::Retryable)
     }
 
     /// Waits for the next event; `None` never happens while the connection lives, because an
@@ -200,8 +171,8 @@ impl Connection {
                 }
                 Some(Ok(Message::Close(frame))) => return Some(Err(close_error(frame.as_ref()))),
                 Some(Ok(_)) => {}
-                Some(Err(error)) => return Some(Err(read_error("connection", &error))),
-                None => return Some(Err(Error::retryable("recognizer connection closed"))),
+                Some(Err(error)) => return Some(Err(read_error(&error))),
+                None => return Some(Err(Error::Retryable)),
             }
         }
     }
@@ -217,40 +188,31 @@ impl Connection {
 }
 
 /// A message past [`MAX_MESSAGE`] is not the protocol; any other failure is a broken connection.
-fn read_error(stage: &str, error: &tungstenite::Error) -> Error {
-    let detail = format!("recognizer {stage} failed: {error}");
+fn read_error(error: &tungstenite::Error) -> Error {
     match error {
-        tungstenite::Error::Capacity(_) => Error::Protocol(detail),
-        _ => Error::Retryable(detail),
+        tungstenite::Error::Capacity(_) => Error::Protocol,
+        _ => Error::Retryable,
     }
 }
 
 fn close_error(frame: Option<&CloseFrame>) -> Error {
-    let (code, reason) = frame.map_or((0_u16, String::new()), |frame| {
-        (u16::from(frame.code), frame.reason.to_string())
-    });
-    let detail = if reason.is_empty() {
-        format!("recognizer closed the connection (code {code})")
-    } else {
-        format!("recognizer closed the connection (code {code}): {reason}")
-    };
-    if code == u16::from(CloseCode::Policy) {
-        Error::Fatal(detail)
-    } else {
-        Error::Retryable(detail)
+    match frame {
+        Some(frame) if frame.code == CloseCode::Policy => {
+            let mut detail = "recognizer closed the connection (code 1008)".to_owned();
+            if !frame.reason.is_empty() {
+                detail = format!("{detail}: {}", frame.reason);
+            }
+            Error::Fatal(detail)
+        }
+        _ => Error::Retryable,
     }
 }
 
 /// Parses one recognizer text frame; ignored frames return `None`.
 #[must_use]
 pub fn parse_event(text: &str) -> Option<Result<Event, Error>> {
-    let value: Value = match serde_json::from_str(text) {
-        Ok(value) => value,
-        Err(error) => {
-            return Some(Err(Error::Protocol(format!(
-                "recognizer sent invalid JSON: {error}"
-            ))));
-        }
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return Some(Err(Error::Protocol));
     };
     let transcript = || {
         value
@@ -364,7 +326,7 @@ mod tests {
             None
         );
         assert!(
-            matches!(parse_event("{oops"), Some(Err(Error::Protocol(_)))),
+            matches!(parse_event("{oops"), Some(Err(Error::Protocol))),
             "a frame that is not JSON is a protocol error, not an ignored frame"
         );
     }

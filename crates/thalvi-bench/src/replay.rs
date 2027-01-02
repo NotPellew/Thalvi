@@ -28,20 +28,17 @@ pub fn timeline<'a>(
 ) -> Result<Vec<Commit>, String> {
     let seconds = |value| Duration::try_from_secs_f64(value).map_err(|error| error.to_string());
     let mut steps = Vec::new();
-    for record in records {
-        let (at, decoded, event) = match record {
-            Record::Partial(at, raw) => (*at, None, Some(Hypothesis::Partial(raw))),
-            Record::Step { at, decoded, event } => (
-                *at,
-                *decoded,
-                match event {
-                    TranscriptEvent::Partial(raw) => Some(Hypothesis::Partial(raw)),
-                    TranscriptEvent::Final(raw) => Some(Hypothesis::Final(raw)),
-                    TranscriptEvent::Progress => None,
-                },
-            ),
+    for Record { at, decoded, event } in records {
+        let event = match event {
+            TranscriptEvent::Partial(raw) => Some(Hypothesis::Partial(raw)),
+            TranscriptEvent::Final(raw) => Some(Hypothesis::Final(raw)),
+            TranscriptEvent::Progress => None,
         };
-        steps.push((decoded.unwrap_or(seconds(at)?), decoded.map(|_| at), event));
+        steps.push((
+            decoded.unwrap_or(seconds(*at)?),
+            decoded.map(|_| *at),
+            event,
+        ));
     }
     let quiet = seconds(quiet)?;
     let (end, timer) = match steps.last() {
@@ -92,7 +89,11 @@ mod tests {
     ) -> Vec<Commit> {
         let records = partials
             .iter()
-            .map(|(at, words)| Record::Partial(*at, words.join(" ")))
+            .map(|(at, words)| Record {
+                at: *at,
+                decoded: None,
+                event: TranscriptEvent::Partial(words.join(" ")),
+            })
             .collect::<Vec<_>>();
         timeline(quiet, &records, final_at, &last.join(" ")).expect("valid trace")
     }

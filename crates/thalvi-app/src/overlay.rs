@@ -290,7 +290,7 @@ fn run(thread: Thread, cancel: &dyn Fn()) {
         sink,
         recorder,
     } = thread;
-    let mut surface = match plan.open(view::WIDTH, view::HEIGHT, takes_clicks) {
+    let mut surface = match plan.open(view::WIDTH, view::HEIGHT) {
         Ok(surface) => surface,
         Err(error) => {
             publish(&failures, sink.as_ref(), &error.to_string());

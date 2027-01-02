@@ -119,61 +119,38 @@ pub struct DesktopConfig {
     pub gnome_paste: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent desktop preferences stored as top-level boolean settings"
 )]
 struct RawDesktopConfig {
-    #[serde(default)]
     wake: WakeConfig,
-    #[serde(default, deserialize_with = "cues")]
     cues: Cues,
-    #[serde(default)]
     ending_pause: EndingPauses,
-    #[serde(default)]
     capture_limits: CaptureLimits,
-    #[serde(default)]
     endings: Endings,
     /// Read as JSON so the learning switch can be added without changing the speech entries'
     /// reader; the entries and their strictness are validated in `build`.
-    #[serde(default)]
     stt: serde_json::Value,
-    #[serde(default)]
     apps: BTreeMap<String, RawApp>,
-    #[serde(default)]
     scripts: Vec<RawScript>,
-    #[serde(default)]
     overlay: OverlayConfig,
-    #[serde(default)]
     microphone: Option<String>,
-    #[serde(default)]
     look: Look,
-    #[serde(default)]
     color_scheme: ColorScheme,
-    #[serde(default)]
     update_channel: UpdateChannel,
-    #[serde(default)]
     recordings: RecordKinds,
-    #[serde(default)]
     history: HistoryConfig,
-    #[serde(default)]
     start_at_login: bool,
-    #[serde(default)]
     show_in_menu: bool,
     /// Read as written, validated in `build`.
-    #[serde(default)]
     keys: Option<Vec<KeyBind>>,
-    #[serde(default)]
     desktop_control: bool,
-    #[serde(default)]
     control_key: Option<KeyName>,
-    #[serde(default)]
     audio: AudioConfig,
-    #[serde(default)]
     writing: Option<Writing>,
-    #[serde(default)]
     gnome_paste: bool,
 }
 
@@ -814,46 +791,26 @@ impl<'de> Deserialize<'de> for TopEntries {
 
 /// The known top-level settings whose value repeats a key, with the reason to show. A key the
 /// config does not define is dropped quietly instead, even when repeated.
-fn repeated_settings(raw: &TopEntries) -> Vec<(String, String)> {
-    let mut tainted: Vec<(String, String)> = raw
+fn repeated_settings(raw: &TopEntries) -> Vec<IgnoredSetting> {
+    let ignored = |key: &str, field: &str| IgnoredSetting {
+        key: key.to_owned(),
+        reason: format!("duplicate field `{field}`"),
+    };
+    let mut tainted: Vec<_> = raw
         .repeated
         .iter()
         .filter(|key| TOP_LEVEL_KEYS.contains(&key.as_str()))
-        .map(|key| (key.clone(), format!("duplicate field `{key}`")))
+        .map(|key| ignored(key, key))
         .collect();
     for (key, value) in &raw.entries {
-        if !TOP_LEVEL_KEYS.contains(&key.as_str()) {
-            continue;
-        }
-        if let Some(field) = duplicate_field(value.get())
-            && !tainted.iter().any(|(name, _)| name == key)
+        if TOP_LEVEL_KEYS.contains(&key.as_str())
+            && let Some(field) = duplicate_field(value.get())
+            && !tainted.iter().any(|setting| setting.key == *key)
         {
-            tainted.push((key.clone(), format!("duplicate field `{field}`")));
+            tainted.push(ignored(key, &field));
         }
     }
     tainted
-}
-
-/// Where and why a repeated top-level setting was ignored.
-fn repeated_ignored(
-    raw: &TopEntries,
-    tainted: &[(String, String)],
-) -> Vec<(usize, IgnoredSetting)> {
-    tainted
-        .iter()
-        .map(|(key, reason)| {
-            (
-                raw.entries
-                    .iter()
-                    .position(|(name, _)| name == key)
-                    .unwrap_or_default(),
-                IgnoredSetting {
-                    key: key.clone(),
-                    reason: reason.clone(),
-                },
-            )
-        })
-        .collect()
 }
 
 /// The first repeated field found in a value, at any depth.
@@ -901,30 +858,6 @@ impl<'de> Deserialize<'de> for Duplicates {
                 }
                 Ok(Duplicates(found))
             }
-
-            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(Duplicates(None))
-            }
-
-            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(Duplicates(None))
-            }
-
-            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(Duplicates(None))
-            }
-
-            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(Duplicates(None))
-            }
-
-            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(Duplicates(None))
-            }
-
-            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                Ok(Duplicates(None))
-            }
         }
         deserializer.deserialize_any(Nested)
     }
@@ -957,20 +890,19 @@ fn load_with(
         )));
     };
     let raw = serde_json::from_str::<TopEntries>(json).map_err(invalid)?;
-    let tainted = repeated_settings(&raw);
     let mut kept = serde_json::Map::new();
-    let mut ignored = repeated_ignored(&raw, &tainted);
+    let mut unreadable = repeated_settings(&raw);
     for key in TOP_LEVEL_KEYS {
-        if tainted.iter().any(|(name, _)| name == key) {
+        if unreadable.iter().any(|setting| setting.key == *key) {
             continue;
         }
-        let Some(position) = top.keys().position(|name| name == key) else {
+        let Some(value) = top.get(*key) else {
             continue;
         };
         // Speech settings that name an app stay when `apps` could not be read.
         let apps_unread = top.contains_key("apps") && !kept.contains_key("apps");
         let mut candidate = kept.clone();
-        candidate.insert((*key).to_owned(), top[*key].clone());
+        candidate.insert((*key).to_owned(), value.clone());
         let validated = build_settings(&candidate, defaults).and_then(|config| {
             if apps_unread {
                 return Ok(());
@@ -979,16 +911,12 @@ fn load_with(
         });
         match validated {
             Ok(()) => kept = candidate,
-            Err(reason) => ignored.push((
-                position,
-                IgnoredSetting {
-                    key: (*key).to_owned(),
-                    reason,
-                },
-            )),
+            Err(reason) => unreadable.push(IgnoredSetting {
+                key: (*key).to_owned(),
+                reason,
+            }),
         }
     }
-    ignored.sort_by_key(|(position, _)| *position);
 
     let built = |kept: &serde_json::Map<String, serde_json::Value>| {
         build_settings(kept, defaults).map_err(|message| invalid(serde::de::Error::custom(message)))
@@ -996,34 +924,21 @@ fn load_with(
     let mut config = built(&kept)?;
     if let Err(source) = check(&config.keys) {
         if kept.contains_key("keys") && config.keys != default_keys(defaults) {
-            let position = top
-                .keys()
-                .position(|name| name == "keys")
-                .unwrap_or_default();
-            ignored.push((
-                position,
-                IgnoredSetting {
-                    key: "keys".to_owned(),
-                    reason: source.to_string(),
-                },
-            ));
+            unreadable.push(IgnoredSetting {
+                key: "keys".to_owned(),
+                reason: source.to_string(),
+            });
             kept.remove("keys");
             // The default rows can conflict with the Control key; the dictation keys win, so
             // the Control key setting is set aside with the usual notice. Only a stored
             // control_key can conflict: the default Control key never equals a default row.
             if let Err(ConfigError::InvalidFile { source, .. }) = built(&kept) {
-                ignored.push((
-                    top.keys()
-                        .position(|name| name == "control_key")
-                        .unwrap_or_default(),
-                    IgnoredSetting {
-                        key: "control_key".to_owned(),
-                        reason: source.to_string(),
-                    },
-                ));
+                unreadable.push(IgnoredSetting {
+                    key: "control_key".to_owned(),
+                    reason: source.to_string(),
+                });
                 kept.remove("control_key");
             }
-            ignored.sort_by_key(|(position, _)| *position);
             config = built(&kept)?;
             check(&config.keys).map_err(|source| ConfigError::UnbindableKeys {
                 path: path.to_owned(),
@@ -1041,45 +956,16 @@ fn load_with(
         .into_iter()
         .filter_map(|(key, _)| (!TOP_LEVEL_KEYS.contains(&key.as_str())).then_some(key))
         .collect();
+    unreadable.sort_by(|one, other| one.key.cmp(&other.key));
     Ok(LoadedConfig {
         config,
-        unreadable: ignored.into_iter().map(|(_, setting)| setting).collect(),
+        unreadable,
         unknown,
     })
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "one switch per cue, named as in the config"
-)]
-struct RawCues {
-    #[serde(default = "on")]
-    wake: bool,
-    #[serde(default = "on")]
-    provisional: bool,
-    #[serde(default = "on")]
-    cancelled: bool,
-    #[serde(default = "on")]
-    accepted: bool,
-    #[serde(default = "on")]
-    error: bool,
-}
-
 fn on() -> bool {
     true
-}
-
-fn cues<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Cues, D::Error> {
-    let raw = RawCues::deserialize(deserializer)?;
-    Ok(Cues {
-        wake: raw.wake,
-        provisional: raw.provisional,
-        cancelled: raw.cancelled,
-        accepted: raw.accepted,
-        error: raw.error,
-    })
 }
 
 #[cfg(test)]
@@ -2503,7 +2389,6 @@ mod tests {
         assert!(config.desktop_control);
         assert_eq!(config.control_key, KeyName::f11());
         assert_eq!(ignored.len(), 2, "{ignored:?}");
-        // serde_json::Map sorts keys alphabetically, so control_key (position 0) precedes keys.
         assert_eq!(ignored[0].key, "control_key");
         assert_eq!(ignored[1].key, "keys");
         assert!(

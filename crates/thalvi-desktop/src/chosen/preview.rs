@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::chosen::Preload;
 use crate::config::DesktopConfig;
 use crate::device::Step;
 use crate::entries::LiveKind;

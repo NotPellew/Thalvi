@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use thalvi_desktop::audio::InputGate;
+use thalvi_desktop::chosen::Preload;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::engine::fakes::{FakeCuePlayer, FakeFrames, FakeWake};
 use thalvi_desktop::engine::{AudioHoldOutcome, Engine, EngineState, Parts, WakeTrigger};

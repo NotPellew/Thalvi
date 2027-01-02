@@ -582,7 +582,7 @@ async fn call_host<H: Host + 'static, T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::clipboard::RESTORE_AFTER;
-    use super::fakes::{FakeFieldSource, FakeHost, FakeProbe, FakeWindow};
+    use super::fakes::{FakeField, FakeHost, FakeWindow};
     use super::*;
     use crate::audio::AudioError;
     use crate::capture::CaptureRequest;
@@ -597,14 +597,14 @@ mod tests {
     struct BlockingProbe {
         entered: mpsc::Sender<()>,
         release: Arc<Mutex<mpsc::Receiver<()>>>,
-        source: FakeFieldSource,
+        field: FakeField,
     }
 
     impl FieldProbe for BlockingProbe {
         fn field(self: Box<Self>, _pasted: &str) -> Result<Box<dyn Field>, FieldLimit> {
             let _ = self.entered.send(());
             let _ = locked(&self.release).recv();
-            Ok(self.source.field())
+            Ok(Box::new(self.field))
         }
     }
 
@@ -811,36 +811,32 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_paste_with_learning_on_arms_and_resolves_a_field_probe() {
-        let source = FakeFieldSource::default();
-        source.text("before cyber x2 after");
         let cases = [
             (
                 "paste with the switch on",
                 accepted(CaptureRoute::Paste, "cyber x2"),
-                FakeHost::default().watching(FakeProbe::new(source.clone())),
+                FakeHost::default(),
                 r#"{"stt":{"learn_from_corrections":true}}"#,
                 true,
             ),
             (
                 "paste with the switch off",
                 accepted(CaptureRoute::Paste, "cyber x2"),
-                FakeHost::default().watching(FakeProbe::new(source.clone())),
+                FakeHost::default(),
                 "{}",
                 false,
             ),
             (
                 "submit",
                 accepted(CaptureRoute::Submit, "cyber x2"),
-                FakeHost::default().watching(FakeProbe::new(source.clone())),
+                FakeHost::default(),
                 r#"{"stt":{"learn_from_corrections":true}}"#,
                 false,
             ),
             (
                 "a terminal hold-back",
                 accepted(CaptureRoute::Paste, "line\nbreak"),
-                FakeHost::default()
-                    .terminal()
-                    .watching(FakeProbe::new(source.clone())),
+                FakeHost::default().terminal(),
                 r#"{"stt":{"learn_from_corrections":true}}"#,
                 false,
             ),
@@ -861,10 +857,8 @@ mod tests {
             assert_eq!(finished.field.is_some(), watches, "{label}");
         }
 
-        let limit = FakeHost::default().watching(FakeProbe::unavailable(
-            crate::learn::FieldLimit::NoAccessibility,
-        ));
-        let delivery = Delivery::new(limit.clone());
+        let limit = FakeHost::default().watching(Err(FieldLimit::NoAccessibility));
+        let delivery = Delivery::new(limit);
         let config =
             DesktopConfig::from_json_str(r#"{"stt":{"learn_from_corrections":true}}"#).unwrap();
         let bound = delivery.bind(&Recorder::disabled()).await;
@@ -878,10 +872,7 @@ mod tests {
             .await
             .expect("an accepted capture is settled");
         assert!(
-            matches!(
-                finished.field,
-                Some(Err(crate::learn::FieldLimit::NoAccessibility))
-            ),
+            matches!(finished.field, Some(Err(FieldLimit::NoAccessibility))),
             "the reason reaches the runner"
         );
     }
@@ -890,15 +881,19 @@ mod tests {
     async fn a_blocking_probe_never_holds_back_delivery_and_the_watch_resumes_after_it() {
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel::<()>();
-        let source = FakeFieldSource::default();
-        source.text("before cyber x2 after");
-        source.text("before Cybrex2 after");
-        source.end(FieldEnd::FocusLeft);
-        let host = FakeHost::default().watching_boxed(Box::new(BlockingProbe {
+        let field = FakeField(
+            [
+                Ok("before cyber x2 after".to_owned()),
+                Ok("before Cybrex2 after".to_owned()),
+                Err(FieldEnd::FocusLeft),
+            ]
+            .into(),
+        );
+        let host = FakeHost::default().watching(Ok(Box::new(BlockingProbe {
             entered: entered_tx,
             release: Arc::new(Mutex::new(release_rx)),
-            source,
-        }));
+            field,
+        })));
         let delivery = Delivery::new(host);
         let config =
             DesktopConfig::from_json_str(r#"{"stt":{"learn_from_corrections":true}}"#).unwrap();
@@ -926,7 +921,8 @@ mod tests {
         let task = tokio::spawn(async move {
             let field = tokio::task::spawn_blocking(move || probe.field("cyber x2"))
                 .await
-                .expect("the probe task");
+                .expect("the probe task")
+                .expect("the field was found");
             let (_enabled, enabled_rx) = tokio::sync::watch::channel(true);
             let (_cancel, cancel_rx) = tokio::sync::oneshot::channel();
             learn_watch(

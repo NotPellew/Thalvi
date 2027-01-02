@@ -66,16 +66,14 @@ impl Fixture {
     }
 }
 
-/// Old recordings contain only arrival-timed partials.
+/// One observation of the recognizer.
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Record {
-    Partial(f64, String),
-    Step {
-        at: f64,
-        decoded: Option<Duration>,
-        event: TranscriptEvent,
-    },
+pub struct Record {
+    /// Seconds from the first frame.
+    pub at: f64,
+    /// How much audio the recognizer had decoded; a server does not say.
+    pub decoded: Option<Duration>,
+    pub event: TranscriptEvent,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -146,7 +144,7 @@ impl Transcript {
             }
             None => TranscriptEvent::Progress,
         };
-        self.changes.push(Record::Step { at, decoded, event });
+        self.changes.push(Record { at, decoded, event });
         finished
     }
 }

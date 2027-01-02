@@ -364,24 +364,32 @@ async fn only_a_paste_with_learning_on_arms_a_probe() {
 
 #[tokio::test]
 async fn a_field_limit_is_kept_for_the_switch() {
-    let dir = std::env::temp_dir().join(format!("thalvi-learning-limit-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let host = TestHost::limit(thalvi_desktop::learn::FieldLimit::NoAccessibility);
-    let (_, _, _, learning, _enabled, _cancel) = settle_watching(
-        host.clone(),
-        r#"{"stt":{"learn_from_corrections":true}}"#,
-        &request(CaptureRoute::Paste, "cyber x2"),
-        &dir,
-    )
-    .await;
-    let view = learning.view();
-    assert_eq!(
-        view.limit.as_deref(),
-        Some("Thalvi can't reach this desktop's accessibility service."),
-        "{view:?}"
-    );
-    assert_eq!(view.suggestions, Vec::new());
-    let _ = std::fs::remove_dir_all(&dir);
+    for later in [false, true] {
+        let dir =
+            std::env::temp_dir().join(format!("thalvi-learning-limit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let host = TestHost::limit(thalvi_desktop::learn::FieldLimit::NoAccessibility, later);
+        let (_, _, _, learning, _enabled, _cancel) = settle_watching(
+            host.clone(),
+            r#"{"stt":{"learn_from_corrections":true}}"#,
+            &request(CaptureRoute::Paste, "cyber x2"),
+            &dir,
+        )
+        .await;
+        let mut changes = learning.changed();
+        tokio::time::timeout(WAIT, changes.wait_for(|_| learning.view().limit.is_some()))
+            .await
+            .expect("the limit is kept in time")
+            .unwrap();
+        let view = learning.view();
+        assert_eq!(
+            view.limit.as_deref(),
+            Some("Thalvi can't reach this desktop's accessibility service."),
+            "later={later}: {view:?}"
+        );
+        assert_eq!(view.suggestions, Vec::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[tokio::test]

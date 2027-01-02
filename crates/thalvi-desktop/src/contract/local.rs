@@ -72,7 +72,7 @@ impl Stream {
 }
 
 impl SpeechStream for Stream {
-    fn accept(&mut self, frame: &Frame) -> Result<Vec<RecognizerEvent>, RecognizerError> {
+    fn accept(&mut self, frames: &[Frame]) -> Result<Vec<RecognizerEvent>, RecognizerError> {
         let first = self.counters.received.fetch_add(1, Ordering::SeqCst) == 0;
         if first && self.plan.hold == Hold::Start {
             self.hold();
@@ -80,7 +80,9 @@ impl SpeechStream for Stream {
         if self.plan.says == Says::Fails {
             return Err(RecognizerError::said("The scripted model failed."));
         }
-        Ok(self.voice.hear(frame.iter().any(|sample| *sample != 0)))
+        Ok(self
+            .voice
+            .hear(frames.as_flattened().iter().any(|sample| *sample != 0)))
     }
 
     fn end_input(&mut self) -> Result<Vec<RecognizerEvent>, RecognizerError> {

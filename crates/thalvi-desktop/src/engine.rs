@@ -195,10 +195,10 @@ pub trait CuePlayer {
 pub struct CpalCuePlayer(pub(crate) Arc<CueEngine>);
 
 impl CpalCuePlayer {
-    /// Plays the cues switched on in `cues`, muting `gate` while a [`Mic::Muted`] one plays.
+    /// Mutes `gate` while a [`Mic::Muted`] cue plays.
     #[must_use]
-    pub fn new(cues: Cues, gate: InputGate) -> Self {
-        let engine = Arc::new(CueEngine::new(cues, gate));
+    pub fn new(gate: InputGate) -> Self {
+        let engine = Arc::new(CueEngine::new(gate));
         let warming = Arc::clone(&engine);
         tokio::task::spawn_blocking(move || warming.warm_up());
         Self(engine)

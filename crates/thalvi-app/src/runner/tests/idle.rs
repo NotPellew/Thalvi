@@ -83,8 +83,12 @@ impl SpeechModel for Model {
 }
 
 impl SpeechStream for Stream {
-    fn accept(&mut self, frame: &Frame) -> Result<Vec<RecognizerEvent>, RecognizerError> {
-        self.0.frames.lock().unwrap().push(frame[0]);
+    fn accept(&mut self, frames: &[Frame]) -> Result<Vec<RecognizerEvent>, RecognizerError> {
+        self.0
+            .frames
+            .lock()
+            .unwrap()
+            .extend(frames.iter().map(|frame| frame[0]));
         Ok(Vec::new())
     }
 

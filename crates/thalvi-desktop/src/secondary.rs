@@ -364,27 +364,11 @@ impl SecondaryError {
 /// 24 kHz mono 16-bit WAV of the captured frames, upsampled exactly as the live stream was.
 fn wav(frames: &[Frame]) -> Vec<u8> {
     let mut upsampler = Upsampler::default();
-    let pcm: Vec<u8> = frames
+    let pcm: Vec<i16> = frames
         .iter()
         .flat_map(|frame| upsampler.push(frame))
-        .flat_map(i16::to_le_bytes)
         .collect();
-    let length = u32::try_from(pcm.len()).unwrap_or(u32::MAX);
-    let mut out = Vec::with_capacity(44 + pcm.len());
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&length.saturating_add(36).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16_u32.to_le_bytes());
-    out.extend_from_slice(&1_u16.to_le_bytes());
-    out.extend_from_slice(&1_u16.to_le_bytes());
-    out.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    out.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
-    out.extend_from_slice(&2_u16.to_le_bytes());
-    out.extend_from_slice(&16_u16.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&length.to_le_bytes());
-    out.extend_from_slice(&pcm);
-    out
+    crate::metrics::wav(SAMPLE_RATE, &pcm)
 }
 
 /// The language an answer names, as a code or as an API's English name.
