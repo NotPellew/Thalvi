@@ -214,7 +214,8 @@ void gnome_overlay_catch_up(void) {
     if (!way.x) return;
     // Errors of requests arrive here too, and none of them can be helped.
     for (xcb_generic_event_t *event; (event = xcb_poll_for_event(way.x));) {
-        if ((event->response_type & 0x7F) == XCB_BUTTON_PRESS && event->pad0 == XCB_BUTTON_INDEX_1) way.clicked = true;
+        // One that was still on its way as the button went is for nobody.
+        if ((event->response_type & 0x7F) == XCB_BUTTON_PRESS && event->pad0 == XCB_BUTTON_INDEX_1 && way.button.width) way.clicked = true;
         free(event);
     }
     if (xcb_connection_has_error(way.x)) disconnect();
@@ -226,6 +227,8 @@ int32_t gnome_overlay_clickable(void) {
 
 void gnome_overlay_button(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     const area_t button = {(int16_t)x, (int16_t)y, (uint16_t)w, (uint16_t)h};
+    // The clicks so far were meant for what was shown until now.
+    gnome_overlay_catch_up();
     if (!way.x || memcmp(&button, &way.button, sizeof button) == 0) return;
     way.button = button;
     if (w == 0) way.clicked = false;
