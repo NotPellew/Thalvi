@@ -23,7 +23,7 @@ async fn a_helper_does_not_outlive_an_app_that_is_killed() {
                         .launch(
                             &program,
                             &HELPER_FIXTURE.map(OsString::from),
-                            &Line::at_port(0).unwrap(),
+                            &Line::at_port(0),
                         )
                         .unwrap(),
                 )

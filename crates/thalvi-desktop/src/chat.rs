@@ -358,9 +358,9 @@ mod linux;
 mod windows;
 pub use line::Line;
 #[cfg(target_os = "linux")]
-use linux::{CPU_ARCHIVE, VULKAN_ARCHIVE, line, no_window};
+use linux::{CPU_ARCHIVE, VULKAN_ARCHIVE, client, line, no_window};
 #[cfg(target_os = "windows")]
-use windows::{CPU_ARCHIVE, VULKAN_ARCHIVE, line, no_window};
+use windows::{CPU_ARCHIVE, VULKAN_ARCHIVE, client, line, no_window};
 
 /// The arguments of `llama-server`: only on `line`, behind `key`, with thinking off.
 fn arguments(model: &Path, line: &Line, key: &str, build: Build) -> Vec<OsString> {
@@ -403,6 +403,9 @@ pub trait Process {
 
     /// The bytes of memory the process resides in, when the system tells.
     fn memory_held(&self) -> Option<u64>;
+
+    /// The client that reaches this server.
+    fn client(&self) -> &HelperClient;
 
     /// Whether the server answers its health request with success.
     fn healthy(&self) -> Pin<Box<dyn Future<Output = bool> + '_>>;
@@ -449,16 +452,28 @@ impl Launch for Spawn {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        Ok(Box::new(Child {
-            process: spawn_helper(&mut command)?,
-            client: line.client.clone(),
-        }))
+        Ok(Box::new(Child::start(&mut command, line)?))
     }
 }
 
 struct Child {
     process: std::process::Child,
     client: HelperClient,
+}
+
+impl Child {
+    /// Starts a server that will listen on `line`.
+    fn start(command: &mut Command, line: &Line) -> io::Result<Self> {
+        let mut process = spawn_helper(command)?;
+        match client(line, &process) {
+            Ok(client) => Ok(Self { process, client }),
+            Err(error) => {
+                let _ = process.kill();
+                let _ = process.wait();
+                Err(error)
+            }
+        }
+    }
 }
 
 impl Process for Child {
@@ -468,6 +483,10 @@ impl Process for Child {
 
     fn memory_held(&self) -> Option<u64> {
         memory_held(self.process.id())
+    }
+
+    fn client(&self) -> &HelperClient {
+        &self.client
     }
 
     fn healthy(&self) -> Pin<Box<dyn Future<Output = bool> + '_>> {
@@ -490,9 +509,9 @@ impl Drop for Child {
 }
 
 struct Server {
-    /// Before `line`, so the process has ended when its folder is removed.
     process: Box<dyn Process>,
-    line: Line,
+    /// Dropped after `process`, so the process has ended when its folder is removed.
+    _line: Line,
     key: String,
     spawned: Instant,
     ready: bool,
@@ -647,7 +666,7 @@ impl Chat {
         let writer = WritingServer::Helper {
             model: self.files.model.file_name,
             key: server.key.clone().into(),
-            client: server.line.client.clone(),
+            client: server.process.client().clone(),
         };
         if server.ready {
             return Ok(Ready {
@@ -683,7 +702,7 @@ impl Chat {
                 .launch(program, &arguments(model, &line, &key, self.build), &line)?;
         Ok(Server {
             process,
-            line,
+            _line: line,
             key,
             spawned: Instant::now(),
             ready: false,

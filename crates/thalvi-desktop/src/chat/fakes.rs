@@ -9,6 +9,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use super::{Launch, Line, Process};
+use crate::secondary::client::HelperClient;
 
 /// How a started process behaves until a test says otherwise.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,45 +81,55 @@ impl FakeLaunch {
     }
 }
 
-struct FakeProcess(Rc<Flags>);
+struct FakeProcess {
+    flags: Rc<Flags>,
+    client: HelperClient,
+}
 
 impl Process for FakeProcess {
     fn exited(&mut self) -> bool {
-        self.0.exited.get()
+        self.flags.exited.get()
     }
 
     fn memory_held(&self) -> Option<u64> {
         None
     }
 
+    fn client(&self) -> &HelperClient {
+        &self.client
+    }
+
     fn healthy(&self) -> Pin<Box<dyn Future<Output = bool> + '_>> {
         Box::pin(async {
-            let delay = self.0.delay.get();
+            let delay = self.flags.delay.get();
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
-            self.0.healthy.get()
+            self.flags.healthy.get()
         })
     }
 }
 
 impl Drop for FakeProcess {
     fn drop(&mut self) {
-        self.0.killed.set(true);
+        self.flags.killed.set(true);
     }
 }
 
 impl Launch for FakeLaunch {
     fn line(&self) -> io::Result<Line> {
         let shared = self.0.borrow();
-        Line::at_port(
-            shared.port.unwrap_or_else(|| {
-                40_000 + u16::try_from(shared.spawned.len()).unwrap_or_default()
-            }),
-        )
+        Ok(Line::at_port(shared.port.unwrap_or_else(|| {
+            40_000 + u16::try_from(shared.spawned.len()).unwrap_or_default()
+        })))
     }
 
-    fn launch(&self, program: &Path, args: &[OsString], _: &Line) -> io::Result<Box<dyn Process>> {
+    fn launch(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        line: &Line,
+    ) -> io::Result<Box<dyn Process>> {
         let mut shared = self.0.borrow_mut();
         if shared.refuse {
             return Err(io::Error::other("scripted failure"));
@@ -135,7 +146,10 @@ impl Launch for FakeLaunch {
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect(),
         });
-        Ok(Box::new(FakeProcess(flags)))
+        Ok(Box::new(FakeProcess {
+            flags,
+            client: HelperClient::new(line.origin.clone(), |client| client)?,
+        }))
     }
 }
 
