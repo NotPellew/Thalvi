@@ -2,6 +2,7 @@
 
 use super::Line;
 use crate::models::{Asset, ModelKind, hex};
+use crate::secondary::client::HelperClient;
 use std::fs::DirBuilder;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
@@ -24,11 +25,9 @@ pub(super) fn line() -> io::Result<Line> {
     let socket = folder.join("llama.sock");
     Ok(Line {
         listen: vec!["--host".into(), socket.clone().into()],
-        origin: "http://localhost".to_owned(),
-        client: reqwest::Client::builder()
-            .unix_socket(socket)
-            .build()
-            .map_err(io::Error::other)?,
+        client: HelperClient::new("http://localhost".to_owned(), |client| {
+            client.unix_socket(socket)
+        })?,
         folder: Some(folder),
     })
 }

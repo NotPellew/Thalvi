@@ -19,8 +19,9 @@ use thalvi_desktop::phrases::WordList;
 use thalvi_desktop::recognizer::{
     Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, TranscriptionFailure,
 };
-use thalvi_desktop::secondary::{Language, LiveRequest, OpenAiLive, SecondaryStt, provider_client};
-use thalvi_desktop::writing::{Endpoint, WritingError};
+use thalvi_desktop::secondary::client::ProviderClient;
+use thalvi_desktop::secondary::{Language, LiveRequest, OpenAiLive, SecondaryStt};
+use thalvi_desktop::writing::{Endpoint, WritingError, WritingServer};
 use tokio::net::TcpListener;
 
 /// What the fake server answers.
@@ -156,7 +157,7 @@ async fn listening(reply: Reply, recorder: &Recorder) -> OpenAiSession {
     let recognizer = OpenAiRecognizer::new(
         "Cloud",
         live(&address, LiveRequest::Transcriptions, "", ""),
-        reqwest::Client::new(),
+        ProviderClient::new().unwrap(),
         recorder.metrics(),
         &WordList::new(Vec::new()).expect("list"),
     );
@@ -197,7 +198,7 @@ async fn dictate(
     let recognizer = OpenAiRecognizer::new(
         "Cloud",
         entry,
-        provider_client().expect("client"),
+        ProviderClient::new().expect("client"),
         recorder.metrics(),
         &words,
     );
@@ -398,6 +399,14 @@ data:[DONE]
             delta("Hel"),
             Some("Hel"),
             Ok(("Hel", None, false)),
+        ),
+        (
+            "a last event without a newline, and an error field that is null",
+            STREAM,
+            "data: {\"error\": null, \"text\": \"Hello\"}\n\ndata: {\"text\": \"world.\"}"
+                .to_owned(),
+            Some("Hello world."),
+            Ok(("Hello world.", None, false)),
         ),
         (
             "comments and events of other types are ignored",
@@ -785,6 +794,7 @@ async fn a_failed_upload_tells_the_user_what_to_check_and_every_call_records_its
     let (closed, _) = serve(Reply::Silence).await;
     // Bound but not listening: connections are refused, and no other listener can take the port.
     let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    #[expect(clippy::disallowed_methods, reason = "the test keeps it open")]
     reserved
         .bind("127.0.0.1:0".parse().expect("address"))
         .expect("bind");
@@ -871,9 +881,12 @@ async fn a_redirect_takes_the_capture_and_the_words_to_no_other_server() {
             model: "m".to_owned(),
             key: "sk-secret".to_owned().into(),
         };
-        let client = provider_client().expect("client");
+        let client = ProviderClient::new().expect("client");
         assert_eq!(
-            writing.ask(&client, "system", "words").await.err(),
+            WritingServer::Provider(&writing, client)
+                .ask("system", "words")
+                .await
+                .err(),
             Some(WritingError::Status(status))
         );
         assert!(

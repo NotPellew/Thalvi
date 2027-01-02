@@ -141,7 +141,7 @@ jobs:
           status=0
           for target in $(cargo fuzz list); do
             echo "::group::$target"
-            if ! cargo fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=300 2>&1 | tee "$RUNNER_TEMP/$target.log"; then
+            if ! cargo fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=300 -max_len=65536 -timeout=10 -rss_limit_mb=2048 -malloc_limit_mb=64 2>&1 | tee "$RUNNER_TEMP/$target.log"; then
               status=1
               echo "::error::$target crashed; its input is in the fuzz-artifacts artifact."
             fi

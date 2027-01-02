@@ -26,6 +26,7 @@ use thalvi_desktop::hold::{Action, HoldInput, KeyBind, KeyMode, KeyName};
 use thalvi_desktop::host::WindowApp;
 use thalvi_desktop::metrics::{RecordKinds, Recorder};
 use thalvi_desktop::recognizer::{FakeCall, FakeControl, FakeRecognizer, RecognizerEvent};
+use thalvi_desktop::secondary::client::ProviderClient;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -281,7 +282,7 @@ impl Rig {
                 cues: cue_player,
                 gate: gate.clone(),
                 chat,
-                http: reqwest::Client::new(),
+                http: ProviderClient::new().unwrap(),
                 hold,
                 notice: Box::new(move |notice| sink.borrow_mut().push(notice.to_owned())),
                 status: status_log.sink(),

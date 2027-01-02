@@ -18,6 +18,7 @@ use thalvi_desktop::metrics::Metrics;
 use thalvi_desktop::recognizer::{
     FakeControl, FakeRecognizer, Recognizer, RecognizerError, RecognizerEvent,
 };
+use thalvi_desktop::secondary::client::ProviderClient;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
@@ -123,7 +124,7 @@ impl Rig for FakeRig {
                 finished: Rc::clone(&self.cue_finished),
             },
             recorder: Recorder::disabled(),
-            http: reqwest::Client::new(),
+            http: ProviderClient::new().unwrap(),
             chat: None,
             local: None,
         })

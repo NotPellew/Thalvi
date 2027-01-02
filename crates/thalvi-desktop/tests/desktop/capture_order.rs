@@ -25,6 +25,7 @@ use thalvi_desktop::recognizer::RELEASE_LIMIT;
 use thalvi_desktop::recognizer::echo::{
     EchoCall, EchoControl, EchoRecognizer, Logged, Shape, marked,
 };
+use thalvi_desktop::secondary::client::ProviderClient;
 use tokio::task::LocalSet;
 use tokio::time::Instant;
 
@@ -761,7 +762,7 @@ async fn drive(case: &Case, commands: bool) -> Result<(), String> {
             cues: cue_player,
             gate: gate.clone(),
             chat: None,
-            http: reqwest::Client::new(),
+            http: ProviderClient::new().unwrap(),
             hold,
             notice: Box::new(|_| {}),
             status: Box::new(|_| {}),

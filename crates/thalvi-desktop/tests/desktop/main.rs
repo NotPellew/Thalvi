@@ -13,6 +13,8 @@ mod models;
 mod native_tls;
 mod openai_live;
 mod realtime;
+#[cfg(target_os = "linux")]
+mod reply_memory;
 mod score_takes;
 mod segments;
 mod speech_model;

@@ -104,6 +104,7 @@ async fn answers(frames: Vec<Message>) -> String {
 /// other listener can take its port.
 fn refusing() -> (tokio::net::TcpSocket, String) {
     let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+    #[expect(clippy::disallowed_methods, reason = "the test keeps it open")]
     socket
         .bind("127.0.0.1:0".parse().expect("address"))
         .expect("bind");
