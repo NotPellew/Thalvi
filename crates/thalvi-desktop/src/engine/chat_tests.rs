@@ -6,6 +6,7 @@ use crate::chat::{Build, Chat, Files, Launch, fakes::FakeLaunch};
 use crate::engine::fakes::{FakeCuePlayer, FakeWake};
 use crate::models::{Asset, ModelKind, ModelStore};
 use crate::recognizer::FakeRecognizer;
+use crate::secondary::client::ProviderClient;
 use crate::writing::{self, WritingError};
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::get, routing::post};
 use serde_json::Value;
@@ -81,7 +82,7 @@ fn engine(
             wake,
             cues,
             gate: InputGate::default(),
-            http: reqwest::Client::new(),
+            http: ProviderClient::new().unwrap(),
             chat,
             hold,
             notice: Box::new(|_| {}),

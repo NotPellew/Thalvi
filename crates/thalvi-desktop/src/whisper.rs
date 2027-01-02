@@ -27,6 +27,7 @@ use crate::recognizer::{
     FINAL_MARGIN, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
     TranscriptionFailure,
 };
+use crate::secondary::client::HelperClient;
 use crate::secondary::{Language, answer};
 use crate::sync::locked;
 use crate::whole_clip;
@@ -164,6 +165,8 @@ pub enum HelperError {
     Spawn(#[source] io::Error),
     #[error("Thalvi could not find a free port on this computer for the Whisper helper: {0}")]
     Port(#[source] io::Error),
+    #[error("Thalvi could not prepare to talk to its Whisper helper: {0}")]
+    Client(#[source] io::Error),
     #[error("{}", exit_message(*.backend, *.exit, .tail))]
     Exited {
         backend: WhisperBackend,
@@ -364,9 +367,8 @@ struct Running<P: Process> {
     /// The helper's port, kept open here for as long as anything can be sent to it: once free, another program
     /// could take it, and a helper that ends gives up its port before its end can be seen.
     _listener: TcpListener,
-    port: u16,
     device: Device,
-    client: reqwest::Client,
+    client: HelperClient,
     /// How long it took to become ready once its files were on disk.
     ready_in: Duration,
 }
@@ -471,14 +473,13 @@ struct Transcript {
 
 /// The text of one inference, with its lines run together, plus the detected language if reported.
 async fn infer(
-    client: &reqwest::Client,
-    port: u16,
+    client: &HelperClient,
     fields: &[(&str, &str)],
     wav: &[u8],
     timeout: Duration,
 ) -> Result<Transcript, Failure> {
     let request = client
-        .post(format!("http://127.0.0.1:{port}/inference"))
+        .post("/inference")
         .header(
             "Content-Type",
             format!("multipart/form-data; boundary={BOUNDARY}"),
@@ -506,9 +507,9 @@ async fn infer(
     })
 }
 
-async fn healthy(client: &reqwest::Client, port: u16) -> bool {
+async fn healthy(client: &HelperClient) -> bool {
     client
-        .get(format!("http://127.0.0.1:{port}/health"))
+        .get("/health")
         .timeout(HEALTH_TIMEOUT)
         .send()
         .await
@@ -728,9 +729,6 @@ impl<L: Launcher> Shared<L> {
             .helpers
             .join(self.backend.folder())
             .join(format!("whisper-server{}", std::env::consts::EXE_SUFFIX));
-        let client = reqwest::Client::builder().no_proxy().build().map_err(|_| {
-            RecognizerError::said("Thalvi could not prepare to talk to its Whisper helper.")
-        })?;
         let threads = helper_threads(std::thread::available_parallelism().map_or(1, usize::from));
         let launch = Launch {
             backend: self.backend,
@@ -739,21 +737,18 @@ impl<L: Launcher> Shared<L> {
             vad: vad.clone(),
             threads,
         };
-        self.try_start(&launch, &client)
+        self.try_start(&launch)
             .await
             .map_err(|error| RecognizerError::said(error.to_string()))
     }
 
-    async fn try_start(
-        &self,
-        launch: &Launch,
-        client: &reqwest::Client,
-    ) -> Result<Running<L::Process>, HelperError> {
+    async fn try_start(&self, launch: &Launch) -> Result<Running<L::Process>, HelperError> {
         let began = tokio::time::Instant::now();
         let listener = hold_port().map_err(HelperError::Port)?;
         let port = listener.local_addr().map_err(HelperError::Port)?.port();
+        let client = HelperClient::at_port(port).map_err(HelperError::Client)?;
         let process = self.launcher.launch(launch, &listener)?;
-        while while_alive(&process, healthy(client, port)).await != Some(true) {
+        while while_alive(&process, healthy(&client)).await != Some(true) {
             if let Some(exit) = process.exit() {
                 let output = process.output();
                 let from = output.len().saturating_sub(SHOWN_LINES);
@@ -777,7 +772,7 @@ impl<L: Launcher> Shared<L> {
                 ("language", "auto"),
                 ("vad", "false"),
             ];
-            let request = infer(client, port, &fields, &silence, READY_TIMEOUT);
+            let request = infer(&client, &fields, &silence, READY_TIMEOUT);
             while_alive(&process, request)
                 .await
                 .unwrap_or(Err(Failure::Unreachable))
@@ -787,8 +782,7 @@ impl<L: Launcher> Shared<L> {
             device: device_of(launch.backend, &process.output())?,
             process,
             _listener: listener,
-            port,
-            client: client.clone(),
+            client,
             ready_in: began.elapsed(),
         })
     }
@@ -1011,7 +1005,7 @@ impl<L: Launcher> WhisperSession<L> {
                     fields.push(("prompt", prompt.as_str()));
                 }
                 let timeout = reading.timeout(frames.len());
-                let request = infer(&running.client, running.port, &fields, &audio, timeout);
+                let request = infer(&running.client, &fields, &audio, timeout);
                 while_alive(&running.process, request)
                     .await
                     .unwrap_or(Err(Failure::Unreachable))

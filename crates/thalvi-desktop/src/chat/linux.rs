@@ -1,7 +1,8 @@
 //! Linux process setup for the local chat runtime.
 
-use super::{Line, direct};
+use super::Line;
 use crate::models::{Asset, ModelKind, hex};
+use crate::secondary::client::HelperClient;
 use std::fs::DirBuilder;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
@@ -31,13 +32,11 @@ pub(super) fn line() -> io::Result<Line> {
 }
 
 /// Reaches the server on `line`; nobody else can listen in its folder.
-pub(super) fn client(line: &Line, _server: &Child) -> io::Result<reqwest::Client> {
-    match &line.folder {
-        Some(folder) => direct().unix_socket(folder.join(SOCKET)),
-        None => direct(),
-    }
-    .build()
-    .map_err(io::Error::other)
+pub(super) fn client(line: &Line, _server: &Child) -> io::Result<HelperClient> {
+    HelperClient::new(line.origin.clone(), |client| match &line.folder {
+        Some(folder) => client.unix_socket(folder.join(SOCKET)),
+        None => client,
+    })
 }
 
 pub(super) const CPU_ARCHIVE: Asset<'static> = archive!(

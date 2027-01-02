@@ -13,6 +13,7 @@ use thalvi_desktop::history::Capture;
 use thalvi_desktop::history::Store as History;
 use thalvi_desktop::hold::Refusal;
 use thalvi_desktop::metrics::{Metrics, Recorder};
+use thalvi_desktop::secondary::client::ProviderClient;
 use tokio::sync::{oneshot, watch};
 use tokio::task::LocalSet;
 
@@ -365,7 +366,7 @@ impl Rig for SwitchLab {
             wake,
             cues,
             recorder: Recorder::disabled(),
-            http: reqwest::Client::new(),
+            http: ProviderClient::new().unwrap(),
             chat: None,
             local: None,
         })

@@ -4,6 +4,7 @@
 "clippy::cast_possible_wrap" = 2
 "clippy::cast_precision_loss" = 20
 "clippy::cast_sign_loss" = 14
+"clippy::disallowed_methods" = 16
 "clippy::inline_always" = 1
 "clippy::large_enum_variant" = 1
 "clippy::needless_pass_by_value" = 1

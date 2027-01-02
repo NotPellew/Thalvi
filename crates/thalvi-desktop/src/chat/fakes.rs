@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 
-use super::{Launch, Line, Process, direct};
+use super::{Launch, Line, Process};
+use crate::secondary::client::HelperClient;
 
 /// How a started process behaves until a test says otherwise.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,7 +83,7 @@ impl FakeLaunch {
 
 struct FakeProcess {
     flags: Rc<Flags>,
-    client: reqwest::Client,
+    client: HelperClient,
 }
 
 impl Process for FakeProcess {
@@ -94,7 +95,7 @@ impl Process for FakeProcess {
         None
     }
 
-    fn client(&self) -> &reqwest::Client {
+    fn client(&self) -> &HelperClient {
         &self.client
     }
 
@@ -123,7 +124,12 @@ impl Launch for FakeLaunch {
         })))
     }
 
-    fn launch(&self, program: &Path, args: &[OsString], _: &Line) -> io::Result<Box<dyn Process>> {
+    fn launch(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        line: &Line,
+    ) -> io::Result<Box<dyn Process>> {
         let mut shared = self.0.borrow_mut();
         if shared.refuse {
             return Err(io::Error::other("scripted failure"));
@@ -142,7 +148,7 @@ impl Launch for FakeLaunch {
         });
         Ok(Box::new(FakeProcess {
             flags,
-            client: direct().build().map_err(io::Error::other)?,
+            client: HelperClient::new(line.origin.clone(), |client| client)?,
         }))
     }
 }

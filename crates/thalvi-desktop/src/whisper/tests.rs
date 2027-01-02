@@ -977,8 +977,7 @@ async fn readiness_at_the_deadline_still_gets_one_more_health_check() {
         vad: scratch.store().path(&FAKE_FILES.vad),
         threads: 1,
     };
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let loading = recognizer.shared.try_start(&launch, &client);
+    let loading = recognizer.shared.try_start(&launch);
     tokio::pin!(loading);
     let began = Instant::now();
     within(async {
@@ -2302,10 +2301,7 @@ mod real {
             .status();
         assert!(asked.unwrap().success());
         within(while_alive(&running.process, std::future::pending::<()>())).await;
-        assert!(
-            port::rival(running.port).is_err(),
-            "a helper's exit frees it"
-        );
+        assert!(port::rival(&running).is_err(), "a helper's exit frees it");
     }
 
     /// Use the rig's recorded speech.wav from the #723 reproduction as whisper-language-switch.wav.

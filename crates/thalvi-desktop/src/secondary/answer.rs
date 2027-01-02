@@ -12,6 +12,10 @@ use super::{Language, SecondaryError, Transcript};
 const MAX_ANSWER_BYTES: usize = 4 << 20;
 
 /// The whole body of `response`, or `None` once it breaks off or passes [`MAX_ANSWER_BYTES`].
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this is the reader with the limit"
+)]
 pub(crate) async fn read(mut response: reqwest::Response) -> Option<Vec<u8>> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {

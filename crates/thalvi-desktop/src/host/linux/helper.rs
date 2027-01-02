@@ -27,6 +27,7 @@ pub(crate) fn spawn_helper(command: &mut Command) -> io::Result<Child> {
 }
 
 /// Opens a free loopback port, which no other program can take or share until every copy of it is closed.
+#[expect(clippy::disallowed_methods, reason = "the caller keeps the port")]
 pub(crate) fn hold_port() -> io::Result<TcpListener> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
 }

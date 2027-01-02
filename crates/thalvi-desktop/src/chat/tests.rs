@@ -43,7 +43,10 @@ async fn use_it(chat: &mut Chat) -> (Result<String, WritingError>, Vec<bool>) {
     let result = chat.ready(|again| told.borrow_mut().push(again)).await;
     (
         result
-            .map(|ready| ready.endpoint.key.value().to_owned())
+            .map(|ready| match ready.server {
+                WritingServer::Helper { key, .. } => key.value().to_owned(),
+                WritingServer::Provider(..) => panic!("not the helper"),
+            })
             .map_err(|f| f.error),
         told.into_inner(),
     )
@@ -273,9 +276,12 @@ async fn every_server_listens_in_its_own_folder_that_no_other_user_can_enter() {
     let mut folders = Vec::new();
     for _ in 0..2 {
         let ready = chat.ready(|_| ()).await.expect("starts");
-        let url = format!("{}/models", ready.endpoint.url);
-        let answer = ready.client.get(url).send().await.expect("answers");
-        assert_eq!(answer.text().await.expect("text"), "the server");
+        let WritingServer::Helper { client, .. } = ready.server else {
+            panic!("not the helper");
+        };
+        let answer = client.get("/models").send().await.expect("answers");
+        let answer = crate::secondary::answer::read(answer).await;
+        assert_eq!(answer.as_deref(), Some(&b"the server"[..]));
 
         let host = std::fs::read_to_string(dir.join("runtimes/test/llama/llama-server.host"));
         let folder = PathBuf::from(host.expect("host"));
@@ -332,10 +338,10 @@ async fn words_reach_only_the_server_that_was_started_and_pass_by_any_proxy() {
             .stdout(Stdio::null());
         Child::start(&mut command, line).expect("starts")
     };
-    let words = |server: &Child, line: &Line| {
+    let words = |server: &Child| {
         server
             .client()
-            .post(&line.origin)
+            .post("/")
             .body("made-up words")
             .timeout(Duration::from_secs(2))
             .send()
@@ -350,8 +356,9 @@ async fn words_reach_only_the_server_that_was_started_and_pass_by_any_proxy() {
     })
     .await
     .expect("its own server answers");
-    let answer = words(&server, &own).await.expect("answers");
-    assert_eq!(answer.text().await.expect("text"), "the server");
+    let answer = words(&server).await.expect("answers");
+    let answer = crate::secondary::answer::read(answer).await;
+    assert_eq!(answer.as_deref(), Some(&b"the server"[..]));
 
     let taken = line().expect("a port");
     let mut server = start(&taken);
@@ -361,7 +368,7 @@ async fn words_reach_only_the_server_that_was_started_and_pass_by_any_proxy() {
         .await
         .expect("the port is free");
     assert!(!server.healthy().await);
-    assert!(words(&server, &taken).await.is_err());
+    assert!(words(&server).await.is_err());
     for request in ["health", "words"] {
         let mut got = Vec::new();
         tokio::time::timeout(Duration::from_secs(5), async {

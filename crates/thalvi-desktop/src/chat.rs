@@ -14,7 +14,8 @@ use tokio::time::Instant;
 use crate::host::{memory_held, spawn_helper};
 use crate::metrics::Metrics;
 use crate::models::{Asset, ModelError, ModelKind, ModelStore, SpeechProgress};
-use crate::writing::{Endpoint, WritingError};
+use crate::secondary::client::HelperClient;
+use crate::writing::{WritingError, WritingServer};
 
 pub mod fakes;
 
@@ -361,11 +362,6 @@ use linux::{CPU_ARCHIVE, VULKAN_ARCHIVE, client, line, no_window};
 #[cfg(target_os = "windows")]
 use windows::{CPU_ARCHIVE, VULKAN_ARCHIVE, client, line, no_window};
 
-/// What a client of a server on this computer starts from: it ignores any proxy a user set.
-fn direct() -> reqwest::ClientBuilder {
-    reqwest::Client::builder().no_proxy()
-}
-
 /// The arguments of `llama-server`: only on `line`, behind `key`, with thinking off.
 fn arguments(model: &Path, line: &Line, key: &str, build: Build) -> Vec<OsString> {
     let mut arguments = line.listen.clone();
@@ -408,8 +404,8 @@ pub trait Process {
     /// The bytes of memory the process resides in, when the system tells.
     fn memory_held(&self) -> Option<u64>;
 
-    /// The client that reaches this server, ignoring any proxy.
-    fn client(&self) -> &reqwest::Client;
+    /// The client that reaches this server.
+    fn client(&self) -> &HelperClient;
 
     /// Whether the server answers its health request with success.
     fn healthy(&self) -> Pin<Box<dyn Future<Output = bool> + '_>>;
@@ -462,8 +458,7 @@ impl Launch for Spawn {
 
 struct Child {
     process: std::process::Child,
-    health: String,
-    client: reqwest::Client,
+    client: HelperClient,
 }
 
 impl Child {
@@ -471,11 +466,7 @@ impl Child {
     fn start(command: &mut Command, line: &Line) -> io::Result<Self> {
         let mut process = spawn_helper(command)?;
         match client(line, &process) {
-            Ok(client) => Ok(Self {
-                process,
-                health: format!("{}/health", line.origin),
-                client,
-            }),
+            Ok(client) => Ok(Self { process, client }),
             Err(error) => {
                 let _ = process.kill();
                 let _ = process.wait();
@@ -494,14 +485,14 @@ impl Process for Child {
         memory_held(self.process.id())
     }
 
-    fn client(&self) -> &reqwest::Client {
+    fn client(&self) -> &HelperClient {
         &self.client
     }
 
     fn healthy(&self) -> Pin<Box<dyn Future<Output = bool> + '_>> {
         Box::pin(async move {
             self.client
-                .get(&self.health)
+                .get("/health")
                 .timeout(Duration::from_secs(2))
                 .send()
                 .await
@@ -518,9 +509,9 @@ impl Drop for Child {
 }
 
 struct Server {
-    /// Before `line`, so the process has ended when its folder is removed.
     process: Box<dyn Process>,
-    line: Line,
+    /// Dropped after `process`, so the process has ended when its folder is removed.
+    _line: Line,
     key: String,
     spawned: Instant,
     ready: bool,
@@ -531,11 +522,9 @@ struct Server {
 /// A server that answers, and what starting it took.
 #[derive(Debug)]
 pub struct Ready {
-    pub endpoint: Endpoint,
+    pub server: WritingServer<'static>,
     /// How long it took from spawn to its first healthy answer, when this call saw that.
     pub started: Option<Duration>,
-    /// The client that reaches this server, ignoring any proxy.
-    pub client: reqwest::Client,
 }
 
 /// Why no server answers.
@@ -674,16 +663,15 @@ impl Chat {
         let Some(server) = self.server.as_mut() else {
             return fail(WritingError::StartFailed, None);
         };
-        let endpoint = Endpoint {
-            url: format!("{}/v1", server.line.origin),
-            model: self.files.model.file_name.to_owned(),
+        let writer = WritingServer::Helper {
+            model: self.files.model.file_name,
             key: server.key.clone().into(),
+            client: server.process.client().clone(),
         };
         if server.ready {
             return Ok(Ready {
-                endpoint,
+                server: writer,
                 started: None,
-                client: server.process.client().clone(),
             });
         }
         starting(server.again);
@@ -691,9 +679,8 @@ impl Chat {
             if server.process.healthy().await {
                 server.ready = true;
                 return Ok(Ready {
-                    endpoint,
+                    server: writer,
                     started: Some(server.spawned.elapsed()),
-                    client: server.process.client().clone(),
                 });
             }
             if server.process.exited() || server.spawned.elapsed() >= Duration::from_secs(60) {
@@ -715,7 +702,7 @@ impl Chat {
                 .launch(program, &arguments(model, &line, &key, self.build), &line)?;
         Ok(Server {
             process,
-            line,
+            _line: line,
             key,
             spawned: Instant::now(),
             ready: false,

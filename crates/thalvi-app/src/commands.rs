@@ -1150,16 +1150,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("thalvi-download-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         // A port nothing listens on, so the download fails at once without a network.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let url = format!("http://127.0.0.1:{port}/m.onnx");
+        let url = "http://127.0.0.1:9/m.onnx";
         let file = Asset {
             kind: ModelKind::Speech,
             file_name: "m.onnx",
-            url: &url,
+            url,
             size: 4,
             sha256: "00",
         };

@@ -1,8 +1,9 @@
 //! Starts the local chat runtime without a console window on Windows.
 
-use super::{Line, direct};
+use super::Line;
 use crate::host::loopback_server;
 use crate::models::{Asset, ModelKind};
+use crate::secondary::client::HelperClient;
 use http::Extensions;
 use hyper_util::client::legacy::connect::{Connection, HttpInfo};
 use std::future::Future;
@@ -20,6 +21,10 @@ pub(super) fn no_window(command: &mut Command) {
 }
 
 /// A port that was free a moment ago. Another program can take or share it, which [`client`] notices.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "platform: llama-server takes a port number and no open socket"
+)]
 pub(super) fn line() -> io::Result<Line> {
     Ok(Line::at_port(
         std::net::TcpListener::bind(("127.0.0.1", 0))?
@@ -29,14 +34,14 @@ pub(super) fn line() -> io::Result<Line> {
 }
 
 /// Sends nothing over a connection that another process than `server` answers.
-pub(super) fn client(_line: &Line, server: &Child) -> io::Result<reqwest::Client> {
-    direct()
-        .connector_layer(OnlyTo(Arc::new(Server {
-            pid: server.id(),
-            _process: server.as_handle().try_clone_to_owned()?,
-        })))
-        .build()
-        .map_err(io::Error::other)
+pub(super) fn client(line: &Line, server: &Child) -> io::Result<HelperClient> {
+    let server = Arc::new(Server {
+        pid: server.id(),
+        _process: server.as_handle().try_clone_to_owned()?,
+    });
+    HelperClient::new(line.origin.clone(), |client| {
+        client.connector_layer(OnlyTo(server))
+    })
 }
 
 struct Server {
