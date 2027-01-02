@@ -41,8 +41,8 @@ fn recognize(model: &Transducer, frames: &[Frame]) -> (Vec<String>, usize) {
             .expect("frame recognized")
         {
             match event {
-                RecognizerEvent::Final(text) if !text.is_empty() => {
-                    finals.push(words(&text).join(" "));
+                RecognizerEvent::Final(text) if !text.text().is_empty() => {
+                    finals.push(words(text.text()).join(" "));
                 }
                 RecognizerEvent::Partial(text) if !text.is_empty() => partials += 1,
                 _ => {}
@@ -128,7 +128,7 @@ fn the_tentative_text_of_a_twelve_second_dictation_holds_all_three_sentences() {
             .expect("frame recognized")
         {
             if let RecognizerEvent::Final(text) = event {
-                finals.push(words(&text).join(" "));
+                finals.push(words(text.text()).join(" "));
             }
         }
     }

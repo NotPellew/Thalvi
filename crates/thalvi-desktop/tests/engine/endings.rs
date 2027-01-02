@@ -377,7 +377,7 @@ fn late_cases() -> [LateCase; 8] {
     use Kind::{Quiet, Voice};
     use RecognizerEvent::{Final, Partial};
     let more_after: &[_] = &[(1500, Quiet), (1900, Voice)];
-    let submit = || Final("Hello submit".to_owned());
+    let submit = || Final("Hello submit".into());
     let submitted = || accepted(CaptureRoute::Submit, "Hello");
     let kept = |text: &str| cancelled(Some(text));
     [
@@ -389,7 +389,7 @@ fn late_cases() -> [LateCase; 8] {
             decoded: vec![
                 Past(20),
                 Said(22, Partial("and more".to_owned())),
-                Said(30, Final("and more".to_owned())),
+                Said(30, Final("and more".into())),
             ],
             ends: kept("Hello submit and more"),
         },
@@ -398,7 +398,7 @@ fn late_cases() -> [LateCase; 8] {
             ending: Partial("Hello submit".to_owned()),
             before: &[(1000, Quiet)],
             after: more_after,
-            decoded: vec![Said(8, Final("Hello submit and more".to_owned()))],
+            decoded: vec![Said(8, Final("Hello submit and more".into()))],
             ends: kept("Hello submit and more"),
         },
         LateCase {
@@ -406,7 +406,7 @@ fn late_cases() -> [LateCase; 8] {
             ending: Partial("Hello submit".to_owned()),
             before: &[(1000, Quiet)],
             after: more_after,
-            decoded: vec![Said(8, submit()), Said(8, Final("and more".to_owned()))],
+            decoded: vec![Said(8, submit()), Said(8, Final("and more".into()))],
             ends: kept("Hello submit and more"),
         },
         LateCase {
@@ -414,7 +414,7 @@ fn late_cases() -> [LateCase; 8] {
             ending: submit(),
             before: &[(600, Quiet), (1000, Voice)],
             after: &[],
-            decoded: vec![Said(8, Final("and more".to_owned()))],
+            decoded: vec![Said(8, Final("and more".into()))],
             ends: kept("Hello submit and more"),
         },
         LateCase {
@@ -435,7 +435,7 @@ fn late_cases() -> [LateCase; 8] {
         },
         LateCase {
             name: "no words after a task",
-            ending: Final("open google.com".to_owned()),
+            ending: Final("open google.com".into()),
             before: &[(1000, Quiet)],
             after: more_after,
             decoded: vec![Past(24), Past(25)],
@@ -530,13 +530,16 @@ async fn a_submit_or_task_waits_for_the_recognizer_to_decode_the_speech_heard_af
 #[tokio::test(start_paused = true)]
 async fn a_recognizer_that_keeps_up_submits_when_the_pause_ends_and_audio_is_held_as_before() {
     use RecognizerEvent::{Final, Partial};
+    fn final_event(text: String) -> RecognizerEvent {
+        Final(text.into())
+    }
     LocalSet::new()
         .run_until(async {
             // A voice until 800 is heard as speech up to the last frame before the final. A partial
             // arms its ending with the third quiet frame after it, at 1200.
             for (event, voice, holds, commit) in [
-                (Final as fn(String) -> _, 500, true, 3500),
-                (Final, 800, true, 3540),
+                (final_event as fn(String) -> _, 500, true, 3500),
+                (final_event, 800, true, 3540),
                 (Partial, 500, false, 3700),
             ] {
                 let (mut rig, engine, frames) = Rig::new("{}");

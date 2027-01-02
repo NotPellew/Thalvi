@@ -330,7 +330,7 @@ async fn closing_capture_local(cancel: bool) {
         Recorder::disabled(),
     );
     server.ready();
-    server.emit(Ok(RecognizerEvent::Final("keep me paste that".to_owned())));
+    server.emit(Ok(RecognizerEvent::Final("keep me paste that".into())));
     let (send, mut controls) = mpsc::unbounded_channel();
     let (consumed, consumed_rx) = oneshot::channel();
     let consumed = Mutex::new(Some(consumed));

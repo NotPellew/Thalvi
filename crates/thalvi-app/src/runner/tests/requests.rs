@@ -681,7 +681,7 @@ async fn a_cancel_or_a_lock_while_the_words_are_written_reaches_the_writing_and_
                 script.wake.fire();
                 script.send_frame(&[1_500; FRAME_SAMPLES]);
                 script.server.emit(Ok(RecognizerEvent::Final(
-                    "tell Anna I'm late write that out".to_owned(),
+                    "tell Anna I'm late write that out".into(),
                 )));
                 status_until(&mut script.status, "nothing was written", |status| {
                     matches!(status, Status::Writing { .. })

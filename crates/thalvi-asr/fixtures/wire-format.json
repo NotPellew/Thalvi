@@ -16,6 +16,7 @@
     "transcript": { "type": "transcript", "turnId": "turn-0", "transcript": "Hello" },
     "speechEnd": { "type": "speechEnd", "turnId": "turn-0", "audioProcessedMs": 640 },
     "speechComplete": { "type": "speechComplete", "turnId": "turn-0", "transcript": "Hello there." },
+    "speechCompleteWords": { "type": "speechComplete", "turnId": "turn-0", "transcript": "Hello there.", "words": [{"word": "Hello", "confidence": 0.92}, {"word": "there.", "confidence": 0.41}] },
     "speechCompleteLengthStop": { "type": "speechComplete", "turnId": "turn-0", "transcript": "Hello there.", "lengthStop": true },
     "speechCompleteWrongType": { "type": "speechComplete", "turnId": "turn-0", "transcript": "Hello there.", "lengthStop": "yes" },
     "error": { "type": "error", "message": "Speech recognition failed on the recognizer." }

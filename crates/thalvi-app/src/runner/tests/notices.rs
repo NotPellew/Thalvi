@@ -405,7 +405,7 @@ async fn an_idle_tap_is_told_once_and_leaves_the_next_wake_capture_alone() {
                 } else {
                     script
                         .server
-                        .emit(Ok(RecognizerEvent::Final("Hello paste that".to_owned())));
+                        .emit(Ok(RecognizerEvent::Final("Hello paste that".into())));
                     pump_until("the dictation was not pasted", || {
                         script.pasted() == ["Hello"]
                     })
@@ -474,7 +474,7 @@ async fn a_final_cut_short_by_the_speech_server_says_so_in_the_done_notice() {
                 .await;
                 script
                     .server
-                    .emit(Ok(RecognizerEvent::Final("Hello paste that".to_owned())));
+                    .emit(Ok(RecognizerEvent::Final("Hello paste that".into())));
                 pump_until("the dictation was not pasted", || {
                     script.pasted() == ["Hello"]
                 })
@@ -555,7 +555,7 @@ async fn a_cut_short_final_after_the_microphone_fails_marks_the_notice_and_histo
             }
             script
                 .server
-                .emit(Ok(RecognizerEvent::Final("Third line cut.".to_owned())));
+                .emit(Ok(RecognizerEvent::Final("Third line cut.".into())));
             let expected = "The microphone was disconnected. What you said so far is on the clipboard. Cut short: the recognizer repeated itself.";
             status_until(
                 &mut script.status,
@@ -624,7 +624,7 @@ async fn a_press_right_after_a_tap_dictates_and_is_not_refused() {
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 script
                     .server
-                    .emit(Ok(RecognizerEvent::Final("Hello".to_owned())));
+                    .emit(Ok(RecognizerEvent::Final("Hello".into())));
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 key.set(false);
                 pump_until("the dictation was not pasted", || {

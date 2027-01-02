@@ -509,7 +509,8 @@ impl AudioPreview {
         let event = self.session.next_event().await.ok()?;
         let words = match &event {
             RecognizerEvent::Ended => return None,
-            RecognizerEvent::Partial(words) | RecognizerEvent::Final(words) => words.trim(),
+            RecognizerEvent::Partial(words) => words.trim(),
+            RecognizerEvent::Final(text) => text.text().trim(),
         };
         let mut line = self.committed.clone();
         if !line.is_empty() && !words.is_empty() {
