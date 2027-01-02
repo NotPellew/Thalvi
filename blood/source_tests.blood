@@ -18,7 +18,7 @@ priv fn counting() -> Source needs { std.sys.Clock } {
 test "a press hears the 480 ms before it once, and then goes on without a gap" {
     // How long was listened, how long ago the press was by then, and how much counts.
     for (before, ago, lead) in [(100i64, 0u64, 100u64), (2_000, 0, 480), (2_000, 700, 1_180)] {
-        provide { std.sys.Clock.Test, SystemMic, MicSys.Live, Recording.Off } {
+        provide { std.sys.Clock.Test, Room.Of(Scene { said: [] }), Recording.Off } {
             let source = counting()
             defer Source.close(move source)
             let heard: u64 = 0
@@ -34,7 +34,7 @@ test "a press hears the 480 ms before it once, and then goes on without a gap" {
 }
 
 test "the next dictation has nothing of the one before" {
-    provide { std.sys.Clock.Test, SystemMic, MicSys.Live, Recording.Off } {
+    provide { std.sys.Clock.Test, Room.Of(Scene { said: [] }), Recording.Off } {
         let source = counting()
         defer Source.close(move source)
         let heard = hear(mut source, 1_000)?.len()
@@ -46,7 +46,7 @@ test "the next dictation has nothing of the one before" {
 }
 
 test "a key let go while connecting leaves what was said until then" {
-    provide { std.sys.Clock.Test, SystemMic, MicSys.Live, Recording.Off } {
+    provide { std.sys.Clock.Test, Room.Of(Scene { said: [] }), Recording.Off } {
         let source = counting()
         defer Source.close(move source)
         let heard = hear(mut source, 1_000)?.len()

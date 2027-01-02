@@ -2,21 +2,42 @@
 /// settings choose. Drawn into plain memory; the system only shows the pixels.
 namespace thalvi
 
-pub extern service OverlaySys {
-    /// Picks the monitor in use and returns its scale in percent, or 0 when it cannot show an overlay.
+/// As the system does it. Tests stand in for `OverlaySys` instead.
+pub extern service SystemOverlay {
     fn overlay_place() -> u32 = "thalvi_overlay_place"
-    /// Shows premultiplied RGBA pixels at the top of that monitor, without taking focus.
-    /// Negative when that failed.
     fn overlay_show(width: u32, height: u32, pixels: [u8]) -> i32 = "thalvi_overlay_show"
-    /// Whether the system uses dark colours: 1 or 0. It is asked twice a second, so it must answer at once.
     fn overlay_dark() -> i32 = "thalvi_overlay_dark"
     fn overlay_hide() = "thalvi_overlay_hide"
-    /// Whether the overlay can have a button here: 1 or 0.
     fn overlay_clickable() -> i32 = "thalvi_overlay_clickable"
-    /// Where the picture's button is, in its pixels. Without a width there is none, and clicks go through the overlay.
     fn overlay_button(x: u32, y: u32, width: u32, height: u32) = "thalvi_overlay_button"
-    /// 1 when the button was clicked since the last call, else 0.
     fn overlay_clicked() -> i32 = "thalvi_overlay_clicked"
+}
+
+pub layer OverlaySys.Live: OverlaySys needs { SystemOverlay } {
+    fn overlay_place() -> u32 { SystemOverlay.overlay_place() }
+    fn overlay_show(width: u32, height: u32, pixels: [u8]) -> i32 { SystemOverlay.overlay_show(width, height, pixels) }
+    fn overlay_dark() -> i32 { SystemOverlay.overlay_dark() }
+    fn overlay_hide() { SystemOverlay.overlay_hide() }
+    fn overlay_clickable() -> i32 { SystemOverlay.overlay_clickable() }
+    fn overlay_button(x: u32, y: u32, width: u32, height: u32) { SystemOverlay.overlay_button(x, y, width, height) }
+    fn overlay_clicked() -> i32 { SystemOverlay.overlay_clicked() }
+}
+
+pub service OverlaySys {
+    /// Picks the monitor in use and returns its scale in percent, or 0 when it cannot show an overlay.
+    fn overlay_place() -> u32;
+    /// Shows premultiplied RGBA pixels at the top of that monitor, without taking focus.
+    /// Negative when that failed.
+    fn overlay_show(width: u32, height: u32, pixels: [u8]) -> i32;
+    /// Whether the system uses dark colours: 1 or 0. It is asked twice a second, so it must answer at once.
+    fn overlay_dark() -> i32;
+    fn overlay_hide();
+    /// Whether the overlay can have a button here: 1 or 0.
+    fn overlay_clickable() -> i32;
+    /// Where the picture's button is, in its pixels. Without a width there is none, and clicks go through the overlay.
+    fn overlay_button(x: u32, y: u32, width: u32, height: u32);
+    /// 1 when the button was clicked since the last call, else 0.
+    fn overlay_clicked() -> i32;
 }
 
 priv const FRAME_MS: u64 = 16

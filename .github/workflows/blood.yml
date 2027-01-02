@@ -93,6 +93,8 @@ jobs:
         run: |
           blood pkg fetch
           blood check
+          # Tests run on desktops that people work on.
+          if grep -nE '\bSystem(Apps|Cues|Desktop|Keys|Mic|Overlay|Screen|Start|Tape|Tray)\b' ./*_tests.blood; then exit 1; fi
           blood test
           blood build thalvi.main --release -o thalvi
       - name: Check and test the settings window

@@ -255,6 +255,9 @@ started with `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility`. Ter
 On Linux, whoever copied something has to stay to serve it. A small process, `blood-clipboard`, does that for dictations and
 for what they replaced. It stays after `thalvi` exits, until something else is copied.
 
+`blood test` shows nothing, takes no key and leaves the clipboard alone: each C function behind a `System…` service has a stand-in
+(`stage_tests.blood`, `room_tests.blood`), and no test may name such a service. CI checks that.
+
 **Every change must keep working on Linux and Windows.** Both build from the same `package.blood` and `package.lock`. A change
 to an `extern service` changes both C files, and a change that was tried on only one system says so in its commit.
 

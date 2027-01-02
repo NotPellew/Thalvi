@@ -1,13 +1,26 @@
 /// The tray icon: what Thalvi is doing as a shape, and a menu. A recorder of calls (`calls.blood`) has one of its own.
 namespace thalvi
 
-pub extern service TraySys {
-    /// Shows 32 x 32 RGBA pixels with a title, which also heads the menu; nonzero when there is no tray. `name` tells this icon
-    /// from others of the app. Every line of `menu` is an item: its number, 1 or 0 for whether it can be chosen, and its label.
+/// As the system does it. Tests stand in for `TraySys` instead.
+pub extern service SystemTray {
     fn tray_show(name: [u8], pixels: [u8], title: [u8], menu: [u8]) -> i32 = "thalvi_tray_show"
-    /// Nonzero when the item was chosen since the last call.
     fn tray_clicked(item: u32) -> u32 = "thalvi_tray_clicked"
     fn tray_close() = "thalvi_tray_close"
+}
+
+pub layer TraySys.Live: TraySys needs { SystemTray } {
+    fn tray_show(name: [u8], pixels: [u8], title: [u8], menu: [u8]) -> i32 { SystemTray.tray_show(name, pixels, title, menu) }
+    fn tray_clicked(item: u32) -> u32 { SystemTray.tray_clicked(item) }
+    fn tray_close() { SystemTray.tray_close() }
+}
+
+pub service TraySys {
+    /// Shows 32 x 32 RGBA pixels with a title, which also heads the menu; nonzero when there is no tray. `name` tells this icon
+    /// from others of the app. Every line of `menu` is an item: its number, 1 or 0 for whether it can be chosen, and its label.
+    fn tray_show(name: [u8], pixels: [u8], title: [u8], menu: [u8]) -> i32;
+    /// Nonzero when the item was chosen since the last call.
+    fn tray_clicked(item: u32) -> u32;
+    fn tray_close();
 }
 
 /// The menu's items. The C code knows the numbers of the first five, and that no number is above 31.

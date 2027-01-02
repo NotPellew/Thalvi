@@ -1,0 +1,57 @@
+/// A desktop for tests. Nothing here shows a window, an icon or a message, takes a key or opens anything. The microphone, the sounds,
+/// the clipboard and the other windows are those of a `Room`.
+namespace thalvi
+
+/// Takes every picture and keeps none. The screen stays unlocked.
+pub layer Stage.Empty: OverlaySys, TraySys, AppSys, StartSys, TapeSys, ScreenSys {
+    fn overlay_place() -> u32 { 100 }
+    fn overlay_show(width: u32, height: u32, pixels: [u8]) -> i32 { 0 }
+    fn overlay_dark() -> i32 { 0 }
+    fn overlay_hide() { }
+    fn overlay_clickable() -> i32 { 1 }
+    fn overlay_button(x: u32, y: u32, width: u32, height: u32) { }
+    fn overlay_clicked() -> i32 { 0 }
+    fn tray_show(name: [u8], pixels: [u8], title: [u8], menu: [u8]) -> i32 { 0 }
+    fn tray_clicked(item: u32) -> u32 { 0 }
+    fn tray_close() { }
+    fn app_focus(classes: [u8], programs: [u8], keys: [u8]) -> i32 { 1 }
+    fn app_settings(page: [u8]) -> i32 { 1 }
+    fn app_transcript(arguments: [u8]) -> i32 { 1 }
+    fn url_open(url: [u8]) -> i32 { 1 }
+    fn start_output() -> i32 { 1 }
+    fn start_alert(text: [u8]) { }
+    fn start_notice(title: [u8], text: [u8]) { }
+    fn start_quit() -> i32 { 0 }
+    fn tape_start() -> i32 { 1 }
+    fn tape_tend() { }
+    fn tape_reopen(side: u32) { }
+    fn tape_stop() { }
+    fn tape_now() -> u64 { 0 }
+    fn tape_state(side: u32, mut out: [u8], mut length: u64) -> i32 { -1 }
+    fn tape_read(side: u32, mut at: u64, mut out: [i16]) -> u64 { 0 }
+    fn tape_attend() { }
+    fn tape_tell(process: u64) -> i32 { 1 }
+    fn tape_ended() -> i32 { 0 }
+    fn tape_farewell(text: [u8]) { }
+    fn tape_notify(title: [u8], text: [u8]) { }
+    fn tape_ask(mut out: [u8]) -> i64 { -1 }
+    fn tape_documents(mut out: [u8]) -> u64 { 0 }
+    fn screen_watch() { }
+    fn screen_changes() -> u32 { 0 }
+}
+
+/// Gives every key, and nobody presses one.
+pub layer Stage.Keys: KeySys {
+    fn key_add(modifiers: u32, scan: u32, hold: u32) { }
+    fn key_start() -> i32 { 0 }
+    fn key_refused(row: u32) -> i32 { 0 }
+    fn key_next() -> i32 { 0 }
+    fn key_list(on: i32) -> i32 { 0 }
+    fn key_age() -> i32 { -1 }
+    fn key_entered(window: u64) -> i32 { -1 }
+    fn key_stop() { }
+    fn key_ask(rows: [u8]) { }
+    fn key_grant(mut out: [u8], mut length: u64) -> i32 { 0 }
+    fn key_notes(mut out: [u8]) -> u64 { 0 }
+    fn key_clock() -> u64 { 0 }
+}

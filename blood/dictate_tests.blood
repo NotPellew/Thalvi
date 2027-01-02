@@ -197,7 +197,7 @@ priv fn beside_the_loop(desktop: str, own: str, beside: Beside) -> Vec<str>
 }
 
 test "while the last words are awaited, a cancel drops them and a refused press starts nothing" {
-    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, SystemKeys, KeySys.Live, OverlaySys, TraySys, SystemCues, CueSys.Live, TinyEars.Test(true), Cards.Test(.None), AppSys, LiveSys, TapeSys, ScreenSys, StartSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Room.Of(Scene { said: [] }), Stage.Keys, Stage.Empty, TinyEars.Test(true), Cards.Test(.None), LiveSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
         let told = beside_the_loop("{$STT, $QUIET}", "", .Disturb)?
         let busy = missed("A capture is already running.", "transcribing")
         std.test.assert_eq("the replies", told, [
@@ -254,7 +254,7 @@ test "TinyASR is fetched only for who chose no recognizer, and used as soon as i
         ("{${STT.replace("nemotron_160ms", "whisper_turbo_cpu")}, $QUIET}", "", ["load whisper_turbo_cpu", "load tinyasr", "0 begun, noted: 0, failed: false"]),
     ]
     for (desktop, own, expected) in cases {
-        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, SystemKeys, KeySys.Live, OverlaySys, TraySys, SystemCues, CueSys.Live, TinyEars.Test(true), Cards.Test(.None), AppSys, LiveSys, TapeSys, ScreenSys, StartSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
+        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Room.Of(Scene { said: [] }), Stage.Keys, Stage.Empty, TinyEars.Test(true), Cards.Test(.None), LiveSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
             std.test.assert_eq(desktop, beside_the_loop(desktop, own, .TinyComes)?, expected)
         }
     }
@@ -292,7 +292,7 @@ test "a failed download of TinyASR is tried again when that may help, and later 
 
 test "a text that is only copied does not start with the space that would have joined it to the one before" {
     for (pastes, done) in [(0i32, "paste  Hello."), (1, "paste  Hello., copy Hello."), (COPIES_ONLY, "paste  Hello., copy Hello.")] {
-        provide { std.sys.Host, std.os.Libc, SystemKeys, KeySys.Live, ScreenSys, AppSys, Recording.Off, FakeApps.Script(Shown { fields: [] }), Room.Of(Scene { said: [], pastes }) } {
+        provide { std.sys.Host, std.os.Libc, Stage.Keys, Stage.Empty, Recording.Off, FakeApps.Script(Shown { fields: [] }), Room.Of(Scene { said: [], pastes }) } {
             let settings = Settings.parse("{}", "/d")?
             let learning = Learning {}
             let start = Start { window: 7, name: "", title: "", key: .None, pasted: .Some(std.sys.Clock.now()) }
@@ -323,7 +323,7 @@ priv fn dictated_to(live: bool, submit: str, port: u16, move source: Source, dat
 
 test "a cancel drops the words, but a screen lock before it keeps them" {
     for locked in [false, true] {
-        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.os.Libc, OverlaySys, TraySys, SystemCues, CueSys.Live, LiveSys, Control.Live, Recording.Off } {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.os.Libc, Stage.Empty, Room.Of(Scene { said: [] }), LiveSys, Control.Live, Recording.Off } {
             let settings = Settings.parse(r#"{"cues": {"cancelled": false}}"#, "/d")?
             let capture = Capture.start(.None, "file", "", 16_000)
             let (last, overlay, transcript) = ("before", Overlay.new(), Transcript.of("Hello Anna. Submit."))
@@ -339,7 +339,7 @@ test "a cancel drops the words, but a screen lock before it keeps them" {
 }
 
 test "a key that the desktop has not given is told on the overlay" {
-    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, FakePortal.Script, OverlaySys, TraySys, SystemCues, CueSys.Live, TinyEars.Test(true), Cards.Test(.None), AppSys, LiveSys, TapeSys, ScreenSys, StartSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Room.Of(Scene { said: [] }), FakePortal.Script, Stage.Empty, TinyEars.Test(true), Cards.Test(.None), LiveSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
         let told = beside_the_loop("{$STT, $QUIET}", "", .KeyChanged)?
         assert told[0].starts_with("GNOME has not given Thalvi Ctrl+Alt+F11 yet.")
     }
@@ -377,7 +377,7 @@ test "only what may go on without anybody ends by itself, and then with its last
         ("tapped elsewhere", false, [], .None, .Some(100), true, .None)
     ]
     for (name, gnome, again, off, up, stops, instead) in cases {
-        provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.os.Libc, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, http.LiteralLookup, tls.Disabled, FakePortal.Script, std.tasks.PoolTasks, OverlaySys, TraySys, ScreenSys, AppSys, LiveSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), Room.Of(Scene { said: [] }) } {
+        provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.os.Libc, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, http.LiteralLookup, tls.Disabled, FakePortal.Script, std.tasks.PoolTasks, Stage.Empty, LiveSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), Room.Of(Scene { said: [] }) } {
             std.sys.Fs.make_dir_all("/d")?
             let settings = Settings.parse("{$STT, $QUIET, \"capture_limits\": {\"idle\": 10, \"max\": 60}}", "/d")?
             let file = SettingsFile { path: "/d/desktop.json", data: "/d", clips: "/d" }
@@ -425,7 +425,7 @@ test "only what may go on without anybody ends by itself, and then with its last
 
 test "a recording that the desktop only copies is no failed paste" {
     for (files, note) in [(0i32, "Paste requested"), (1, "Not pasted"), (COPIES_ONLY, "Audio copied")] {
-        provide { std.sys.Host, std.os.Libc, FakePortal.Script, OverlaySys, TraySys, ScreenSys, LiveSys, Control.Live, Recording.Off, Room.Of(Scene { said: [], files }) } {
+        provide { std.sys.Host, std.os.Libc, FakePortal.Script, Stage.Empty, LiveSys, Control.Live, Recording.Off, Room.Of(Scene { said: [], files }) } {
             let dir = std.r#test.TempDir.with_prefix("blood-clips")?
             defer { std.r#test.TempDir.close(move dir) ?? () }
             let settings = Settings.parse("{$QUIET}", "/d")?

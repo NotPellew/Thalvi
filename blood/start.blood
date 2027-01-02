@@ -5,15 +5,30 @@ namespace thalvi
 /// Also the packages' version: the scripts in `package/` read it from here.
 pub const VERSION: str = "0.1.0"
 
-pub extern service StartSys {
-    /// Nonzero when a terminal or another program gets what this one prints. Without one, printing goes nowhere from now on.
+/// As the system does it. Tests stand in for `StartSys` instead.
+pub extern service SystemStart {
     fn start_output() -> i32 = "thalvi_start_output"
-    /// Shows a message on the desktop, unless `start_output` found someone who reads what is printed.
     fn start_alert(text: [u8]) = "thalvi_start_alert"
-    /// The same for news while the app goes on, without waiting for the user.
     fn start_notice(title: [u8], text: [u8]) = "thalvi_start_notice"
-    /// Has the other processes of this installation quit; nonzero when one is still there after ten seconds.
     fn start_quit() -> i32 = "thalvi_start_quit"
+}
+
+pub layer StartSys.Live: StartSys needs { SystemStart } {
+    fn start_output() -> i32 { SystemStart.start_output() }
+    fn start_alert(text: [u8]) { SystemStart.start_alert(text) }
+    fn start_notice(title: [u8], text: [u8]) { SystemStart.start_notice(title, text) }
+    fn start_quit() -> i32 { SystemStart.start_quit() }
+}
+
+pub service StartSys {
+    /// Nonzero when a terminal or another program gets what this one prints. Without one, printing goes nowhere from now on.
+    fn start_output() -> i32;
+    /// Shows a message on the desktop, unless `start_output` found someone who reads what is printed.
+    fn start_alert(text: [u8]);
+    /// The same for news while the app goes on, without waiting for the user.
+    fn start_notice(title: [u8], text: [u8]);
+    /// Has the other processes of this installation quit; nonzero when one is still there after ten seconds.
+    fn start_quit() -> i32;
 }
 
 /// Does what `args` ask for and returns the exit status, or `.None` when they ask for something else.

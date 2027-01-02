@@ -1,11 +1,22 @@
 /// The screen lock: nothing is heard, pasted or started behind it, and what it stopped is told after the unlock.
 namespace thalvi
 
-pub extern service ScreenSys {
-    /// Has a thread follow the lock. What it knew last stays when the desktop stops telling.
+/// As the system does it. Tests stand in for `ScreenSys` instead.
+pub extern service SystemScreen {
     fn screen_watch() = "thalvi_screen_watch"
-    /// How often the screen was locked and unlocked so far: odd while it is locked.
     fn screen_changes() -> u32 = "thalvi_screen_changes"
+}
+
+pub layer ScreenSys.Live: ScreenSys needs { SystemScreen } {
+    fn screen_watch() { SystemScreen.screen_watch() }
+    fn screen_changes() -> u32 { SystemScreen.screen_changes() }
+}
+
+pub service ScreenSys {
+    /// Has a thread follow the lock. What it knew last stays when the desktop stops telling.
+    fn screen_watch();
+    /// How often the screen was locked and unlocked so far: odd while it is locked.
+    fn screen_changes() -> u32;
 }
 
 pub fn is_locked() -> bool needs { ScreenSys } { ScreenSys.screen_changes() % 2 == 1 }

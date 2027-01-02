@@ -102,7 +102,7 @@ test "the last words are there as soon as the server says so, and otherwise afte
         LastWords { name: "it hangs up between two phrases", tells: true, says: [(20, one.clone())], then: .HangUp, result: "broken after: One.", ms: (20, 250) }
         LastWords { name: "the user cancels meanwhile", tells: true, says: [(20, one)], then: .UserCancels, result: "cancelled", ms: (20, 250) }
     ]
-    provide { std.sys.Host, http.LiteralLookup, tls.Disabled, SystemKeys, KeySys.Live, OverlaySys, TraySys, ScreenSys, Control.Live, Recording.Off, std.tasks.PoolTasks } {
+    provide { std.sys.Host, http.LiteralLookup, tls.Disabled, Stage.Keys, Stage.Empty, Control.Live, Recording.Off, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("blood-session")?
         defer { std.r#test.TempDir.close(move dir) ?? () }
         let speech = LocalSpeech.new()
