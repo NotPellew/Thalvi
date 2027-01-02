@@ -640,8 +640,8 @@ fn shadow(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::overlay::capturing;
     use crate::overlay::pixels::{pixel, point};
+    use crate::overlay::tests::capturing;
     use thalvi_desktop::{config::Look, theme::Style};
 
     fn dark() -> Theme {

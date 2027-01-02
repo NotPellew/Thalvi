@@ -813,8 +813,8 @@ mod tests {
     use thalvi_desktop::host::OverlayFrame;
 
     use super::*;
-    use crate::overlay::capturing;
     use crate::overlay::pixels::{pixel, point};
+    use crate::overlay::tests::capturing;
     use thalvi_desktop::{config::Look, theme::Style};
 
     fn built_in(finish: Finish) -> Theme {

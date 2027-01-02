@@ -11,7 +11,8 @@ use super::neon::Neon;
 use super::paint::{Canvas, Text};
 use super::painter::Painter;
 use super::view::{HEIGHT, View, WIDTH};
-use super::{Fake, Message, Overlaying, capturing, view};
+use super::{Message, Overlaying, view};
+use crate::overlay::tests::{Fake, capturing};
 use crate::status::Status;
 
 fn recording() -> Status {

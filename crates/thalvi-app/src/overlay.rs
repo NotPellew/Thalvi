@@ -11,8 +11,6 @@ mod pixels;
 mod view;
 mod wave;
 
-#[cfg(test)]
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -693,75 +691,7 @@ impl Overlaying {
 }
 
 #[cfg(test)]
-/// Records what the overlay's thread asked of it.
-#[derive(Default)]
-struct Fake {
-    calls: Vec<&'static str>,
-    /// Refuses show and present while set.
-    refuse: bool,
-    /// The next present reports the surface gone.
-    vanish: bool,
-    /// Show answers that the compositor has not placed the surface yet.
-    pending: bool,
-    /// The scales `place` answers in turn; 1 once they run out.
-    scales: VecDeque<f32>,
-    /// The width of each frame shown, after how many places.
-    shown: Vec<(usize, u32)>,
-    places: usize,
-}
-
-#[cfg(test)]
-impl Surface for Fake {
-    fn place(&mut self) -> Result<f32, HostError> {
-        self.places += 1;
-        Ok(self.scales.pop_front().unwrap_or(1.0))
-    }
-
-    fn show(&mut self, frame: &OverlayFrame) -> Result<(), HostError> {
-        self.calls.push("show");
-        self.shown.push((self.places, frame.width));
-        if self.pending {
-            return Err(HostError::Unsupported(
-                "the layer surface is not placed yet".to_owned(),
-            ));
-        }
-        if self.refuse {
-            return Err(HostError::Unsupported("The desktop said no.".to_owned()));
-        }
-        Ok(())
-    }
-
-    fn present(&mut self, _: &OverlayFrame) -> Result<(), HostError> {
-        self.calls.push("present");
-        if self.vanish {
-            self.vanish = false;
-            return Err(HostError::Unsupported(
-                "the layer surface closed".to_owned(),
-            ));
-        }
-        if self.refuse {
-            return Err(HostError::Unsupported("The desktop said no.".to_owned()));
-        }
-        Ok(())
-    }
-
-    fn hide(&mut self) {
-        self.calls.push("hide");
-    }
-}
-
-#[cfg(test)]
-fn capturing(committed: &str) -> Status {
-    Status::Capturing {
-        target: None,
-        committed: committed.to_owned(),
-        partial: None,
-        notice: None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::VecDeque;
     use std::time::Duration;
 
@@ -771,6 +701,71 @@ mod tests {
     use crate::test_scratch::Scratch;
 
     use super::*;
+
+    /// Records what the overlay's thread asked of it.
+    #[derive(Default)]
+    pub(super) struct Fake {
+        pub(super) calls: Vec<&'static str>,
+        /// Refuses show and present while set.
+        refuse: bool,
+        /// The next present reports the surface gone.
+        vanish: bool,
+        /// Show answers that the compositor has not placed the surface yet.
+        pending: bool,
+        /// The scales `place` answers in turn; 1 once they run out.
+        scales: VecDeque<f32>,
+        /// The width of each frame shown, after how many places.
+        shown: Vec<(usize, u32)>,
+        places: usize,
+    }
+
+    impl Surface for Fake {
+        fn place(&mut self) -> Result<f32, HostError> {
+            self.places += 1;
+            Ok(self.scales.pop_front().unwrap_or(1.0))
+        }
+
+        fn show(&mut self, frame: &OverlayFrame) -> Result<(), HostError> {
+            self.calls.push("show");
+            self.shown.push((self.places, frame.width));
+            if self.pending {
+                return Err(HostError::Unsupported(
+                    "the layer surface is not placed yet".to_owned(),
+                ));
+            }
+            if self.refuse {
+                return Err(HostError::Unsupported("The desktop said no.".to_owned()));
+            }
+            Ok(())
+        }
+
+        fn present(&mut self, _: &OverlayFrame) -> Result<(), HostError> {
+            self.calls.push("present");
+            if self.vanish {
+                self.vanish = false;
+                return Err(HostError::Unsupported(
+                    "the layer surface closed".to_owned(),
+                ));
+            }
+            if self.refuse {
+                return Err(HostError::Unsupported("The desktop said no.".to_owned()));
+            }
+            Ok(())
+        }
+
+        fn hide(&mut self) {
+            self.calls.push("hide");
+        }
+    }
+
+    pub(super) fn capturing(committed: &str) -> Status {
+        Status::Capturing {
+            target: None,
+            committed: committed.to_owned(),
+            partial: None,
+            notice: None,
+        }
+    }
 
     #[test]
     fn the_surface_shows_once_redraws_what_changed_and_hides_when_told_or_when_its_time_is_up() {

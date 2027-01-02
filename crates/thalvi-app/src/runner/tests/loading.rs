@@ -76,20 +76,10 @@ fn local<S: ModelSource>(source: S) -> LocalRecognizer<S> {
     LocalRecognizer::new(source, "test", "test", Recorder::disabled().metrics())
 }
 
-/// A load that shows the GPU download, waits for `gate`, then shows the CPU download and fails or loads.
+/// Shows the GPU download, waits for `gate`, then fails or loads.
 fn scripted(gate: oneshot::Receiver<()>, fails: bool) -> LocalRecognizer<EachGated> {
-    let (done, next) = oneshot::channel();
-    drop(done);
     local(EachGated(std::sync::Mutex::new(
-        Vec::from([
-            (Step::Fetching(gpu_files()), gate, fails),
-            (
-                Step::Fetching(cpu_files(CatalogSpeech::Unified160ms)),
-                next,
-                false,
-            ),
-        ])
-        .into_iter(),
+        Vec::from([(Step::Fetching(gpu_files()), gate, fails)]).into_iter(),
     )))
 }
 

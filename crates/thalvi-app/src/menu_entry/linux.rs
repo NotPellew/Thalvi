@@ -126,13 +126,9 @@ fn exec_argument(path: &str) -> String {
 mod tests {
     use super::*;
 
-    fn temp(name: &str) -> crate::test_scratch::Scratch {
-        crate::test_scratch::Scratch::new(name)
-    }
-
     #[test]
     fn the_entry_and_icon_are_written_for_the_appimage_and_removed_together() {
-        let dir = temp("write");
+        let dir = crate::test_scratch::Scratch::new("menu-write");
         let system = System {
             appimage: Some("/home/me/My Apps/Thalvi.AppImage".into()),
             data_home: Some(dir.path().to_path_buf()),
@@ -160,7 +156,11 @@ mod tests {
     fn only_an_appimage_gets_an_entry_and_a_packaged_install_says_who_adds_it() {
         let packaged = System {
             appimage: None,
-            data_home: Some(temp("packaged").path().to_path_buf()),
+            data_home: Some(
+                crate::test_scratch::Scratch::new("menu-packaged")
+                    .path()
+                    .to_path_buf(),
+            ),
         };
         assert_eq!(
             packaged.unavailable().map(|unavailable| unavailable.reason),

@@ -1564,7 +1564,7 @@ mod tests {
     fn a_saved_config_stays_readable_by_its_owner_only() {
         use std::os::unix::fs::PermissionsExt;
 
-        let (store, dir) = store("private");
+        let (store, _dir) = store("private");
         let mut settings = settings_json(&store_defaults()).unwrap();
         settings["writing"] = json!({"url": "http://127.0.0.1:8000/v1", "model": "m"});
         settings["stt"] = json!({"entries": [
