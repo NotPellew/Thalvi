@@ -89,7 +89,7 @@ pub enum WritingError {
     Empty,
     #[error("The writing model cut the reply off at its length limit.")]
     CutOff,
-    /// One line, or the text so far, passed [`MAX_STREAMED`].
+    /// One line, or the text so far, passed 1 MiB.
     #[error("The writing model's reply was too long.")]
     TooLong,
 }
@@ -173,7 +173,7 @@ impl Reply {
     /// # Errors
     /// [`WritingError::Unreachable`] when the connection breaks,
     /// [`WritingError::BadResponse`] when a piece is not the chat completions format, or
-    /// [`WritingError::TooLong`] when a line or the whole text passes [`MAX_STREAMED`].
+    /// [`WritingError::TooLong`] when a line or the whole text passes 1 MiB.
     pub async fn next(&mut self) -> Result<Option<Piece>, WritingError> {
         loop {
             if let Some(line) = self.lines.take()? {
