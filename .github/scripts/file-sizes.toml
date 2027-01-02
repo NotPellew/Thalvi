@@ -13,7 +13,7 @@
 "crates/thalvi-app/src/status.rs" = 1304
 "crates/thalvi-desktop/src" = 50
 "crates/thalvi-desktop/src/capture.rs" = 2059
-"crates/thalvi-desktop/src/config.rs" = 2522
+"crates/thalvi-desktop/src/config.rs" = 2407
 "crates/thalvi-desktop/src/cues.rs" = 1101
 "crates/thalvi-desktop/src/delivery.rs" = 1877
 "crates/thalvi-desktop/src/hold.rs" = 2235
@@ -22,6 +22,6 @@
 "crates/thalvi-desktop/src/host/hyprland/hold_binds.rs" = 2164
 "crates/thalvi-desktop/src/metrics.rs" = 1419
 "crates/thalvi-desktop/src/models.rs" = 1365
-"crates/thalvi-desktop/src/transducer.rs" = 2997
+"crates/thalvi-desktop/src/transducer.rs" = 2860
 "crates/thalvi-desktop/src/whisper.rs" = 1239
 "crates/thalvi-desktop/src/whisper/tests.rs" = 2599

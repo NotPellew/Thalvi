@@ -71,11 +71,6 @@ trait Automation: Send + Sync + 'static {
 
 struct NoClient;
 
-/// Whether the bound window still has the keyboard, checked without UI Automation.
-trait Focus: Send + Sync + 'static {
-    fn foreground(&self) -> Option<Hwnd>;
-}
-
 type Reply<T> = SyncSender<T>;
 
 /// What a watch asks the UI Automation thread for. No text crosses into a log or an error.
@@ -463,30 +458,15 @@ impl Drop for UiaElement {
     }
 }
 
-/// The host's window focus, read through the Win32 seam it already uses.
-pub(super) struct WindowFocus<A: Win32>(Arc<A>);
-
-impl<A: Win32> WindowFocus<A> {
-    pub(super) fn new(api: Arc<A>) -> Self {
-        Self(api)
-    }
-}
-
-impl<A: Win32 + 'static> Focus for WindowFocus<A> {
-    fn foreground(&self) -> Option<Hwnd> {
-        self.0.foreground()
-    }
-}
-
 fn arm_with(
     automation: Arc<dyn Automation>,
-    focus: Arc<dyn Focus>,
+    api: Arc<dyn Win32>,
     window: Hwnd,
     app: String,
 ) -> Box<dyn FieldProbe> {
     Box::new(Armed {
         automation,
-        focus,
+        api,
         window,
         app,
     })
@@ -495,7 +475,7 @@ fn arm_with(
 /// A probe armed just before a paste. UI Automation work starts when it is resolved.
 struct Armed {
     automation: Arc<dyn Automation>,
-    focus: Arc<dyn Focus>,
+    api: Arc<dyn Win32>,
     window: Hwnd,
     app: String,
 }
@@ -526,7 +506,7 @@ impl FieldProbe for Armed {
         Ok(Box::new(FieldAt {
             automation: Arc::clone(&self.automation),
             element: focused.element,
-            focus: Arc::clone(&self.focus),
+            api: Arc::clone(&self.api),
             window: self.window,
             protected: focused.protected,
             left: false,
@@ -541,7 +521,7 @@ impl FieldProbe for Armed {
 struct FieldAt {
     automation: Arc<dyn Automation>,
     element: Box<dyn Element>,
-    focus: Arc<dyn Focus>,
+    api: Arc<dyn Win32>,
     window: Hwnd,
     protected: bool,
     left: bool,
@@ -552,7 +532,7 @@ impl Field for FieldAt {
         if self.left {
             return Err(FieldEnd::FocusLeft);
         }
-        self.left = self.focus.foreground() != Some(self.window);
+        self.left = self.api.foreground() != Some(self.window);
         if !self.automation.alive(self.window) {
             return Err(FieldEnd::Closed);
         }
@@ -568,16 +548,13 @@ impl Field for FieldAt {
 }
 
 /// Arms a watch of the focused field in `window`, without touching UI Automation on the caller.
-pub(super) fn probe<A: Win32 + 'static>(
-    api: Arc<A>,
-    window: Hwnd,
-    app: String,
-) -> Box<dyn FieldProbe> {
-    arm_with(Arc::new(Uia), Arc::new(WindowFocus::new(api)), window, app)
+pub(super) fn probe(api: Arc<dyn Win32>, window: Hwnd, app: String) -> Box<dyn FieldProbe> {
+    arm_with(Arc::new(Uia), api, window, app)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::Fake as Desktop;
     use super::*;
     use crate::learn::{Spans, Suggestion, suggestions};
 
@@ -723,21 +700,6 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct FakeFocus(Mutex<Option<Hwnd>>);
-
-    impl FakeFocus {
-        fn set(&self, foreground: Option<Hwnd>) {
-            *self.0.lock().expect("no poison") = foreground;
-        }
-    }
-
-    impl Focus for FakeFocus {
-        fn foreground(&self) -> Option<Hwnd> {
-            *self.0.lock().expect("no poison")
-        }
-    }
-
     struct Row {
         name: &'static str,
         available: bool,
@@ -770,10 +732,15 @@ mod tests {
             state.available = row.available;
             state.alive = row.alive;
         }
-        let focus = Arc::new(FakeFocus::default());
-        focus.set(row.foreground);
+        let desktop = Arc::new(Desktop::desktop());
+        desktop.with(|state| state.foreground = row.foreground);
         let automation: Arc<dyn Automation> = fake.clone();
-        let probe = arm_with(automation, focus.clone(), TARGET, "notepad.exe".to_owned());
+        let probe = arm_with(
+            automation,
+            desktop.clone(),
+            TARGET,
+            "notepad.exe".to_owned(),
+        );
         let resolved = match (probe.field(pasted), row.limit) {
             (Ok(field), None) => Some(field),
             (Err(actual), Some(want)) => {
@@ -795,7 +762,7 @@ mod tests {
                 .iter()
                 .map(|_| {
                     let read = field.text();
-                    focus.set(Some(TARGET));
+                    desktop.with(|state| state.foreground = Some(TARGET));
                     read
                 })
                 .collect::<Vec<_>>();

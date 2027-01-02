@@ -169,25 +169,12 @@ fn default_head(head: CatalogHead) -> HeadConfig {
 
 /// Dictation wake configuration.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[serde(try_from = "RawWakeConfig")]
+#[serde(default, deny_unknown_fields)]
 pub struct WakeConfig {
     capture: HeadConfig,
     /// Whether the wake word starts a capture; the file keeps it only when it is off.
     #[serde(skip_serializing_if = "is_on")]
     enabled: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawWakeConfig {
-    #[serde(default = "default_capture")]
-    capture: HeadConfig,
-    #[serde(default = "default_enabled")]
-    enabled: bool,
-}
-
-fn default_enabled() -> bool {
-    true
 }
 
 #[expect(
@@ -196,10 +183,6 @@ fn default_enabled() -> bool {
 )]
 fn is_on(enabled: &bool) -> bool {
     *enabled
-}
-
-fn default_capture() -> HeadConfig {
-    default_head(CatalogHead::HeyThalvi)
 }
 
 impl WakeConfig {
@@ -220,18 +203,10 @@ impl WakeConfig {
     }
 }
 
-impl TryFrom<RawWakeConfig> for WakeConfig {
-    type Error = ConfigError;
-
-    fn try_from(raw: RawWakeConfig) -> Result<Self, ConfigError> {
-        Ok(Self::new(raw.capture).with_enabled(raw.enabled))
-    }
-}
-
 impl Default for WakeConfig {
     fn default() -> Self {
         Self {
-            capture: default_capture(),
+            capture: default_head(CatalogHead::HeyThalvi),
             enabled: true,
         }
     }

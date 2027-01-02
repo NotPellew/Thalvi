@@ -593,7 +593,7 @@ impl<A: Win32> Host for Windows<A> {
             Target::Window {
                 window, identity, ..
             } => Ok(field::probe(
-                Arc::clone(&self.api),
+                self.api.clone(),
                 *window,
                 identity.executable.clone(),
             )),

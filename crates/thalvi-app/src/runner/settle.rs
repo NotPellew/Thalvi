@@ -448,7 +448,7 @@ impl<H: Host + 'static> Settling<'_, H> {
                     return;
                 }
             };
-            let learned = watch(Ok(field), &pasted, &known, enabled, cancel_rx, &metrics).await;
+            let learned = watch(field, &pasted, &known, enabled, cancel_rx, &metrics).await;
             if let Some(corrected) = learned.corrected.clone() {
                 if let Some(entry) = entry
                     && let Ok(Some(id)) = entry.await
