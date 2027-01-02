@@ -245,7 +245,8 @@ priv fn Desk.hold(mut d: Desk, places: ModelPlaces, settings: LocalSettings, fir
                     events.push(if last { .Final(text.clone()) } else { .Partial(text.clone()) })
                 }
                 let stopped = !(read is .Words { .. }) && (!d.waiting.is_empty() || d.orders.len() > 0 || d.orders.is_closed())
-                if !stopped || !last { d.tell(session, if last { .Ended { frames: 0, events } } else { .Heard { frames: 0, events } }) }
+                // Each has its end, also one that was stopped: the session counts them.
+                d.tell(session, if last { .Ended { frames: 0, events } } else { .Heard { frames: 0, events } })
                 if stopped {
                     let .Some(newer) = d.next() else { return .None }
                     if newer is .Begin { .. } || newer is .Load(_) || newer is .Unload { return .Some(move newer) }
@@ -466,9 +467,10 @@ pub fn LocalSession.write(mut s: LocalSession, pcm: [i16]) {
     let _ = s.speech.orders.try_send(.Whole { pcm: pcm.to_vec(), last: true })
 }
 
-/// Has what there is of it read, for the words to show, when enough has come since the last time and the model is free.
+/// Has what there is of it read, for the words to show, when enough has come since the last time and the model is free. It would stop
+/// the reading whose words count.
 pub fn LocalSession.preview(mut s: LocalSession, pcm: [i16]) {
-    if !s.previews || s.reading || s.is_loading() || pcm.len() < PREVIEW_LEAST || pcm.len() < s.read + PREVIEW_STEP { return }
+    if !s.previews || s.reading || s.ends > 0 || s.is_loading() || pcm.len() < PREVIEW_LEAST || pcm.len() < s.read + PREVIEW_STEP { return }
     s.reading = true
     s.read = pcm.len()
     let _ = s.speech.orders.try_send(.Whole { pcm: pcm.to_vec(), last: false })

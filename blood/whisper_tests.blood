@@ -170,7 +170,7 @@ test "a dictation is read while it lasts and as a whole, and nothing waits for a
             let last = whole(r#"{"text": "Guten Morgen, Anna."}"#)
             let refused = "HTTP/1.1 500 No\r\nContent-Length: 0\r\n\r\n"
             // The warm-up after each start takes one.
-            FakeWhisper.change(Play { answers: [WARMED, first, last.clone(), "", last.clone(), "", WARMED, refused, WARMED, last] })
+            FakeWhisper.change(Play { answers: [WARMED, first, last.clone(), "", last.clone(), "", last.clone(), "", WARMED, refused, WARMED, last] })
             let speech = LocalSpeech.new()
             defer LocalSpeech.release(move speech)
             let settings = LocalSettings { model: .WhisperTurbo { on: .Vulkan }, phrases: ["Anna"] }
@@ -208,9 +208,16 @@ test "a dictation is read while it lasts and as a whole, and nothing waits for a
                     s.write(second)
                     std.test.assert_eq("end", until(mut s, mut t) { s => s.is_done() }, "")
                     assert t.text() == "Guten Morgen, Anna." && FakeWhisper.now().starts.len() == 1
-                    // The user cancels while the last one hangs.
+                    // The user goes on while the last one hangs: nothing is read for show in its place, but all of it anew.
                     s.write(second)
                     assert requested(6)
+                    s.preview(Vec.filled(64_000, 9i16))
+                    s.write(second)
+                    std.test.assert_eq("went on", until(mut s, mut t) { s => s.is_done() }, "")
+                    assert requested(7)
+                    // The user cancels while the last one hangs.
+                    s.write(second)
+                    assert requested(8)
                 }
                 {
                     let s = LocalSession.open(speech, settings)
