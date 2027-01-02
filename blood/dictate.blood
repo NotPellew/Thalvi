@@ -990,7 +990,8 @@ priv fn record_clip(settings: Settings, start: Start, key: KeyEvent, file: Setti
         else if lost { "The microphone failed. The recording so far is on the clipboard." }
         else if down { "Stopped after ${limit / 1_000} seconds. The recording is on the clipboard." }
         else if result == 0 { "Paste requested · Check the app" }
-        else if wanted { "Not pasted · Ctrl+V to attach within 5 min" }
+        // GNOME never lets it be pasted.
+        else if wanted && result != 2 { "Not pasted · Ctrl+V to attach within 5 min" }
         else { "Audio copied · Ctrl+V to attach within 5 min" }
     let worked = result >= 0 && !down
     settings.cues.play(if worked { .Accepted } else { .Error })

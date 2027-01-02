@@ -170,15 +170,9 @@ int32_t hyprland_window_paste(uint64_t window, const char *text, size_t length) 
 
 // The same with the file at `path`, which stays on the clipboard either way.
 int32_t hyprland_window_paste_file(uint64_t window, const char *path, size_t length) {
-    static const char PLAIN[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~/";
-    char uri[3 * PATH_MAX + 16] = "file://";
-    size_t used = strlen(uri);
-    if (length == 0 || length >= PATH_MAX || path[0] != '/') return -EINVAL;
-    for (size_t i = 0; i < length; i++) {
-        if (path[i] && strchr(PLAIN, path[i])) uri[used++] = path[i];
-        else used += (size_t)sprintf(uri + used, "%%%02X", (unsigned char)path[i]);
-    }
-    used += (size_t)sprintf(uri + used, "\r\n");
+    char uri[FILE_URI];
+    size_t used = file_uri(path, length, uri);
+    if (used == 0) return -EINVAL;
     if (!clipboard_take_file(uri, used)) return -EIO;
     return press_paste(window) ? PASTED : COPIED;
 }

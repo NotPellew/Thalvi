@@ -307,9 +307,12 @@ int32_t gnome_window_enter(uint64_t window) {
     return NOT_PASTED;
 }
 
-// Only the recording key asks for this, and there are no keys.
-int32_t gnome_window_paste_file(uint64_t, const char *, size_t) {
-    return -ENOTSUP;
+// Nobody can tell whether the app in front is one that gets recordings only as a copy, so this never presses the paste keys.
+int32_t gnome_window_paste_file(uint64_t, const char *path, size_t length) {
+    char uri[FILE_URI];
+    size_t used = file_uri(path, length, uri);
+    if (used == 0) return -EINVAL;
+    return clipboard_take_file(uri, used) ? COPIES_ONLY : -EIO;
 }
 
 uint64_t gnome_window_name(uint64_t, char *, size_t) {
