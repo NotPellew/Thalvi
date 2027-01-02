@@ -40,7 +40,8 @@ pub fn Endings.from_settings(json: str) -> Endings fails { std.json.Bad } {
             let action = actions.get_cloned_str(phrase) ?? ""
             let ending = if action == "paste" { Ending.Paste } else if action == "write" { Ending.Write } else if action == "scratch" { Ending.Scratch }
                 else if action == "cancel" { Ending.Cancel } else if action == "submit" { Ending.Submit }
-                else if action == "task" { Ending.Task } else { continue }
+                else if action == "task" { Ending.Task } else { fail bad_setting(phrase, "paste, write, submit, task, scratch or cancel") }
+            if plain(phrase).is_empty() { fail bad_setting("endings", "phrases with a word in them") }
             phrases.push((phrase.clone(), ending))
         }
         // Settings saved before this ending existed get its phrase, if that is free.
@@ -55,15 +56,32 @@ pub fn Endings.from_settings(json: str) -> Endings fails { std.json.Bad } {
     }
     let endings = Endings { phrases, pause_ms: 700, submit_ms: 2_500, task_ms: 2_500, idle_ms: 60_000, max_ms: 300_000 }
     if settings.opt_field("ending_pause")? is .Some(pauses) {
-        endings.pause_ms = (pauses.f64_or("paste", 0.7)? * 1_000.0).to_u64()
-        endings.submit_ms = (pauses.f64_or("submit", 2.5)? * 1_000.0).to_u64()
-        endings.task_ms = (pauses.f64_or("task", 2.5)? * 1_000.0).to_u64()
+        endings.pause_ms = pause_of(pauses, "paste", 0.7)?
+        endings.submit_ms = pause_of(pauses, "submit", 2.5)?
+        endings.task_ms = pause_of(pauses, "task", 2.5)?
     }
     if settings.opt_field("capture_limits")? is .Some(limits) {
-        endings.idle_ms = limits.u64_or("idle", 60)? * 1_000
-        endings.max_ms = limits.u64_or("max", 300)? * 1_000
+        let (idle, max) = (limits.u64_or("idle", 60)?, limits.u64_or("max", 300)?)
+        if idle < 10 || idle > 600 { fail bad_setting("idle", "a whole number of seconds from 10 to 600") }
+        if max < 60 || max > 3_600 { fail bad_setting("max", "a whole number of seconds from 60 to 3600") }
+        endings.idle_ms = idle * 1_000
+        endings.max_ms = max * 1_000
     }
     endings
+}
+
+/// Whether every ending has a phrase, which Thalvi asks of its settings.
+pub fn Endings.is_complete(e: Endings) -> bool {
+    for wanted in [Ending.Paste, Ending.Write, Ending.Submit, Ending.Task, Ending.Scratch, Ending.Cancel] {
+        if !e.phrases.any({ known => known.1 == wanted }) { return false }
+    }
+    true
+}
+
+priv fn pause_of(pauses: std.json.Cursor, name: str, otherwise: f64) -> u64 fails { std.json.Bad } {
+    let seconds = pauses.f64_or(name, otherwise)?
+    if !(seconds >= 0.0 && seconds <= 5.0) { fail bad_setting(name, "a number of seconds from 0 to 5") }
+    (seconds * 1_000.0).to_u64()
 }
 
 /// The quiet `ending` waits for.
@@ -160,17 +178,32 @@ priv fn is_separator(b: u8) -> bool {
 pub struct Quiet {
     priv framer: Framer
     priv voice: Voice
-    priv parts: u64 = 0
+    /// The samples since the last speech, and those of them it listened to without a break.
+    priv silent: u64 = 0
+    priv listened: u64 = 0
 }
 
 pub fn Quiet.new(rate: u32) -> Quiet { Quiet { framer: Framer.new(rate, SAMPLE_RATE), voice: Voice.new() } }
 
-pub fn Quiet.hear(mut q: Quiet, samples: [f32]) {
+/// Returns what it judged of it by now, at `SAMPLE_RATE`.
+pub fn Quiet.hear(mut q: Quiet, samples: [f32]) -> Vec<i16> {
     let pcm: Vec<i16> = []
     q.framer.push(samples) { frame => for s in frame { pcm.push(s) } }
     for i in 0..pcm.len() / VOICE_PART {
-        q.parts = if q.voice.hears(pcm[i * VOICE_PART..(i + 1) * VOICE_PART]) { 0 } else { q.parts + 1 }
+        if q.voice.hears(pcm[i * VOICE_PART..(i + 1) * VOICE_PART]) { q.silent = 0; q.listened = 0 } else { q.silent += VOICE_PART; q.listened += VOICE_PART }
     }
+    pcm
 }
 
-pub fn Quiet.ms(q: Quiet) -> u64 { q.parts * 20 }
+/// Lets `count` samples at `SAMPLE_RATE` pass as silent. The detector must not get zeros for them: it would take them for the
+/// room, and the room's own noise for speech.
+pub fn Quiet.skip(mut q: Quiet, count: u64) {
+    if count == 0 { return }
+    q.silent += count
+    q.listened = 0
+}
+
+pub fn Quiet.ms(q: Quiet) -> u64 { q.silent * 1_000 / SAMPLE_RATE.to_u64() }
+
+/// The same since it last had to skip something.
+pub fn Quiet.listened_ms(q: Quiet) -> u64 { q.listened * 1_000 / SAMPLE_RATE.to_u64() }

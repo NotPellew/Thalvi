@@ -51,12 +51,19 @@ priv fn FakeChat.body(f: FakeChat) -> Option<str> {
     } catch { _ => .None }
 }
 
-priv fn FakeChat.accept(mut f: FakeChat) needs { std.sys.Net } fails { std.sys.IoError } {
+/// Whether all of the request is here: a whole JSON body, or a form with its last line.
+pub fn FakeChat.has_request(f: FakeChat) -> bool {
+    let end = "--\r\n"
+    let bytes = f.request.view_of()
+    f.body() is .Some(_) || (bytes.len() > 4 && std.text.from_utf8_lossy(bytes[bytes.len() - end.len()..bytes.len()]) == end)
+}
+
+pub fn FakeChat.accept(mut f: FakeChat) needs { std.sys.Net } fails { std.sys.IoError } {
     let fd = std.sys.Net.accept_nonblocking(f.listener)?
     f.client.push_linear(move fd)
 }
 
-priv fn FakeChat.hang_up(mut f: FakeChat) needs { std.sys.Net } fails { std.NotFound } {
+pub fn FakeChat.hang_up(mut f: FakeChat) needs { std.sys.Net } fails { std.NotFound } {
     let fd = f.client.pop_linear()?
     std.sys.Net.close_quiet(move fd)
 }
@@ -69,10 +76,17 @@ pub fn FakeChat.turn(mut f: FakeChat, progress: Progress) -> bool needs { std.sy
     if f.turns > 1_000 { return false }
     if f.client.len_linear() == 0 {
         try { f.accept()? } catch { _ => () }
-    } else if f.body() is .None {
+    } else if !f.has_request() {
         for fd in f.client { let _ = std.sys.Net.recv_upto(fd, mut f.request, 65_536) ?? 0 }
     } else if f.sent < f.script.len() {
         let (wait, piece) = f.script[f.sent].clone()
+        // Then another request comes, on a connection of its own.
+        if piece.is_empty() {
+            f.hang_up() ?? ()
+            f.request = std.bytes.Bytes.new()
+            f.sent += 1
+            return true
+        }
         std.sys.Clock.Test.advance(std.time.millis(wait.to_i64()))
         for fd in f.client { std.sys.Net.send(fd, piece) ?? () }
         f.sent += 1
@@ -85,6 +99,8 @@ pub fn FakeChat.turn(mut f: FakeChat, progress: Progress) -> bool needs { std.sy
 priv const STREAM_HEAD: str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
 priv const END_MARK: str = "data: [DONE]\n\n"
 
+priv fn moved(status: str, location: str) -> str { "HTTP/1.1 $status Moved\r\nLocation: $location\r\nContent-Length: 0\r\n\r\n" }
+
 priv fn delta(fields: str) -> str { "data: {\"choices\":[{\"delta\":{$fields}}]}\n\n" }
 priv fn says(text: str) -> str { delta("\"content\":\"$text\"") }
 
@@ -96,6 +112,9 @@ priv fn writer(port: u16, more: str) -> Writer fails { std.json.Bad, WritingRefu
 }
 
 test "a writing call gives the whole text or says why there is none" {
+    let around: Vec<(u64, str)> = []
+    for _ in 0..REDIRECTS { around.push((0, moved("307", "/v1"))); around.push((0, "")) }
+    around.push((0, moved("307", "/v1")))
     // What it is, the pieces and the milliseconds before each, what follows them, the result, and the time it took.
     let cases: Vec<(str, Vec<(u64, str)>, After, Result<str, WritingError>, u64)> = [
         ("whole", [(0, "$STREAM_HEAD${says("Hi")}$END_MARK")], .Stay, .Ok("Hi"), 0),
@@ -106,7 +125,11 @@ test "a writing call gives the whole text or says why there is none" {
         ("usage", [(0, "$STREAM_HEAD${says("Hi")}data: {\"choices\":[],\"usage\":{}}\n\n$END_MARK")], .Stay, .Ok("Hi"), 0),
         ("both kinds of thinking", [(0, STREAM_HEAD), (0, delta("\"reasoning_content\":\"hm\"")), (0, delta("\"reasoning\":\"hm\",\"content\":null")), (0, says("Hi")), (0, END_MARK)], .Stay, .Ok("Hi"), 0),
         ("error status", [(0, "HTTP/1.1 500 Oops\r\nContent-Length: 0\r\n\r\n")], .Stay, .Err(.Status(500)), 0),
-        ("redirect", [(0, "HTTP/1.1 307 Moved\r\nLocation: /v2\r\nContent-Length: 0\r\n\r\n")], .Stay, .Err(.Status(307)), 0),
+        ("moved on the same server", [(0, moved("307", "/v2")), (0, ""), (0, moved("308", "v3")), (0, ""), (0, "$STREAM_HEAD${says("Hi")}$END_MARK")], .Stay, .Ok("Hi"), 0),
+        ("moved to another one", [(0, moved("308", "http://127.0.0.1:9/v1"))], .Stay, .Err(.Status(308)), 0),
+        ("moved to where no words are wanted", [(0, moved("302", "/v2"))], .Stay, .Err(.Status(302)), 0),
+        ("moved again and again", around, .Stay, .Err(.Status(307)), 0),
+        ("kept open", [(0, "${STREAM_HEAD}data:\n\n${says("Hi")}data: \n\n$END_MARK")], .Stay, .Ok("Hi"), 0),
         ("broken JSON", [(0, "$STREAM_HEAD${says("Hi")}data: {\"choices\":[\n\n")], .Stay, .Err(.BadResponse), 0),
         ("an error in the stream", [(0, "${STREAM_HEAD}data: {\"error\":{\"message\":\"overloaded\"}}\n\n")], .Stay, .Err(.BadResponse), 0),
         ("cut off", [(0, "$STREAM_HEAD${says("Hi")}data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n$END_MARK")], .Stay, .Err(.CutOff), 0),
@@ -146,16 +169,19 @@ test "a server that is not there cannot be reached" {
 
 test "the request holds the prompt, the words and the key, and nothing a strict server refuses" {
     let cases = [
-        ("I'm \"late\"\nZoë", "", WRITING_PROMPT, false),
-        ("hello", ", \"api_key\": \"k-1\", \"prompt\": \" Be brief. \"", "Be brief.", true),
+        ("I'm \"late\"\nZoë", "", WRITING_PROMPT, false, ""),
+        ("hello", ", \"api_key\": \"k-1\", \"prompt\": \" Be brief. \"", "Be brief.", true, ""),
+        ("hello", ", \"api_key\": \"k-1\"", WRITING_PROMPT, true, "/v2/chat?a=b"),
     ]
-    for (words, more, system, keyed) in cases {
+    for (words, more, system, keyed, location) in cases {
         provide { FakeNetwork } {
-            let server = FakeChat.new([(0, "$STREAM_HEAD${says("Hi")}$END_MARK")], .Stay)?
+            let script: Vec<(u64, str)> = if location.is_empty() { [] } else { [(0, moved("308", location)), (0, "")] }
+            script.push((0, "$STREAM_HEAD${says("Hi")}$END_MARK"))
+            let server = FakeChat.new(script, .Stay)?
             defer FakeChat.close(move server)
             let _ = writer(std.sys.Net.local_port(server.listener)?, more)?.write(words, .None) { p => server.turn(p) }?
             let request = server.request.to_str()?
-            assert request.starts_with("POST /v1/chat/completions HTTP/1.1\r\n")
+            assert request.starts_with("POST ${if location.is_empty() { "/v1/chat/completions" } else { location }} HTTP/1.1\r\n")
             assert request.contains("\r\nAccept: text/event-stream\r\n") && request.contains("application/json\r\n")
             assert request.contains("\r\nAuthorization: Bearer k-1\r\n") == keyed && request.contains("Authorization") == keyed
             let .Some(body) = server.body() else { fail std.NotFound {} }
@@ -295,4 +321,21 @@ test "without a server there is no writer, and a saved one is not used in place 
         assert w.clean("hello", 0) { p => server.turn(p) } is .AsSaid { .. }
         assert server.turns == 0
     }
+}
+
+test "a request moves only on the same server, and never away from https" {
+    let cases = [
+        ("http://nas:8000/v1/a", "/b?c=d", "http://nas:8000/b?c=d")
+        ("https://nas/v1/a", "https://NAS:443/v1/a/", "https://nas/v1/a/")
+        ("http://nas/v1/a", "https://nas/v1/a", "https://nas/v1/a")
+        ("http://nas:80/v1/a", "https://nas/v1/a", "https://nas/v1/a")
+        ("http://nas:8000/v1/a", "https://nas:8000/v1/a", "https://nas:8000/v1/a")
+        ("https://nas/v1/a", "http://nas/v1/a", "")
+        ("http://nas:8000/v1/a", "http://nas:9000/v1/a", "")
+        ("http://nas:8000/v1/a", "https://nas/v1/a", "")
+        ("http://nas/v1/a", "https://nas:8443/v1/a", "")
+        ("https://api.example/v1/a", "https://example/v1/a", "")
+        ("http://localhost:8000/a", "http://127.0.0.1:8000/a", "")
+    ]
+    for (from, to, expected) in cases { std.test.assert_eq("$from to $to", moved_to(from, 308, to) ?? "", expected) }
 }

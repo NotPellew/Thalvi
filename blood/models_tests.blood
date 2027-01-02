@@ -61,6 +61,25 @@ test "one damaged transfer is tried again" {
     }
 }
 
+test "a packed file is unpacked, and refused when it is another" {
+    let gz = std.compress.gzip.compress(std.bytes.of_str(BODY))
+    for (unpacked, says) in [(BODY.len(), ""), (BODY.len() - 1, "could not be unpacked"), (BODY.len() + 1, "could not be unpacked")] {
+        provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty().with_default_reply(.Ok { status: 200, body: gz.clone() })) } {
+            let file = ModelFile { kind: .Speech, name: "m.bin", url: "https://models.example/m.bin.gz", size: gz.len(), sha256: hex(std.crypto.sha256(gz)), unpacked: .Some(Contents { size: unpacked, sha256: hex(std.crypto.sha256(BODY)) }) }
+            let why = try { fetch_models([file.clone()], "/data") { _ => () }?; "" } catch { e => e.message() }
+            assert why.contains(says) && why.is_empty() == says.is_empty()
+            assert models_ready([file.clone()], "/data") == says.is_empty()
+            assert std.sys.Fs.list("/data/models")?.len() == (if says.is_empty() { 1 } else { 0 })
+            if !says.is_empty() { continue }
+            // A file of the right size with other contents only goes once the model has failed to load.
+            assert remove_damaged([file.clone()], "/data").is_empty()
+            std.sys.Fs.write(file.path("/data"), std.bytes.of_str("?".repeat(BODY.len())))?
+            assert models_ready([file.clone()], "/data")
+            assert remove_damaged([file.clone()], "/data") == ["m.bin"] && !models_ready([file], "/data")
+        }
+    }
+}
+
 test "a stored file of the wrong size is replaced, or removed when that fails" {
     provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty().with_default_reply(served(BODY))) } {
         std.sys.Fs.make_dir_all("/data/models")?
@@ -72,6 +91,24 @@ test "a stored file of the wrong size is replaced, or removed when that fails" {
         let .Some(e) = failure_of() else { assert false; return }
         assert e.message().starts_with("The stored wake model m.onnx was damaged, so it was removed.")
         assert !std.sys.Fs.exists("/data/models/m.onnx")?
+    }
+}
+
+test "what a killed download left is removed, but not what a program that runs still writes" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("blood-models")?
+        defer std.r#test.TempDir.close(move dir)?
+        let models = models_folder(dir.path())
+        std.sys.Fs.make_dir_all(std.path.join(models, "runtimes"))?
+        // No system gives a process this number.
+        let gone = ".m.onnx.blood-tmp-2147483643-1"
+        for name in [gone.clone(), "runtimes/$gone", "m.onnx"] { std.sys.Fs.write(std.path.join(models, name), std.bytes.of_str("x"))? }
+        let busy = std.sys.AtomicFile.create(sample().path(dir.path()), 0o666)?
+        defer std.sys.AtomicFile.abort(move busy)
+        sweep_unfinished(models)
+        let names: Vec<str> = []
+        for entry in std.sys.Fs.list(models)? { names.push(entry.name.clone()) }
+        assert names.len() == 3 && !names.contains(gone) && names.contains("m.onnx") && std.sys.Fs.list(std.path.join(models, "runtimes"))?.is_empty()
     }
 }
 

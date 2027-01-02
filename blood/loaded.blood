@@ -1,0 +1,116 @@
+/// The model that `recognize` holds, of either kind, and a dictation it hears.
+namespace thalvi
+
+pub linear enum LoadedModel {
+    Nemo(Transducer)
+    Tiny(TinyModel)
+    Whisper(WhisperModel)
+}
+
+/// Where the models and what runs them are.
+pub struct ModelPlaces {
+    /// Thalvi's data folder.
+    pub data: str
+    /// The folder of ONNX Runtime.
+    pub runtime: str
+    /// The library of TinyASR.
+    pub tiny: str
+}
+
+pub fn ModelPlaces.here(data: str) -> ModelPlaces needs { std.sys.Process } {
+    ModelPlaces { data: data.clone(), runtime: speech_runtime(data), tiny: tiny_library(std.sys.Process.self_path() ?? "") }
+}
+
+/// The part for the kind of model that hears it is there.
+pub struct Dictation {
+    priv nemo: Option<Recognition> = .None
+    priv tiny: Option<TinyHearing> = .None
+    priv whisper: Option<WhisperHearing> = .None
+}
+
+/// What a model needs of the computer.
+pub bundle ModelHosts = { OnnxSys, TinySys, TinyEars, WhisperHelper, Cards, Network, std.sys.Fs, std.tasks.Tasks }
+
+/// `over` tells whether loading is to end, where nothing else ends it.
+pub fn LoadedModel.load(settings: LocalSettings, places: ModelPlaces, over: || -> bool) -> LoadedModel needs { ModelHosts } fails { SpeechError } {
+    match settings.model {
+        .TinyAsr => .Tiny(TinyModel.load(places.data, places.tiny, settings.phrases)?)
+        .WhisperTurbo { on } => .Whisper(WhisperModel.load(on, places.data, settings.phrases) { over() }?)
+        // Only Unified uses a card, and looking for one takes a while.
+        .Unified => .Nemo(Transducer.load(.Unified, fast_card(), places.data, places.runtime, settings.phrases)?)
+        _ => .Nemo(Transducer.load(settings.model, .None, places.data, places.runtime, settings.phrases)?)
+    }
+}
+
+/// Where it runs.
+pub fn LoadedModel.device(m: LoadedModel) -> Device {
+    match m {
+        .Nemo(model) => model.device.clone()
+        .Tiny(_) => .Cpu(.CpuModel)
+        .Whisper(model) => model.device.clone()
+    }
+}
+
+pub fn LoadedModel.close(move m: LoadedModel) needs { OnnxSys, TinySys, WhisperHelper } {
+    match move m {
+        .Nemo(model) => Transducer.close(move model)
+        .Tiny(model) => TinyModel.close(move model)
+        .Whisper(model) => WhisperModel.close(move model)
+    }
+}
+
+/// The same model, which favours other words from the next dictation on.
+pub fn LoadedModel.favour(move m: LoadedModel, phrases: [str]) -> LoadedModel {
+    match move m {
+        .Nemo(model) => { model.favour(phrases); .Nemo(move model) }
+        .Tiny(model) => { model.favour(phrases); .Tiny(move model) }
+        .Whisper(model) => { model.favour(phrases); .Whisper(move model) }
+    }
+}
+
+/// Whether audio that has piled up is heard at once.
+pub fn LoadedModel.batches(m: LoadedModel) -> bool { if m is .Nemo(model) { model.batches() } else { true } }
+
+/// Whether the dictation is German, as far as the model tells.
+pub fn Dictation.german(d: Dictation) -> bool { if d.tiny is .Some(t) { t.german } else { false } }
+
+/// Begins a dictation. `german` is the language to expect, for a model that hears one at a time.
+pub fn LoadedModel.begin(m: LoadedModel, german: bool) -> Dictation {
+    match m {
+        .Nemo(model) => Dictation { nemo: .Some(Recognition.new(model)) }
+        .Tiny(_) => Dictation { tiny: .Some(TinyHearing { german }) }
+        .Whisper(_) => Dictation { whisper: .Some(WhisperHearing {}) }
+    }
+}
+
+/// Hears whole frames of 80 ms, the last ones when `ends`, and returns what became of the text. `again` is told
+/// true before earlier audio is heard again, and false after it. After a failure the dictation cannot go on.
+pub fn LoadedModel.hear(m: LoadedModel, mut d: Dictation, pcm: [i16], ends: bool, again: |bool|) -> Vec<SpeechEvent> needs { OnnxSys, TinyEars } fails { SpeechError } {
+    let events: Vec<SpeechEvent> = []
+    match m {
+        .Nemo(model) => if d.nemo.take() is .Some(going) {
+            events = if ends { going.finish(model, pcm)? } else { going.hear(model, pcm)? }
+            d.nemo = .Some(move going)
+        }
+        .Tiny(model) => if d.tiny.take() is .Some(going) {
+            events = if ends { going.finish(model, pcm, again)? } else { going.hear(model, pcm, again)? }
+            d.tiny = .Some(move going)
+        }
+        // It gets a dictation only as a whole: `read`.
+        .Whisper(_) => ()
+    }
+    events
+}
+
+/// Whether it can still hear. What runs in a program of its own may have ended.
+pub fn LoadedModel.is_alive(m: LoadedModel) -> bool needs { WhisperHelper } { if m is .Whisper(model) { model.is_alive() } else { true } }
+
+/// Reads all of a dictation so far, with a model that hears one only as a whole.
+pub fn LoadedModel.read(m: LoadedModel, mut d: Dictation, pcm: [i16], last: bool, turn: || -> bool) -> WhisperRead needs { WhisperHelper, Network, Recording } fails { SpeechError } {
+    if m is .Whisper(model) && d.whisper.take() is .Some(going) {
+        let read = model.read(mut going, pcm, last) { turn() }?
+        d.whisper = .Some(move going)
+        return read
+    }
+    .GivenUp
+}

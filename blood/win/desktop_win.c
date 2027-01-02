@@ -422,16 +422,21 @@ int32_t thalvi_app_focus(const char *, size_t, const char *programs, size_t prog
 
 // Opens a web address in the default browser.
 // Starts the settings window, which is next to this program, or in `settings` where both are built.
-int32_t thalvi_app_settings(void) {
+// It opens at `page` unless that is empty.
+int32_t thalvi_app_settings(const char *page, size_t length) {
     static const wchar_t *const PLACES[] = {L"thalvi-settings.exe", L"settings\\thalvi-settings.exe"};
-    wchar_t path[1024];
-    DWORD length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
-    wchar_t *name = length > 0 && length < ARRAYSIZE(path) ? wcsrchr(path, L'\\') : nullptr;
+    wchar_t path[1024], arguments[64] = L"--page ";
+    DWORD size = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    wchar_t *name = size > 0 && size < ARRAYSIZE(path) ? wcsrchr(path, L'\\') : nullptr;
     if (!name) return 1;
+    int start = lstrlenW(arguments);
+    int units = length > 0 ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, page, (int)length, arguments + start, ARRAYSIZE(arguments) - 1 - start) : 0;
+    if (length > 0 && units == 0) return 1;
+    arguments[start + units] = 0;
     for (size_t i = 0; i < ARRAYSIZE(PLACES); i++) {
         if (name + 1 + lstrlenW(PLACES[i]) >= path + ARRAYSIZE(path)) return 1;
         lstrcpyW(name + 1, PLACES[i]);
-        if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return (INT_PTR)ShellExecuteW(nullptr, L"open", path, nullptr, nullptr, SW_SHOWNORMAL) > 32 ? 0 : 1;
+        if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return (INT_PTR)ShellExecuteW(nullptr, L"open", path, length > 0 ? arguments : nullptr, nullptr, SW_SHOWNORMAL) > 32 ? 0 : 1;
     }
     return 1;
 }

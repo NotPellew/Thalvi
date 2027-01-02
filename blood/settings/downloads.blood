@@ -45,15 +45,53 @@ pub fn speech_download(s: App, mut v: ui.View<Msg>, f: Frame, path: str, saved: 
     match s.live.stand(what) {
         .Fetching { percent } => if wanted == saved { progress(mut v, f, percent, "${model_title(saved)}: downloading $percent%.", .CancelFetch { what: what.clone() }) }
             else { progress(mut v, f, percent, "Getting ${model_title(wanted)} ready: downloading $percent%. ${model_title(saved)} stays in use until then.", .KeepModel { path: path.clone() }) }
-        .Missing => v.row("get", ui.Box { h: .Hug }) { mut v => button(mut v, f, "get", "Download ${model_title(wanted)} (${model_size(wanted)})", .Soft, true, .Act { act: .Fetch { what: what.clone() } }) }
+        .Missing => if s.live.running && text_at(s.live.news, at("status.fetching"), "") == what {
+            let percent = number_at(s.live.news, at("status.percent"), "0")
+            paragraph(mut v, "fetched", "Thalvi is downloading ${model_title(wanted)}: $percent%.", f.p.muted, font(f.small, ui.FACE_REGULAR))
+        } else { v.row("get", ui.Box { h: .Hug }) { mut v => button(mut v, f, "get", "Download ${model_title(wanted)} (${model_size(s, wanted)})", .Soft, true, .Act { act: .Fetch { what: what.clone() } }) } }
         _ => {}
     }
     // A refused download of another model than the one in use belongs here too.
     for id in model_ids() { note_beside(s, mut v, f, "speech $id") }
 }
 
-priv fn model_size(id: str) -> str {
-    match id { "nemotron_160ms" => "662 MB", "unified_160ms" => "647 MB", "parakeet_tdt_v3" => "671 MB", _ => "575 MB" }
+/// What the helper has told of a model.
+priv fn told_of(s: App, id: str) -> std.json.Value {
+    for m in items_at(s.live.news, ["models"]) { if text_at(m, ["name"], "") == id { return m.clone() } }
+    .Null
+}
+
+/// How much is downloaded for the model. Unified is larger for a graphics card.
+pub fn model_size(s: App, id: str) -> str {
+    let bytes = (std.num.parse_u64(number_at(told_of(s, id), ["size"], "0")) ?? 0).to_f64()
+    if bytes >= 1_000_000_000.0 { return "${std.text.fmt_f64_fixed(bytes / 1_000_000_000.0, 1)} GB" }
+    if bytes > 0.0 { return "${std.text.fmt_f64_fixed(bytes / 1_000_000.0, 0)} MB" }
+    match id { "tinyasr" => "72 MB", "nemotron_160ms" => "662 MB", "unified_160ms" => "647 MB", "parakeet_tdt_v3" => "671 MB", _ => "575 MB" }
+}
+
+/// Whether the model will likely not keep up on this computer.
+pub fn is_slow(s: App, id: str) -> bool { flag_at(told_of(s, id), ["slow"], false) }
+
+priv fn chip(s: App, id: str) -> str { if flag_at(told_of(s, id), ["on_gpu"], false) { "GPU" } else { "CPU" } }
+
+/// Where the model in use runs, and whether it will likely keep up there.
+pub fn runs_on(s: App, mut v: ui.View<Msg>, f: Frame, id: str) {
+    let line = text_at(told_of(s, id), ["runs_on"], "")
+    if line.is_empty() { return }
+    let verdict = if !flag_at(told_of(s, id), ["judged"], false) { "" } else { " · ${if is_slow(s, id) { "Likely too slow" } else { "Keeps up" }} on this ${chip(s, id)}" }
+    paragraph(mut v, "runs on", "$line$verdict", f.p.muted, font(f.small, ui.FACE_REGULAR))
+}
+
+/// Asks before a switch to a model that will likely be too slow.
+pub fn slow_question(s: App, mut v: ui.View<Msg>, f: Frame, path: str, id: str) {
+    let lighter = if id == "nemotron_160ms" { "" } else { " Parakeet TDT v3 covers the same languages and is lighter." }
+    v.col("slow", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+        banner(mut v, f, "words", "${model_title(id)} will likely be too slow on this computer's ${chip(s, id)}.$lighter", .Warning)
+        v.row("answers", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            button(mut v, f, "use", "Use anyway", .Soft, true, .Act { act: .UseModel { path: path.clone() } })
+            button(mut v, f, "keep", "Keep current", .Soft, true, .Act { act: .KeepModel { path: path.clone() } })
+        }
+    }
 }
 
 /// The chat model on this computer and its llama.cpp.

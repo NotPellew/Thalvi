@@ -28,7 +28,14 @@ pub linear struct Session { priv conn: http.WsConn }
 
 priv fn after(ms: u64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + ms * 1_000_000 }
 
-priv fn broken(err: http.WsConnError) -> SpeechError { SpeechError { reason: "the speech server connection failed: ${err}" } }
+/// The address stays out of the reason, which an error report may hold.
+priv fn broken(err: http.WsConnError) -> SpeechError {
+    let why = match err {
+        .Protocol(.BadUrl { .. }) | .Transport(.BadUrl { .. }) | .Transport(.Insecure { .. }) => "its address cannot be used"
+        _ => "${err}"
+    }
+    SpeechError { reason: "the speech server connection failed: $why" }
+}
 
 priv fn connect(address: str, tries: u64) -> http.WsConn needs { Network } fails { SpeechError } {
     let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true, connect_timeout_ms: CONNECT_MS }

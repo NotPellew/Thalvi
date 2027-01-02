@@ -346,6 +346,17 @@ void overlay_catch_up(void) {
     wl_display_flush(way.display);
 }
 
+// Hyprland hands no clicks to a layer that never gets the focus.
+int32_t hyprland_overlay_clickable(void) {
+    return 0;
+}
+
+void hyprland_overlay_button(uint32_t, uint32_t, uint32_t, uint32_t) {}
+
+int32_t hyprland_overlay_clicked(void) {
+    return 0;
+}
+
 // Surfaces stay, with an empty picture: Hyprland moves the keyboard focus when one goes.
 void hyprland_overlay_hide(void) {
     waiting = false;

@@ -16,11 +16,17 @@ pub struct ModelFile {
     pub size: u64
     /// In lowercase hexadecimal.
     pub sha256: str
+    /// What is in it, for a gzip file: that is what is stored.
+    pub unpacked: Option<Contents> = .None
 }
+
+pub struct Contents { size: u64, sha256: str }
 
 /// The models that recognize speech on this computer.
 @derive(Eq)
 pub enum SpeechModel {
+    /// Its packs for English and German.
+    TinyAsr,
     /// `nemotron_160ms` in the settings.
     Nemotron,
     /// `unified_160ms` in the settings, on the CPU.
@@ -29,8 +35,11 @@ pub enum SpeechModel {
     UnifiedGpu,
     /// `parakeet_tdt_v3` in the settings.
     Parakeet,
-    /// Both Whisper Turbo entries, with the voice detector they need.
-    WhisperTurbo,
+    /// `whisper_turbo_cpu` and `whisper_turbo_vulkan` in the settings: the same files, with the voice detector they need, and another
+    /// helper each.
+    WhisperTurbo { on: WhisperBackend },
+    /// A folder of the user's own, with the files of `FOLDER_FILES`.
+    Folder { path: str },
 }
 
 @derive(Eq)
@@ -85,12 +94,14 @@ pub struct ModelError {
 priv const OPEN_WAKE_WORD: str = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/"
 priv const UNIFIED: str = "https://github.com/NotPellew/Thalvi/releases/download/speech-models-v1/"
 priv const UNIFIED_GPU: str = "https://github.com/NotPellew/Thalvi/releases/download/speech-models-v2/"
+priv const TINYASR: str = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/688bb321efd4609a4ff1378647faba0a6ce4e48e/models/"
 priv const NEMOTRON: str = "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25/resolve/237e551abd7a411ef92d3595454d9f6ab5fe7d6c/"
 priv const PARAKEET: str = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/"
 
-/// The most a download may take besides moving its bytes, and the slowest connection it is given time for.
-priv const BASE_MS: u64 = 120_000
-priv const SLOWEST_BYTES_PER_MS: u64 = 500
+/// How long a server may take to answer, and how long a download may stand still. It may take as long as it needs otherwise: a slow
+/// connection would never finish within a limit, and each try begins anew.
+priv const FIRST_ANSWER_MS: u64 = 60_000
+priv const STANDSTILL_MS: u64 = 60_000
 priv const CONNECT_MS_PER_HOST: u64 = 10_000
 priv const REDIRECTS: u64 = 10
 priv const CHUNK: u64 = 65_536
@@ -98,6 +109,11 @@ priv const CHUNK: u64 = 65_536
 /// The file `prefix` + `name`, which the server calls `base` + `name`.
 priv fn pinned(kind: ModelKind, prefix: str, base: str, name: str, size: u64, sha256: str) -> ModelFile {
     ModelFile { kind, name: "$prefix$name", url: "$base$name", size, sha256: sha256.clone() }
+}
+
+/// The same for a file that the server has as `name`.gz and that is stored as `contents`. The last two are of the download.
+priv fn packed(prefix: str, base: str, name: str, contents: (u64, str), size: u64, sha256: str) -> ModelFile {
+    ModelFile { kind: .Speech, name: "$prefix$name", url: "$base$name.gz", size, sha256: sha256.clone(), unpacked: .Some(Contents { size: contents.0, sha256: contents.1.clone() }) }
 }
 
 /// The files the wake word needs. A head of the user's own is not among them.
@@ -115,8 +131,31 @@ pub fn WakeSettings.files(s: WakeSettings) -> Vec<ModelFile> {
     out
 }
 
+/// The model to offer when this computer cannot keep up with `m`, if there is one. The offer, its download and the switch all go by
+/// this. `avx` says whether TinyASR can run here. It is offered for Parakeet too: only a server would be left otherwise, and the offer
+/// says which languages it hears. Who uses a model from a folder of their own chose it with care.
+pub fn SpeechModel.lighter(m: SpeechModel, avx: bool) -> Option<SpeechModel> {
+    match m {
+        .Nemotron | .Unified => .Some(if avx { .TinyAsr } else { .Parakeet })
+        .Parakeet => if avx { .Some(.TinyAsr) } else { .None }
+        _ => .None
+    }
+}
+
+/// What to know about a model before it is switched to.
+pub fn SpeechModel.caution(m: SpeechModel) -> str { if m == .TinyAsr { "only English and German" } else { "" } }
+
+/// What is downloaded for the model. Of a folder of the user's own that is nothing.
 pub fn SpeechModel.files(m: SpeechModel) -> Vec<ModelFile> {
     match m {
+        .Folder { .. } => []
+        // `TinyModel.load` takes them in this order.
+        .TinyAsr => [
+            packed("tinyasr.", TINYASR, "en-ru-uk.tzf", (38_257_705, "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69"), 33_400_935, "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53"),
+            packed("tinyasr.", TINYASR, "fr-de.tzf", (37_013_290, "18d414e8063fc51930fde88790432d1072043f8a23962c494371471d3cdbb4dc"), 32_274_593, "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226"),
+            packed("tinyasr.", TINYASR, "silero_vad.onnx", (2_204_103, "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"), 1_936_861, "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"),
+            packed("tinyasr.", TINYASR, "tinylid.bin", (4_443_098, "fd4535843d26625a3267b5ca269e145007c62188da718672930bb409653e64bc"), 3_877_996, "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876"),
+        ]
         .Nemotron => [
             pinned(.Speech, "nemotron_160ms.", NEMOTRON, "encoder.int8.onnx", 652_916_849, "71111f61b18e1e65e01e369434a5c0434868d2f44892742ae54240600c681209"),
             pinned(.Speech, "nemotron_160ms.", NEMOTRON, "decoder.int8.onnx", 7_257_753, "0be9702c2f427a2b6bb241d298e0d3836a558de1f5b9fd3018f1cce6e2b3fa98"),
@@ -143,7 +182,7 @@ pub fn SpeechModel.files(m: SpeechModel) -> Vec<ModelFile> {
             pinned(.Speech, "parakeet_tdt_v3.", PARAKEET, "joiner.int8.onnx", 6_355_277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
             pinned(.Speech, "parakeet_tdt_v3.", PARAKEET, "tokens.txt", 93_939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
         ]
-        .WhisperTurbo => [
+        .WhisperTurbo { .. } => [
             pinned(.Speech, "", "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/", "ggml-large-v3-turbo-q5_0.bin", 574_041_195, "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"),
             pinned(.Speech, "", "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/", "ggml-silero-v6.2.0.bin", 885_098, "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"),
         ]
@@ -162,9 +201,12 @@ priv fn models_folder(data: str) -> str { std.path.join(data, "models") }
 @derive(Copy, Eq)
 priv enum Stored { Missing, Intact, Damaged }
 
-/// A file is intact when it has the pinned size. Its hash was checked as it was downloaded; hashing on every load is slow.
+pub fn ModelFile.contents(f: ModelFile) -> Contents { if f.unpacked is .Some(c) { Contents { size: c.size, sha256: c.sha256.clone() } } else { Contents { size: f.size, sha256: f.sha256.clone() } } }
+
+/// A file is intact when it has the pinned size. Its hash was checked as it was downloaded; hashing on every load is slow,
+/// so that waits until one fails: see `remove_damaged`.
 priv fn ModelFile.stored(f: ModelFile, data: str) -> Stored needs { std.sys.Fs } {
-    try { if std.sys.Fs.stat(f.path(data))?.len == f.size { .Intact } else { .Damaged } } catch {
+    try { if std.sys.Fs.stat(f.path(data))?.len == f.contents().size { .Intact } else { .Damaged } } catch {
         std.sys.IoError { kind: .NotFound, .. } => .Missing
         std.sys.IoError { .. } => .Damaged
     }
@@ -174,6 +216,17 @@ priv fn ModelFile.stored(f: ModelFile, data: str) -> Stored needs { std.sys.Fs }
 pub fn models_ready(files: [ModelFile], data: str) -> bool needs { std.sys.Fs } {
     for f in files { if f.stored(data) != .Intact { return false } }
     true
+}
+
+/// Removes the files whose contents are not the pinned ones, so that the next download brings them anew, and returns their names.
+pub fn remove_damaged(files: [ModelFile], data: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for f in files {
+        let path = f.path(data)
+        let whole = try { hex(std.crypto.sha256(std.sys.Fs.read(path)?)) == f.contents().sha256 } catch { _ => continue }
+        if !whole && (try { std.sys.Fs.remove(path)?; true } catch { _ => false }) { out.push(f.name.clone()) }
+    }
+    out
 }
 
 /// Downloads what `models_ready` misses, one file after the other, and replaces files of the wrong size. A file gets
@@ -226,6 +279,20 @@ priv fn ModelFile.download(f: ModelFile, data: str, received: |u64|) needs { htt
     }
 }
 
+/// Removes the unfinished files in `folder` and the folders in it whose download ended with its program. Only that leaves one.
+pub fn sweep_unfinished(folder: str) needs { std.sys.Fs, std.sys.Process } {
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        let path = std.path.join(folder, entry.name)
+        if entry.kind is .Dir { sweep_unfinished(path); continue }
+        // `std.sys.AtomicFile` names them so, with the number of its process.
+        let at = entry.name.find(".blood-tmp-") ?? continue
+        let rest = entry.name[at + 11..]
+        let owner = std.num.parse_u64(rest[0..rest.find("-") ?? 0]) ?? continue
+        let gone = try { std.sys.Process.kill(owner, 0)?; false } catch { e => e.code == std.os.ESRCH }
+        if gone { std.sys.Fs.remove(path) ?? () }
+    }
+}
+
 /// The whole and checked file under a temporary name next to `path`, which is removed on any failure.
 priv fn ModelFile.receive(f: ModelFile, path: str, received: |u64|) -> std.sys.AtomicFile needs { http.Client, std.sys.Fs } fails { ModelFailure } {
     let body = f.request()?
@@ -234,6 +301,7 @@ priv fn ModelFile.receive(f: ModelFile, path: str, received: |u64|) -> std.sys.A
     errdefer std.sys.AtomicFile.abort(move part)
     let hash = std.crypto.Sha256.new()
     let total: u64 = 0
+    let archive = std.bytes.Bytes.new()
     loop {
         let chunk = try { http.Client.read_body(mut body, CHUNK)? } catch { e => fail broke_off(e) }
         total += chunk.data.len()
@@ -241,17 +309,22 @@ priv fn ModelFile.receive(f: ModelFile, path: str, received: |u64|) -> std.sys.A
         if !chunk.data.is_empty() {
             hash.update(chunk.data)
             received(total)
-            try { part.write_all(chunk.data)? } catch { e => fail unsaved(e) }
+            if f.unpacked is .Some(_) { archive.push_bytes(chunk.data) } else { try { part.write_all(chunk.data)? } catch { e => fail unsaved(e) } }
         }
         if chunk.done { break }
     }
     if hex(hash.finish()) != f.sha256 { fail .Damaged { received: total, expected: f.size } }
+    if f.unpacked is .Some(contents) {
+        let whole = try { std.compress.gzip.decompress(archive, contents.size)? } catch { _ => [] }
+        if whole.len() != contents.size { fail .NotUnpacked { why: "it is no gzip file of the expected size" } }
+        try { part.write_all(whole)? } catch { e => fail unsaved(e) }
+    }
     part
 }
 
 /// Asks for the file and follows redirects. `http.Client.Redirects` would too, but it hides which server could not be reached.
 priv fn ModelFile.request(f: ModelFile) -> http.BodyHandle needs { http.Client } fails { ModelFailure } {
-    let timeout = http.ClientTimeout { connect_ms: CONNECT_MS_PER_HOST, headers_ms: 0, total_ms: BASE_MS + f.size / SLOWEST_BYTES_PER_MS, idle_ms: 0 }
+    let timeout = http.ClientTimeout { connect_ms: CONNECT_MS_PER_HOST, headers_ms: FIRST_ANSWER_MS, total_ms: 0, idle_ms: STANDSTILL_MS }
     let next = http.ClientRequest.get(f.url).with_timeout(timeout)
     for _ in 0..REDIRECTS + 1 {
         let at = try { http.parse_url(next.url)? } catch { _ => fail .Broken }
@@ -300,6 +373,21 @@ priv fn hex(digest: [u8]) -> str {
     std.enc.push_hex_in(mut out, digest, digest.len(), .Lower)
     out
 }
+
+/// When another try may work without anyone doing something.
+@derive(Copy, Eq)
+pub enum Retry {
+    Never
+    /// Every minute: nothing was moved, and the network may not be up yet after a login.
+    Soon
+    /// After longer waits each time: a file that broke off begins anew.
+    Later
+}
+
+pub fn ModelError.retry(e: ModelError) -> Retry { match e.failure { .Connect { .. } => .Soon, .Timeout | .Broken => .Later, _ => .Never } }
+
+/// How long the next try waits after `broken` downloads in a row that broke off.
+pub fn Retry.wait_s(r: Retry, broken: u64) -> u64 { if r == .Later && broken > 1 { std.num.min(60 << std.num.min(broken - 1, 6), 3_600) } else { 60 } }
 
 /// For the user.
 pub fn ModelError.message(e: ModelError) -> str {

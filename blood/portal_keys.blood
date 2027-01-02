@@ -1,0 +1,382 @@
+/// The keys on a desktop that asks the user for them, which is GNOME: when it is asked, what came of it, and what the user is told.
+namespace thalvi
+
+/// How the keys stand where the desktop asks the user for them, in the settings window.
+@derive(std.Json, Eq, Show)
+pub struct LiveKeys {
+    /// `not_set_up`, `asking`, `granted` or `failed`; empty where nobody is asked.
+    stand: str = ""
+    /// Why there are none, or not all.
+    why: str = ""
+    rows: Vec<LiveKey> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct LiveKey {
+    /// The row's action, mode and key in the settings.
+    id: str
+    /// What to press; empty when the user gave it no key.
+    key: str
+    /// What else has that key; empty when nothing does.
+    note: str = ""
+}
+
+/// Why the program asks for the keys.
+@derive(Copy, Eq)
+priv enum KeyWish {
+    /// It starts, or the desktop lost them or gave no others. Asks only for what the user has granted before, which shows no dialog.
+    Restore
+    /// The rows changed. Asks if the user set the keys up before.
+    Changed
+    /// The user wants them.
+    SetUp
+}
+
+/// Where the desktop's portal stands. The same numbers as in `linux/keys_gnome.c`.
+priv enum PortalStand {
+    /// This desktop has no such portal and needs none.
+    Free
+    Idle
+    Asking
+    Granted
+    Refused
+    Missing
+    NotReady
+    /// GNOME does not know this program as an app. Why, in its own words.
+    Unlisted
+    /// Its process ended.
+    Gone
+    Closed
+    Failed
+}
+
+priv const STAND_CHANGED: i32 = 1_001
+priv const NOTED: i32 = 1_002
+priv const OTHER_LEFT: i32 = 1_003
+
+priv fn portal_stand(mut text: str) -> PortalStand needs { KeySys } {
+    let out: Vec<u8> = Vec.filled(16_384, 0u8)
+    let length: u64 = 0
+    let stand = KeySys.key_grant(mut out, mut length)
+    text = std.text.from_utf8_lossy(out[0..length])
+    match stand {
+        0 => .Free
+        1 => .Idle
+        2 => .Asking
+        3 => .Granted
+        4 => .Refused
+        5 => .Missing
+        6 => .NotReady
+        7 => .Unlisted
+        8 => .Gone
+        9 => .Closed
+        _ => .Failed
+    }
+}
+
+/// Why there are no keys, and how the metrics call that; `.None` while there may be some.
+priv fn PortalStand.why(s: PortalStand, detail: str) -> Option<(str, str)> {
+    match s {
+        .Free | .Idle | .Asking | .Granted => .None
+        .Refused => .Some(("GNOME gave Thalvi no keys, because its dialog was closed without Add.", "refused"))
+        .Missing => .Some(("This desktop's portal cannot give Thalvi keys. GNOME can from version 48.", "missing"))
+        .NotReady => .Some(("The desktop's portal did not answer, so there are no keys.", "not_ready"))
+        .Unlisted => .Some(("GNOME gives keys only to apps in its app menu. Install Thalvi in Blood with the script in its package.", "error"))
+        .Gone => .Some(("The desktop's portal stopped, and Thalvi's keys with it.", "closed"))
+        .Closed => .Some(("GNOME stopped reporting Thalvi's keys.", "closed"))
+        .Failed => .Some(("GNOME gave Thalvi no keys: $detail.", "error"))
+    }
+}
+
+/// How long the dialog may stay open before the settings window says that it was not answered. An answer counts all the same.
+priv const GRANT_MS: u64 = 600_000
+/// How soon a portal that was lost or not ready is asked again. Each further try waits twice as long, up to the other.
+priv const ASK_AGAIN_MS: u64 = 1_000
+priv const ASK_AGAIN_AT_MOST_MS: u64 = 60_000
+priv const KEYS_PAGE: str = "the settings, under Listening & keys"
+
+/// The keys of a desktop that asks the user for them.
+pub struct PortalKeys {
+    priv binds: Vec<KeyBind>
+    /// The rows the user has granted, one id a line, in Thalvi's data folder. The desktop shows its dialog for any other.
+    priv record: str
+    priv stand: LiveKeys = LiveKeys {}
+    /// The binds that were asked for last, when, and why.
+    priv asked: Vec<KeyBind> = []
+    priv asked_at: u64 = 0
+    priv wish: KeyWish = .Restore
+    /// What to press for the rows that were left out, because the user has not granted them. Empty before the first grant of all.
+    priv missing: Vec<str> = []
+    /// The rows that GNOME had no key for when it last told. The user may have taken them away there, and then it asks for them anew.
+    priv taken: Vec<str> = []
+    /// Whether the user knows of them.
+    priv missing_told: bool = false
+    /// The rows changed while the user is asked. A second dialog would lie on the first, which nobody can close, so it has to wait.
+    priv outdated: bool = false
+    priv retry: Option<u64> = .None
+    priv pause_ms: u64 = ASK_AGAIN_MS
+    priv down: DownKeys = DownKeys {}
+    priv repeat: Option<KeyRepeat> = .Some(KeyRepeat {})
+    priv modified: Vec<bool> = []
+    /// What `Keys.next` has not returned yet.
+    priv moves: Vec<KeyMove> = []
+    /// The rows whose key GNOME has reported since it gave them, so that nothing else can have it.
+    priv heard: Vec<u64> = []
+    /// When each key that is down was pressed, and how each release went, for the metrics.
+    priv pressed: Vec<(u64, u64)> = []
+    priv ended: Vec<(u64, bool)> = []
+    /// What `Keys.attend` has to look at.
+    priv changed: bool = false
+    priv noted: bool = false
+    priv freed: bool = false
+    /// What the user has to hear, and what was told last.
+    priv trouble: Option<str> = .None
+    priv told: str = ""
+}
+
+/// Names a row for the desktop, which keeps the user's key and the description under it: a row that comes to do something else is new.
+pub fn KeyBind.id(b: KeyBind) -> str { "${b.action.name()}-${b.mode.name()}-${b.name}" }
+
+/// The key as the desktop's portal takes it, `CTRL+ALT+d`, with the letter of the US layout; empty for AltGr, which it takes only as a
+/// modifier. The user can change it in the dialog.
+pub fn KeyBind.trigger(b: KeyBind) -> str {
+    let out: Vec<str> = []
+    for part in std.text.split(b.name, "+") {
+        out.push(match part {
+            "AltRight" => return ""
+            "Win" => "LOGO"
+            "Ctrl" | "Shift" | "Alt" => std.text.upper(part)
+            "Space" => "space"
+            _ => if part.starts_with("Key") { std.text.lower(part[3..part.len()]) } else if part.starts_with("Digit") { part[5..part.len()].clone() } else { part.clone() }
+        })
+    }
+    std.text.join(out, "+")
+}
+
+/// The row's key for people, as GNOME's keys read: "Ctrl+Super+D".
+priv fn KeyBind.label(b: KeyBind) -> str {
+    std.text.join([if p == "Win" { "Super" } else if p == "AltRight" { "AltGr" } else if p.starts_with("Key") { p[3..p.len()].clone() } else if p.starts_with("Digit") { p[5..p.len()].clone() } else { p.clone() } for p in std.text.split(b.name, "+")], "+")
+}
+
+/// What the dialog and the desktop's own settings call a row.
+priv fn KeyBind.described(b: KeyBind) -> str {
+    let what = match b.action { .Dictate => "Dictate", .Write => "Write", .Audio => "Record audio", .PasteLast => "Paste last dictation", .Cancel | .List(_) => "" }
+    let mode = b.mode.name()
+    "$what: ${std.text.upper(mode[0..1])}${mode[1..mode.len()]}"
+}
+
+pub fn PortalKeys.new(binds: Vec<KeyBind>, data: str) -> PortalKeys { PortalKeys { binds: binds.clone(), record: std.path.join(data, "blood-gnome-keys") } }
+
+/// Asks for the keys, if `wish` allows that.
+pub fn PortalKeys.ask(mut p: PortalKeys, wish: KeyWish) needs { KeySys, std.sys.Fs, std.sys.Clock } {
+    let known = p.known()
+    let allowed = wish != .Changed || !known.is_empty()
+    p.retry = .None
+    if p.stand.stand == "asking" && wish == .Changed { p.outdated = true; return }
+    p.outdated = false
+    for m in p.down.let_go(std.sys.Clock.now()) { p.moves.push(m) }
+    // Who was asked sees what comes of it.
+    if wish != .Restore { p.missing_told = true }
+    p.missing = []
+    p.asked = []
+    for b in p.binds {
+        if wish != .Restore || known.contains(b.id()) { p.asked.push(b.clone()) } else if !known.is_empty() { p.missing.push(b.label()) }
+    }
+    if p.asked.is_empty() || !allowed {
+        KeySys.key_stop()
+        p.asked = []
+        p.stand = LiveKeys { stand: "not_set_up", why: p.lacks() }
+        p.tell_missing()
+        return
+    }
+    let rows = [std.text.join([b.id(), b.described(), b.trigger()], "\t") for b in p.asked]
+    KeySys.key_ask(std.text.join(rows, "\n"))
+    p.asked_at = std.sys.Clock.now()
+    p.wish = wish
+    p.stand = LiveKeys { stand: "asking" }
+}
+
+/// The ids of the rows the user has granted.
+priv fn PortalKeys.known(p: PortalKeys) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for line in (std.sys.Fs.read_text(p.record) ?? "").lines() { out.push(line.clone()) }
+    out
+}
+
+/// Which keys GNOME has not given; empty when it has given all, or none was ever asked for.
+priv fn PortalKeys.lacks(p: PortalKeys) -> str {
+    if p.missing.is_empty() { "" } else { "GNOME has not given Thalvi ${std.text.join(p.missing, ", ")} yet." }
+}
+
+priv fn PortalKeys.tell_missing(mut p: PortalKeys) {
+    if p.missing.is_empty() || p.missing_told { return }
+    p.missing_told = true
+    p.trouble = .Some("${p.lacks()} Set the keys up in $KEYS_PAGE.")
+}
+
+/// The next time a key went down or came up. Its row is that of the settings.
+pub fn PortalKeys.next(mut p: PortalKeys) -> Option<KeyMove> needs { KeySys, std.sys.Clock } {
+    while p.moves.is_empty() {
+        let event = KeySys.key_next()
+        let now = std.sys.Clock.now()
+        if event == 0 {
+            p.moves = p.down.pass(now, p.repeat, p.modified)
+            break
+        }
+        match event {
+            STAND_CHANGED => {
+                p.changed = true
+                p.heard = []
+                // A hold must not go on until somebody looks at why.
+                let text = ""
+                if !(portal_stand(mut text) is .Granted) { p.moves = p.down.let_go(now) }
+            }
+            NOTED => {
+                p.noted = true
+                p.repeat = KeyRepeat.parse(portal_notes())
+            }
+            OTHER_LEFT => p.freed = true
+            _ => {
+                let at = now - std.num.min(std.num.max(KeySys.key_age(), 0).to_u64() * 1_000_000, now)
+                p.moves = p.down.hear(event.abs().to_u64() - 1, event > 0, KeySys.key_clock(), at, p.repeat)
+            }
+        }
+    }
+    if p.moves.is_empty() { return .None }
+    let m = p.moves[0]
+    p.moves = p.moves.view_of()[1..p.moves.len()].to_vec()
+    if m.down {
+        p.pressed.push((m.row, m.at))
+        if !p.heard.contains(m.row) { p.heard.push(m.row); p.noted = true }
+    } else {
+        for (row, at) in p.pressed { if row == m.row { p.ended.push((m.at - std.num.min(at, m.at), m.lost)) } }
+        p.pressed.retain({ one => one.0 != m.row })
+    }
+    let id = if m.row < p.asked.len() { p.asked[m.row].id() } else { "" }
+    let .Some(row) = p.binds.find_index({ b => b.id() == id }) else { return p.next() }
+    .Some(KeyMove { row, ..m })
+}
+
+priv fn portal_notes() -> str needs { KeySys } {
+    let out: Vec<u8> = Vec.filled(140_000, 0u8)
+    let length = KeySys.key_notes(mut out)
+    std.text.from_utf8_lossy(out[0..length])
+}
+
+/// Follows what became of the question for the keys, and returns whether they were given just now. Called while nobody dictates.
+pub fn PortalKeys.attend(mut p: PortalKeys) -> bool needs { KeySys, Recording, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    for (took, lost) in p.ended { metric(.HostCall, if lost { "lost" } else { "ok" }, .Some(took), [("call", .Word("shortcuts_key"))]) }
+    p.ended = []
+    let before = p.stand.stand.clone()
+    if p.changed { p.changed = false; p.follow() }
+    if p.noted { p.noted = false; p.compare(portal_notes()) }
+    // `follow` may just have asked again.
+    let now = std.sys.Clock.now()
+    if p.stand.stand == "asking" && now - p.asked_at >= GRANT_MS * 1_000_000 {
+        p.stand = LiveKeys { stand: "failed", why: "GNOME's dialog was not answered within ten minutes. The keys work once you choose Add there." }
+    }
+    if p.freed && p.down.is_empty() {
+        p.freed = false
+        // The desktop gives a key that another program had only to who asks for it then. That program's keys must be gone first.
+        if p.stand.stand == "granted" && p.stand.rows.any({ r => !r.note.is_empty() }) { p.retry = .Some(now + ASK_AGAIN_MS * 1_000_000) }
+    }
+    if p.retry is .Some(at) { if now >= at { p.ask(.Restore) } }
+    p.stand.stand == "granted" && before != "granted"
+}
+
+priv fn PortalKeys.follow(mut p: PortalKeys) needs { KeySys, Recording, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let text = ""
+    let stand = portal_stand(mut text)
+    let asked = p.stand.stand != "granted"
+    if stand is .Granted {
+        let rows: Vec<LiveKey> = []
+        for b in p.asked {
+            let key = ""
+            for line in text.lines() { if line.starts_with("${b.id()}\t") { key = trigger_label(line[b.id().len() + 1..line.len()]) } }
+            rows.push(LiveKey { id: b.id(), key })
+        }
+        p.taken = [r.id.clone() for r in rows if r.key.is_empty()]
+        p.take_rows(rows)
+        // What was wrong before is over, if nobody was told yet.
+        p.trouble = .None
+        if !asked { return }
+        metric(.HostCall, "ok", .Some(std.sys.Clock.now() - p.asked_at), [("call", .Word("shortcuts_bind"))])
+        p.pause_ms = ASK_AGAIN_MS
+        // GNOME forgets every row that it was not asked for.
+        let ids = [b.id() for b in p.asked]
+        if p.known() != ids {
+            try {
+                std.sys.Fs.make_dir_all(std.path.parent(p.record) ?? "")?
+                std.sys.Fs.write_atomic(p.record, std.bytes.of_str(std.text.join(ids, "\n")))?
+            } catch { _ => std.sys.Stdio.eprintln("Which keys GNOME gave could not be saved, so the next start has to be told to set them up.") }
+        }
+        if p.outdated { p.ask(.Changed) } else { p.tell_missing() }
+        return
+    }
+    let .Some((why, outcome)) = stand.why(text) else { return }
+    metric(.HostCall, outcome, .Some(std.sys.Clock.now() - p.asked_at), [("call", .Word(if asked { "shortcuts_bind" } else { "shortcuts_session" }))])
+    if !text.is_empty() { std.sys.Stdio.eprintln("GNOME's portal: $text.") }
+    p.stand = LiveKeys { stand: "failed", why: why.clone() }
+    // The user took keys away in GNOME and has now refused them. Nothing must ask for those once more, nor the next start.
+    if stand is .Refused {
+        let kept = if p.wish == .Restore { [] } else { [id.clone() for id in p.known() if !p.taken.contains(id)] }
+        try { if kept.is_empty() { std.sys.Fs.remove(p.record)? } else { std.sys.Fs.write_atomic(p.record, std.bytes.of_str(std.text.join(kept, "\n")))? } } catch { _ => () }
+    }
+    if p.outdated && !(stand is .Gone | .NotReady) { p.ask(.Changed); return }
+    let known = p.known()
+    let some_known = p.binds.any({ b => known.contains(b.id()) })
+    // GNOME still has the keys from before the change, or some of them.
+    if stand is .Refused && some_known { p.ask(.Restore); return }
+    let again = (stand is .Gone | .NotReady) && some_known
+    if again {
+        p.retry = .Some(std.sys.Clock.now() + p.pause_ms * 1_000_000)
+        p.pause_ms = std.num.min(p.pause_ms * 2, ASK_AGAIN_AT_MOST_MS)
+    }
+    // In the settings window, the user sees what came of it.
+    if asked && p.wish != .Restore { return }
+    p.warn("$why ${if again { "It is asked again until it gives them." } else { "Set the keys up again in $KEYS_PAGE." }} The wake word still works.")
+}
+
+/// Says something once, until something else is to be said.
+priv fn PortalKeys.warn(mut p: PortalKeys, text: str) {
+    if p.told == text { return }
+    p.told = text.clone()
+    p.trouble = .Some(text.clone())
+}
+
+priv fn PortalKeys.take_rows(mut p: PortalKeys, rows: Vec<LiveKey>) {
+    p.modified = [r.key.contains("+") for r in rows]
+    p.stand = LiveKeys { stand: "granted", why: p.lacks(), rows: rows.clone() }
+}
+
+/// Finds out what else has one of the keys: GNOME grants it all the same, and then it does nothing here.
+priv fn PortalKeys.compare(mut p: PortalKeys, notes: str) {
+    if p.stand.stand != "granted" { return }
+    let given = given_keys(notes)
+    let others = others_running(notes)
+    let rows = p.stand.rows.clone()
+    let (dead, shared) = ("", "")
+    for i in 0..rows.len() {
+        // In no language, unlike the words before.
+        for g in given { if g.app == BLOOD_APP && g.id == rows[i].id { rows[i].key = g.key.clone(); break } }
+        rows[i].note = ""
+        for g in given {
+            if g.app == BLOOD_APP || rows[i].key.is_empty() || g.key != rows[i].key || p.heard.contains(i) { continue }
+            if g.app.is_empty() {
+                rows[i].note = "GNOME's own settings have this key for something else, so it may do nothing here. Choose another one."
+                dead = rows[i].key.clone()
+                break
+            }
+            let app = if g.app == "thalvi" { "Thalvi" } else { g.app.clone() }
+            rows[i].note = "$app has this key in GNOME too. While both run, only the one that started first gets it."
+            if others > 0 { shared = "$app has ${rows[i].key} in GNOME too, and another program got its keys first. If ${rows[i].key} does nothing here, quit that program or choose another key in $KEYS_PAGE." }
+        }
+    }
+    p.take_rows(rows)
+    if !dead.is_empty() { p.warn("GNOME's own settings have $dead for something else, so it may do nothing here. Choose another key in $KEYS_PAGE.") }
+        else if !shared.is_empty() { p.warn(shared) }
+        else { p.told = "" }
+}
+
+/// The menu entry of this program, by which GNOME knows it. The same as in `linux/keys_gnome.c`.
+priv const BLOOD_APP: str = "thalvi-blood"

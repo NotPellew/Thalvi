@@ -1,0 +1,240 @@
+namespace thalvi
+
+/// TinyASR as it hears a made-up recording, in which a sample says what it is: 0 silence, 0.25 English and 0.5 German.
+/// For every second it finishes a word that names its own language and the second.
+priv struct Hearsay { language: str = "", heard: u64 = 0, told: u64 = 0 }
+
+pub layer TinyEars.Test(avx: bool): TinyEars {
+    let state: std.sync.Shared<std.sync.Mutex<Hearsay>> = std.sync.Shared.new_mutex(Hearsay {})
+    fn fits() -> bool { avx }
+    fn start(path: str) -> str { "" }
+    fn open(paths: [str], voice: [u8], languages: [u8]) -> Result<u64, str> { .Err("no model") }
+    fn begin(handle: u64, german: bool, words: str) -> str {
+        state.with_mutex { mut s => s = Hearsay { language: if german { "de" } else { "en" } } }
+        ""
+    }
+    fn hear(handle: u64, samples: [f32]) -> str {
+        state.with_mutex { mut s =>
+            s.heard += samples.len()
+            let words: Vec<str> = []
+            while (s.told + 1) * 16_000 <= s.heard { s.told += 1; words.push("{\"text\":\"${s.language}${s.told}\",\"start\":0.1,\"end\":0.2}") }
+            let tail = if s.heard % 16_000 == 0 { "" } else { "{\"text\":\"${s.language}...\"}" }
+            "[{\"type\":\"commit\",\"words\":[${std.text.join(words, ",")}]},{\"type\":\"eou\",\"at\":1.0,\"p\":0.1},{\"type\":\"partial\",\"open\":[],\"tail\":[$tail]}]"
+        }
+    }
+    fn end(handle: u64) -> str {
+        state.with_mutex { mut s => "[{\"type\":\"commit\",\"words\":[{\"text\":\"${s.language}-end...\"}]}]" }
+    }
+    fn speech(handle: u64, samples: [f32]) -> Vec<f32> {
+        let out: Vec<f32> = []
+        for s in samples { if s != 0.0 { out.push(s) } }
+        out
+    }
+    fn german(handle: u64, speech: [f32]) -> f32 {
+        let german: u64 = 0
+        for s in speech { if s == 0.5 { german += 1 } }
+        german.to_f32() / std.num.max(speech.len(), 1).to_f32()
+    }
+}
+
+/// The frames of 80 ms in "S40 G10": 40 of silence and then 10 of German. `E` is English.
+priv fn samples_of(frames: str) -> Vec<i16> fails { std.Malformed, std.Overflow } {
+    let out: Vec<i16> = []
+    for part in frames.split(" ") {
+        let sample: i16 = match part.byte(0) { 71 => 16_384, 69 => 8_192, _ => 0 }
+        for _ in 0..std.num.parse_u64(part[1..part.len()])? { out.push(sample) }
+    }
+    out
+}
+
+/// `after` so many frames it `shows` this, some of it final when `settled`. `text` is there at the end. The dictation also ends
+/// after `stops` frames and goes on, as it does at words that may be an ending phrase.
+priv struct Spoken { frames: str, german_before: bool, after: u64, shows: str, settled: bool, text: str, stops: u64 = 0 }
+
+test "a dictation is heard in the language it turns out to be in, from its start" {
+    let cases: Vec<Spoken> = [
+        // What is right from the start stays, and is final after three seconds of speech.
+        Spoken { frames: "G50", german_before: true, after: 20, shows: "de1 de", settled: false, text: "de1 de2 de3 de4 de-end" },
+        Spoken { frames: "E50", german_before: false, after: 40, shows: "en1 en2 en3 en", settled: true, text: "en1 en2 en3 en4 en-end" },
+        // The first look is after 0.8 s, and one second tells enough to change.
+        Spoken { frames: "G30", german_before: false, after: 9, shows: "en", settled: false, text: "de1 de2 de-end" },
+        Spoken { frames: "G30", german_before: false, after: 20, shows: "de1 de", settled: false, text: "de1 de2 de-end" },
+        // Of a long silence only what is needed is heard again.
+        Spoken { frames: "S100 G10", german_before: false, after: 100, shows: "en1 en2 en3 en4 en5 en6 en7 en8", settled: false, text: "de1 de2 de3 de-end" },
+        // Too short to tell before the end.
+        Spoken { frames: "E3", german_before: true, after: 3, shows: "de", settled: false, text: "en-end" },
+        // One word with doubtful odds stays in the language of the dictation before.
+        Spoken { frames: "G1 E4", german_before: true, after: 3, shows: "de", settled: false, text: "de-end" },
+        // Unclear odds: nothing is final until there are five seconds of speech.
+        Spoken { frames: "G7 E3 G7 E3 G7 E3 G7 E3", german_before: false, after: 40, shows: "en1 en2 en3 en", settled: false, text: "de1 de2 de3 de-end" },
+        Spoken { frames: "G7 E3 G7 E3 G7 E3 G7 E3 G7 E3 G7 E3 G7 E3", german_before: false, after: 70, shows: "de1 de2 de3 de4 de5 de", settled: true, text: "de1 de2 de3 de4 de5 de-end" },
+        // A first word that passes for the other language, and a pause of any length, decide nothing.
+        Spoken { frames: "E13 S100 G60", german_before: false, after: 113, shows: "en1 en2 en3 en4 en5 en6 en7 en8 en9 en", settled: false, text: "de1 de2 de3 de4 de5 de-end" },
+        Spoken { frames: "E13 S100 G60", german_before: true, after: 20, shows: "en1 en", settled: false, text: "de1 de2 de3 de4 de5 de-end" },
+        Spoken { frames: "E10 S10 G50", german_before: false, after: 50, shows: "en1 en-end de1 de2 de", settled: true, text: "en1 en-end de1 de2 de3 de4 de-end", stops: 20 },
+    ]
+    for c in cases {
+        provide { TinyEars.Test(true) } {
+            let model = TinyModel { handle: 1, words: "" }
+            defer { let TinyModel { .. } = move model }
+            let h = TinyHearing { german: c.german_before }
+            let t = Transcript {}
+            let samples = samples_of(c.frames)?
+            for i in 0..samples.len() {
+                for e in h.hear(model, Vec.filled(1_280, samples[i]), { _ => () })? { t.apply(e) }
+                if i + 1 == c.after {
+                    std.test.assert_eq(c.frames, t.text(), c.shows)
+                    assert (t.settled() > 0) == c.settled
+                }
+                if i + 1 == c.stops { for e in h.finish(model, [], { _ => () })? { t.apply(e) } }
+            }
+            for e in h.finish(model, [], { _ => () })? { t.apply(e) }
+            std.test.assert_eq(c.frames, t.text(), c.text)
+            assert !t.is_open()
+            // A second end brings nothing, and more audio goes on after the words so far.
+            assert h.finish(model, [], { _ => () })?.is_empty()
+            for e in h.hear(model, Vec.filled(1_280, 8_192i16), { _ => () })? { t.apply(e) }
+            assert t.text().starts_with("${c.text} ")
+        }
+    }
+}
+
+test "TinyASR says in plain words why it cannot be used" {
+    for (avx, says) in [(false, "TinyASR needs a processor with AVX"), (true, "TinyASR is missing or damaged")] {
+        provide { std.sys.MemFs, TinySys, TinyEars.Test(avx) } {
+            let why = try { TinyModel.close(TinyModel.load("/data", "/tinyasr", [])?); "" } catch { SpeechError { reason } => reason }
+            assert why.contains(says)
+        }
+    }
+}
+
+test "damaged files of TinyASR are named and go, so that they can be downloaded again" {
+    provide { std.sys.MemFs, TinySys, TinyEars.Test(true) } {
+        std.sys.Fs.make_dir_all("/data/models")?
+        std.sys.Fs.write("/tinyasr", [1u8])?
+        let files = SpeechModel.TinyAsr.files()
+        // Of the right size, with other contents.
+        for f in files { if f.unpacked is .Some(c) { std.sys.Fs.write(f.path("/data"), Vec.filled(c.size, 0u8))? } }
+        let why = try { TinyModel.close(TinyModel.load("/data", "/tinyasr", [])?); "" } catch { SpeechError { reason } => reason }
+        for f in files { assert why.contains(f.name) && !std.sys.Fs.exists(f.path("/data"))? }
+    }
+}
+
+test "only Blood runs TinyASR in the entries chosen for it, whatever model Thalvi has there" {
+    for model in ["", r#","model":"nemotron_160ms""#, r#","model":"parakeet_tdt_v3""#] {
+        let file = "{\"stt\":{\"entries\":[{\"kind\":\"on_device\",\"id\":\"d\",\"active\":true$model}]}}"
+        let chosen = LocalSettings.from_settings(with_tiny(file, ["d"]))?
+        assert chosen is .Some(c) && c.model == .TinyAsr
+        // Another entry's choice changes nothing.
+        assert with_tiny(file, ["e"]) == std.json.Value.parse(file)?.encode()
+    }
+}
+
+/// Settings with one recognizer, on this computer.
+priv fn here_with(model: str) -> str { "{\"stt\": {\"entries\": [{\"kind\": \"on_device\", \"id\": \"on-device\", \"active\": true, \"model\": \"$model\"}]}}" }
+
+test "a setting that cannot be used and a folder of the user's own go with the choice of TinyASR" {
+    // The settings, Blood's own file, the model in use, how many settings are ignored, and whether TinyASR is noted once it is here.
+    let cases: Vec<(str, str, SpeechModel, u64, bool)> = [
+        ("{}", "", .TinyAsr, 0, true), (r#"{"look": "purple"}"#, "", .TinyAsr, 1, true), (r#"{"stt": null}"#, "", .TinyAsr, 0, true)
+        // Mistakes to correct: afterwards the user's own model counts again.
+        (here_with("nemotron"), "", .TinyAsr, 1, false), (r#"{"stt": 5}"#, "", .TinyAsr, 1, false), (r#"{"stt": {"entries": []}}"#, "", .TinyAsr, 1, false)
+        (r#"{"stt": {}, "stt": {}}"#, r#"{"tinyasr": ["on-device"]}"#, .TinyAsr, 1, true)
+        (here_with("/mine"), "", .Folder { path: "/mine" }, 0, false)
+        // Whatever the file names, even what Blood cannot run.
+        (here_with("/mine"), r#"{"tinyasr": ["on-device"]}"#, .TinyAsr, 0, true), (here_with("whisper_turbo"), r#"{"tinyasr": ["on-device"]}"#, .TinyAsr, 0, true),
+    ]
+    for (desktop, own, model, ignored, noted) in cases {
+        provide { std.sys.MemFs, Secrets.Test } {
+            std.sys.Fs.make_dir_all("/c")?
+            if !own.is_empty() { std.sys.Fs.write("/c/blood.json", std.bytes.of_str(own))? }
+            // `thalvi speech` goes by the same, and notes nothing.
+            std.sys.Fs.write("/c/desktop.json", std.bytes.of_str(desktop))?
+            let (alone, left_out) = recognizer_at("/c/desktop.json")?
+            if !(alone.local() is .Some(l) && l.model == model) || left_out.len() != ignored { std.test.assert_eq(desktop, "another recognizer for thalvi speech", model.title()) }
+            std.test.assert_eq(desktop, "${std.sys.Fs.exists("/c/blood.json")?}", "${!own.is_empty()}")
+            let read = SettingsFile { path: "/c/desktop.json", data: "/data", clips: "/clips" }.understand(desktop, "", [], Defaults { tiny: true, nemotron: true })?
+            if !(read.settings.recognizer.local() is .Some(l) && l.model == model) { std.test.assert_eq(desktop, "another recognizer", model.title()) }
+            std.test.assert_eq(desktop, "${read.ignored.len()}", "$ignored")
+            std.test.assert_eq(desktop, "${!read_choices("/c/blood.json").tinyasr.is_empty()}", "$noted")
+        }
+    }
+}
+
+test "a file of Blood's choices that cannot be read stays as it is" {
+    provide { std.sys.MemFs } {
+        let text = r#"{"start_at_login":true,"#
+        std.sys.Fs.make_dir_all("/c")?
+        std.sys.Fs.write("/c/blood.json", std.bytes.of_str(text))?
+        assert with_own_choices("{}", "/c/blood.json", true).text == "{}"
+        assert std.sys.Fs.read_text("/c/blood.json")? == text
+    }
+}
+
+test "the default is kept until TinyASR is here, whatever Thalvi writes, and a real choice ends it" {
+    let (thalvi, server) = (here_with("nemotron_160ms"), r#"{"kind": "realtime", "id": "s", "active": ACTIVE, "address": "ws://a", "model": "m"}"#)
+    let (head, tail): (str, str) = (thalvi[0..thalvi.len() - 3].clone(), "]}}")
+    let other = "$head, ${server.replace("ACTIVE", "false")}$tail"
+    let chosen = "${head.replace("true", "false")}, ${server.replace("ACTIVE", "true")}$tail"
+    // The settings after the first start without TinyASR, whether it is still awaited, and what recognizes.
+    let cases: Vec<(str, bool, str)> = [
+        ("{}", true, "TinyASR"), (thalvi.clone(), true, "TinyASR"), (other, true, "TinyASR"), (chosen, false, "a server")
+        // Chosen in Thalvi, for an entry of its own.
+        (here_with("parakeet_tdt_v3").replace("on-device\"", "mine\""), false, "Parakeet TDT v3")
+    ]
+    for (later, awaited, used) in cases {
+        provide { std.sys.MemFs, Secrets.Test } {
+            std.sys.Fs.make_dir_all("/c")?
+            let file = SettingsFile { path: "/c/desktop.json", data: "/data", clips: "/clips" }
+            let missing = Defaults { tiny: false, nemotron: false }
+            assert file.understand("{}", "", [], missing)?.awaits_tiny
+            let read = file.understand(later, "", [], missing)?
+            let now = if read.settings.recognizer.local() is .Some(l) { l.model.title() } else { "a server" }
+            std.test.assert_eq(later, "$now, awaited: ${read.awaits_tiny}", "$used, awaited: $awaited")
+            assert !file.understand(later, "", [], Defaults { tiny: true, nemotron: false })?.awaits_tiny
+            // Who removes it later does not get it again unasked.
+            assert !file.understand(later, "", [], missing)?.awaits_tiny && !read_choices("/c/blood.json").tinyasr_awaited
+        }
+    }
+    provide { std.sys.MemFs } {
+        // Without AVX it can never come, and what Thalvi writes then counts.
+        assert with_own_choices("{}", "/c/blood.json", false, false).awaits_tiny && !std.sys.Fs.exists("/c/blood.json")?
+    }
+}
+
+test "who dictated with the default stays with it when Thalvi writes its own" {
+    let written = r#"{"stt":{"entries":[{"kind":"on_device","id":"on-device","active":true,"model":"nemotron_160ms"}]}}"#
+    for (first, model) in [("{}", SpeechModel.TinyAsr), (r#"{"stt":{"phrases":["Thalvi"]}}"#, SpeechModel.TinyAsr), (written.clone(), SpeechModel.Nemotron)] {
+        provide { std.sys.MemFs } {
+            save_choices("/c/blood.json", BloodChoices { transcript_server: "asr.lan" })?
+            let _ = with_own_choices(first, "/c/blood.json", true)
+            let later = LocalSettings.from_settings(with_own_choices(written, "/c/blood.json", true).text)?
+            assert later is .Some(l) && l.model == model
+            assert read_choices("/c/blood.json").transcript_server == "asr.lan"
+        }
+    }
+}
+
+test "until TinyASR is here, only who chose no recognizer awaits it, and Nemotron stands in where it is" {
+    let noted = r#"{"tinyasr": ["on-device"]}"#
+    let server = r#"{"stt": {"entries": [{"kind": "realtime", "active": true, "address": "ws://a", "model": "m"}]}}"#
+    // The settings, Blood's own file, whether Nemotron is here, whether TinyASR is awaited, and the model in use.
+    let cases: Vec<(str, str, bool, bool, Option<SpeechModel>)> = [
+        ("{}", "", true, true, .Some(.Nemotron)), ("{}", "", false, true, .Some(.TinyAsr)), (r#"{"stt": {"phrases": ["Thalvi"]}}"#, "", true, true, .Some(.Nemotron))
+        // It was here once, or was chosen, so somebody removed it.
+        ("{}", noted.clone(), true, false, .Some(.TinyAsr)), (here_with("nemotron_160ms"), noted, true, false, .Some(.TinyAsr))
+        (here_with("nemotron_160ms"), "", false, false, .Some(.Nemotron)), (here_with("parakeet_tdt_v3"), "", true, false, .Some(.Parakeet)), (here_with("typo"), "", true, false, .Some(.TinyAsr))
+        (server, "", true, false, .None),
+    ]
+    for (desktop, own, nemotron, awaited, model) in cases {
+        provide { std.sys.MemFs, Secrets.Test } {
+            std.sys.Fs.make_dir_all("/c")?
+            if !own.is_empty() { std.sys.Fs.write("/c/blood.json", std.bytes.of_str(own))? }
+            let read = SettingsFile { path: "/c/desktop.json", data: "/data", clips: "/clips" }.understand(desktop, "", [], Defaults { tiny: false, nemotron })?
+            let used = if read.settings.recognizer.local() is .Some(l) { l.model.title() } else { "a server" }
+            std.test.assert_eq("$desktop $own", "$used, awaited: ${read.awaits_tiny}", "${if model is .Some(m) { m.title() } else { "a server" }}, awaited: $awaited")
+            // Otherwise nobody would know later that it still has to come.
+            assert read_choices("/c/blood.json").tinyasr_awaited == awaited
+        }
+    }
+}

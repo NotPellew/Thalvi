@@ -52,10 +52,10 @@ test "quiet counts from the last speech" {
     let buzz: Vec<f32> = []
     for i in 0..16_000i32 { buzz.push(((i * 140) % 16_000 - 8_000).to_f32() / 32_000.0) }
     let silence: Vec<f32> = Vec.filled(16_000, 0.0)
-    q.hear(silence)
+    let _ = q.hear(silence)
     let before = q.ms()
-    q.hear(buzz)
+    let _ = q.hear(buzz)
     let during = q.ms()
-    q.hear(silence)
+    let _ = q.hear(silence)
     assert before >= 900 && during < 100 && q.ms() >= 800 && q.ms() <= 960
 }

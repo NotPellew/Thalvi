@@ -10,6 +10,8 @@ pub struct Entry {
     text: str
     /// What was heard, when the text was corrected afterwards; empty otherwise.
     heard: str
+    /// Whether the speech server cut it short.
+    cut: bool
 }
 
 /// The saved dictations, newest first.
@@ -26,11 +28,15 @@ pub fn read_history(folder: str) -> Vec<Entry> needs { std.sys.Clock, std.sys.Fs
             target: if text_at(e, ["route"], "") == "control" { "Control" } else { text_at(e, ["target"], "") }
             outcome: match text_at(e, ["outcome"], "") { "accepted" => "Delivered", "cancelled" => "Cancelled", _ => "Failed" }
             heard: if corrected.is_empty() { "" } else { text.clone() }
+            cut: is_cut(text_at(e, ["cleanup"], ""))
             text: if corrected.is_empty() { text } else { corrected }
         })
     }
     out
 }
+
+/// Thalvi adds the mark to what it says about the cleanup.
+priv fn is_cut(cleanup: str) -> bool { cleanup == "cut short" || cleanup.ends_with("; cut short") }
 
 priv fn history_items(folder: str) -> Vec<std.json.Value> needs { std.sys.Fs } fails { Refused } {
     let path = std.path.join(folder, "history.json")

@@ -26,10 +26,11 @@ pub struct LocalSettings {
     pub phrases: Vec<str>
 }
 
-/// `.None` when the active entry is no model on this computer. A fresh install has no entries and uses Nemotron Streaming.
+/// `.None` when the active entry is no model on this computer. A fresh install has no entries and uses TinyASR. An entry without a
+/// model is for Nemotron Streaming, as with Thalvi.
 pub fn LocalSettings.from_settings(json: str) -> Option<LocalSettings> fails { std.json.Bad, SpeechError } {
     let phrases = word_list(json)?
-    let fresh = LocalSettings { model: .Nemotron, phrases: phrases.clone() }
+    let fresh = LocalSettings { model: .TinyAsr, phrases: phrases.clone() }
     let .Some(stt) = std.json.Cursor.new(json).opt_field("stt")? else { return .Some(fresh) }
     let .Some(entry_list) = stt.opt_field("entries")? else { return .Some(fresh) }
     while entry_list.next_elem()? is .Some(entry) {
@@ -37,8 +38,12 @@ pub fn LocalSettings.from_settings(json: str) -> Option<LocalSettings> fails { s
         if entry.str_or("kind", "")? != "on_device" { return .None }
         let name = entry.opt_str("model")? ?? "nemotron_160ms"
         let model = if name == "nemotron_160ms" { SpeechModel.Nemotron }
+            else if name == TINY_NAME { SpeechModel.TinyAsr }
             else if name == "unified_160ms" { SpeechModel.Unified }
             else if name == "parakeet_tdt_v3" { SpeechModel.Parakeet }
+            else if name == "whisper_turbo_cpu" { SpeechModel.WhisperTurbo { on: .Cpu } }
+            else if name == "whisper_turbo_vulkan" { SpeechModel.WhisperTurbo { on: .Vulkan } }
+            else if name.contains("/") || name.contains("\\") { SpeechModel.Folder { path: name } }
             else { fail SpeechError { reason: "the speech model $name does not run in Blood" } }
         return .Some(LocalSettings { model, phrases })
     }
@@ -56,6 +61,9 @@ pub enum Order {
     Audio { at: u64, pcm: Vec<i16> }
     /// The audio is over for now: every word in it is wanted.
     End
+    /// All of a dictation so far, for a model that takes one only as a whole. The words of the last one count; those of the others are
+    /// only shown.
+    Whole { pcm: Vec<i16>, last: bool }
     Drop(SessionEnd)
 }
 
@@ -72,10 +80,15 @@ pub enum SessionEnd {
 pub enum News {
     /// The model is loaded and hears from now on, a time of the clock.
     Ready(u64)
+    /// Since this time earlier audio is being heard again, and it was until this time.
+    HearsAgain(u64)
+    HeardAgain(u64)
     /// So many frames were heard, with what became of the text.
     Heard { frames: u64, events: Vec<SpeechEvent> }
     /// The same for the end of the audio.
     Ended { frames: u64, events: Vec<SpeechEvent> }
+    /// The language of the words that come next.
+    Speaks(Option<str>)
     Failed(str)
 }
 
@@ -150,10 +163,9 @@ priv fn Desk.next(mut d: Desk) -> Option<Order> {
 
 priv fn Desk.tell(d: Desk, id: u64, move news: News) { let _ = d.heard.try_send(Heard { id, news }) }
 
-/// Loads models from Thalvi's data folder `data`, with the ONNX Runtime in the folder `runtime`, and recognizes speech with
-/// them until `LocalSpeech.stop`. For a task of its own.
-pub fn recognize(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>, data: str, runtime: str)
-    needs { OnnxSys, Recording, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+/// Loads models and recognizes speech with them until `LocalSpeech.stop`. For a task of its own.
+pub fn recognize(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>, places: ModelPlaces)
+    needs { ModelHosts, Control, Recording } {
     let desk = Desk { orders, heard, waiting: std.VecDeque.new() }
     let next = desk.next()
     while next.take() is .Some(order) {
@@ -162,7 +174,7 @@ pub fn recognize(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>
             .Begin { id, settings: wanted } => (id, wanted.clone())
             _ => { next = desk.next(); continue }
         }
-        next = try { desk.hold(data, runtime, settings, order)? } catch {
+        next = try { desk.hold(places, settings, order)? } catch {
             SpeechError { reason } => { desk.tell(id, .Failed(reason)); desk.next() }
         }
     }
@@ -170,20 +182,27 @@ pub fn recognize(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>
 
 /// Loads the model `settings` name and carries out `first` and what follows with it. Returns the order that needs another
 /// model or none, or needs this one loaded again after it failed.
-priv fn Desk.hold(mut d: Desk, data: str, runtime: str, settings: LocalSettings, first: Order) -> Option<Order>
-    needs { OnnxSys, Recording, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { SpeechError } {
+priv fn Desk.hold(mut d: Desk, places: ModelPlaces, settings: LocalSettings, first: Order) -> Option<Order>
+    needs { ModelHosts, Control, Recording } fails { SpeechError } {
     let started = std.sys.Clock.now()
-    // Blood runs every model on the processor.
-    let details: Vec<(str, Detail)> = [("model", .Word(settings.model.key())), ("device", .Word("cpu")), ("fallback", .Word("cpu_model"))]
-    let model = try { Transducer.load(settings.model, data, runtime, settings.phrases)? } catch { e => {
+    Control.model(.Loading)
+    let model = try { LoadedModel.load(settings, places) { d.orders.is_closed() }? } catch { e => {
         metric(.SpeechLoad, "error", .Some(std.sys.Clock.now() - started), [("model", .Word(settings.model.key()))])
+        Control.model(.Failed)
         fail e
     } }
+    let details = model.device().details()
+    details.push(("model", .Word(settings.model.key())))
+    Control.model(.Ready)
+    Control.runs(settings.model.key(), model.device().line(true))
+    defer Control.runs("", "")
     metric(.SpeechLoad, "ok", .Some(std.sys.Clock.now() - started), details)
-    defer Transducer.close(move model)
+    defer LoadedModel.close(move model)
     let phrases = settings.phrases.clone()
     let session: u64 = 0
-    let recognition: Option<Recognition> = .None
+    let recognition: Option<Dictation> = .None
+    // Of the dictation before.
+    let german = false
     let tally = Tally {}
     let order = first.clone()
     // What was asked for while the model loaded may have made `first` pointless.
@@ -197,20 +216,47 @@ priv fn Desk.hold(mut d: Desk, data: str, runtime: str, settings: LocalSettings,
             .Load(wanted) | .Begin { settings: wanted, .. } => {
                 if wanted.model != settings.model { return .Some(order.clone()) }
                 if wanted.phrases != phrases {
-                    model.favour(wanted.phrases)
+                    model = LoadedModel.favour(move model, wanted.phrases)
                     phrases = wanted.phrases.clone()
                 }
                 if order is .Begin { id, .. } {
+                    // What ended since the last dictation must not cost this one.
+                    if !model.is_alive() { return .Some(order.clone()) }
                     session = id
-                    recognition = .Some(Recognition.new(model))
+                    recognition = .Some(model.begin(german))
                     tally = Tally {}
                     d.tell(session, .Ready(std.sys.Clock.now()))
                 }
             }
             .Unload => return .Some(.Unload)
             .Drop(end) => {
-                if recognition is .Some(_) { tally.tell(end, details) }
+                // A model that takes dictations as a whole has told of each reading.
+                if recognition is .Some(_) && !(model is .Whisper(_)) { tally.tell(end, details) }
                 recognition = .None
+            }
+            .Whole { pcm, last } => if recognition.take() is .Some(going) {
+                // Whatever is asked for meanwhile ends the reading: the end of this dictation, or something newer.
+                let read = try { model.read(mut going, pcm, last) { d.waiting.is_empty() && d.orders.len() == 0 && !d.orders.is_closed() }? } catch { SpeechError { reason } => {
+                    d.tell(session, .Failed(reason))
+                    return .Some(.Load(settings.clone()))
+                } }
+                recognition = .Some(move going)
+                let events: Vec<SpeechEvent> = []
+                if read is .Words { text, language } {
+                    d.tell(session, .Speaks(language.clone()))
+                    events.push(if last { .Final(text.clone()) } else { .Partial(text.clone()) })
+                }
+                let stopped = read is .GivenUp && (!d.waiting.is_empty() || d.orders.len() > 0 || d.orders.is_closed())
+                // Each has its end, also one that was stopped: the session counts them.
+                d.tell(session, if last { .Ended { frames: 0, events } } else { .Heard { frames: 0, events } })
+                if stopped {
+                    let .Some(newer) = d.next() else { return .None }
+                    if newer is .Begin { .. } || newer is .Load(_) || newer is .Unload { return .Some(move newer) }
+                    // The helper may still be busy with what nobody wants any more, and the next dictation must not wait for that.
+                    if !(newer is .Whole { .. }) { return .Some(.Load(settings.clone())) }
+                    order = move newer
+                    continue
+                }
             }
             .Audio { .. } | .End => {
                 let sent = std.sys.Clock.now()
@@ -227,7 +273,11 @@ priv fn Desk.hold(mut d: Desk, data: str, runtime: str, settings: LocalSettings,
                 if recognition.take() is .Some(going) {
                     let begun = std.sys.Clock.now()
                     try {
-                        let events = if ends { going.finish(model, pcm)? } else { going.hear(model, pcm)? }
+                        let events = model.hear(mut going, pcm, ends) { on =>
+                            let now = std.sys.Clock.now()
+                            d.tell(session, if on { .HearsAgain(now) } else { .HeardAgain(now) })
+                        }?
+                        german = going.german()
                         tally.add(frames, begun, if events.is_empty() { .None } else { .Some(sent) })
                         d.tell(session, if ends { .Ended { frames, events } } else { .Heard { frames, events } })
                     } catch { SpeechError { reason } => {
@@ -296,6 +346,10 @@ pub linear struct LocalSession {
     priv sent: std.VecDeque<u64>
     /// When the model was ready.
     priv ready: Option<u64>
+    /// Since when earlier audio is being heard again, and how many nanoseconds that took without being caught up yet. It is
+    /// the same work on any computer, so it does not count as lag.
+    priv again: Option<u64> = .None
+    priv pardoned: u64 = 0
     /// Ends of the audio whose words are still to come.
     priv ends: u64
     /// The model's name for the user.
@@ -304,13 +358,24 @@ pub linear struct LocalSession {
     priv failure: Option<str>
     /// How it ends when it is closed now.
     priv ending: SessionEnd = .Cancelled
+    /// Whether the model takes a dictation only as a whole, and whether it also shows words while that lasts.
+    pub whole: bool = false
+    pub previews: bool = false
+    /// Whether it reads for that now, and how many samples it had then.
+    priv reading: bool = false
+    priv read: u64 = 0
+    /// The language of the words, as far as the model told.
+    pub language: Option<str> = .None
 }
 
 /// Begins a session at once; the model hears what is sent as soon as it is loaded.
 pub fn LocalSession.open(speech: LocalSpeech, settings: LocalSettings) -> LocalSession from { speech } {
     let id = speech.sessions.fetch_add(1, .Relaxed) + 1
     let _ = speech.orders.try_send(.Begin { id, settings: settings.clone() })
-    LocalSession { speech, id, rest: [], sent: std.VecDeque.new(), ready: .None, ends: 0, title: settings.model.title(), events: [], failure: .None }
+    LocalSession {
+        speech, id, rest: [], sent: std.VecDeque.new(), ready: .None, ends: 0, title: settings.model.title(), events: [], failure: .None
+        whole: settings.model is .WhisperTurbo { .. }, previews: settings.model is .WhisperTurbo { on: .Vulkan }
+    }
 }
 
 /// A session that never began: it hears nothing and loads no model.
@@ -323,6 +388,7 @@ pub fn LocalSession.is_loading(s: LocalSession) -> bool { s.ready is .None }
 
 priv fn LocalSession.take(mut s: LocalSession, frames: u64, events: [SpeechEvent]) {
     for _ in 0..frames { let _ = s.sent.pop_front() }
+    if s.sent.is_empty() { s.pardoned = 0 }
     for e in events { s.events.push(e.clone()) }
 }
 
@@ -331,7 +397,10 @@ priv fn LocalSession.note(mut s: LocalSession, heard: Heard) {
     if heard.id != s.id { return }
     match heard.news {
         .Ready(at) => s.ready = .Some(at)
-        .Heard { frames, events } => s.take(frames, events)
+        .HearsAgain(at) => s.again = .Some(at)
+        .HeardAgain(at) => if s.again.take() is .Some(since) { s.pardoned += at - since }
+        .Heard { frames, events } => { s.reading = false; s.take(frames, events) }
+        .Speaks(language) => s.language = language.clone()
         .Ended { frames, events } => { s.ends -= 1; s.take(frames, events) }
         .Failed(why) => s.failure = .Some(why.clone())
     }
@@ -345,12 +414,13 @@ priv fn LocalSession.catch_up(mut s: LocalSession) fails { SpeechError } {
 
 /// How many nanoseconds the model is behind, when that is too far to go on listening.
 priv fn LocalSession.lag(s: LocalSession) -> Option<u64> needs { std.sys.Clock } {
+    if s.again is .Some(_) { return .None }
     if s.ready is .Some(ready) && s.sent.front() is .Some(oldest) {
         // Audio from while the model loaded counts from when it was ready.
         let since: u64 = ready
         if oldest > since { since = oldest }
         let now = std.sys.Clock.now()
-        if now > since + KEEP_UP_MS * 1_000_000 { return .Some(now - since) }
+        if now > since + KEEP_UP_MS * 1_000_000 + s.pardoned { return .Some(now - since) }
     }
     .None
 }
@@ -393,6 +463,26 @@ pub fn LocalSession.end(mut s: LocalSession) needs { std.sys.Clock } {
     let _ = s.speech.orders.try_send(.End)
 }
 
+/// Has all of a dictation read, whose words replace the ones before.
+pub fn LocalSession.write(mut s: LocalSession, pcm: [i16]) {
+    s.ends += 1
+    let _ = s.speech.orders.try_send(.Whole { pcm: pcm.to_vec(), last: true })
+}
+
+/// Whether it is time to have the first `samples` read, for the words to show: enough has come since the last time and the model is free.
+/// It would stop the reading whose words count.
+pub fn LocalSession.wants_preview(s: LocalSession, samples: u64) -> bool {
+    s.previews && !s.reading && s.ends == 0 && !s.is_loading() && samples >= PREVIEW_LEAST && samples >= s.read + PREVIEW_STEP
+}
+
+/// Has them read, if it is.
+pub fn LocalSession.preview(mut s: LocalSession, pcm: [i16]) {
+    if !s.wants_preview(pcm.len()) { return }
+    s.reading = true
+    s.read = pcm.len()
+    let _ = s.speech.orders.try_send(.Whole { pcm: pcm.to_vec(), last: false })
+}
+
 /// Whether every word sent before `end` was heard and has gone through `hear`.
 pub fn LocalSession.is_done(s: LocalSession) -> bool { s.ends == 0 && s.events.is_empty() }
 
@@ -404,7 +494,11 @@ pub fn LocalSession.hear(mut s: LocalSession, mut t: Transcript, wait_ms: u64) -
         late = try { s.catch_up()?; .None } catch { e => .Some(e) }
     }
     let any = !s.events.is_empty()
-    for e in s.events { t.apply(e) }
+    for e in s.events {
+        // All of it was read anew.
+        if s.whole { if e is .Final(text) { t.replace(text); continue } else { t.take_back() } }
+        t.apply(e)
+    }
     s.events.clear()
     // The words that came before the failure are in `t` by now.
     if late.take() is .Some(e) { fail SpeechError { reason: e.reason.clone() } }

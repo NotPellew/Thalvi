@@ -1,0 +1,288 @@
+namespace thalvi
+
+priv fn unclear(name: str) -> str { "The command $name was sent without the details it needs." }
+
+test "a request is understood, or refused with what is wrong with it" {
+    let cases: Vec<(str, Result<Request, str>)> = [
+        ("{\"command\": \"pause\"}", .Ok(.Pause)), ("{\"command\": \"write-end\"}", .Ok(.Hold { action: .Write, down: false }))
+        ("{\"command\": \"key\", \"row\": 2, \"down\": true}", .Ok(.Key { row: 2, down: true })), ("{\"command\": \"show\", \"page\": null}", .Ok(.Show("")))
+        ("{\"command\": \"model-download\", \"kind\": \"wake\", \"name\": \"hey_mycroft\"}", .Ok(.Download { kind: "wake", name: "hey_mycroft" }))
+        ("pause", .Err("That request is not JSON.")), ("[]", .Err("That request names no command.")), ("{\"command\": 1}", .Err("That request names no command."))
+        ("{\"command\": \"explode\"}", .Err("Thalvi does not know that command. The commands are $COMMANDS."))
+        ("{\"command\": \"pause\", \"now\": true}", .Err("The command pause takes no other details."))
+        ("{\"command\": \"key\", \"row\": -1, \"down\": true}", .Err(unclear("key"))), ("{\"command\": \"key\", \"row\": 1}", .Err(unclear("key")))
+        ("{\"command\": \"feed\"}", .Err(unclear("feed"))), ("{\"command\": \"feed\", \"path\": \"/a\", \"loud\": 1}", .Err(unclear("feed")))
+        ("{\"command\": \"settings-set\"}", .Err(unclear("settings-set"))), ("{\"command\": \"model-download\", \"kind\": \"car\", \"name\": \"x\"}", .Err(unclear("model-download"))),
+    ]
+    for (line, wanted) in cases {
+        let got: Result<Request, str> = try { .Ok(Request.parse(line)?) } catch { Refusal { reason } => .Err(reason) }
+        if got != wanted { std.test.assert_eq(line, if got is .Err(why) { why.clone() } else { "accepted" }, if wanted is .Err(why) { why.clone() } else { "something else" }) }
+    }
+}
+
+priv const MS: u64 = 1_000_000
+
+/// The reply to `request` once what `then` tells has happened and `ms` have gone by.
+priv fn reply_to(request: Request, ms: i64, then: ||) -> str needs { Control, std.sys.Clock, std.sys.Clock.TestControl } {
+    let reception = Reception {}
+    if reception.take(7, request) is .Some(reply) { return reply.clone() }
+    then()
+    std.sys.Clock.TestControl.advance(std.time.millis(ms))
+    for (id, reply) in reception.look() { assert id == 7; return reply.clone() }
+    "nothing yet"
+}
+
+priv fn two_keys(paused: bool) -> Facts { Facts { paused, entry: "Den", keys: [(.Dictate, .Hold), (.Write, .Toggle)] } }
+priv fn took(state: str) -> str { "{\"ok\":true,\"took_effect\":true,\"state\":\"$state\"}" }
+priv fn missed(why: str, state: str) -> str { "{\"ok\":false,\"error\":\"$why\",\"took_effect\":false,\"state\":\"$state\"}" }
+
+test "a command is answered once it took effect, or once it did not" {
+    provide { std.sys.Clock.Test, std.sys.MemFs, Control.Live } {
+        Control.tell(two_keys(false))
+        assert reply_to(.Resume, 0) { => } == missed("Thalvi is already listening.", "listening")
+        assert reply_to(.CopyError, 0) { => } == missed("Thalvi has shown no error to copy.", "listening") && reply_to(.State, 0) { => }.contains("\"copy_error\":false")
+        assert reply_to(.Cancel, 0) { => } == missed("There is no capture to cancel.", "listening")
+        assert reply_to(.Hold { action: .Dictate, down: true }, 100) { => } == "nothing yet"
+        assert reply_to(.Hold { action: .Dictate, down: true }, 3_000) { => } == missed("Thalvi did not start a capture.", "listening")
+        // The keys hear of each that was not refused, also where nothing came of it.
+        assert Control.pressed() is .Some(p) && p.key == .Of(.Dictate) && p.down
+        assert reply_to(.Key { row: 1, down: true }, 0) { => Control.show(.Listening, .Listening, true, "", .Other) } == took("capturing")
+        assert reply_to(.Key { row: 0, down: true }, 0) { => } == missed("A capture is already running.", "capturing")
+        assert reply_to(.Key { row: 1, down: false }, 0) { => } == missed("This keybind acts when pressed.", "capturing")
+        assert reply_to(.Key { row: 2, down: true }, 0) { => }.contains("There is no key row 2")
+        assert reply_to(.PasteLast, 0) { => } == missed("A capture is already running.", "capturing")
+        assert reply_to(.Hold { action: .Dictate, down: false }, 0) { => Control.show(.Finishing, .Listening, true, "", .Other) } == took("transcribing")
+        assert reply_to(.Cancel, 0) { => { Control.dropped(); Control.show(.Done, .Listening, true, "Dropped", .Other) } } == took("listening")
+        // The text was there first.
+        Control.show(.Cleaning, .Listening, true, "", .Other)
+        assert reply_to(.Cancel, 0) { => Control.show(.Done, .Listening, true, "Pasted", .Delivery) } == missed("The capture was over before it could be cancelled.", "listening")
+        assert reply_to(.PasteLast, 0) { => Control.show(.Failed, .Listening, true, "No dictation to paste yet", .Other) } == missed("No dictation to paste yet", "failed")
+        assert reply_to(.PasteLast, 0) { => Control.show(.Done, .Listening, true, "Pasted", .Other) }.contains("\"notice\":\"Pasted\"")
+        // The failure is over, and its report is still there.
+        assert reply_to(.State, 0) { => }.contains("\"copy_error\":true") && reply_to(.Status, 0) { => }.contains("\"copy_error\":true")
+        assert reply_to(.CopyError, 0) { => Control.copied(true) } == took("listening")
+        assert Control.wanted() is .Some(.CopyTrouble)
+        assert reply_to(.CopyError, 0) { => Control.copied(false) }.contains("the clipboard did not take it")
+        assert reply_to(.Toggle, 0) { => { Control.tell(two_keys(true)); Control.rest(.Paused, true) } } == took("paused")
+        assert reply_to(.Hold { action: .Write, down: true }, 0) { => } == missed("Thalvi is paused. Resume it first.", "paused")
+        Control.tell(Facts { locked: true, ..two_keys(false) })
+        Control.rest(.Listening, true)
+        for request in [Request.Feed("/a.wav"), .PasteLast, .Hold { action: .Write, down: true }] { assert reply_to(request, 0) { => } == missed("The screen is locked.", "listening") }
+    }
+}
+
+test "only a WAV file that a dictation may be as long as is heard" {
+    let sound = audio.encode_wav_pcm16(Vec.filled(16_000, 0i16), 16_000, 1)?
+    let cases: Vec<(Vec<u8>, u64, str)> = [(sound.clone(), 1_000, ""), (sound, 500, "longer than"), (std.bytes.of_str("RIFF")[0..].to_vec(), 1_000, "not a WAV file")]
+    for (bytes, max_ms, why) in cases {
+        let got = try { let _ = clip_in(bytes, max_ms)?; "" } catch { Refusal { reason } => reason }
+        assert got.contains(why) && got.is_empty() == why.is_empty()
+    }
+}
+
+test "a file that is fed must be a regular one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, PortSys } {
+        let dir = std.r#test.TempDir.with_prefix("blood-feed")?
+        defer std.r#test.TempDir.close(move dir)?
+        let sound = std.path.join(dir.path(), "one.wav")
+        std.sys.Fs.write(sound, audio.encode_wav_pcm16(Vec.filled(16_000, 0i16), 16_000, 1)?)?
+        assert PortSys.port_open(dir.path()) == 0
+        defer PortSys.port_close()
+        let device = if std.os.target() is .Windows { "\\\\.\\NUL" } else { "/dev/zero" }
+        for (path, why) in [(sound, ""), (dir.path(), "regular file"), (device, "regular file"), (std.path.join(dir.path(), "two.wav"), "There is no audio file")] {
+            let got = try { let _ = clip_at(path, 1_000)?; "" } catch { Refusal { reason } => reason }
+            if !got.contains(why) || got.is_empty() != why.is_empty() { std.test.assert_eq(path, got, why.clone()) }
+        }
+    }
+}
+
+test "the running program hears of each model that was downloaded, and whether TinyASR is worth another try" {
+    let broke = http.StubReply.BodyErr { prefix: [], kind: .BodyRead { detail: "reset" } }
+    // What is asked for, whether all is there already, what the server does otherwise, and what the running program is told.
+    let cases: Vec<(Request, bool, http.StubReply, str)> = [
+        (.Download { kind: "speech", name: "tinyasr" }, true, broke.clone(), "models"), (.Download { kind: "wake", name: "hey_thalvi" }, true, broke.clone(), "models")
+        (.Download { kind: "speech", name: "tinyasr" }, false, broke.clone(), "nothing"), (.FetchTiny, true, broke.clone(), "fetched"), (.FetchTiny, false, broke, "later")
+        (.FetchTiny, false, .Err { kind: .Timeout { phase: .Header } }, "later"), (.FetchTiny, false, .Err { kind: .Dns { host: "a", detail: "" } }, "soon"), (.FetchTiny, false, .Ok { status: 404 }, "never")
+    ]
+    for (request, here, reply, expected) in cases {
+        provide { std.sys.Host, PortSys, http.LiteralLookup, tls.Disabled, Control.Live, Recording.Off, Cards.Test(.None), ChatRuntime.Live, http.Client.Stub(http.ClientStubConfig.empty().with_default_reply(reply.clone())) } {
+            let dir = std.r#test.TempDir.with_prefix("blood-errands")?
+            defer std.r#test.TempDir.close(move dir)?
+            let data = dir.path().clone()
+            if here { hollow(SpeechModel.TinyAsr.files(), data)?; hollow(files_named("wake", "hey_thalvi") ?? [], data)? }
+            let chat = LocalChat.new(data)
+            defer LocalChat.release(move chat)
+            let over: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+            defer { let _ = std.sync.Atomic.into_inner(move over) }
+            let errands: std.sync.Channel<Errand> = std.sync.Channel.new(1)
+            defer std.sync.Channel.release(move errands)
+            let _ = errands.try_send(Errand { id: 0, request: request.clone(), busy: false })
+            errands.close()
+            run_errands(errands, chat, ErrandPlaces { settings: "", data, tar: "" }, over)
+            let told = match Control.wanted() {
+                .Some(.Models) => "models"
+                .Some(.Fetched { why, retry }) => if why.is_empty() { "fetched" } else { match retry { .Never => "never", .Soon => "soon", .Later => "later" } }
+                .None => "nothing"
+                _ => "something else"
+            }
+            std.test.assert_eq(expected, told, expected)
+            assert Control.doings().fetching is .None
+        }
+    }
+}
+
+test "switching the model changes only the recognizer in use, while that is the one the offer was for" {
+    let other = r#"{"kind":"open_ai","id":"b","name":"Server","active":false,"address":"http://a/v1","model":"m","has_key":true}"#
+    let form = r#"{"look": "holo", "stt": {"entries": [{"kind": "on_device", "id": "a", "name": "Here", "active": true}, $other]}}"#.replace("$$other", other)
+    let line = std.json.Value.parse(switch_line(std.json.Value.parse(form)?, .Nemotron, .TinyAsr) ?? "")?
+    let change = w_lookup(line, "settings") ?? .Null
+    assert w_str_at(line, "command", "") == "settings-set" && w_lookup(change, "look") is .None
+    let entries = w_items_at(w_lookup(change, "stt") ?? .Null, "entries")
+    assert entries.len() == 2 && w_str_at(entries[0], "model", "") == TINY_NAME && w_str_at(entries[0], "id", "") == "a"
+    assert entries[1].encode() == other
+    let server = form.replace("\"active\": true", "\"active\": false")
+    assert switch_line(std.json.Value.parse(server)?, .Nemotron, .TinyAsr) is .None
+    // The model the offer was for, the offered one, the one in use after the download, and whether it is switched.
+    let cases: Vec<(SpeechModel, SpeechModel, str, bool)> = [
+        (.Nemotron, .TinyAsr, "nemotron_160ms", true), (.Unified, .TinyAsr, "unified_160ms", true), (.Parakeet, .TinyAsr, "parakeet_tdt_v3", true), (.Nemotron, .Parakeet, "nemotron_160ms", true)
+        // The user chose another meanwhile, or the offered one.
+        (.Nemotron, .TinyAsr, "parakeet_tdt_v3", false), (.Nemotron, .TinyAsr, "unified_160ms", false), (.Parakeet, .TinyAsr, "nemotron_160ms", false)
+        (.Nemotron, .TinyAsr, "C:/models/mine", false), (.Nemotron, .TinyAsr, TINY_NAME, false),
+    ]
+    for (slow, lighter, chosen, switched) in cases {
+        let now = form.replace("\"name\": \"Here\"", "\"name\": \"Here\", \"model\": \"$chosen\"")
+        let asked = switch_line(std.json.Value.parse(now)?, slow, lighter)
+        std.test.assert_eq("${slow.title()}, then $chosen", "${asked is .Some(_)}", "$switched")
+    }
+}
+
+test "a file is heard to its end unless someone cancels it" {
+    provide { std.sys.Clock.Test, Control.Live } {
+        std.sys.Clock.TestControl.advance(std.time.millis(5_000))
+        Control.tell(Facts {})
+        let clip = audio.WavClip { samples: Vec.filled(16_000, 0.0f32), sample_rate: 16_000, source_channels: 1, bits_per_sample: 16 }
+        let path = if std.os.target() is .Windows { "C:/a/one.wav" } else { "/a/one.wav" }
+        assert reply_to(.Feed("one.wav"), 0) { => }.contains("must be absolute")
+        assert reply_to(.Feed(path.clone()), 0) { => Control.read(ClipNews { id: 7, clip: .Err("It is gone.") }) }.contains("It is gone.")
+        // While it is read, something may begin.
+        assert reply_to(.Feed(path.clone()), 0) { => { Control.tell(Facts { paused: true }); Control.read(ClipNews { id: 7, clip: .Ok(clip.clone()) }) } }.contains("is paused")
+        Control.tell(Facts {})
+        let unread = Reception {}
+        assert unread.take(1, .Feed(path.clone())) is .None && unread.take(2, .Cancel) is .None
+        Control.read(ClipNews { id: 1, clip: .Ok(clip.clone()) })
+        let replies = unread.look()
+        assert replies.len() == 2 && replies[0].1.contains("it was cancelled") && replies[1].1.contains("\"took_effect\":true") && Control.wanted() is .None
+        for (cancelled, answer) in [(false, "\"took_effect\":true"), (true, "it was cancelled")] {
+            let until = std.sys.Clock.now() + 1_000 * MS
+            let reception = Reception {}
+            assert reception.take(1, .Feed(path.clone())) is .None
+            Control.read(ClipNews { id: 1, clip: .Ok(clip.clone()) })
+            assert reception.look().is_empty() && Control.wanted() is .Some(.Feed { clip: heard, .. }) && heard.samples.len() == 16_000
+            Control.tell(Facts { fed_until: until })
+            assert reception.look().is_empty()
+            std.sys.Clock.TestControl.advance(std.time.millis(if cancelled { 300 } else { 1_000 }))
+            Control.tell(Facts {})
+            assert reception.look()[0].1.contains(answer)
+        }
+    }
+}
+
+test "the state tells what goes on and nothing that was said" {
+    provide { std.sys.Clock.Test, std.sys.MemFs, Control.Live } {
+        Control.tell(Facts { entry: "Den", model: .Some("nemotron_160ms"), kind: "on_device", unloaded: true })
+        // What is shown, the state, the overlay and the word for a status bar.
+        let cases: [(Phase, Mood, bool, str, str, str); 7] = [
+            (.Rest, .Listening, true, "listening", "hidden", "listening"), (.Rest, .Keyboard, true, "keyboard", "hidden", "keyboard"), (.Rest, .Error, true, "failed", "hidden", "error")
+            (.Listening, .Listening, false, "capturing", "hidden", "capturing"), (.Thinking, .Listening, true, "writing", "thinking", "working")
+            (.Counting { sends: true }, .Listening, true, "pending", "countdown", "pending"), (.Failed, .Paused, true, "paused", "error", "paused"),
+        ]
+        for (phase, rest, overlay, state, card, word) in cases {
+            Control.show(phase, rest, overlay, "the secret plan", .Delivery)
+            let said = reply_to(.State, 0) { => }
+            let reply = std.json.Cursor.new(said)
+            std.test.assert_eq(said, reply.str_or("state", "")?, state.clone())
+            assert reply.field("overlay")?.str_or("state", "")? == card && reply.field("recognizer")?.str_or("status", "")? == if rest == .Paused { "paused" } else { "unloaded" }
+            assert !said.contains("secret") && said.contains("awaiting_confirmation") == (phase is .Counting { .. })
+            assert reply_to(.Status, 0) { => }.contains("\"state\":\"$word\"")
+        }
+        Control.tell(Facts { entry: "Den", model: .Some("nemotron_160ms"), kind: "on_device" })
+        // What failed, whether the speech model is ready, and what the reply has and lacks.
+        let failures: [(FailureKind, ModelState, str, str); 4] = [
+            (.Delivery, .Ready, "\"status\":\"ready\"", "\"reason\""), (.Recognizer, .Ready, "\"status\":\"failed\"", "\"reason\"")
+            (.Other, .Failed, "\"reason\":\"Oh no\"", "\"status\":\"ready\""), (.Other, .Loading, "\"status\":\"loading\"", "\"status\":\"ready\""),
+        ]
+        for (kind, model, has, lacks) in failures {
+            Control.model(model)
+            Control.show(.Failed, .Listening, true, "Oh no", kind)
+            let said = reply_to(.State, 0) { => }
+            if !said.contains(has) || said.contains(lacks) { std.test.assert_eq(said, has.clone(), lacks.clone()) }
+        }
+        Control.show(.Rest, .Listening, true, "", .Other)
+        assert reply_to(.State, 0) { => }.contains("\"state\":\"loading\"")
+    }
+}
+
+priv const DAY_MS: u64 = 86_400_000
+priv fn final_after(ms: u64) -> str { "{\"ts_ms\": ${2 * DAY_MS}, \"event\": \"desktop_final_lag\", \"outcome\": \"final\", \"duration_ms\": $ms}\n" }
+
+test "the metrics of a day are summarized" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r")?
+        std.sys.Fs.write("/r/metrics.jsonl.1", std.bytes.of_str("{\"ts_ms\": ${DAY_MS - 1}, \"event\": \"desktop_final_lag\", \"outcome\": \"final\", \"duration_ms\": 9999}\n${final_after(300)}broken\n"))?
+        std.sys.Fs.write("/r/metrics.jsonl", std.bytes.of_str("${final_after(100)}${final_after(200)}{\"ts_ms\": ${2 * DAY_MS}, \"event\": \"desktop_host_call\", \"call\": \"copy\", \"outcome\": \"ok\"}\n{\"ts_ms\": ${2 * DAY_MS}, \"event\": \"desktop_host_call\", \"call\": \"open_url\", \"outcome\": \"ok\"}\n{\"ts_ms\": ${2 * DAY_MS}, \"event\": \"desktop_capture_flow\", \"outcome\": \"accepted\", \"route\": \"paste\", \"source\": \"microphone\"}\n"))?
+        let reply = summary_reply("/r", 2 * DAY_MS)
+        assert reply.contains("\"final\":{\"count\":3,\"outcomes\":{\"final\":3},\"p50_ms\":200.0,\"p95_ms\":300.0}")
+        assert reply.contains("\"delivery\":{\"count\":1,\"outcomes\":{\"ok\":1},\"p50_ms\":null,\"p95_ms\":null}")
+        assert reply.contains("\"captures\":{\"accepted\":1},\"recent\":[{\"route\":\"paste\",\"outcome\":\"accepted\",\"source\":\"microphone\"}]")
+    }
+}
+
+test "what the command line asks for" {
+    provide { std.sys.Host } {
+        let root = if std.os.target() is .Windows { "C:/here" } else { "/here" }
+        let cases: Vec<(Vec<str>, str)> = [
+            (["toggle"], "{\"command\":\"toggle\"}"), (["show", "history"], "{\"command\":\"show\",\"page\":\"history\"}"), (["key", "0", "up"], "{\"command\":\"key\",\"row\":0,\"down\":false}")
+            (["metrics", "summary"], "{\"command\":\"metrics-summary\"}"), (["settings", "set", "{\"look\": \"neon\"}"], "{\"command\":\"settings-set\",\"settings\":{\"look\":\"neon\"}}")
+            (["feed", "$root/a.wav"], "{\"command\":\"feed\",\"path\":\"$root/a.wav\"}"), (["toggle", "now"], ""), (["key", "one", "up"], ""), (["model-download", "car", "x"], ""), (["login"], ""), ([], ""),
+        ]
+        for (args, line) in cases { assert (if request_line(args, root)? is .Some((asked, _)) { asked } else { "" }) == line }
+        assert bar_line(-1, "").contains("\"class\":\"unavailable\"")
+        assert bar_line(30, "{\"ok\":true,\"state\":\"paused\"}").contains("\"alt\":\"paused\"")
+    }
+}
+
+/// Answers each request with itself until `over`.
+priv fn echo_requests(over: std.sync.Atomic<bool>) needs { PortSys } {
+    while !over.load(.Acquire) {
+        let length: u64 = 0
+        let id = PortSys.port_next(20, mut length)
+        if id == 0 { continue }
+        let bytes: Vec<u8> = Vec.filled(length, 0u8)
+        PortSys.port_take(id, mut bytes)
+        PortSys.port_answer(id, bytes)
+    }
+}
+
+/// The reply, or the number that says why there is none.
+priv fn port_reply(folder: str, request: str) -> str needs { PortSys } {
+    let room: Vec<u8> = Vec.filled(4_096, 0u8)
+    let n = PortSys.port_ask(folder, request, 3_000, mut room)
+    if n < 0 { "$n" } else { std.text.from_utf8_lossy(room[0..n.to_u64()]) }
+}
+
+test "a request reaches the program with the same data folder and no other" {
+    provide { std.sys.Host, std.tasks.PoolTasks, PortSys } {
+        let folder = "/thalvi-port-${std.sys.Process.pid()}"
+        assert port_reply(folder, "early") == "-1"
+        assert PortSys.port_open(folder) == 0
+        let over: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+        defer { let _ = std.sync.Atomic.into_inner(move over) }
+        scope {
+            let echoing = fork { echo_requests(over) }
+            defer { over.store(true, .Release); PortSys.port_close(); std.tasks.Task.join_ok(move echoing) }
+            for request in ["{\"command\":\"state\"}", "ü"] { assert port_reply(folder, request) == request }
+            assert port_reply("$folder-other", "hello") == "-1"
+        }
+        assert port_reply(folder, "late") == "-1"
+    }
+}

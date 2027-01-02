@@ -54,6 +54,8 @@ pub struct Live {
     removing: Set<str> = Set.new()
     /// The model that each recognizer on this computer waits for, by the path of its setting.
     switching: Map<str, str> = Map.new()
+    /// The model that will likely be too slow and was picked for it, until the user says whether to use it.
+    doubted: Map<str, str> = Map.new()
     /// Suggested names the user does not want.
     dismissed: Vec<str> = []
 }
@@ -213,7 +215,7 @@ priv fn App.hear_download(mut s: App, what: str, line: str) needs { std.sys.Fs, 
     if line == "done" {
         // The helper looks at the disk only now and then.
         s.live.news = edited(s.live.news, set_to(at("ready.${items_at(s.live.news, ["ready"]).len()}"), text_value(what)))
-        if what.starts_with("wake ") { Helper.send("watch", "wake") }
+        if what.starts_with("wake ") || what.starts_with("speech ") { Helper.send("watch", "wake") }
         if what.starts_with("chat ") { s.say(what, true, "Installed. Starts when writing first needs it.") }
         for path in paths { let _ = s.save(path, [set_to(at(path), text_value(what.split(" ")[1]))]) }
     } else if !d.cancelled {
@@ -234,13 +236,21 @@ priv fn App.hear_removal(mut s: App, what: str, line: str) needs { Helper } {
     Helper.end("remove $what")
     if line == "done" {
         let left: Vec<str> = []
-        for ready in texts_at(s.live.news, ["ready"]) { if ready != what && !(what.starts_with("chat ") && ready.starts_with("chat ")) { left.push(ready.clone()) } }
+        for ready in texts_at(s.live.news, ["ready"]) { let shared = ["chat ", "speech whisper_turbo_"].any({ kind => what.starts_with(kind) && ready.starts_with(kind) })
+            if ready != what && !shared { left.push(ready.clone()) } }
         s.live.news = edited(s.live.news, set_to(["ready"], texts_value(left)))
     } else { s.say(what, false, if line.starts_with("failed ") { line[7..line.len()].clone() } else { "It could not be removed." }) }
 }
 
+/// Takes the user's pick of a model, and asks first when it will likely be too slow here.
+pub fn App.pick_model(mut s: App, path: str, model: str) needs { std.sys.Fs, Helper, Secrets } {
+    if model != text_at(s.store.used, at(path), "nemotron_160ms") && is_slow(s, model) { s.live.doubted.insert(path.clone(), model.clone()); return }
+    s.switch_model(path, model)
+}
+
 /// Uses another model for a recognizer on this computer, once it is downloaded; the one it has stays until then.
 pub fn App.switch_model(mut s: App, path: str, model: str) needs { std.sys.Fs, Helper, Secrets } {
+    let _ = s.live.doubted.remove(path)
     if s.live.switching.remove(path) is .Some(was) { if was != model { s.cancel_fetch("speech $was") } }
     let what = "speech $model"
     if model == text_at(s.store.used, at(path), "nemotron_160ms") { s.unsay(what); return }

@@ -16,9 +16,11 @@ pub fn main() -> u8 {
     provide { std.sys.Host, SystemSys, Desktop.System, Helper.Thalvi, WordFolder.Background, SecretSys, Secrets.System, ui.WindowHost } {
         let args = std.os.args()
         if args.len() == 5 && args[0] == "--words-sync" { return sync_worker(args[1], args[2], args[3], args[4]) }
+        if args.len() == 2 && args[0] == "answer" { return provide { LoginAsk.System } { answer_once(args[1]) } }
         if Question.from_args(args, Desktop.dark()) is .Some(question) { return question.clone().run() }
         let gnome = (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").contains("GNOME")
         let s = App.open(std.path.join(config_folder(), "desktop.json"), data_folder())
+        if args.len() == 2 && args[0] == "--page" && page_ids().contains(args[1]) { s.go(args[1]) }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
         r.font(FACE_MONO_BOLD, if std.os.target() is .Windows { "Consolas" } else { "monospace" }, 2u8)

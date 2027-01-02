@@ -13,9 +13,12 @@ pub enum Control {
     Level
     ChatModel
     LastDictation
-    Key { at: u64 }
+    /// `gnome`: what to press is up to GNOME.
+    Key { at: u64, gnome: bool }
     NoKeys
     NewKey
+    /// Has GNOME ask for the keys.
+    GnomeKeys
     ControlKey
     Skipped
     Endings
@@ -192,7 +195,37 @@ priv fn number_row(id: str, title: str, hint: str, otherwise: str, min: f64, max
     Row { id: id.clone(), title: title.clone(), hints: [hint.clone()], control: .Number { otherwise: otherwise.clone(), min, max, unit: unit.clone() } }
 }
 
-pub const NO_KEYS_ON_GNOME: str = "GNOME Wayland does not tell Thalvi when a key is let go, so holding a key to dictate or write is unavailable. The wake word still works."
+/// What GNOME, which hands out the keys itself, has given the row `bind`: what to press and a note, both as shown.
+pub fn Live.gnome_key(l: Live, bind: std.json.Value) -> (str, str) {
+    let name = text_at(bind, ["key"], "")
+    if text_at(l.news, at("status.keys.stand"), "") != "granted" { return (key_label(name), "not set up") }
+    let id = "${text_at(bind, ["action"], "dictate")}-${text_at(bind, ["mode"], "hold")}-$name"
+    for row in items_at(l.news, at("status.keys.rows")) {
+        if text_at(row, ["id"], "") != id { continue }
+        let key = text_at(row, ["key"], "")
+        return if key.is_empty() { ("No key", "set one in GNOME") } else { (key, "set in GNOME") }
+    }
+    (key_label(name), "not set up")
+}
+
+/// Where the keys stand with GNOME, and what the user can do about it.
+priv fn gnome_keys(live: Live) -> Item {
+    let stand = text_at(live.news, at("status.keys.stand"), "")
+    let hint = if !live.running { "GNOME asks you once which keys to use. Start Thalvi first." } else { match stand {
+        "asking" => "Choose Add in GNOME's dialog."
+        "granted" => "GNOME holds these keys for Thalvi. To change or remove one, open GNOME's own Settings: Apps → Thalvi in Blood → Global Shortcuts."
+        "failed" => "The keys do nothing until GNOME gives them."
+        _ => "GNOME asks you once which keys to use. Until then they do nothing."
+    } }
+    .Row { row: Row { id: "keys.gnome", title: "Keys in GNOME", hints: [hint], control: .GnomeKeys, warning: if live.running { text_at(live.news, at("status.keys.why"), "") } else { "" }, words: "set up shortcuts portal" } }
+}
+
+/// What else has the key of the row `bind`; empty when nothing does.
+priv fn Live.key_clash(l: Live, bind: std.json.Value) -> str {
+    let id = "${text_at(bind, ["action"], "dictate")}-${text_at(bind, ["mode"], "hold")}-${text_at(bind, ["key"], "")}"
+    for row in items_at(l.news, at("status.keys.rows")) { if text_at(row, ["id"], "") == id { return text_at(row, ["note"], "") } }
+    ""
+}
 
 priv fn listening(s: App, gnome: bool) -> Vec<Group> {
     let used = s.store.used
@@ -221,14 +254,16 @@ priv fn listening(s: App, gnome: bool) -> Vec<Group> {
         ] },
     ]
     let keys: Vec<Item> = []
-    if gnome { keys.push(.Banner { text: NO_KEYS_ON_GNOME, sign: .Info }) } else {
-        let binds = shown_keys(used)
-        for i in 0..binds.len() {
-            keys.push(item("keys.$i", "Key ${i + 1}", [key_hint(text_at(binds[i], ["action"], "dictate"), text_at(binds[i], ["mode"], "hold"))], .Key { at: i }))
-        }
-        if binds.is_empty() { keys.push(item("keys", "Keys", ["No keys yet. Add one to get started."], .NoKeys)) }
-        keys.push(item("keys.new", "Add a keybind", ["Edit a key to dictate, write or record audio."], .NewKey))
+    let binds = shown_keys(used)
+    for i in 0..binds.len() {
+        keys.push(.Row { row: Row {
+            id: "keys.$i", title: "Key ${i + 1}", hints: [key_hint(text_at(binds[i], ["action"], "dictate"), text_at(binds[i], ["mode"], "hold"), gnome)], control: .Key { at: i, gnome }
+            warning: if gnome { live.key_clash(binds[i]) } else { "" }
+        } })
     }
+    if binds.is_empty() { keys.push(item("keys", "Keys", ["No keys yet. Add one to get started."], .NoKeys)) }
+    if gnome && !binds.is_empty() { keys.push(gnome_keys(live)) }
+    keys.push(item("keys.new", "Add a keybind", ["Edit a key to dictate, write or record audio."], .NewKey))
     let control: Vec<Item> = if gnome {
         [flag_item(s, "desktop_control", false, "Desktop control", ["There’s no global Control key on this desktop.", "Use thalvi-desktop control-toggle to start and end a request.", "Choose Cancel on the overlay to stop it."])]
     } else {
@@ -260,7 +295,10 @@ priv fn listening(s: App, gnome: bool) -> Vec<Group> {
     groups
 }
 
-pub fn key_hint(action: str, mode: str) -> str {
+pub fn key_hint(action: str, mode: str, gnome: bool) -> str {
+    // GNOME tells nobody which app would get the file, and gives no keys to move through a list.
+    if gnome && action == "audio" { return "Hold to record. Let go to copy the WAV." }
+    if gnome && action == "paste_last" { return "Press to paste the last one again." }
     match (action, mode) {
         ("audio", _) => "Hold to record. Let go to paste the WAV."
         ("paste_last", _) => "Tap to paste the last one. Hold to pick."
@@ -328,8 +366,9 @@ priv fn recognition(s: App, gnome: bool) -> Vec<Group> {
 priv fn commands(s: App, gnome: bool) -> Vec<Group> {
     let ending = Row { id: "endings", title: "Ending phrases", hints: ["Say one to finish. Every action needs one."], control: .Endings, wide: true, words: "new ending phrase" }
     for e in items_at(s.store.used, at("stt.entries")) {
-        if flag_at(e, ["active"], false) && text_at(e, ["model"], "") == "parakeet_tdt_v3" && text_at(e, ["kind"], "") == "on_device" {
-            ending.warning = "Parakeet may not hear an English ending after speech in another language. Add endings in the language you dictate, like “text einfügen”."
+        let model = text_at(e, ["model"], "")
+        if flag_at(e, ["active"], false) && (model == "parakeet_tdt_v3" || model == TINY) && text_at(e, ["kind"], "") == "on_device" {
+            ending.warning = "${if model == TINY { "TinyASR" } else { "Parakeet" }} may not hear an English ending after speech in another language. Add endings in the language you dictate, like “text einfügen”."
         }
     }
     let quiet = changed(s, [("paste", "ending_pause.paste", "0.7"), ("paste and Enter", "ending_pause.submit", "2.5"), ("task", "ending_pause.task", "2.5")])

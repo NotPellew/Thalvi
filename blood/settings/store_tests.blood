@@ -77,9 +77,9 @@ test "nothing is written when Thalvi would refuse the result or the file is dama
         (FILE, removal(at("stt.entries.0")), "Exactly one live speech server must be active"),
         ("{\"cues\": {\"wake\": 3}}", wake.clone(), "Thalvi ignores “cues” in the settings file"),
         ("{\"cues\": {}, \"cues\": {}}", wake.clone(), "duplicate field `cues`"),
-        ("{\"cues\": ", wake.clone(), "is damaged"),
+        ("{\"cues\": ", wake.clone(), "is damaged: it is not valid JSON"),
         ("[]", wake.clone(), "does not hold a JSON object"),
-        ("\u{feff}{}", wake.clone(), "is damaged"),
+        ("\u{feff}{}", wake.clone(), "is damaged: it is not valid JSON"),
         ("{\"apps\": {\"T\": {\"classes\": [\"t\"]}}, \"scripts\": [{\"phrase\": \"p\", \"action\": \"focus_app\", \"destination\": \"T\"}]}", removal(at("apps.T")), "The script \"p\" still uses T."),
         (NEON, removal(at("apps.T")), "The replacement \"neon\" still uses T."),
         (NEON, neon_for("Gone"), "The replacement \"NEON\" still uses Gone."),
@@ -109,6 +109,57 @@ test "a file changed elsewhere is read again before anything is written" {
         s.apply([edit])?
         assert std.json.Value.parse(std.sys.Fs.read_text("/c/desktop.json")?)?.encode() == r#"{"look":"holo","cues":{"wake":false}}"#
     }
+}
+
+/// The settings file and Blood's own one after `edits` to the model of an entry.
+priv fn models_after(before: str, own: str, edits: Vec<Edit>) -> (str, str, str) fails { std.sys.IoError, std.Malformed, Refused } {
+    provide { std.sys.MemFs, Secrets.Test } {
+        std.sys.Fs.make_dir_all("/c")?
+        std.sys.Fs.write("/c/desktop.json", std.bytes.of_str(before))?
+        std.sys.Fs.write("/c/blood.json", std.bytes.of_str(own))?
+        let s = Store.open("/c/desktop.json")
+        s.apply(edits)?
+        let shown = text_at(s.used, at("stt.entries.0.model"), "nemotron_160ms")
+        (std.sys.Fs.read_text("/c/desktop.json")?, std.sys.Fs.read_text("/c/blood.json")?, shown)
+    }
+}
+
+priv const HERE: str = r#"{"stt":{"entries":[{"kind":"on_device","id":"d","name":"Here","active":true,"model":"MODEL"}]}}"#
+
+priv fn pick(model: str) -> Edit { set_to(at("stt.entries.0.model"), text_value(model)) }
+
+test "choosing TinyASR leaves the released Thalvi the file it can read" {
+    let (nemotron, parakeet) = (HERE.replace("MODEL", "nemotron_160ms"), HERE.replace("MODEL", "parakeet_tdt_v3"))
+    let mine = r#"{"start_at_login":true}"#
+    let (after, own, shown) = models_after(parakeet, mine, [pick(TINY)])?
+    assert after == parakeet && shown == TINY
+    assert own == r#"{"start_at_login":true,"tinyasr":["d"]}"#
+    // The model the file names anyway is a choice too.
+    let (again, left, now) = models_after(parakeet, own, [pick("parakeet_tdt_v3")])?
+    assert again == parakeet && left == mine && now == "parakeet_tdt_v3"
+    // Another setting keeps it, and so does a model that Thalvi chose in the meantime.
+    let (other, kept, same) = models_after(parakeet, own, [set_to(at("stt.entries.0.name"), text_value("Desk"))])?
+    assert other.contains("Desk") && !other.contains(TINY) && kept == own && same == TINY
+    let (theirs, _, later) = models_after(nemotron, own, [set_to(at("look"), text_value("neon"))])?
+    assert theirs.contains("nemotron_160ms") && later == TINY
+    // Without entries there is only the note that Blood's default was used.
+    let (_, noted, _) = models_after("{}", r#"{"tinyasr":["on-device"]}"#, [set_to(at("look"), text_value("neon"))])?
+    assert noted == r#"{"tinyasr":["on-device"]}"#
+}
+
+test "another setting keeps TinyASR awaited, and another model ends that" {
+    let own = r#"{"tinyasr":["on-device"],"tinyasr_awaited":true}"#
+    let (_, kept, _) = models_after("{}", own, [set_to(at("stt.entries.1"), std.json.Value.parse(r#"{"kind":"open_ai","id":"s","name":"Desk","active":false,"address":"http://a/v1","model":"m"}"#)?)])?
+    assert kept == own
+    let (_, left, now) = models_after("{}", own, [pick("parakeet_tdt_v3")])?
+    assert left == "{}" && now == "parakeet_tdt_v3"
+}
+
+test "a new settings file gets TinyASR without naming it" {
+    let (after, own, shown) = models_after("{}", "", [set_to(at("stt.entries.0.name"), text_value("Desk"))])?
+    assert shown == TINY && own == r#"{"tinyasr":["on-device"],"tinyasr_awaited":true}"#
+    let entry = lookup(std.json.Value.parse(after)?, at("stt.entries.0")) ?? .Null
+    assert text_at(entry, ["name"], "") == "Desk" && lookup(entry, ["model"]) is .None
 }
 
 test "the sync folder is accepted and a blank one refused" {

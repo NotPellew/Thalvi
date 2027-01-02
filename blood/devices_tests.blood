@@ -1,0 +1,92 @@
+namespace thalvi
+
+priv fn card_of(kind: u32, vendor: u32, model: u32, half: bool) -> Card { Card { kind, vendor, model, half, name: "card" } }
+
+test "Unified goes to a card that is faster than the processor" {
+    // The cards, and which of them it is.
+    let cases: Vec<(str, Option<Vec<Card>>, Option<u32>)> = [
+        ("no Vulkan", .None, .None), ("no card", .Some([]), .None)
+        ("Intel UHD", .Some([card_of(1, 0x8086, 0x9b41, true)]), .None)
+        ("a card of its own after it", .Some([card_of(1, 0x8086, 0x9b41, true), card_of(2, 0x10de, 0x2c05, true)]), .Some(0x2c05))
+        ("one without 16-bit floats", .Some([card_of(2, 0x10de, 0x1b80, false)]), .None)
+        ("Strix Halo", .Some([card_of(1, 0x1002, 0x1586, true)]), .Some(0x1586))
+        ("other AMD graphics in a processor", .Some([card_of(1, 0x1002, 0x15bf, true)]), .None)
+        ("software", .Some([card_of(4, 0x10005, 0, true)]), .None)
+    ]
+    for (name, cards, expected) in cases {
+        provide { Cards.Test(cards.clone()) } {
+            let found: Option<u32> = if fast_card() is .Some(c) { .Some(c.model) } else { .None }
+            std.test.assert_eq(name, found ?? 0, expected ?? 0)
+        }
+    }
+}
+
+test "a network runs on a card only when no arithmetic is left to the processor" {
+    let sizes: Vec<str> = Vec.filled(32, "Gather")
+    let cases: Vec<(str, u64, Vec<str>, bool)> = [
+        ("all", 1_923, [], true), ("sizes", 1_923, sizes.clone(), true), ("too much", 1_000, sizes, false)
+        ("one product", 1_923, ["MatMul"], false), ("whole numbers", 1_923, ["ConvInteger"], false), ("made small", 1_923, ["DynamicQuantizeLinear"], false),
+    ]
+    for (name, nodes, left, expected) in cases { std.test.assert_eq(name, runs_fully(nodes, left), expected) }
+}
+
+/// The names of what is downloaded, without what comes before the last dot.
+priv fn names_of(files: [ModelFile]) -> str {
+    let out: Vec<str> = []
+    for f in files { out.push(f.name.clone()) }
+    std.text.join(out, " ")
+}
+
+test "after a card failed, Unified's files for the processor are wanted too" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/data/models")?
+        let card: Option<Card> = .Some(card_of(2, 0x10de, 0x2c05, true))
+        let model = SpeechModel.Unified
+        assert !names_of(model.wanted(.None, "/data")).contains("gpu/")
+        assert names_of(model.wanted(card, "/data")) == names_of(SpeechModel.UnifiedGpu.files())
+        note_gpu_trouble("/data", "no device")
+        let both = names_of(model.wanted(card, "/data"))
+        assert both.contains("encoder.fp16.onnx") && both.contains("unified_160ms.encoder.int8.onnx") && std.text.split(both, "tokens.txt").len() == 2
+        forget_gpu_trouble("/data")
+        assert !names_of(model.wanted(card, "/data")).contains("int8")
+    }
+}
+
+test "a model's parts are its encoder, decoder, joiner and tokens" {
+    for model in [SpeechModel.Nemotron, .Unified, .UnifiedGpu, .Parakeet] {
+        let parts = parts_of(model.files(), "/data")
+        assert parts.len() == 4
+        for (i, name) in [(0u64, "encoder."), (1, "decoder."), (2, "joiner."), (3, "tokens.txt")] { assert parts[i].contains(name) && !parts[i].ends_with(".data") }
+    }
+}
+
+/// Something in place of what runs models.
+priv fn stub(r: Runtime) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(r.folder)?
+    std.sys.Fs.write(std.path.join(r.folder, r.main), [1u8])?
+}
+
+test "a card model without what runs it counts as not downloaded, not as a failure of the card" {
+    let card = card_of(2, 0x10de, 0x2c05, true)
+    let missing = missing_model("Nemotron Unified").reason
+    // Whether the runtime, the plugin and the processor's files are there, where the model is to run, and why it does not load.
+    let cases: Vec<(str, bool, bool, bool, Device, str)> = [
+        ("no plugin", true, false, false, card.device(), missing.clone()), ("no runtime", false, true, false, card.device(), missing.clone())
+        ("neither", false, false, true, card.device(), missing), ("no plugin, but the processor's files", true, false, true, .Cpu(.GpuFilesMissing), "is damaged or another version"),
+    ]
+    for (name, runtime, plugin, slow_files, device, reason) in cases {
+        provide { std.sys.Host, OnnxSys, std.tasks.PoolTasks } {
+            let dir = std.r#test.TempDir.with_prefix("blood-card")?
+            defer std.r#test.TempDir.close(move dir)?
+            let data = dir.path().clone()
+            hollow(SpeechModel.UnifiedGpu.files(), data)?
+            if slow_files { hollow(SpeechModel.Unified.files(), data)? }
+            if runtime { stub(onnx_runtime(data))? }
+            if plugin { stub(onnx_plugin(data))? }
+            assert SpeechModel.Unified.plan(.Some(card.clone()), data) == device && !SpeechModel.Unified.is_there(.Some(card.clone()), data)
+            let why = try { Transducer.close(Transducer.load(.Unified, .Some(card.clone()), data, speech_runtime(data), [])?); "" } catch { SpeechError { reason } => reason }
+            if !why.contains(reason) { std.test.assert_eq(name, why, reason) }
+            assert !std.sys.Fs.exists(trouble_file(data))?
+        }
+    }
+}

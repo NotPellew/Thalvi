@@ -1,9 +1,16 @@
 #pragma once
+#include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 
 // Puts UTF-8 `text` on the clipboard and remembers what it replaces. False when that failed.
 bool clipboard_take(const char *text, size_t length);
+
+// Room for what `file_uri` writes.
+enum { FILE_URI = 3 * PATH_MAX + 16 };
+
+// Writes the file at `path` as a line of a `text/uri-list` and returns its length, or 0 when `path` is no whole path.
+size_t file_uri(const char *path, size_t length, char out[FILE_URI]);
 
 // Puts files on the clipboard for good, as the lines of a `text/uri-list`. False when that failed.
 bool clipboard_take_file(const char *uris, size_t length);

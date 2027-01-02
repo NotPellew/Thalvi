@@ -24,4 +24,16 @@ void *thalvi_onnx_symbol(const char *file, const char *name) {
     return library ? (void *)GetProcAddress(library, name) : nullptr;
 }
 
+void *thalvi_vulkan_symbol(const char *name) {
+    HMODULE library = LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    return library ? (void *)GetProcAddress(library, name) : nullptr;
+}
+
 void thalvi_onnx_trim(void) {}
+
+double thalvi_seconds(void) {
+    LARGE_INTEGER now, second;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&second);
+    return (double)now.QuadPart / (double)second.QuadPart;
+}

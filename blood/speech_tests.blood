@@ -10,7 +10,7 @@ test "the active realtime server comes from the settings" {
     let json = r#"{"wake": {}, "stt": {"entries": [
         {"kind": "on_device", "active": false, "model": "nemotron"},
         {"kind": "realtime", "active": false, "address": "ws://old:1", "model": "a"},
-        {"kind": "realtime", "active": true, "address": "ws://host:8013", "model": "qwen", "name": "Home"}]}}"#
+        {"kind": "realtime", "active": true, "address": " WS://host:8013/ ", "model": " qwen ", "name": "Home"}]}}"#
     let server = Server.from_settings(json)?
     assert server.address == "ws://host:8013" && server.model == "qwen" && server.api_key == ""
 }
@@ -27,7 +27,7 @@ test "the word list goes to a server that says it favours one" {
 
 test "an active on-device model is not a server" {
     let json = r#"{"stt": {"entries": [{"kind": "on_device", "active": true, "model": "nemotron"}]}}"#
-    let refused = try { let _ = Server.from_settings(json)?; false } catch { NoServer {} => true, std.json.Bad { .. } => false }
+    let refused = try { let _ = Server.from_settings(json)?; false } catch { NoServer { .. } => true, std.json.Bad { .. } => false }
     assert refused
 }
 
@@ -44,6 +44,13 @@ test "stretches of speech join into one line" {
     t.apply(SpeechEvent.parse(r#"{"type":"speechComplete","transcript":"How are you, Zoë?"}"#)?)
     assert t.text() == "Hello there. How are you, Zoë?"
     assert !t.is_open() && t.finals == 2
+}
+
+test "a text the server cut short is kept with its mark, and a mark that is no flag changes nothing" {
+    for (mark, cut) in [("", false), (r#","lengthStop":false"#, false), (r#","lengthStop":true"#, true), (r#","lengthStop":"yes""#, false)] {
+        let t = heard(["{\"type\":\"speechComplete\",\"transcript\":\"One.\"$mark}", r#"{"type":"speechComplete","transcript":"Two."}"#])?
+        assert t.text() == "One. Two." && t.finals == 2 && t.cut == cut
+    }
 }
 
 test "a dictation after another starts with a space, but punctuation does not" {

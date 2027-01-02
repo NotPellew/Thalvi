@@ -9,6 +9,11 @@ pub shareable extern service OnnxSys {
     fn onnx_start(path: [u8], mut why: [u8]) -> i32 = "thalvi_onnx_start"
     /// Reads the network at `path`.
     fn onnx_open(path: [u8], threads: u32, mut handle: u64, mut inputs: u64, mut why: [u8]) -> i32 = "thalvi_onnx_open"
+    /// Reads it for the graphics card with these numbers, which is used through the library at `plugin`.
+    fn onnx_open_gpu(path: [u8], plugin: [u8], vendor: u32, model: u32, mut handle: u64, mut inputs: u64, mut why: [u8]) -> i32 = "thalvi_onnx_open_gpu"
+    /// Writes the operators that such a network leaves to the processor, a line each, and returns their length; negative when that is
+    /// not known. `nodes` is how many the network has in all.
+    fn onnx_left(handle: u64, mut nodes: u64, mut out: [u8]) -> i64 = "thalvi_onnx_left"
     fn onnx_close(handle: u64) = "thalvi_onnx_close"
     /// Ends the reading that is under way and refuses every later one.
     fn onnx_stop() = "thalvi_onnx_stop"
@@ -49,12 +54,8 @@ priv fn reason_in(why: [u8]) -> str {
 priv fn start_runtime(folder: str) needs { OnnxSys, std.sys.Fs } fails { SpeechError } {
     let file = runtime_file()
     let path = std.path.join(folder, file.name)
-    let bytes = try { std.sys.Fs.read(path)? } catch { _ => fail SpeechError { reason: "ONNX Runtime, which runs the speech model, is missing. Download the speech model again in the settings" } }
-    let hash = std.crypto.Sha256.new()
-    hash.update(bytes)
-    let digest = ""
-    std.enc.push_hex_in(mut digest, hash.finish(), 32, .Lower)
-    if digest != file.sha256 { fail SpeechError { reason: "ONNX Runtime at $path is damaged or another version" } }
+    let bytes = try { std.sys.Fs.read(path)? } catch { _ => fail SpeechError { reason: "ONNX Runtime, which runs the speech model, is missing. Download any speech model in the settings, which brings it along" } }
+    if hex(std.crypto.sha256(bytes)) != file.sha256 { fail SpeechError { reason: "ONNX Runtime at $path is damaged or another version" } }
     let why: [u8; 512] = [0; 512]
     if OnnxSys.onnx_start(path, mut why) != 0 { fail SpeechError { reason: "ONNX Runtime at $path could not be used: ${reason_in(why)}" } }
 }
@@ -74,6 +75,36 @@ pub fn Graph.open(path: str, threads: u32) -> Graph needs { OnnxSys } fails { Sp
     }
     Graph { handle, inputs }
 }
+
+/// Reads the encoder for `card`, and only keeps it there when all of it runs there that matters.
+pub fn Graph.open_on(card: Card, path: str, data: str) -> Graph needs { OnnxSys, std.sys.Fs } fails { GpuFailure } {
+    let plugin = plugin_files()
+    for file in plugin {
+        let whole = try { hex(std.crypto.sha256(std.sys.Fs.read(std.path.join(plugin_folder(data), file.name))?)) == file.sha256 } catch {
+            std.sys.IoError { kind, path } => fail GpuFailure { fallback: .GpuFilesMissing, why: "${file.name}, which ONNX Runtime needs for the graphics card, could not be read: ${file_trouble(std.sys.IoError { kind, path })}" }
+        }
+        if !whole {
+            // Then it counts as not downloaded, and the next download brings it.
+            std.sys.Fs.remove_tree(plugin_folder(data)) ?? ()
+            fail GpuFailure { fallback: .GpuFilesMissing, why: "${file.name}, which ONNX Runtime needs for the graphics card, is damaged" }
+        }
+    }
+    let (handle, inputs): (u64, u64) = (0, 0)
+    let why: [u8; 512] = [0; 512]
+    if OnnxSys.onnx_open_gpu(path, std.path.join(plugin_folder(data), plugin[0].name), card.vendor, card.model, mut handle, mut inputs, mut why) != 0 {
+        fail GpuFailure { fallback: .DriverFailed, why: reason_in(why) }
+    }
+    let g = Graph { handle, inputs }
+    errdefer Graph.close(move g)
+    let nodes: u64 = 0
+    let left: Vec<u8> = Vec.filled(LEFT_ROOM, 0u8)
+    let length = OnnxSys.onnx_left(handle, mut nodes, mut left)
+    let names = if length > 0 { std.text.from_utf8_lossy(left[0..length.to_u64()]).lines() } else { [] }
+    if length < 0 || !runs_fully(nodes, names) { fail GpuFailure { fallback: .CannotRunFully, why: "the processor would run ${names.len()} of $nodes nodes" } }
+    g
+}
+
+priv const LEFT_ROOM: u64 = 65_536
 
 pub fn Graph.close(move n: Graph) needs { OnnxSys } {
     let Graph { handle, inputs: _ } = move n

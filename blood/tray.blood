@@ -22,6 +22,8 @@ pub enum TrayItem {
     StopCall
     /// Stops transcribing a call; only the recorder's own menu has it.
     CancelCall
+    CopyError
+    Lighter
     /// These act on one of the recordings that have no transcript, by its place in the menu.
     Retry(u32)
     Delete(u32)
@@ -32,7 +34,7 @@ pub const LISTED_CALLS: u64 = 5
 
 priv fn TrayItem.number(i: TrayItem) -> u32 {
     match i {
-        .Pause => 1, .Cancel => 2, .Copy => 3, .Settings => 4, .Quit => 5, .StartCall => 6, .StopCall => 7, .CancelCall => 8
+        .Pause => 1, .Cancel => 2, .Copy => 3, .Settings => 4, .Quit => 5, .StartCall => 6, .StopCall => 7, .CancelCall => 8, .CopyError => 9, .Lighter => 20
         .Retry(place) => 10 + 2 * place, .Delete(place) => 11 + 2 * place
     }
 }
@@ -143,17 +145,51 @@ pub struct CallMenu {
     waiting: Vec<str> = []
 }
 
-/// What the icon shows now.
-pub struct Tray { priv shown: Option<(Mood, bool, CallMenu)> = .None }
+/// Whether there is an error report to copy.
+@derive(Copy, Eq)
+pub enum ReportItem {
+    Nothing
+    Ready
+    /// The clipboard did not take it; choosing the item tries again.
+    Stuck
+}
 
-/// Shows a mood; `can_copy` when there is a last dictation.
-pub fn Tray.show(mut t: Tray, mood: Mood, can_copy: bool, calls: CallMenu) needs { TraySys } {
-    if t.shown is .Some((m, c, k)) && m == mood && c == can_copy && k == calls { return }
-    t.shown = .Some((mood, can_copy, calls.clone()))
+priv fn ReportItem.label(r: ReportItem) -> str {
+    match r { .Nothing => "No details to copy", .Ready => "Copy details", .Stuck => "Could not copy the details: try again" }
+}
+
+/// What the menu offers besides what the mood decides.
+@derive(Eq)
+pub struct Offers {
+    /// Whether there is a last dictation to copy.
+    can_copy: bool = false
+    report: ReportItem = .Nothing
+    calls: CallMenu = CallMenu {}
+    /// A lighter speech model that is offered.
+    lighter: Option<SpeechModel> = .None
+    /// While that is switched to, how much of it is downloaded in percent.
+    switching: Option<u64> = .None
+    /// While TinyASR is fetched for who chose no recognizer, how much of it is here in percent.
+    fetching: Option<u64> = .None
+}
+
+/// What the icon shows now.
+pub struct Tray { priv shown: Option<(Mood, Offers)> = .None }
+
+pub fn Tray.show(mut t: Tray, mood: Mood, offers: Offers) needs { TraySys } {
+    if t.shown is .Some((m, o)) && m == mood && o == offers { return }
+    t.shown = .Some((mood, offers.clone()))
     let live = mood == .Capturing || mood == .Pending || mood == .Working
     let menu = TrayItem.Pause.line(true, if mood == .Paused { "Resume listening" } else { "Pause listening" })
     menu.push(TrayItem.Cancel.line(live, "Cancel capture"))
-    menu.push(TrayItem.Copy.line(can_copy, "Copy last dictation"))
+    menu.push(TrayItem.CopyError.line(offers.report != .Nothing, offers.report.label()))
+    if offers.lighter is .Some(model) {
+        let (title, caution) = (model.title(), model.caution())
+        menu.push(if offers.switching is .Some(percent) { TrayItem.Lighter.line(false, "Switching to $title · $percent %") } else { TrayItem.Lighter.line(true, "Use $title (lighter${if caution.is_empty() { "" } else { ", $caution" }})") })
+    }
+    if offers.fetching is .Some(percent) { menu.push(TrayItem.Lighter.line(false, "Downloading ${SpeechModel.TinyAsr.title()} · $percent %")) }
+    menu.push(TrayItem.Copy.line(offers.can_copy, "Copy last dictation"))
+    let calls = offers.calls
     if calls.recording { menu.push(TrayItem.StopCall.line(true, "Stop transcript")) }
         else { menu.push(TrayItem.StartCall.line(true, "Start transcript")) }
     for i in 0..std.num.min(calls.waiting.len(), LISTED_CALLS) {

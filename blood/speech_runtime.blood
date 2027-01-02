@@ -17,40 +17,126 @@ priv fn runtime_archive() -> (ModelFile, str) {
     }
 }
 
-/// Whether the library is there. Its hash is checked each time it is loaded.
-priv fn has_runtime(data: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(std.path.join(speech_runtime(data), runtime_file().name)) ?? false }
+/// What lets ONNX Runtime use a graphics card: Microsoft's own library for WebGPU, out of its package for Python, unpacked beside ONNX
+/// Runtime. That package holds one file for Direct3D that only works in Windows' developer mode; it is left out.
+priv const PLUGIN_NAME: str = "onnxruntime-webgpu-0.6.0"
+priv const PYPI: str = "https://files.pythonhosted.org/packages/"
 
-/// Downloads what the speech model `model` misses: ONNX Runtime, unpacked with the system's `tar`, and the model's files.
-/// `progress` is told each new percent, of each of the two anew. It blocks until all is there.
-pub fn install_speech(model: SpeechModel, data: str, tar: str, progress: |u64|) needs { http.Client, Recording, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ModelError } {
+pub fn plugin_folder(data: str) -> str { std.path.join(models_folder(data), PLUGIN_NAME) }
+
+/// The files of it that are loaded, the library first.
+priv fn plugin_files() -> Vec<RuntimeFile> {
+    if std.os.target() is .Windows { [
+        RuntimeFile { name: "onnxruntime_providers_webgpu.dll", sha256: "6bf102c322d6bad5b1b5a04b0b0c3d43191f70f428ad1d6b4c43719674fc57d9" },
+        RuntimeFile { name: "dxcompiler.dll", sha256: "d833eb71611ae86bcfe73092f8daf5d89c1c084f3b31719b53f9884da64842ba" },
+    ] } else { [
+        RuntimeFile { name: "libonnxruntime_providers_webgpu.so", sha256: "5b711b9dcececc2d08ffb33d3847df4c7d24804c2d1ff93aa26d2d11891c9916" },
+    ] }
+}
+
+/// Something that runs speech models: an archive, and the folder that files out of it go into.
+pub struct Runtime {
+    archive: ModelFile
+    folder: str
+    /// The file in the folder that tells that it is there.
+    main: str
+    take: Taking
+}
+
+/// Which files of an archive are taken.
+priv enum Taking {
+    /// Of a tar or zip file, those below the folder `from`, or all below a first folder, which the system's `tar` unpacks.
+    Tar { member: str, strip: u64 }
+    /// Of a zip file, which the `tar` of Linux cannot read, these, without their folders.
+    Zip(Vec<str>)
+}
+
+priv fn onnx_runtime(data: str) -> Runtime {
+    let (archive, member) = runtime_archive()
+    Runtime { archive, folder: speech_runtime(data), main: runtime_file().name, take: .Tar { member, strip: 2 } }
+}
+
+priv fn onnx_plugin(data: str) -> Runtime {
+    let archive = if std.os.target() is .Windows {
+        pinned(.SpeechRuntime, "", "${PYPI}0e/12/25312b2220bdf969a6cdc937e0faad9d6456cadbd602e88bced36f1011af/", "onnxruntime_ep_webgpu-0.6.0-py3-none-win_amd64.whl", 18_122_790, "00853e242f74f4b9072e1620bce9222547c2f988265eb674b5749680c8d62fb9")
+    } else {
+        pinned(.SpeechRuntime, "", "${PYPI}98/57/656e7b4071d754674fc9f749bcd9dc0229efc685b084ca71932a34d7cad4/", "onnxruntime_ep_webgpu-0.6.0-py3-none-manylinux_2_28_x86_64.whl", 7_244_584, "791d991f2779ae23cdd273d4689413e798080cfa4b736012ec53da8cd14a7c79")
+    }
+    let licenses = "onnxruntime_ep_webgpu-0.6.0.dist-info/licenses"
+    let members: Vec<str> = ["$licenses/LICENSE", "$licenses/ThirdPartyNotices.txt"]
+    let files = plugin_files()
+    for f in files { members.push("onnxruntime_ep_webgpu/${f.name}") }
+    Runtime { archive, folder: plugin_folder(data), main: files[0].name.clone(), take: .Zip(members) }
+}
+
+/// What runs the model on a computer whose fast graphics card is `card`, besides what comes with this program.
+pub fn SpeechModel.runtimes(m: SpeechModel, card: Option<Card>, data: str) -> Vec<Runtime> {
+    match m {
+        .TinyAsr => []
+        .WhisperTurbo { on } => [helper_runtime(on, data)]
+        .Unified => if card is .Some(_) { [onnx_runtime(data), onnx_plugin(data)] } else { [onnx_runtime(data)] }
+        _ => [onnx_runtime(data)]
+    }
+}
+
+pub fn Runtime.is_there(r: Runtime) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(std.path.join(r.folder, r.main)) ?? false }
+
+/// Whether the model and what runs it are downloaded.
+pub fn SpeechModel.is_there(m: SpeechModel, card: Option<Card>, data: str) -> bool needs { std.sys.Fs } {
+    for r in m.runtimes(card, data) { if !r.is_there() { return false } }
+    models_ready(m.wanted(card, data), data)
+}
+
+/// Downloads what the speech model `model` misses: its files and what runs it, unpacked. `progress` is told each new percent, of each of
+/// these anew. It blocks until all is there.
+pub fn install_speech(model: SpeechModel, data: str, tar: str, progress: |u64|) needs { Cards, http.Client, Recording, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ModelError } {
     let begun = std.sys.Clock.now()
     let failed: Option<ModelError> = try { fetch_speech(model, data, tar, progress)?; .None } catch { e => .Some(e) }
     downloaded_metric(.SpeechDownload, failed, begun, [("model", .Word(model.key()))])
     if failed.take() is .Some(e) { fail e }
 }
 
-priv fn fetch_speech(model: SpeechModel, data: str, tar: str, progress: |u64|) needs { http.Client, std.sys.Fs, std.sys.Process } fails { ModelError } {
-    if !has_runtime(data) {
-        let (archive, library) = runtime_archive()
-        fetch_models([archive.clone()], data, progress)?
-        let failed: Option<str> = try { take_out(tar, archive.path(data), library, speech_runtime(data))?; .None } catch { NotUnpacked { why } => .Some(why) }
-        std.sys.Fs.remove(archive.path(data)) ?? ()
-        if failed is .Some(why) { fail archive.error(data, false, .NotUnpacked { why: why.clone() }) }
-    }
-    fetch_models(model.files(), data, progress)?
+priv fn fetch_speech(model: SpeechModel, data: str, tar: str, progress: |u64|) needs { Cards, http.Client, std.sys.Fs, std.sys.Process } fails { ModelError } {
+    let card = fast_card()
+    for r in model.runtimes(card, data) { if !r.is_there() { r.install(data, tar, progress)? } }
+    fetch_models(model.wanted(card, data), data, progress)?
 }
 
-/// Unpacks one file of `archive` into `folder`, which appears whole or not at all.
-priv fn take_out(tar: str, archive: str, member: str, folder: str) needs { std.sys.Fs, std.sys.Process } fails { NotUnpacked } {
-    let part = "$folder.${std.sys.Process.pid()}.part"
+priv fn Runtime.install(r: Runtime, data: str, tar: str, progress: |u64|) needs { http.Client, std.sys.Fs, std.sys.Process } fails { ModelError } {
+    fetch_models([r.archive.clone()], data, progress)?
+    let archive = r.archive.path(data)
+    let failed: Option<str> = try { r.unpack(archive, tar)?; .None } catch { NotUnpacked { why } => .Some(why) }
+    std.sys.Fs.remove(archive) ?? ()
+    if failed is .Some(why) { fail r.archive.error(data, false, .NotUnpacked { why: why.clone() }) }
+}
+
+/// Unpacks what is needed of `archive` into the folder, which appears whole or not at all.
+priv fn Runtime.unpack(r: Runtime, archive: str, tar: str) needs { std.sys.Fs, std.sys.Process } fails { NotUnpacked } {
+    let part = "${r.folder}.${std.sys.Process.pid()}.part"
     try {
         std.sys.Fs.remove_tree(part)?
         std.sys.Fs.make_dir_all(part)?
-        let _ = run_tar(tar, ["-xf", archive.clone(), "-C", part.clone(), "--strip-components=2", member.clone()])?
-        std.sys.Fs.remove_tree(folder)?
-        std.sys.Fs.rename(part, folder)?
+        match r.take {
+            .Tar { member, strip } => {
+                let args: Vec<str> = ["-xf", archive.clone(), "-C", part.clone(), "--strip-components=$strip"]
+                if !member.is_empty() { args.push(member.clone()) }
+                let _ = run_tar(tar, args)?
+            }
+            .Zip(members) => unzip(std.sys.Fs.read(archive)?, members, part)?
+        }
+        std.sys.Fs.remove_tree(r.folder)?
+        std.sys.Fs.rename(part, r.folder)?
     } catch {
         std.sys.IoError { kind, .. } => { std.sys.Fs.remove_tree(part) ?? (); fail NotUnpacked { why: kind.message() } }
         NotUnpacked { why } => { std.sys.Fs.remove_tree(part) ?? (); fail NotUnpacked { why } }
+    }
+}
+
+/// Writes `members` of the zip file `bytes` into `folder`, without their folders.
+priv fn unzip(bytes: [u8], members: [str], folder: str) needs { std.sys.Fs } fails { NotUnpacked, std.sys.IoError } {
+    let archive = try { zip.Archive.from_bytes(bytes)? } catch { _ => fail NotUnpacked { why: "it is no zip file" } }
+    for member in members {
+        let contents = try { archive.bytes(member, zip.Options.default())? } catch { _ => fail NotUnpacked { why: "$member is missing or damaged in it" } }
+        std.sys.Fs.write(std.path.join(folder, std.path.file_name(member) ?? member), contents)?
     }
 }

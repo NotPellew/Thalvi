@@ -1,4 +1,4 @@
-// GNOME on Wayland tells no app which window is in front and gives out no keys, so a text is copied for the user to paste.
+// GNOME on Wayland tells no app which window is in front, so a text is copied for the user to paste.
 // If the user allows it in the settings, the paste keys go to whatever has the focus, through the desktop portal's
 // `RemoteDesktop`. Every call comes from the same thread. The portal may ask the user first, so nothing waits for that:
 // `gnome_window_settled` moves it on.
@@ -307,9 +307,12 @@ int32_t gnome_window_enter(uint64_t window) {
     return NOT_PASTED;
 }
 
-// Only the recording key asks for this, and there are no keys.
-int32_t gnome_window_paste_file(uint64_t, const char *, size_t) {
-    return -ENOTSUP;
+// Nobody can tell whether the app in front is one that gets recordings only as a copy, so this never presses the paste keys.
+int32_t gnome_window_paste_file(uint64_t, const char *path, size_t length) {
+    char uri[FILE_URI];
+    size_t used = file_uri(path, length, uri);
+    if (used == 0) return -EINVAL;
+    return clipboard_take_file(uri, used) ? COPIES_ONLY : -EIO;
 }
 
 uint64_t gnome_window_name(uint64_t, char *, size_t) {
@@ -333,38 +336,12 @@ int32_t gnome_app_focus(const char *, size_t, const char *, size_t, const char *
     return 4;
 }
 
-// --- The user's keys. GNOME gives out none.
-
-void gnome_key_add(uint32_t, uint32_t, uint32_t) {}
-
-int32_t gnome_key_start(void) {
-    return 1;
-}
-
-int32_t gnome_key_refused(uint32_t) {
-    return 2;
-}
-
-// The program asks all the time, which is when an idle session ends.
-int32_t gnome_key_next(void) {
-    gnome_overlay_catch_up();
+// Ends a session that nobody used for a while.
+void gnome_paste_rest(void) {
     if (portal.step == OPEN && now_ms() - portal.since >= IDLE_MS) leave();
-    return 0;
 }
 
-int32_t gnome_key_age(void) {
-    return -1;
-}
-
-int32_t gnome_key_list(int32_t) {
-    return 1;
-}
-
-int32_t gnome_key_entered(uint64_t) {
-    return -1;
-}
-
-void gnome_key_stop(void) {
+void gnome_paste_leave(void) {
     leave();
 }
 
@@ -393,8 +370,6 @@ const char *gnome_lacks(int32_t what) {
     case LACKS_SUPPORT:
         return x11_works() ? "" : "Thalvi needs XWayland on GNOME, for its overlay and the clipboard, and could not reach it. "
             "Install XWayland (on Ubuntu, the xwayland package) and log in again, then start Thalvi.";
-    case LACKS_KEYS:
-        return "GNOME Wayland does not tell Thalvi when a key is let go, so keys do nothing here. The wake word still works.";
     case LACKS_APP_NAMES:
         return "GNOME doesn't say which app you're in, so Thalvi can't link pull requests here.";
     case LACKS_PASTE:

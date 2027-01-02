@@ -1,0 +1,23 @@
+# Builds Telegram's TinyASR at a pinned commit as a library, which `thalvi` loads from beside itself: `package/tinyasr`.
+[package]
+name = "thalvi-tinyasr"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "tinyasr"
+crate-type = ["cdylib"]
+
+[dependencies]
+upstream = { package = "tinyasr", git = "https://github.com/dkaraush/tinyasr", rev = "82df8aaa266baacd80f54f80459028dd24e55b31", features = ["c-api"] }
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+strip = true
+
+# No member of Thalvi's own workspace, which Blood does not build.
+[workspace]

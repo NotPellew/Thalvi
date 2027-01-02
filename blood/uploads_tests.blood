@@ -80,3 +80,99 @@ test "what models invent from silence is dropped, and speech is left alone" {
         std.test.assert_eq(credit, without_inventions("hello world $credit!", []), "hello world")
     }
 }
+
+priv const EVENTS: str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+
+priv fn part(text: str) -> str { "data: {\"type\":\"transcript.text.delta\",\"delta\":\"$text\"}\n\n" }
+priv fn whole(body: str) -> str { "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n$body" }
+
+test "a dictation's words show as they arrive, and a failure says which server to check" {
+    let heard = r#"{"text": " Hello\n there. "}"#
+    let spoken = r#"{"choices": [{"message": {"content": "Hi."}}]}"#
+    // What it is, how the server is asked, the pieces and the milliseconds before each, what follows them, the words shown before the
+    // last, what comes of it, and the seconds it takes. The dictation has two.
+    let cases: Vec<(str, str, Vec<(u64, str)>, After, str, str, u64)> = [
+        ("all at once", "transcriptions", [(0, whole(heard))], .Stay, "", "Hello there.", 0),
+        ("in parts", "transcriptions", [(0, EVENTS), (0, part("Hel")), (2_000, part("lo.")), (0, "data: [DONE]\n\n")], .Stay, "Hel|Hello.", "Hello.", 2),
+        ("a better end", "transcriptions", [(0, EVENTS), (0, part("Hel")), (0, "data: {\"type\":\"transcript.text.done\",\"text\":\"Hello you.\"}\n\n")], .Stay, "Hel", "Hello you.", 0),
+        ("kept open", "transcriptions", [(0, EVENTS), (0, "data:\n\n"), (0, part("Hel")), (0, "data: \r\n\r\n"), (0, part("lo.")), (0, "data: [DONE]\n\n")], .Stay, "Hel|Hello.", "Hello.", 0),
+        ("a chat model", "chat", [(0, whole(spoken))], .Stay, "", "Hi.", 0),
+        ("the word list", "transcriptions", [(0, whole(r#"{"text": "Cybrex2, Thalvi"}"#))], .Stay, "", "", 0),
+        ("refused", "transcriptions", [(0, "HTTP/1.1 401 No\r\nContent-Length: 0\r\n\r\n")], .Stay, "", "The speech server Den returned HTTP 401. Check the address and API key under Settings → Providers.", 0),
+        ("an error after some words", "transcriptions", [(0, "$EVENTS${part("Hel")}data: {\"error\":{\"message\":\"overloaded\"}}\n\n")], .Stay, "", "The speech server Den returned an unreadable transcription. Check the address and API key under Settings → Providers.", 0),
+        ("garbage", "chat", [(0, whole("nope"))], .Stay, "", "The speech server Den returned an unreadable transcription. Check the address and API key under Settings → Providers.", 0),
+        ("gone", "transcriptions", [], .HangUp, "", "The speech server Den could not be reached. Check the address and API key under Settings → Providers.", 0),
+        ("silent", "transcriptions", [], .Silence, "", "The speech server Den took too long to transcribe this dictation. Check the address and API key under Settings → Providers.", 12),
+    ]
+    for (name, request, script, after, shown, expected, seconds) in cases {
+        provide { FakeNetwork } {
+            let server = FakeChat.new(script, after)?
+            defer FakeChat.close(move server)
+            let entry = "{\"kind\": \"open_ai\", \"name\": \"Den\", \"active\": true, \"address\": \"http://127.0.0.1:${std.sys.Net.local_port(server.listener)?}/v1\", \"model\": \"m\", \"request\": \"$request\"}"
+            let .Upload(uploads) = Recognizer.from_settings(settings_with(entry, r#"["Cybrex2", "Thalvi"]"#))? else { assert false; return }
+            let words: Vec<str> = []
+            let text = try {
+                uploads.hear(Vec.filled(32_000, 0i16)) { now =>
+                    if !now.is_empty() && (words.is_empty() || words[words.len() - 1] != now) { words.push(now.clone()) }
+                    server.turn(.Waiting)
+                }? ?? "cancelled"
+            } catch { e => uploads.trouble(e) }
+            std.test.assert_eq(name, text, expected)
+            std.test.assert_eq(name, std.text.join(words, "|"), shown)
+            assert std.sys.Clock.now() == seconds * 1_000_000_000
+        }
+    }
+}
+
+test "a cancelled dictation is given up at once" {
+    provide { FakeNetwork } {
+        let server = FakeChat.new([], .Stay)?
+        defer FakeChat.close(move server)
+        let entry = "{\"kind\": \"open_ai\", \"active\": true, \"address\": \"http://127.0.0.1:${std.sys.Net.local_port(server.listener)?}/v1\", \"model\": \"m\"}"
+        let turns: u64 = 0
+        assert Uploads.from_settings(settings_with(entry, "[]"))?.hear([1i16]) { _ => turns += 1; server.turn(.Waiting) && turns < 20 }? is .None
+    }
+}
+
+/// 80 ms of a hum with the pitch of a voice, or of silence.
+priv fn stretch(loud: bool) -> Vec<i16> {
+    let out: Vec<i16> = []
+    for i in 0..1_280u64 {
+        let at = i.to_f64() / 16_000.0
+        out.push(if loud { ((at * 6.2832 * 180.0).sin() * 6_000.0 + (at * 6.2832 * 720.0).sin() * 4_000.0 + (at * 6.2832 * 2_200.0).sin() * 2_500.0).to_i64().to_i16() } else { 0 })
+    }
+    out
+}
+
+test "a short word that the dictation ends with counts to its end" {
+    // Parts of 20 ms after two stretches of 80 ms.
+    for (parts, sent) in [(0u64, false), (1, true), (2, true)] {
+        let c = Clip { voice: Voice.eager() }
+        for _ in 0..2u64 { c.listen(stretch(true)) }
+        c.listen(stretch(true).view_of()[0..parts * 320 + 100])
+        assert !c.spoke()
+        c.listen_to_rest()
+        assert c.spoke() == sent
+    }
+}
+
+test "the end of the wake word is no dictation yet" {
+    let c = Clip { voice: Voice.eager() }
+    c.follow_call()
+    for _ in 0..6u64 { c.keep(stretch(true)); c.listen(stretch(true)) }
+    assert !c.spoke() && c.pcm.len() == 6 * 1_280
+    for _ in 0..3u64 { c.keep(stretch(true)); c.listen(stretch(true)) }
+    assert c.spoke()
+}
+
+test "only a dictation with a voice in it is sent, with two seconds of the silence before" {
+    let c = Clip { voice: Voice.eager() }
+    for _ in 0..100u64 { c.keep(stretch(false)); c.listen(stretch(false)) }
+    assert !c.spoke() && c.quiet_ms() == 8_000 && c.pcm.len() == 32_000
+    for _ in 0..2u64 { c.keep(stretch(true)); c.listen(stretch(true)) }
+    assert !c.spoke() && c.quiet_ms() == 0
+    c.keep(stretch(true)); c.listen(stretch(true))
+    assert c.spoke()
+    for _ in 0..50u64 { c.keep(stretch(false)); c.listen(stretch(false)) }
+    assert c.spoke() && c.quiet_ms() >= 3_500 && c.pcm.len() == 32_000 + 53 * 1_280
+}

@@ -1,0 +1,343 @@
+/// Whisper Turbo on this computer: Thalvi's own build of whisper.cpp's server, one for the processor and one for a graphics card,
+/// which this program starts, asks over the loopback address and ends. The arguments, limits and requests are those of Thalvi's
+/// `whisper.rs`. A dictation is transcribed as a whole once it ends; on a card it is also read while it lasts, for the words to show.
+namespace thalvi
+
+/// Which build of the helper runs the model.
+@derive(Copy, Eq, Show)
+pub enum WhisperBackend { Cpu, Vulkan }
+
+pub fn WhisperBackend.key(b: WhisperBackend) -> str { match b { .Cpu => "cpu", .Vulkan => "vulkan" } }
+
+/// Only a card keeps up with reading a dictation again and again.
+pub fn WhisperBackend.previews(b: WhisperBackend) -> bool { b == .Vulkan }
+
+priv const HELPERS: str = "https://github.com/NotPellew/Thalvi/releases/download/whisper-helpers-v1/"
+
+/// The helper, packed by `package/whisper-helpers.sh` from what `.github/scripts/whisper-helper` builds for Thalvi too.
+priv fn helper_runtime(b: WhisperBackend, data: str) -> Runtime {
+    let windows = std.os.target() is .Windows
+    let (size, sha256): (u64, str) = match b {
+        .Cpu => if windows { (1_204_872, "2785e97c5168e4d213abef5997d31c7ebf709acabcbe664bf1fc1d39fe071266") } else { (1_388_123, "d5823743b7b6323695fdbfe67a933e5a3bbb25f631af118009cf1b4fd4af6bd8") }
+        .Vulkan => if windows { (15_175_694, "336ce2b9bc414217f7e69f01e01b0eb9eb9ffab5a0b50cdf9d0a51e88c8ae853") } else { (15_646_982, "fa4b1017b8e15cb54abf6ada93e3cf1a41d4dad08b060ffcb9dd87a94d47d2c6") }
+    }
+    let name = "whisper-helper-${if windows { "windows" } else { "linux" }}-x64-${b.key()}.tar.gz"
+    Runtime {
+        archive: pinned(.SpeechRuntime, "", HELPERS, name, size, sha256)
+        folder: std.path.join(models_folder(data), "whisper-helpers-v1/${b.key()}")
+        main: if windows { "whisper-server.exe" } else { "whisper-server" }
+        take: .Tar { member: "", strip: 1 }
+    }
+}
+
+/// The SHA-256 of the program in it, which is looked at before each start.
+priv fn program_hash(b: WhisperBackend) -> str {
+    let windows = std.os.target() is .Windows
+    match b {
+        .Cpu => if windows { "7afa04f44f90ffbbb747c0b8f1706a5ff24acd9caa647afe54644767d436614a" } else { "85ac2fb107512358aae0e1f1c7cd99edbb516c928a4f9ed8620a20c9db0f5272" }
+        .Vulkan => if windows { "4c53ab3c53359390b7a7e311d4e5ab57cce2e711d094ea62a0fffd696103147f" } else { "b94b10bb0fc1a287f4c08dd5e170e6b375f67fa8d1c05bef9afca4001e29b95a" }
+    }
+}
+
+/// How the helper ended: its exit code, when it had one.
+pub struct HelperEnd { code: Option<u64> }
+
+/// The helper's process, on a port that it gets from this program. Each system has its own in `win/serve_win.c` and `linux/serve_linux.c`.
+pub shareable extern service ServeSys {
+    /// Opens a port and starts `program` on it with `args`, each of which ends with a zero. 0, or the system's number for what went wrong.
+    fn serve_start(program: [u8], args: [u8], mut handle: u64, mut port: u32) -> i32 = "thalvi_serve_start"
+    /// Takes what it has written since the last time, and returns how much that is.
+    fn serve_said(handle: u64, mut out: [u8]) -> u64 = "thalvi_serve_said"
+    /// Whether it has ended, with its exit code; that is negative when it had none.
+    fn serve_ended(handle: u64, mut code: i64) -> i32 = "thalvi_serve_ended"
+    /// Kills it, waits for its end and then gives up the port.
+    fn serve_stop(handle: u64) = "thalvi_serve_stop"
+}
+
+/// What could not be started, by the system's number.
+pub struct NotStarted { code: i32 }
+
+/// The helper, as the rest sees it. Tests stand in for it here.
+pub shareable service WhisperHelper {
+    /// Whether `program` is the pinned one.
+    fn intact(program: str, sha256: str) -> bool fails { std.sys.IoError };
+    /// Starts the one helper and returns its port, which no other program gets until `stop`. It ends with this program, however that ends.
+    fn start(program: str, args: Vec<str>) -> u16 fails { NotStarted };
+    /// What it has written so far. It waits with its work when nobody takes that from it.
+    fn said() -> str;
+    fn ended() -> Option<HelperEnd>;
+    /// Whether the helper at `port` has loaded its model.
+    fn healthy(port: u16) -> bool;
+    /// Kills the helper, if there is one, and waits for its end.
+    fn stop();
+}
+
+priv fn nothing_said() -> std.sync.Mutex<std.bytes.Bytes> { std.sync.Mutex.new(std.bytes.Bytes.new()) }
+
+priv fn drop_said(move words: std.sync.Mutex<std.bytes.Bytes>) { let _ = std.sync.Mutex.into_inner(move words) }
+
+priv fn no_helper() -> std.sync.Mutex<u64> { std.sync.Mutex.new(0u64) }
+
+priv fn drop_helper(move held: std.sync.Mutex<u64>) needs { ServeSys } {
+    let handle = std.sync.Mutex.into_inner(move held)
+    if handle != 0 { ServeSys.serve_stop(handle) }
+}
+
+/// As much as is kept of what it writes: enough for its report on the card, which comes first, and for its last words.
+priv const SAID_BYTES: u64 = 65_536
+
+/// How long one look at the port waits. The port takes connections while the model loads, and the helper answers them once it is ready.
+priv const WHISPER_HEALTH_MS: u64 = 1_000
+
+pub layer WhisperHelper.Live: WhisperHelper needs { ServeSys, Network, std.sys.Fs } {
+    let held: std.sync.Mutex<u64> = no_helper()
+    defer drop_helper(move held)
+    let words: std.sync.Mutex<std.bytes.Bytes> = nothing_said()
+    defer drop_said(move words)
+    fn intact(program: str, sha256: str) -> bool fails { std.sys.IoError } { hex(std.crypto.sha256(std.sys.Fs.read(program)?)) == sha256 }
+    fn start(program: str, args: Vec<str>) -> u16 fails { NotStarted } {
+        let line = std.bytes.Bytes.new()
+        for arg in args { line.push_str(arg); line.push_str("\0") }
+        let (handle, port): (u64, u32) = (0, 0)
+        let code = ServeSys.serve_start(program, line.view_of(), mut handle, mut port)
+        if code != 0 { fail NotStarted { code } }
+        words.with { mut w => w.clear() }
+        held.with { mut h => h = handle }
+        port.to_u16()
+    }
+    fn said() -> str {
+        let handle = held.with { mut h => h }
+        words.with { mut w =>
+            let part: [u8; 4096] = [0; 4096]
+            loop {
+                let got = if handle == 0 { 0u64 } else { ServeSys.serve_said(handle, mut part) }
+                if got == 0 { break }
+                if w.len() + got <= SAID_BYTES { w.push_bytes(part[0..got]) }
+            }
+            std.text.from_utf8_lossy(w.view_of())
+        }
+    }
+    fn ended() -> Option<HelperEnd> {
+        let handle = held.with { mut h => h }
+        let code: i64 = -1
+        if handle != 0 && ServeSys.serve_ended(handle, mut code) == 0 { return .None }
+        .Some(HelperEnd { code: if code < 0 { .None } else { .Some(code.to_u64()) } })
+    }
+    fn healthy(port: u16) -> bool { says_healthy(port, WHISPER_HEALTH_MS) }
+    fn stop() {
+        let handle = held.with { mut h => std.mem.replace(mut h, 0u64) }
+        if handle != 0 { ServeSys.serve_stop(handle) }
+    }
+}
+
+/// How long the helper may take to load the model, and then for its first request.
+priv const WHISPER_READY_MS: u64 = 60_000
+priv const WHISPER_LOOK_MS: i64 = 25
+/// What a request may take besides a second for each of its own.
+priv const WHISPER_MS: u64 = 20_000
+/// A reading that only shows words is dropped for the next one when it takes longer.
+priv const PREVIEW_MS: u64 = 5_000
+/// How much there must be before the first such reading: less is a click or a breath. And how much must have come since the last.
+pub const PREVIEW_LEAST: u64 = 16_000
+pub const PREVIEW_STEP: u64 = 12_800
+/// How many of its last lines an error shows.
+priv const SHOWN_LINES: u64 = 6
+
+/// A helper that has loaded the model.
+pub linear struct WhisperModel {
+    pub on: WhisperBackend
+    priv port: u16
+    priv words: Vec<str>
+    pub device: Device
+}
+
+/// Half the processor's threads, between one and eight.
+priv fn whisper_threads(logical: u64) -> u64 { std.num.clamp(logical / 2, 1, 8) }
+
+priv fn whisper_args(b: WhisperBackend, model: str, voices: str, threads: u64) -> Vec<str> {
+    // Sounds are kept up to 400 ms before and after a voice, because the usual 30 ms cut the beginnings of words. With `-nt` the model
+    // skipped sentences after the first 30 s. One candidate and no list of odds keep finding out the language free.
+    let args: Vec<str> = ["-m", model.clone(), "--vad", "-vm", voices.clone(), "-vp", "400", "--listen-on-stdin", "-t", "$threads", "-bo", "1", "-nlp"]
+    match b { .Cpu => args.push("-ng"), .Vulkan => { args.push("-dev"); args.push("0") } }
+    args
+}
+
+priv const PICK_CPU: str = "Choose Whisper Turbo · CPU in the settings"
+
+/// Starts the helper and waits until it can transcribe. `over` ends the wait.
+pub fn WhisperModel.load(on: WhisperBackend, data: str, phrases: [str], over: || -> bool) -> WhisperModel
+    needs { WhisperHelper, Cards, Network, std.sys.Fs, std.tasks.Tasks } fails { SpeechError } {
+    let model = SpeechModel.WhisperTurbo { on }
+    let helper = helper_runtime(on, data)
+    if !model.is_there(.None, data) { fail missing_model(model.title()) }
+    let program = std.path.join(helper.folder, helper.main)
+    let intact = try { WhisperHelper.intact(program, program_hash(on))? } catch {
+        // It may be whole, such as while a virus scanner holds it.
+        std.sys.IoError { kind, path } => fail SpeechError { reason: "the Whisper helper could not be read: ${file_trouble(std.sys.IoError { kind, path })}" }
+    }
+    if !intact {
+        // Then the settings offer the download again.
+        std.sys.Fs.remove_tree(helper.folder) ?? ()
+        fail SpeechError { reason: "the Whisper helper is damaged or another version. Download ${model.title()} again in the settings" }
+    }
+    if on == .Vulkan {
+        let .Some(cards) = Cards.all() else { fail SpeechError { reason: "Vulkan, which comes with the driver of a graphics card, was not found. $PICK_CPU" } }
+        if cards.is_empty() { fail no_gpu() }
+    }
+    let files = model.files()
+    let port = try { WhisperHelper.start(program, whisper_args(on, files[0].path(data), files[1].path(data), whisper_threads(std.tasks.Tasks.width())))? } catch {
+        NotStarted { code } => fail SpeechError { reason: "the Whisper helper could not be started (error $code)" }
+    }
+    errdefer WhisperHelper.stop()
+    let begun = std.sys.Clock.now()
+    while !WhisperHelper.healthy(port) {
+        if over() { fail SpeechError { reason: "loading was stopped" } }
+        let _ = WhisperHelper.said()
+        if WhisperHelper.ended() is .Some(end) { fail SpeechError { reason: ended_early(end, WhisperHelper.said()) } }
+        if since_ms(begun) >= WHISPER_READY_MS { fail SpeechError { reason: "the Whisper helper did not become ready in ${WHISPER_READY_MS / 1_000} seconds" } }
+        std.sys.Clock.sleep(std.time.millis(WHISPER_LOOK_MS))
+    }
+    // A card's programs are built with the first request, which would otherwise be the user's.
+    if on == .Vulkan {
+        let first = try { ask_whisper(port, warm_up(), Vec.filled(SAMPLE_RATE.to_u64(), 0i16), WHISPER_READY_MS) { !over() }? } catch {
+            e => fail SpeechError { reason: "the Whisper helper started, but for its first request it ${whisper_trouble(e)}" }
+        }
+        if first is .None { fail SpeechError { reason: "loading was stopped" } }
+    }
+    let device = if on == .Cpu { Device.Cpu(.CpuChoice) } else if card_in(WhisperHelper.said()) is .Some(name) { Device.Gpu { name, api: "Vulkan" } } else { fail no_gpu() }
+    WhisperModel { on, port, words: phrases.to_vec(), device }
+}
+
+priv fn no_gpu() -> SpeechError { SpeechError { reason: "no GPU was found that Vulkan can use. $PICK_CPU" } }
+
+priv fn ended_early(end: HelperEnd, said: str) -> str {
+    let lines: Vec<str> = []
+    for line in said.lines() { if !trimmed(line).is_empty() { lines.push(trimmed(line)) } }
+    let last = lines.view_of()[lines.len() - std.num.min(lines.len(), SHOWN_LINES)..lines.len()].to_vec()
+    "the Whisper helper stopped while starting${if end.code is .Some(code) { " (exit code $code)" } else { "" }}. ${if last.is_empty() { "It wrote nothing" } else { "Its last messages: ${std.text.join(last, " | ")}" }}"
+}
+
+/// The card that the helper says it uses; `.None` when it found none and would go on without.
+priv fn card_in(said: str) -> Option<str> {
+    for line in said.lines() {
+        let at = line.find("using Vulkan") ?? continue
+        let rest = trimmed(line[at + "using Vulkan".len()..])
+        if !rest.ends_with(" backend") { continue }
+        let index = rest[0..rest.len() - " backend".len()].clone()
+        for listed in said.lines() {
+            let before = "ggml_vulkan: $index = "
+            if listed.starts_with(before) { return .Some(listed[before.len()..listed.find(" | ") ?? trimmed(listed).len()].clone()) }
+        }
+        return .Some("Vulkan device $index")
+    }
+    .None
+}
+
+pub fn WhisperModel.close(move m: WhisperModel) needs { WhisperHelper } {
+    let WhisperModel { .. } = move m
+    WhisperHelper.stop()
+}
+
+/// The same helper, which is told other words from the next request on.
+pub fn WhisperModel.favour(mut m: WhisperModel, phrases: [str]) { m.words = phrases.to_vec() }
+
+/// What the helper made of some sound.
+priv struct WhisperAnswer { text: str, language: str }
+
+priv fn warm_up() -> Vec<(str, str)> { [("response_format", "json"), ("language", "auto"), ("vad", "false")] }
+
+/// The fields of a request. `language` is what an earlier one found out; finding out takes the helper as long again as the rest.
+priv fn WhisperModel.fields(m: WhisperModel, language: str) -> Vec<(str, str)> {
+    // Only the long form names the language. Its times for each word would break the text every 60 characters, also inside words.
+    let out: Vec<(str, str)> = if language.is_empty() { [("response_format", "verbose_json"), ("language", "auto"), ("token_timestamps", "false")] }
+        else { [("response_format", "json"), ("language", language.clone())] }
+    // The voice detector keeps the words away from sound without speech, for which Whisper would repeat them.
+    if !m.words.is_empty() { out.push(("vad", "true")); out.push(("prompt", std.text.join(m.words, ", "))) }
+    out
+}
+
+/// Has the helper at `port` transcribe 16 kHz samples within `limit_ms`; `.None` once `turn` returns false.
+priv fn ask_whisper(port: u16, fields: Vec<(str, str)>, pcm: [i16], limit_ms: u64, turn: || -> bool) -> Option<WhisperAnswer> needs { WhisperHelper, Network } fails { WritingError } {
+    let wav = try { audio.encode_wav_pcm16(pcm, SAMPLE_RATE, 1)? } catch { _ => fail .BadResponse }
+    let request = try {
+        http.ClientRequest.post("http://127.0.0.1:$port/inference").with_header("Content-Type", "multipart/form-data; boundary=$BOUNDARY")?.with_bytes_body(sound_form(fields, wav))
+    } catch { _ => fail .Unreachable }
+    let gone = false
+    let heard = converse(move request, .Whole, std.sys.Clock.now() + limit_ms * 1_000_000) { _ =>
+        let _ = WhisperHelper.said()
+        // Its port stays open, so nothing else would tell.
+        gone = WhisperHelper.ended() is .Some(_)
+        !gone && turn()
+    }?
+    if gone { fail .Unreachable }
+    let .Some(answer) = heard else { return .None }
+    try {
+        let json = std.json.Cursor.new(std.text.from_utf8_slice(answer.pending)?)
+        let language = trimmed(json.str_or("language", "")?)
+        .Some(WhisperAnswer { text: std.text.join(std.text.split_whitespace(json.field("text")?.as_str()?), " "), language: if std.text.eq_fold(language, "auto") { "" } else { language } })
+    } catch { _ => fail .BadResponse }
+}
+
+priv fn whisper_trouble(e: WritingError) -> str {
+    match e {
+        .Timeout => "took too long"
+        .Status(code) => "answered HTTP $code"
+        .Unreachable => "could not be reached"
+        _ => "gave an unreadable answer"
+    }
+}
+
+/// One dictation that the helper transcribes.
+pub struct WhisperHearing {
+    /// What the last reading with words said that the language is.
+    priv language: str = ""
+}
+
+/// What became of a reading.
+pub enum WhisperRead {
+    Words { text: str, language: Option<str> }
+    /// A reading for words to show found none, so the ones before stay.
+    Nothing
+    /// It was given up, because something else is asked for, or because one that was only for words to show failed. The helper may still be
+    /// busy with it.
+    GivenUp
+}
+
+/// Whether the helper still runs.
+pub fn WhisperModel.is_alive(_m: WhisperModel) -> bool needs { WhisperHelper } { WhisperHelper.ended() is .None }
+
+/// Transcribes all of a dictation so far, or all of it when it is the `last` reading. `turn` ends it by returning false.
+pub fn WhisperModel.read(m: WhisperModel, mut h: WhisperHearing, pcm: [i16], last: bool, turn: || -> bool) -> WhisperRead
+    needs { WhisperHelper, Network, Recording } fails { SpeechError } {
+    let begun = std.sys.Clock.now()
+    let outcome = "cancelled"
+    let known = if last { h.language.clone() } else { "" }
+    defer {
+        let details = m.device.details()
+        details.push(("engine", .Word("whisper_helper")))
+        details.push(("model", .Word("whisper_turbo_${m.on.key()}")))
+        details.push(("audio_seconds", .Amount(pcm.len().to_f64() / SAMPLE_RATE.to_f64())))
+        if !last { details.push(("preview", .Word("true"))) }
+        if !known.is_empty() { details.push(("preview_language", .Word("true"))) }
+        metric(.LocalStt, outcome, .Some(std.sys.Clock.now() - begun), details)
+    }
+    let limit = if last { WHISPER_MS + pcm.len() / 16 } else { PREVIEW_MS }
+    let heard = try { ask_whisper(m.port, m.fields(known), pcm, limit) { turn() }? } catch { e => {
+        outcome = "error"
+        if !last { return .GivenUp }
+        fail SpeechError { reason: "the Whisper helper ${whisper_trouble(e)}. It starts again for the next dictation" }
+    } }
+    let .Some(answer) = heard else { return .GivenUp }
+    outcome = "ok"
+    if !answer.language.is_empty() && (last || !answer.text.is_empty()) { h.language = answer.language.clone() }
+    let kept = without_inventions(answer.text, m.words)
+    if kept != answer.text { metric(.RecognitionSkipped, if is_word_list(answer.text, m.words) { "prompt_echo" } else { "credit" }, .None, [("engine", .Word("whisper_helper"))]) }
+    if !last && kept.is_empty() { return .Nothing }
+    .Words { text: kept, language: language_code(h.language) }
+}
+
+/// The code of a language that Whisper names in English. Only English and German have rules of their own, so the others keep their names.
+priv fn language_code(name: str) -> Option<str> {
+    if name.is_empty() { return .None }
+    .Some(match std.text.ascii_lower_str(name) { "english" => "en", "german" => "de", other => other.clone() })
+}

@@ -10,6 +10,8 @@ pub extern service StartSys {
     fn start_output() -> i32 = "thalvi_start_output"
     /// Shows a message on the desktop, unless `start_output` found someone who reads what is printed.
     fn start_alert(text: [u8]) = "thalvi_start_alert"
+    /// The same for news while the app goes on, without waiting for the user.
+    fn start_notice(title: [u8], text: [u8]) = "thalvi_start_notice"
     /// Has the other processes of this installation quit; nonzero when one is still there after ten seconds.
     fn start_quit() -> i32 = "thalvi_start_quit"
 }
@@ -46,6 +48,6 @@ pub fn give_up(why: str) -> u8 needs { StartSys, std.sys.Stdio } {
 /// Another Blood has the lock. Whoever starts it once more from the menu wants to see something; the login does not.
 pub fn already_running(login: bool, heard: bool) -> u8 needs { StartSys, AppSys, std.sys.Stdio } {
     if login { return 0 }
-    if !heard && AppSys.app_settings() == 0 { return 0 }
+    if !heard && AppSys.app_settings("") == 0 { return 0 }
     give_up("Thalvi in Blood is running already")
 }

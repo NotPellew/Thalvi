@@ -1,0 +1,94 @@
+namespace thalvi
+
+/// What came of a key, with its time in milliseconds. A release that GNOME did not report is "lost", with the time at which that was
+/// found out after the "@".
+priv fn moves_told(moves: [KeyMove], now: u64) -> Vec<str> {
+    [ "${if m.lost { "lost" } else if m.down { "down" } else { "up" }} ${m.at / 1_000_000}${if m.lost { "@$now" } else { "" }}" for m in moves ]
+}
+
+test "a hold lasts as long as its key repeats, and a press that is none of its repeats is a new one" {
+    let usual: Option<KeyRepeat> = .Some(KeyRepeat {})
+    let slow: Option<KeyRepeat> = .Some(KeyRepeat { delay_ms: 2_000, interval_ms: 500 })
+    let fast: Option<KeyRepeat> = .Some(KeyRepeat { delay_ms: 200, interval_ms: 10 })
+    let off: Option<KeyRepeat> = .None
+    // (case, how keys repeat, whether the key has a modifier, when GNOME reported it down, and up if it did, what that comes to)
+    for (case, repeat, modified, reports, up, expected) in [
+        ("a hold", usual, false, "0 500 530 560", 575u64, "down 0, up 575"),
+        ("a tap", usual, false, "0", 90, "down 0, up 90"),
+        ("a tap with a modifier whose release is not reported", usual, true, "0", 0, "down 0, lost 0@1500"),
+        ("the same with a key alone", usual, false, "0", 0, "down 0, lost 0@3500"),
+        ("a hold that loses its release", usual, true, "0 500 530", 0, "down 0, lost 1560@1560"),
+        ("the same with a key alone", usual, false, "0 500 530", 0, "down 0, lost 3560@3560"),
+        ("slow repeats", slow, true, "0 2000 2500 3000", 3_400, "down 0, up 3400"),
+        ("slow repeats that stop", slow, true, "0 2000 2500", 0, "down 0, lost 4000@4000"),
+        ("fast repeats", fast, true, "0 200 210 220 230", 235, "down 0, up 235"),
+        ("GNOME held up in the middle of a hold", usual, false, "0 500 530 1100 1130", 1_150, "down 0, up 1150"),
+        ("GNOME held up before the first repeat", usual, false, "0 900 930 960", 980, "down 0, up 980"),
+        ("GNOME held up right before the release", usual, false, "0 500 1100", 1_110, "down 0, up 1110"),
+        ("a second hold after a lost release", usual, true, "0 500 530 1200 1700 1730", 1_750, "down 0, lost 1200@1700, down 1200, up 1750"),
+        ("a second tap after a lost release", usual, true, "0 1200", 1_300, "down 0, lost 0@1300, down 1200, up 1300"),
+        ("a second tap that loses its release too", usual, true, "0 1200", 0, "down 0, lost 0@1850, down 1200, lost 1200@2700"),
+        ("a second tap before a repeat is due", usual, true, "0 250", 300, "down 0, lost 0@250, down 250, up 300"),
+        ("without repeats every report is a press", off, false, "0 500", 900, "down 0, lost 0@500, down 500, up 900"),
+        ("without repeats nothing tells of a lost release", off, true, "0", 0, "down 0"),
+    ] {
+        let down = DownKeys {}
+        let out: Vec<str> = []
+        let times = std.text.split(reports, " ")
+        // GNOME's clock began another time than this one.
+        for now in 0u64..6_000 {
+            let moves: Vec<KeyMove> = []
+            if times.contains("$now") { for m in down.hear(0, true, 70_000 + now, now * 1_000_000, repeat) { moves.push(m) } }
+            if up > 0 && up == now { for m in down.hear(0, false, 70_000 + up, now * 1_000_000, repeat) { moves.push(m) } }
+            for m in down.pass(now * 1_000_000, repeat, [modified]) { moves.push(m) }
+            for told in moves_told(moves, now) { out.push(told.clone()) }
+        }
+        std.test.assert_eq(case, std.text.join(out, ", "), expected)
+    }
+}
+
+test "two keys are held apart, and a busy program sees the same as one that looks at once" {
+    let usual: Option<KeyRepeat> = .Some(KeyRepeat {})
+    let down = DownKeys {}
+    let moves: Vec<KeyMove> = []
+    // All of it was waiting, and the last repeat came just now.
+    for (row, goes_down, clock) in [(0u64, true, 1_000u64), (1, true, 1_400), (1, true, 1_900), (1, true, 1_930), (0, false, 1_950)] {
+        for m in down.hear(row, goes_down, clock, clock * 1_000_000, usual) { moves.push(m) }
+    }
+    for m in down.pass(1_960_000_000, usual, [false, false]) { moves.push(m) }
+    assert moves == [KeyMove { row: 0, down: true, at: 1_000_000_000 }, KeyMove { row: 1, down: true, at: 1_400_000_000 }, KeyMove { row: 0, down: false, at: 1_950_000_000 }]
+    assert moves_told(down.let_go(2_000_000_000), 2_000) == ["lost 2000@2000"] && down.is_empty()
+}
+
+test "how keys repeat comes from GNOME's settings, and its own defaults count without them" {
+    let all = "org.gnome.desktop.peripherals.keyboard delay uint32 900\norg.gnome.desktop.peripherals.keyboard numlock-state true\norg.gnome.desktop.peripherals.keyboard repeat true\norg.gnome.desktop.peripherals.keyboard repeat-interval uint32 40\n"
+    assert KeyRepeat.parse(all) == .Some(KeyRepeat { delay_ms: 900, interval_ms: 40 })
+    assert KeyRepeat.parse("org.gnome.desktop.peripherals.keyboard delay uint32 200\n$all") == .Some(KeyRepeat { delay_ms: 200, interval_ms: 40 })
+    assert KeyRepeat.parse(all.replace("repeat true", "repeat false")) == .None
+    assert KeyRepeat.parse("") == .Some(KeyRepeat { delay_ms: 500, interval_ms: 30 })
+}
+
+test "a key reads the same however GNOME writes it" {
+    for (words, label) in [("Press F9", "F9"), ("Press <Control><Alt>d", "Ctrl+Alt+D"), ("<Alt><Primary>d drücken", "Ctrl+Alt+D"), ("Press <Shift><Super>space", "Shift+Super+Space"), ("", "")] {
+        std.test.assert_eq(words, trigger_label(words), label)
+    }
+}
+
+/// As `gsettings` prints them on GNOME 50.
+priv const GIVEN: str = """
+    others 1
+    org.gnome.desktop.peripherals.keyboard delay uint32 500
+    org.gnome.desktop.wm.keybindings panel-run-dialog ['<Alt>F2']
+    org.gnome.desktop.wm.keybindings switch-input-source ['<Super>space', 'XF86Keyboard']
+    org.gnome.desktop.wm.keybindings maximize @as []
+    custom '<Primary>F7'
+    app thalvi [('dictate-hold-F9', {'shortcuts': <['F9']>, 'description': <'Dictate: Hold'>}), ('write-hold-F8', {'description': <"It's ('F6')">, 'shortcuts': <['F8']>})]
+    app thalvi-blood [('dictate-hold-F9', {'shortcuts': <['F9']>, 'description': <'Dictate: Hold'>}), ('audio-hold-F10', {'shortcuts': <@as []>, 'description': <'Record audio: Hold'>})]
+    app empty @a(sa{sv}) []
+    """
+
+test "the keys that GNOME gave to itself and to each app are read from its settings" {
+    std.test.assert_eq("given", ["${g.app}|${g.id}|${g.key}" for g in given_keys(GIVEN)], ["||Alt+F2", "||Super+Space", "||XF86Keyboard", "||Ctrl+F7",
+        "thalvi|dictate-hold-F9|F9", "thalvi|write-hold-F8|F8", "thalvi-blood|dictate-hold-F9|F9"])
+    assert others_running(GIVEN) == 1 && others_running("") == 0
+}

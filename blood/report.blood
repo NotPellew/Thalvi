@@ -1,0 +1,46 @@
+/// The error report that the user can copy: the last failure and what helps to understand it, but no keys and nothing that was said.
+namespace thalvi
+
+/// A failure the user was shown.
+@derive(Eq)
+pub struct Trouble {
+    said: str
+    /// What lay behind it, where that says more.
+    cause: str = ""
+}
+
+/// What Thalvi keeps in `desktop.json` besides `SETTING_KEYS`.
+priv const MORE_KEYS: str = "start_at_login show_in_menu desktop_control control_key"
+
+/// The names in the settings that Thalvi does not know.
+pub fn strange_settings(json: str) -> Vec<str> {
+    let root = std.json.Value.parse(json) ?? .Null
+    let out: Vec<str> = []
+    if root is .Object { keys, .. } {
+        for i in 0..keys.len() { let key = keys[i].clone(); if !SETTING_KEYS.split(" ").contains(key) && !MORE_KEYS.split(" ").contains(key) { out.push(move key) } }
+    }
+    out
+}
+
+/// What the report calls the recognizer with the name `entry`.
+pub fn Recognizer.described(r: Recognizer, entry: str) -> str {
+    match r {
+        .Local(l) => "the speech model \"$entry\" (${l.model.key()})"
+        .Server(s) => "the speech server \"$entry\" at ${s.address}"
+        .Upload(u) => "the speech server \"$entry\" at ${u.address}"
+    }
+}
+
+/// The report. `desktop` is the name of the Linux desktop; `strange` comes from `strange_settings`.
+pub fn error_report(trouble: Option<Trouble>, at: std.time.Timestamp, desktop: str, recognizer: str, microphone: str, strange: [str]) -> str {
+    let out = ""
+    if trouble is .Some(t) {
+        out.push("Error: ${t.said}\n\n")
+        if !t.cause.is_empty() { out.push("Technical cause:\n- ${t.cause}\n\n") }
+    }
+    out.push("Time: ${std.time.format_civil(std.time.at_offset(at, 0), "%Y-%m-%d %H:%M:%S")} UTC\nThalvi in Blood: $VERSION\n")
+    out.push("System: ${if std.os.target() is .Windows { "windows" } else { "linux" }}${if desktop.is_empty() { "" } else { ", $desktop" }}\n\n")
+    out.push("Settings:\n- Speech recognition: $recognizer\n- Microphone: ${if microphone.is_empty() { "system default" } else { microphone }}\n")
+    for key in strange { out.push("- Not a Thalvi setting: ${std.json.encode(key)}\n") }
+    out
+}

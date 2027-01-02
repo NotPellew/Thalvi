@@ -10,6 +10,9 @@ pub struct Store {
     root: std.json.Value = .Null
     /// What Thalvi makes of it: without the settings it ignores, and with its lists of defaults filled in.
     used: std.json.Value = .Null
+    /// The choices that are Blood's own, in `blood.json` beside the file, and their text.
+    own: std.json.Value = .Null
+    own_text: str = ""
     ignored: Vec<Ignored> = []
     /// Why the file cannot be read; empty when it can.
     problem: str = ""
@@ -30,6 +33,7 @@ pub fn data_folder() -> str needs { std.sys.Env } {
 
 pub fn Store.open(path: str) -> Store needs { std.sys.Fs } {
     let s = Store { path: path.clone() }
+    s.own_text = std.sys.Fs.read_text(own_path(path)) ?? ""
     s.show(s.read())
     s
 }
@@ -55,7 +59,7 @@ priv fn Store.show(mut s: Store, move read: Result<str, str>) {
             if root is .Object { .. } { s.root = move root }
             else { s.problem = "The settings file ${s.path} does not hold a JSON object. Nothing is changed here until it is corrected." }
         } catch {
-            e => s.problem = "The settings file ${s.path} is damaged (${e.format()}). Nothing is changed here until it is corrected."
+            _ => s.problem = "The settings file ${s.path} is damaged: it is not valid JSON. Look for a missing quote, comma or bracket. Nothing is changed here until it is corrected."
         }
     }
     s.settle()
@@ -63,7 +67,8 @@ priv fn Store.show(mut s: Store, move read: Result<str, str>) {
 
 priv fn Store.settle(mut s: Store) {
     s.ignored = ignored(s.root)
-    let used = s.root.clone()
+    s.own = own_choices(s.own_text)
+    let used = with_tiny(s.root, s.own)
     for i in s.ignored {
         // A repeated setting is there more than once.
         while lookup(used, [i.key.clone()]) is .Some(_) { used = edited(used, removal([i.key.clone()])) }
@@ -75,14 +80,16 @@ priv fn Store.settle(mut s: Store) {
 /// Reads the file again; true when it had changed.
 pub fn Store.reload(mut s: Store) -> bool needs { std.sys.Fs } {
     let now = s.read()
+    let own = std.sys.Fs.read_text(own_path(s.path)) ?? ""
     match now {
-        .Ok(t) => if s.problem.is_empty() && t == s.text { return false }
-        .Err(reason) => if reason == s.problem { return false }
+        .Ok(t) => if s.problem.is_empty() && t == s.text && own == s.own_text { return false }
+        .Err(reason) => if reason == s.problem && own == s.own_text { return false }
     }
     let before = s.problem.clone()
-    let old = s.text.clone()
+    let (old, old_own) = (s.text.clone(), s.own_text.clone())
+    s.own_text = move own
     s.show(move now)
-    s.problem != before || s.text != old
+    s.problem != before || s.text != old || s.own_text != old_own
 }
 
 /// `root` with one of Thalvi's own lists or names written out where the file leaves it to the default,
@@ -106,11 +113,9 @@ priv fn with_defaults(root: std.json.Value, what: str) -> std.json.Value {
 
 priv const CHANGED_OUTSIDE: str = "The settings changed outside this window and were read again. Make the change again."
 
-/// Changes the file: all of `edits` or, when Thalvi would refuse the result, none, with the reason.
-pub fn Store.apply(mut s: Store, edits: Vec<Edit>) needs { std.sys.Fs, Secrets } fails { Refused } {
-    if s.reload() { fail Refused { reason: CHANGED_OUTSIDE } }
-    if !s.problem.is_empty() { fail Refused { reason: s.problem.clone() } }
-    let root = s.root.clone()
+/// What the file would hold after `edits`, and what Blood's own choices would be, or why Thalvi would refuse that.
+pub fn Store.judged(s: Store, edits: Vec<Edit>) -> (std.json.Value, std.json.Value) fails { Refused } {
+    let root = with_tiny(s.root, s.own)
     for e in edits {
         for i in s.ignored {
             if i.key == e.path[0] { fail Refused { reason: "Thalvi ignores “${i.key}” in the settings file: ${i.reason} Correct it in the file first." } }
@@ -120,12 +125,22 @@ pub fn Store.apply(mut s: Store, edits: Vec<Edit>) needs { std.sys.Fs, Secrets }
         if key.starts_with("wake.capture") { root = with_defaults(root, "wake.capture.model") }
         root = edited(root, e)
     }
+    let (shared, own) = without_tiny(root, s.root, s.own)
+    root = move shared
     for found in ignored(root) {
         let known = false
         for i in s.ignored { if i.key == found.key { known = true } }
         if !known { fail Refused { reason: found.reason.clone() } }
     }
-    if root.encode() == s.root.encode() { return }
+    (root, own)
+}
+
+/// Changes the file: all of `edits` or, when Thalvi would refuse the result, none, with the reason.
+pub fn Store.apply(mut s: Store, edits: Vec<Edit>) needs { std.sys.Fs, Secrets } fails { Refused } {
+    if s.reload() { fail Refused { reason: CHANGED_OUTSIDE } }
+    if !s.problem.is_empty() { fail Refused { reason: s.problem.clone() } }
+    let (root, own) = s.judged(edits)?
+    if root.encode() == s.root.encode() { return s.keep_own(own)? }
     let (kept, undo) = stored_keys(root, s.root)?
     root = move kept
     let text = std.json.format_pretty(root.encode()) ?? ""
@@ -147,4 +162,19 @@ pub fn Store.apply(mut s: Store, edits: Vec<Edit>) needs { std.sys.Fs, Secrets }
     s.root = move root
     s.text = move text
     s.settle()
+    // Last, because a running Blood that found no entries and no note of TinyASR would note it again.
+    s.keep_own(own)?
+}
+
+/// Saves Blood's own choices when they changed.
+priv fn Store.keep_own(mut s: Store, own: std.json.Value) needs { std.sys.Fs } fails { Refused } {
+    if own.encode() != s.own.encode() {
+        let text = own.encode()
+        try {
+            std.sys.Fs.make_dir_all(std.path.parent(s.path) ?? "")?
+            std.sys.Fs.write_atomic(own_path(s.path), std.bytes.of_str(text))?
+        } catch { std.sys.IoError { kind, .. } => fail Refused { reason: "The choice could not be saved to ${own_path(s.path)} ($kind)." } }
+        s.own_text = move text
+        s.settle()
+    }
 }

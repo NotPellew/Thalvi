@@ -5,12 +5,18 @@ namespace thalvi
 pub extern service OverlaySys {
     /// Picks the monitor in use and returns its scale in percent, or 0 when it cannot show an overlay.
     fn overlay_place() -> u32 = "thalvi_overlay_place"
-    /// Shows premultiplied RGBA pixels at the top of that monitor, without taking focus or clicks.
+    /// Shows premultiplied RGBA pixels at the top of that monitor, without taking focus.
     /// Negative when that failed.
     fn overlay_show(width: u32, height: u32, pixels: [u8]) -> i32 = "thalvi_overlay_show"
     /// Whether the system uses dark colours: 1 or 0. It is asked twice a second, so it must answer at once.
     fn overlay_dark() -> i32 = "thalvi_overlay_dark"
     fn overlay_hide() = "thalvi_overlay_hide"
+    /// Whether the overlay can have a button here: 1 or 0.
+    fn overlay_clickable() -> i32 = "thalvi_overlay_clickable"
+    /// Where the picture's button is, in its pixels. Without a width there is none, and clicks go through the overlay.
+    fn overlay_button(x: u32, y: u32, width: u32, height: u32) = "thalvi_overlay_button"
+    /// 1 when the button was clicked since the last call, else 0.
+    fn overlay_clicked() -> i32 = "thalvi_overlay_clicked"
 }
 
 priv const FRAME_MS: u64 = 16
@@ -28,14 +34,41 @@ pub enum Stage {
     Finishing
     /// Recording audio, not words.
     Recording
-    /// The chat model is at it.
-    Working(str)
+    /// The chat model is at it, or the desktop.
+    Working(Work)
     /// An action that waits for quiet, with what it is and when it comes.
     Pending(str)
     Done(str)
     Failed(str)
     /// The list of recent dictations, with the place of the one to paste.
     Picking { rows: Vec<RecentText>, selected: u64 }
+}
+
+@derive(Copy, Eq)
+pub enum Work { Cleaning, Starting, Restarting, Writing, Thinking, Asking }
+
+pub fn Work.label(w: Work) -> str {
+    match w {
+        .Cleaning => "CLEANING UP…"
+        .Starting => "STARTING MODEL…"
+        .Restarting => "RESTARTING MODEL…"
+        .Writing => "WRITING…"
+        .Thinking => "THINKING…"
+        .Asking => "ANSWER YOUR DESKTOP'S QUESTION…"
+    }
+}
+
+/// The same for other programs.
+pub fn Stage.phase(s: Stage) -> Phase {
+    match s {
+        .Listening | .HandsFree | .Recording => .Listening
+        .Finishing => .Finishing
+        .Working(work) => match work { .Cleaning => .Cleaning, .Starting | .Restarting => .Loading, .Writing => .Writing, .Thinking => .Thinking, .Asking => .Delivering }
+        .Pending(_) => .Counting { sends: s.sends() }
+        .Done(text) => if text.is_empty() { .Rest } else { .Done }
+        .Failed(_) => .Failed
+        .Picking { .. } => .Picking
+    }
 }
 
 /// Whether the dictation still goes on.
@@ -61,7 +94,8 @@ pub fn Stage.label(s: Stage) -> str {
         .Finishing => "FINISHING…"
         .Done(text) => "✓ $text"
         .Picking { .. } => ""
-        .Working(text) | .Pending(text) | .Failed(text) => text.clone()
+        .Working(work) => work.label()
+        .Pending(text) | .Failed(text) => text.clone()
     }
 }
 
@@ -88,20 +122,22 @@ pub struct Overlay {
     pub stage: Stage
     /// What the user is to see once the screen is unlocked.
     pub later: Option<Stage>
+    /// Whether this desktop hands on clicks on the cancel button.
+    priv clickable: bool
     priv visible: bool
     /// Whether showing it failed the last time.
     priv failed: bool
     priv tray: Tray
     /// What the tray shows while nothing goes on.
     priv rest: Mood
-    /// Whether there is a last dictation to copy.
-    pub can_copy: bool
-    pub calls: CallMenu
+    pub offers: Offers
     priv drawn: u64
     priv changed: u64
     /// When the countdown started, if one runs.
     priv counting: u64
     priv used: bool
+    /// The same as other programs know it.
+    priv told_used: bool
     priv words_shown: bool
 }
 
@@ -118,16 +154,17 @@ pub fn Overlay.new() -> Overlay needs { std.sys.Fs } {
         endings: .None
         stage: .Done("")
         later: .None
+        clickable: false
         visible: false
         failed: false
         tray: Tray {}
         rest: .Listening
-        can_copy: false
-        calls: CallMenu {}
+        offers: Offers {}
         drawn: 0
         changed: 0
         counting: 0
         used: true
+        told_used: true
         words_shown: true
     }
 }
@@ -142,13 +179,15 @@ pub fn Overlay.apply(mut o: Overlay, json: str) needs { OverlaySys, TraySys } fa
 priv fn read_settings(mut o: Overlay, json: str) fails { std.json.Bad } {
     o.skin = Skin.from_settings(json)?
     o.endings = .Some(Endings.from_settings(json)?)
-    if std.json.Cursor.new(json).opt_field("overlay")? is .Some(overlay) {
-        o.used = overlay.bool_or("show", true)?
-        o.words_shown = overlay.bool_or("draft", true)?
-    } else {
-        o.used = true
-        o.words_shown = true
-    }
+    let (used, words_shown) = overlay_switches(json)?
+    o.used = used
+    o.words_shown = words_shown
+}
+
+/// Whether the overlay is shown, and the words on it.
+pub fn overlay_switches(json: str) -> (bool, bool) fails { std.json.Bad } {
+    let .Some(overlay) = std.json.Cursor.new(json).opt_field("overlay")? else { return (true, true) }
+    (overlay.bool_or("show", true)?, overlay.bool_or("draft", true)?)
 }
 
 /// Follows the system's colours, dark or light, where the settings leave the choice to it.
@@ -158,6 +197,7 @@ pub fn Overlay.follow_system(mut o: Overlay) needs { OverlaySys } { o.system_dar
 priv fn Overlay.place(mut o: Overlay, wanted: bool) needs { OverlaySys } {
     let percent = if wanted { OverlaySys.overlay_place() } else { 0 }
     let fits = o.paint is .Some(p) && p.scale == percent.to_f64() / 100.0
+    o.clickable = wanted && OverlaySys.overlay_clickable() != 0
     if percent == 0 { o.paint = .None } else if !fits {
         o.paint = try { .Some(Paint.new(percent)?) } catch { _ => .None }
     }
@@ -174,7 +214,12 @@ priv fn Overlay.dress(mut o: Overlay) {
 }
 
 /// Shows a new stage at once.
-pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, Recording, std.sys.Fs, std.sys.Clock } {
+pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, Control, Recording, std.sys.Fs, std.sys.Clock } {
+    o.show_as(move stage, transcript, Told { kind: .Other })
+}
+
+/// The same, where other programs hear `told` of it.
+pub fn Overlay.show_as(mut o: Overlay, move stage: Stage, transcript: Transcript, told: Told) needs { OverlaySys, TraySys, Control, Recording, std.sys.Fs, std.sys.Clock } {
     let asked = std.sys.Clock.now()
     let hidden = !o.visible
     if stage is .Listening { o.ripple = Ripple {} }
@@ -182,7 +227,8 @@ pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) n
     if stage is .Listening || !o.visible { o.place(o.used || stage is .Picking { .. }) }
     if stage is .Pending(_) && !(o.stage is .Pending(_)) { o.counting = std.sys.Clock.now() }
     o.stage = move stage
-    o.tray.show(o.stage.mood(o.rest), o.can_copy, o.calls)
+    o.tray.show(o.stage.mood(o.rest), o.offers)
+    o.tell(if !told.text.is_empty() { told.text.clone() } else if o.stage is .Done(text) | .Failed(text) { text.clone() } else { "" }, told.kind)
     o.changed = std.sys.Clock.now()
     o.drawn = o.changed
     o.draw(transcript)
@@ -192,8 +238,11 @@ pub fn Overlay.show(mut o: Overlay, move stage: Stage, transcript: Transcript) n
     o.failed = !o.visible
 }
 
+/// Tells other programs what goes on.
+priv fn Overlay.tell(o: Overlay, text: str, kind: FailureKind) needs { Control } { Control.show(o.stage.phase(), o.rest, o.used, text, kind) }
+
 /// Changes what the pill says while the dictation goes on.
-pub fn Overlay.note(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, Recording, std.sys.Fs, std.sys.Clock } {
+pub fn Overlay.note(mut o: Overlay, move stage: Stage, transcript: Transcript) needs { OverlaySys, TraySys, Control, Recording, std.sys.Fs, std.sys.Clock } {
     if o.stage != stage { o.show(move stage, transcript) }
 }
 
@@ -201,7 +250,7 @@ pub fn Overlay.note(mut o: Overlay, move stage: Stage, transcript: Transcript) n
 pub fn Overlay.hear(mut o: Overlay, samples: [f32]) { o.ripple.hear(samples) }
 
 /// Draws the next frame when it is due.
-pub fn Overlay.tick(mut o: Overlay, transcript: Transcript) needs { OverlaySys, TraySys, std.sys.Fs, std.sys.Clock } {
+pub fn Overlay.tick(mut o: Overlay, transcript: Transcript) needs { OverlaySys, TraySys, Control, std.sys.Fs, std.sys.Clock } {
     let waited = since_ms(o.drawn)
     if !o.visible || waited < FRAME_MS { return }
     o.ripple.step(waited.to_f64())
@@ -210,9 +259,13 @@ pub fn Overlay.tick(mut o: Overlay, transcript: Transcript) needs { OverlaySys, 
 }
 
 /// What the tray shows while nothing goes on.
-pub fn Overlay.rest_as(mut o: Overlay, mood: Mood) needs { TraySys } {
+pub fn Overlay.rest_as(mut o: Overlay, mood: Mood) needs { TraySys, Control } {
+    let known = o.rest == mood && o.told_used == o.used
     o.rest = mood
-    o.tray.show(o.stage.mood(mood), o.can_copy, o.calls)
+    o.told_used = o.used
+    o.tray.show(o.stage.mood(mood), o.offers)
+    // This comes with every packet of the microphone.
+    if !known { Control.rest(mood, o.used) }
 }
 
 priv fn Stage.mood(s: Stage, rest: Mood) -> Mood {
@@ -226,7 +279,7 @@ priv fn Stage.mood(s: Stage, rest: Mood) -> Mood {
 }
 
 /// Hides a result that was shown long enough.
-pub fn Overlay.expire(mut o: Overlay) needs { OverlaySys, TraySys, std.sys.Clock } {
+pub fn Overlay.expire(mut o: Overlay) needs { OverlaySys, TraySys, Control, std.sys.Clock } {
     let shown = match o.stage {
         .Done(_) => DONE_MS
         .Failed(_) => FAILED_MS
@@ -236,11 +289,15 @@ pub fn Overlay.expire(mut o: Overlay) needs { OverlaySys, TraySys, std.sys.Clock
 }
 
 /// Goes back to rest, with nothing shown. A failure is over with its message.
-pub fn Overlay.clear(mut o: Overlay) needs { OverlaySys, TraySys } {
+pub fn Overlay.clear(mut o: Overlay) needs { OverlaySys, TraySys, Control } {
     if o.visible { o.hide() }
     o.stage = .Done("")
-    o.tray.show(o.rest, o.can_copy, o.calls)
+    o.tray.show(o.rest, o.offers)
+    o.tell("", .Other)
 }
+
+/// Whether the user sees anything there now.
+pub fn Overlay.is_shown(o: Overlay) -> bool { o.visible }
 
 pub fn Overlay.hide(mut o: Overlay) needs { OverlaySys, TraySys } {
     OverlaySys.overlay_hide()
@@ -266,10 +323,12 @@ priv fn share_left(text: str, passed: u64, pause: u64) -> f64 {
     unit(known.to_f64() / pause.to_f64())
 }
 
-priv fn Overlay.draw_look(o: Overlay, mut p: Paint, view: View) {
+/// Returns where the cancel button is, if there is one.
+priv fn Overlay.draw_look(o: Overlay, mut p: Paint, view: View) -> Option<Area> {
     if view.stage is .Picking { rows, selected } {
         if o.sheet is .Some(sheet) { draw_module_list(mut p, o.fonts, rows, selected, sheet) }
             else { draw_pill_list(mut p, o.fonts, rows, selected, PillColors.of(o.skin.look, o.is_dark())) }
+        .None
     } else if o.panel is .Some(panel) {
         draw_module(mut p, o.fonts, view, o.words, panel)
     } else {
@@ -279,17 +338,21 @@ priv fn Overlay.draw_look(o: Overlay, mut p: Paint, view: View) {
 
 priv fn Overlay.is_dark(o: Overlay) -> bool { match o.skin.scheme { .System => o.system_dark, .Light => false, .Dark => true } }
 
-priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys, TraySys, std.sys.Fs, std.sys.Clock } {
-    draw_picture(mut o, transcript)
+/// A click on the cancel button cancels as another program does.
+priv fn Overlay.draw(mut o: Overlay, transcript: Transcript) needs { OverlaySys, TraySys, Control, std.sys.Fs, std.sys.Clock } {
+    if o.visible && OverlaySys.overlay_clicked() != 0 && is_busy(o.stage.phase()) { let _ = Control.cancel() }
+    let button = draw_picture(mut o, transcript)
     let .Some(p) = o.paint.take() else { return }
+    let place = (button ?? Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }).pixels(p.scale)
+    OverlaySys.overlay_button(place[0], place[1], place[2], place[3])
     o.visible = OverlaySys.overlay_show(p.canvas.width.to_u32(), p.canvas.height.to_u32(), p.canvas.pixels) >= 0
     o.paint = .Some(move p)
 }
 
-/// Draws the picture without showing it.
-priv fn draw_picture(mut o: Overlay, transcript: Transcript) needs { std.sys.Fs, std.sys.Clock } {
+/// Draws the picture without showing it, and returns where its cancel button is.
+priv fn draw_picture(mut o: Overlay, transcript: Transcript) -> Option<Area> needs { std.sys.Fs, std.sys.Clock } {
     o.dress()
-    let .Some(p) = o.paint.take() else { return }
+    let .Some(p) = o.paint.take() else { return .None }
     if o.stage is .Picking { rows, .. } {
         for row in rows { o.fonts.fetch(row.text) }
         let fits = o.sheet is .Some(sheet) && sheet.look == o.skin.look && sheet.scale == p.scale && sheet.rows == rows.len()
@@ -311,7 +374,9 @@ priv fn draw_picture(mut o: Overlay, transcript: Transcript) needs { std.sys.Fs,
         seconds: std.sys.Clock.now().to_f64() / 1_000_000_000.0
         caret: listens && since_ms(o.changed) / CARET_MS % 2 == 0
         left: o.left()
+        cancellable: o.clickable && is_busy(o.stage.phase())
     }
-    o.draw_look(mut p, view)
+    let button = o.draw_look(mut p, view)
     o.paint = .Some(move p)
+    button
 }

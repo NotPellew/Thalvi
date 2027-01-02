@@ -135,6 +135,10 @@ pub enum Event {
     ChatDownload
     ChatLoad
     LocalStt
+    LiveStt
+    LiveSttFirstText
+    LiveSttDelta
+    RecognitionSkipped
     ReadyCue
     Cue
     EndCue
@@ -173,6 +177,10 @@ priv fn Event.name(e: Event) -> str {
         .ChatDownload => "desktop_chat_download"
         .ChatLoad => "desktop_chat_load"
         .LocalStt => "desktop_local_stt"
+        .LiveStt => "desktop_live_stt"
+        .LiveSttFirstText => "desktop_live_stt_first_text"
+        .LiveSttDelta => "desktop_live_stt_delta"
+        .RecognitionSkipped => "desktop_recognition_skipped"
         .ReadyCue => "desktop_ready_cue"
         .Cue => "desktop_cue"
         .EndCue => "desktop_end_cue"
