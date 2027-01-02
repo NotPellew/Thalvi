@@ -104,7 +104,7 @@ priv fn print_scores(mut wake: Wake, clip: audio.WavClip) needs { std.sys.Clock,
 pub fn main() -> u8 {
     let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
     defer std.sync.Channel.release(move notes)
-    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, http.DnsLookup, tls.Unaudited, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, SystemKeys, KeySys.Live, SystemOverlay, OverlaySys.Live, SystemTray, TraySys.Live, SystemCues, CueSys.Live, SystemApps, AppSys.Live, OnnxSys, GpuSys, ServeSys, Cards.Live, TinySys, TinyEars.Live, FieldSys, LiveSys, SystemTape, TapeSys.Live, SystemScreen, ScreenSys.Live, SecretSys, PortSys, Control.Live, Secrets.System, Fields.Live, Recording.Queued(notes.sink()), Pasting.Live, SystemStart, StartSys.Live, LoginSys, LoginEntry.System } {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, http.DnsLookup, tls.Unaudited, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, SystemKeys, KeySys.Live, SystemOverlay, OverlaySys.Live, SystemTray, TraySys.Live, SystemCues, CueSys.Live, SystemApps, AppSys.Live, OnnxSys, GpuSys, ServeSys, GraphicsDrivers.Live, Cards.Live, TinySys, TinyEars.Live, FieldSys, LiveSys, SystemTape, TapeSys.Live, SystemScreen, ScreenSys.Live, SecretSys, PortSys, Control.Live, Secrets.System, Fields.Live, Recording.Queued(notes.sink()), Pasting.Live, SystemStart, StartSys.Live, LoginSys, LoginEntry.System } {
         // A download tells how it went too, but has nobody to write that meanwhile.
         defer {
             std.sync.Channel.close(notes)

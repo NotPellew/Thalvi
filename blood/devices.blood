@@ -3,9 +3,12 @@
 namespace thalvi
 
 pub shareable extern service GpuSys {
+    /// Has Vulkan load the drivers that are here now. 0, 1 when none works, 2 without Vulkan.
+    fn gpu_open(mut handle: u64) -> i32 = "thalvi_gpu_open"
+    fn gpu_close(handle: u64) = "thalvi_gpu_close"
     /// The facts about card `index`: its kind in Vulkan's numbers, its maker, its model and whether it computes with 16-bit floats.
-    /// 0 when there is one, 1 when there are no more, 2 without Vulkan.
-    fn gpu_look(index: u32, mut kind: u32, mut vendor: u32, mut model: u32, mut half: u32, mut name: [u8]) -> i32 = "thalvi_gpu_look"
+    /// 0 when there is one, 1 when there are no more.
+    fn gpu_look(handle: u64, index: u32, mut kind: u32, mut vendor: u32, mut model: u32, mut half: u32, mut name: [u8]) -> i32 = "thalvi_gpu_look"
 }
 
 /// A graphics card.
@@ -26,19 +29,56 @@ pub shareable service Cards {
     fn all() -> Option<Vec<Card>>
 }
 
-pub layer Cards.Live: Cards needs { GpuSys } {
-    fn all() -> Option<Vec<Card>> {
+/// Why `GraphicsDrivers.open` opened none.
+@derive(Copy)
+pub enum NoDrivers { NoVulkan, NoneWorks }
+
+/// The drivers of the graphics cards. Tests stand in for them here.
+pub shareable service GraphicsDrivers {
+    /// Loads those that are here now. They stay loaded until all that was opened is closed.
+    fn open() -> u64 fails { NoDrivers };
+    /// What they see now, in Vulkan's order.
+    fn cards(handle: u64) -> Vec<Card>;
+    fn close(handle: u64);
+}
+
+pub layer GraphicsDrivers.Live: GraphicsDrivers needs { GpuSys } {
+    fn open() -> u64 fails { NoDrivers } {
+        let handle: u64 = 0
+        match GpuSys.gpu_open(mut handle) { 0 => handle, 1 => fail .NoneWorks, _ => fail .NoVulkan }
+    }
+    fn cards(handle: u64) -> Vec<Card> {
         let out: Vec<Card> = []
         loop {
             let (kind, vendor, model, half): (u32, u32, u32, u32) = (0, 0, 0, 0)
             let name: [u8; 256] = [0; 256]
-            match GpuSys.gpu_look(out.len().to_u32(), mut kind, mut vendor, mut model, mut half, mut name) {
-                0 => out.push(Card { kind, vendor, model, half: half != 0, name: reason_in(name) })
-                1 => break
-                _ => return .None
-            }
+            if GpuSys.gpu_look(handle, out.len().to_u32(), mut kind, mut vendor, mut model, mut half, mut name) != 0 { break }
+            out.push(Card { kind, vendor, model, half: half != 0, name: reason_in(name) })
         }
-        .Some(out)
+        out
+    }
+    fn close(handle: u64) { GpuSys.gpu_close(handle) }
+}
+
+priv fn no_drivers() -> std.sync.Mutex<u64> { std.sync.Mutex.new(0u64) }
+
+priv fn drop_drivers(move held: std.sync.Mutex<u64>) needs { GraphicsDrivers } {
+    let handle = std.sync.Mutex.into_inner(move held)
+    if handle != 0 { GraphicsDrivers.close(handle) }
+}
+
+/// Each look opens the drivers anew, which finds a card that came or went, and only then closes what the look before opened: NVIDIA's driver
+/// does not load any more once a program has loaded and unloaded it about 13 times.
+pub layer Cards.Live: Cards needs { GraphicsDrivers } {
+    let held: std.sync.Mutex<u64> = no_drivers()
+    defer drop_drivers(move held)
+    fn all() -> Option<Vec<Card>> {
+        held.with { mut before =>
+            let now = try { GraphicsDrivers.open()? } catch { NoDrivers.NoVulkan => return .None, NoDrivers.NoneWorks => return .Some([]) }
+            if before != 0 { GraphicsDrivers.close(before) }
+            before = now
+            .Some(GraphicsDrivers.cards(now))
+        }
     }
 }
 

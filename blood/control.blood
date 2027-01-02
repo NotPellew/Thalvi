@@ -120,8 +120,6 @@ pub enum Wanted {
     Fetched { why: str, retry: Retry }
     /// To tell that the speech model runs on this card, which is slow for it.
     Slow(str)
-    /// To tell that TinyASR wrote a dictation, because the chosen model could not for this reason.
-    StoodIn(str)
     Quit
 }
 

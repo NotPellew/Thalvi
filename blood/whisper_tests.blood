@@ -140,6 +140,7 @@ test "the helper says where it runs, or why it does not start" {
             ("processor", .Cpu, .None, Play {}, "Runs on the CPU: you chose the CPU entry", 1)
             ("card", .Vulkan, card.clone(), Play { answers: [WARMED] }, "Runs on the GPU (Radeon RX 7800 (AMD), Vulkan)", 1)
             ("model unreadable", .Cpu, .None, Play { ends: ["one\n\nfailed to load\n"] }, "the Whisper helper stopped while starting (exit code 1). Its last messages: one | failed to load", 1)
+            ("the computer's memory is full, for the processor", .Cpu, .None, Play { ends: ["ggml_backend_cpu_buffer_type_alloc_buffer: failed to allocate buffer of size 573440000\n"] }, COMPUTER_FULL, 1)
             ("no Vulkan", .Vulkan, .None, Play {}, "Vulkan, which comes with the driver of a graphics card, was not found. Choose Whisper Turbo · CPU in the settings", 0)
             ("no card", .Vulkan, .Some([]), Play {}, "no GPU was found that Vulkan can use. Choose Whisper Turbo · CPU in the settings", 0)
             ("a card the helper passes over", .Vulkan, card.clone(), Play { answers: [WARMED], says: "whisper_backend_init_gpu: no GPU found\n" }, "no GPU was found that Vulkan can use. Choose Whisper Turbo · CPU in the settings", 1)
@@ -148,6 +149,7 @@ test "the helper says where it runs, or why it does not start" {
             ("another program", .Cpu, .None, Play { changed: true }, "the Whisper helper is damaged or another version. Download Whisper Turbo · CPU again in the settings", 0)
             ("gone after that", .Cpu, .None, Play {}, "the speech model Whisper Turbo · CPU is missing or damaged. Download it in the settings", 0)
             ("a full card", .Vulkan, card.clone(), Play { ends: ["ggml_vulkan: Device memory allocation of size 573440000 failed.\nggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory\n"] }, CARD_FULL, 1)
+            ("the computer's memory is full, for the card", .Vulkan, card.clone(), Play { ends: ["terminate called after throwing an instance of 'std::bad_alloc'\n"] }, COMPUTER_FULL, 1)
             ("a full card at the first request", .Vulkan, card.clone(), Play { answers: ["HTTP/1.1 500 No\r\nContent-Length: 0\r\n\r\n"], says: "ggml_vulkan: ErrorOutOfDeviceMemory\n" }, CARD_FULL, 1)
             ("first request fails", .Vulkan, card, Play { answers: ["HTTP/1.1 500 No\r\nContent-Length: 0\r\n\r\n"] }, "the Whisper helper started, but for its first request it answered HTTP 500", 1)
         ]
@@ -230,7 +232,7 @@ test "a dictation that Whisper cannot write is kept until its end, and TinyASR w
                         std.test.assert_eq(name, until(mut s, mut t) { s => s.is_done() }, if tiny { "" } else { why })
                         std.test.assert_eq(name, t.text(), if tiny { "en1 en-end" } else { "" })
                         if tiny {
-                            assert Control.wanted() is .Some(.StoodIn(told)) && told == why
+                            std.test.assert_eq(name, s.kept ?? "", why)
                             // The user talks on, and all of it is written anew.
                             s.write(Vec.filled(32_000, 9i16))
                             std.test.assert_eq("$name: talks on", until(mut s, mut t) { s => s.is_done() }, "")

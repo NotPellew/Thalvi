@@ -28,8 +28,10 @@ pub struct Capture {
     pub cut: bool = false
     /// Whether an ending waits, and whether its quiet goes on.
     priv armed: bool = false
-    /// All that was said, when the model on this computer got it as a whole and failed.
+    /// All that was said, when its words are not all there because the recognizer failed.
     pub unheard: Vec<i16> = []
+    /// Why TinyASR wrote it in place of the chosen model.
+    pub stood_in: Option<str> = .None
     priv counting: bool = false
     priv over: bool = false
 }
@@ -193,7 +195,10 @@ pub fn Capture.accept(mut c: Capture, route: str, text: str) needs { Recording, 
     c.finish("ok", "accepted ($route): $text", route, "", if text.is_empty() && route != "submit" { "empty" } else { "" })
 }
 
-pub fn Capture.cancel(mut c: Capture) needs { Recording, std.sys.Clock } { c.finish("cancelled", "cancelled", c.route(), "", "cancelled") }
+pub fn Capture.cancel(mut c: Capture) needs { Recording, std.sys.Clock } {
+    c.stood_in = .None
+    c.finish("cancelled", "cancelled", c.route(), "", "cancelled")
+}
 
 /// `kind` is Thalvi's name for what went wrong, and `why` what the user is told.
 pub fn Capture.fail_as(mut c: Capture, kind: str, why: str) needs { Recording, std.sys.Clock } {

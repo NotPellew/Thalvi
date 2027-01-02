@@ -67,7 +67,7 @@ priv fn hears_the_end(e: LastWords, port: std.sync.Channel<u16>, over: std.sync.
 
 /// Dictates to the server at `port` with a pause in the middle. Returns what comes of it and how long the last words took.
 priv fn dictated_with_pause(port: u16, dir: str, speech: LocalSpeech) -> (str, u64)
-    needs { KeySys, OverlaySys, TraySys, ScreenSys, Control, Recording, Network, std.sys.Fs, std.sys.Stdio } fails { SpeechError } {
+    needs { MicSys, KeySys, OverlaySys, TraySys, ScreenSys, Control, Recording, Network, std.sys.Fs, std.sys.Stdio } fails { SpeechError } {
     let keys = Keys.open([], dir)
     defer Keys.close(move keys)
     let session = Hearing.open(.Server(Server { address: "ws://127.0.0.1:$port", model: "m", api_key: "", phrases: [] }), speech)?
@@ -75,12 +75,14 @@ priv fn dictated_with_pause(port: u16, dir: str, speech: LocalSpeech) -> (str, u
     let (framer, overlay, transcript) = (Framer.new(16_000, session.rate()), Overlay.new(), Transcript {})
     let capture = Capture.start(.None, "file", "", 16_000)
     defer Capture.save(move capture)
+    let (source, packet) = (Source.closed(), Vec.filled(MAX_PACKET, 0.0f32))
+    defer Source.close(move source)
     overlay.show(.Listening, transcript)
     session.send(Vec.filled(2_400, 0i16))?
     session.end()?
     session.send(Vec.filled(2_400, 0i16))?
     let released = std.sys.Clock.now()
-    let result = try { if last_words(mut session, mut framer, mut transcript, mut capture, mut overlay, Unlocked.now(), keys, released)? { transcript.text() } else { "never whole" } } catch {
+    let result = try { if last_words(mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, Unlocked.now(), keys, released)? { transcript.text() } else { "never whole" } } catch {
         SpeechError { .. } => "broken after: ${transcript.text()}"
         ScreenLocked {} => "locked"
         Abandoned {} => "cancelled"
@@ -102,7 +104,7 @@ test "the last words are there as soon as the server says so, and otherwise afte
         LastWords { name: "it hangs up between two phrases", tells: true, says: [(20, one.clone())], then: .HangUp, result: "broken after: One.", ms: (20, 250) }
         LastWords { name: "the user cancels meanwhile", tells: true, says: [(20, one)], then: .UserCancels, result: "cancelled", ms: (20, 250) }
     ]
-    provide { std.sys.Host, http.LiteralLookup, tls.Disabled, Stage.Keys, Stage.Empty, Control.Live, Recording.Off, std.tasks.PoolTasks } {
+    provide { std.sys.Host, http.LiteralLookup, tls.Disabled, Room.Of(Scene { said: [] }), Stage.Keys, Stage.Empty, Control.Live, Recording.Off, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("blood-session")?
         defer { std.r#test.TempDir.close(move dir) ?? () }
         let speech = LocalSpeech.new()

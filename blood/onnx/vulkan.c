@@ -25,18 +25,34 @@ enum { APP_INFO = 0, INSTANCE_INFO = 1, FEATURES_2 = 1000059000, ARITHMETIC = 10
 typedef void *Instance, *Device;
 typedef void (*Function)(void);
 
-// The facts about card `index`: its kind in Vulkan's numbers (1 integrated, 2 discrete), its maker, its model, and whether it computes
-// with 16-bit floats. 0 when there is one, 1 when there are no more, 2 without Vulkan.
-int32_t thalvi_gpu_look(uint32_t index, uint32_t *kind, uint32_t *vendor, uint32_t *model, uint32_t *half, char *name, size_t room) {
-    Function (*find)(Instance, const char *) = (Function (*)(Instance, const char *))thalvi_vulkan_symbol("vkGetInstanceProcAddr");
+static Function (*finder(void))(Instance, const char *) { return (Function (*)(Instance, const char *))thalvi_vulkan_symbol("vkGetInstanceProcAddr"); }
+
+// Loads the drivers that are here now. 0, 1 when none works, 2 without Vulkan.
+int32_t thalvi_gpu_open(uint64_t *handle) {
+    Function (*find)(Instance, const char *) = finder();
     int32_t (*create)(const InstanceInfo *, const void *, Instance *) = find ? (int32_t (*)(const InstanceInfo *, const void *, Instance *))find(nullptr, "vkCreateInstance") : nullptr;
-    if (!create || !room) return 2;
+    if (!create) return 2;
     Instance instance;
     if (create(&(InstanceInfo){.type = INSTANCE_INFO, .app = &(AppInfo){.type = APP_INFO, .api = VERSION_1_1}}, nullptr, &instance)) return 1;
+    *handle = (uint64_t)(uintptr_t)instance;
+    return 0;
+}
+
+void thalvi_gpu_close(uint64_t handle) {
+    Instance instance = (Instance)(uintptr_t)handle;
+    void (*destroy)(Instance, const void *) = (void (*)(Instance, const void *))finder()(instance, "vkDestroyInstance");
+    if (destroy) destroy(instance, nullptr);
+}
+
+// The facts about card `index`: its kind in Vulkan's numbers (1 integrated, 2 discrete), its maker, its model, and whether it computes
+// with 16-bit floats. 0 when there is one, 1 when there are no more.
+int32_t thalvi_gpu_look(uint64_t handle, uint32_t index, uint32_t *kind, uint32_t *vendor, uint32_t *model, uint32_t *half, char *name, size_t room) {
+    if (!room) return 1;
+    Instance instance = (Instance)(uintptr_t)handle;
+    Function (*find)(Instance, const char *) = finder();
     int32_t (*list)(Instance, uint32_t *, Device *) = (int32_t (*)(Instance, uint32_t *, Device *))find(instance, "vkEnumeratePhysicalDevices");
     void (*describe)(Device, Properties *) = (void (*)(Device, Properties *))find(instance, "vkGetPhysicalDeviceProperties");
     void (*ask)(Device, Features *) = (void (*)(Device, Features *))find(instance, "vkGetPhysicalDeviceFeatures2");
-    void (*destroy)(Instance, const void *) = (void (*)(Instance, const void *))find(instance, "vkDestroyInstance");
     Device devices[MOST_CARDS];
     uint32_t count = MOST_CARDS;
     // A positive answer says that there are more than fit.
@@ -59,6 +75,5 @@ int32_t thalvi_gpu_look(uint32_t index, uint32_t *kind, uint32_t *vendor, uint32
         memcpy(name, about.name, length);
         name[length] = 0;
     }
-    if (destroy) destroy(instance, nullptr);
     return there ? 0 : 1;
 }

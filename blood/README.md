@@ -79,7 +79,7 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   That is TinyASR, also for Parakeet, with a note that it hears only English and German; taking it counts as choosing it in Blood. Without
   AVX it is Parakeet for the Nemotron models. For TinyASR itself, Whisper and a folder of the user's own there is none.
 - **Nemotron Unified on a graphics card**, by Thalvi's rules: a card of its own, or AMD's Strix Halo, with 16-bit floats
-  (`devices.blood`; `onnx/vulkan.c` looks for one). `thalvi speech install` and the settings window then fetch Thalvi's files for it,
+  (`devices.blood`; `onnx/vulkan.c` looks for one, anew at each load, and keeps the drivers loaded from one look to the next). `thalvi speech install` and the settings window then fetch Thalvi's files for it,
   1.29 GB, and Microsoft's WebGPU plugin for the same ONNX Runtime (18 MB on Windows, 7 MB on Linux) from PyPI. If it does not start there, or
   would leave arithmetic to the processor, the model runs on the processor and the settings say why. A note beside the models then has the
   next download bring the files for the processor too; each load still tries the card first. Once loaded, the model stays where it is, so after a full card
@@ -94,8 +94,9 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   4-core machines fast enough, so CI runs a small Whisper model in its place.
   With several cards the Vulkan helper sees only the fastest, by the check for Unified (`GGML_VK_VISIBLE_DEVICES`, unless the user set that).
   It also runs on a slower one, as the user chose; the settings and a notice at the start then say that it is slow.
-  When the helper does not start, such as on a full card, or fails at the end, TinyASR writes that dictation where it is there, and a notice says so.
-  Otherwise its recording goes to the clipboard for five minutes. The next dictation tries the card again.
+- **When a speech model on this computer does not start or breaks**, such as on a full card, the dictation is kept until its end. TinyASR then writes it
+  where it is there, and a notice says so and why. Otherwise the recording goes to the clipboard for five minutes, also when a model falls behind or a server
+  that takes a dictation as a whole fails; words that came before are in the history and with the key that pastes again. The next dictation tries the chosen model again.
 - **Where a speech model runs** is in the settings window and in `thalvi models`, with Thalvi's warning before a switch to one that will likely be too slow.
 - **Speech servers that take uploads** (`open_ai`, OpenAI's interface or a chat model that hears): the dictation is kept until the key comes up, then sent
   as one WAV, and its words show as they arrive (`uploads.blood`, `Clip` in `hearing.blood`). After the wake word, the pause before "paste that" ends it, because

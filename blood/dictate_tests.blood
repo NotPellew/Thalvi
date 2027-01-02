@@ -340,12 +340,16 @@ test "a cancel drops the words, but a screen lock before it keeps them" {
 
 test "a dictation that failed leaves its words or its recording on the clipboard" {
     let pcm: Vec<i16> = Vec.filled(16_000, 9i16)
-    // The words so far, the recording that no model wrote, what the clipboard does, what the user is told and whether a recording lies there.
-    let cases: [(str, Vec<i16>, i32, str, bool); 4] = [
-        ("", pcm.clone(), 0, "Your recording is on the clipboard", true), ("", pcm.clone(), -1, "Nothing was pasted.", true), ("", [], 0, "Nothing was pasted.", false)
-        ("Hello Anna.", pcm, 0, "The words so far are copied.", false),
+    // The words so far, the recording that holds more, what failed, whether the user cancelled just before, what the clipboard does, what the
+    // user is told and whether a recording lies there.
+    let cases: Vec<(str, Vec<i16>, str, bool, i32, str, bool)> = [
+        ("", pcm.clone(), "recognizer", false, 0, "Your recording is on the clipboard: Ctrl+V", true), ("", pcm.clone(), "recognizer", false, -1, "Nothing was pasted.", true)
+        ("", [], "recognizer", false, 0, "Nothing was pasted.", false), ("Hello Anna.", [], "recognizer", false, 0, "The words so far are copied.", false)
+        ("Hello Anna.", pcm.clone(), "recognizer", false, 0, "Your recording is on the clipboard, not the words so far: Ctrl+V", true)
+        ("Hello Anna.", pcm.clone(), "recognizer", false, -1, "The words so far are copied.", true), ("Hello Anna.", pcm.clone(), "audio", false, 0, "The words so far are copied.", false)
+        ("Hello Anna.", pcm, "recognizer", true, 0, "", false),
     ]
-    for (text, unheard, files, says, saved) in cases {
+    for (text, unheard, kind, cancelled, files, says, saved) in cases {
         provide { std.sys.Host, std.os.Libc, Room.Of(Scene { said: [], files }), Stage.Empty, LiveSys, Control.Live, Recording.Off } {
             let dir = std.r#test.TempDir.with_prefix("blood-rescue")?
             defer { std.r#test.TempDir.close(move dir) ?? () }
@@ -353,12 +357,17 @@ test "a dictation that failed leaves its words or its recording on the clipboard
             let capture = Capture.start(.None, "file", "", 16_000)
             defer Capture.save(move capture)
             capture.unheard = unheard.clone()
+            capture.stood_in = .Some("it failed")
             let (last, overlay, transcript) = ("", Overlay.new(), Transcript.of(text))
             overlay.show(.Finishing, transcript)
+            if cancelled { let _ = Control.cancel() }
             let start = Start { window: 0, name: "", title: "", key: .None, pasted: .None }
-            rescue(settings, std.path.join(dir.path(), "clips"), start, "It failed.", "it failed", "recognizer", mut transcript, mut last, mut capture, mut overlay)
+            rescue(settings, std.path.join(dir.path(), "clips"), start, "It failed.", "it failed", kind, mut transcript, mut last, mut capture, mut overlay)
             if !Control.doings().failure.contains(says) { std.test.assert_eq("told", Control.doings().failure, says) }
             assert (std.sys.Fs.list(std.path.join(dir.path(), "clips")) ?? []).is_empty() != saved
+            // Words that are not on the clipboard can still be pasted again.
+            std.test.assert_eq("the last dictation", last, if says.contains("not the words") { text } else { "" })
+            if cancelled { assert Control.doings().drops == 1 && Control.doings().failures == 0 && Room.done().is_empty() && capture.stood_in is .None }
         }
     }
 }
@@ -370,17 +379,29 @@ test "a key that the desktop has not given is told on the overlay" {
     }
 }
 
-/// A speech model that has the last words of a dictation only once it is asked for them. With `instead` the user
-/// asks for that then, and the words never come.
-priv fn owe_the_last(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>, over: std.sync.Atomic<bool>, instead: Option<Request>) needs { Control, std.sys.Clock } {
+/// What comes once the last words are asked for.
+priv enum AtTheEnd {
+    Words
+    /// The user asks for this, and the words never come.
+    Asks(Request)
+    /// The model breaks, and what stands in writes all of it, or nothing does.
+    Breaks { written: bool }
+}
+
+/// A speech model that has the last words of a dictation only once it is asked for them.
+priv fn owe_the_last(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>, over: std.sync.Atomic<bool>, then: AtTheEnd) needs { Control, std.sys.Clock } {
     while !over.load(.Acquire) {
-        if orders.recv_timeout(5_000_000) is .Ok(.End) {
-            if instead is .Some(request) {
-                let reception = Reception {}
-                let _ = reception.take(1, request)
-                continue
+        match orders.recv_timeout(5_000_000) {
+            .Ok(.End) => match then {
+                .Words => { let _ = heard.try_send(Heard { id: 1, news: .Ended { frames: 0, events: [.Final("And Bob.")] } }) }
+                .Asks(request) => {
+                    let reception = Reception {}
+                    let _ = reception.take(1, request)
+                }
+                .Breaks { .. } => { let _ = heard.try_send(Heard { id: 1, news: .Kept("it broke") }) }
             }
-            let _ = heard.try_send(Heard { id: 1, news: .Ended { frames: 0, events: [.Final("And Bob.")] } })
+            .Ok(.Whole { .. }) => { let _ = heard.try_send(Heard { id: 1, news: if then is .Breaks { written: true } { .Ended { frames: 0, events: [.Final("Hello, Anna and Bob.")] } } else { .Failed("it broke") } }) }
+            _ => ()
         }
     }
 }
@@ -391,15 +412,17 @@ test "only what may go on without anybody ends by itself, and then with its last
     while at < 15_000 { held.push(at); at += 30 }
     // (whether GNOME gives the key, when it goes down again, when GNOME's settings say that no key repeats, when it comes up, and whether
     // the limit ends it, and what the user asks for while the last words are awaited)
-    let cases: Vec<(str, bool, Vec<u64>, Option<u64>, Option<u64>, bool, Option<Request>)> = [
-        ("without key repeat", true, [], .Some(0), .None, true, .None)
-        ("quit before the last words", true, [], .Some(0), .None, true, .Some(.Quit))
-        ("cancelled before the last words", true, [], .Some(0), .None, true, .Some(.Cancel))
+    let cases: Vec<(str, bool, Vec<u64>, Option<u64>, Option<u64>, bool, AtTheEnd)> = [
+        ("without key repeat", true, [], .Some(0), .None, true, .Words)
+        ("quit before the last words", true, [], .Some(0), .None, true, .Asks(.Quit))
+        ("cancelled before the last words", true, [], .Some(0), .None, true, .Asks(.Cancel))
+        ("the model breaks, and another writes it", true, [], .Some(0), .None, true, .Breaks { written: true })
+        ("the model breaks, and nothing else writes it", true, [], .Some(0), .None, true, .Breaks { written: false })
         // It repeats, comes up unseen and is held again. So the words that follow belong to the same dictation.
-        ("held again after a lost release", true, [500, 530, 2_000], .Some(2_700), .None, true, .None)
-        ("held on GNOME", true, held, .None, .Some(15_000), false, .None)
-        ("held elsewhere", false, [], .None, .Some(15_000), false, .None)
-        ("tapped elsewhere", false, [], .None, .Some(100), true, .None)
+        ("held again after a lost release", true, [500, 530, 2_000], .Some(2_700), .None, true, .Words)
+        ("held on GNOME", true, held, .None, .Some(15_000), false, .Words)
+        ("held elsewhere", false, [], .None, .Some(15_000), false, .Words)
+        ("tapped elsewhere", false, [], .None, .Some(100), true, .Words)
     ]
     for (name, gnome, again, off, up, stops, instead) in cases {
         provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.os.Libc, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, http.LiteralLookup, tls.Disabled, FakePortal.Script, std.tasks.PoolTasks, Stage.Empty, LiveSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), Room.Of(Scene { said: [] }) } {
@@ -434,15 +457,21 @@ test "only what may go on without anybody ends by itself, and then with its last
             defer { let _ = std.sync.Atomic.into_inner(move over) }
             let orders = speech.orders
             let heard = speech.heard
+            let broke = ""
             scope {
-                let model = fork { owe_the_last(orders, heard, over, instead.clone()) }
+                let model = fork { owe_the_last(orders, heard, over, instead) }
                 defer { over.store(true, .Release); std.tasks.Task.join_ok(move model) }
-                let dropped = try { let _ = take(settings, file, speech, chat, start, keys, mut capture, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)?; false } catch { Abandoned {} => true, _ => ? }
-                assert dropped == (instead is .Some(.Cancel))
+                let dropped = try { let _ = take(settings, file, speech, chat, start, keys, mut capture, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)?; false } catch { Abandoned {} => true, SpeechError { reason } => { broke = reason; false }, _ => ? }
+                assert dropped == (instead is .Asks(.Cancel))
             }
-            if instead is .Some(.Cancel) { assert Room.done().is_empty(); continue }
+            if instead is .Asks(.Cancel) { assert Room.done().is_empty() && capture.stood_in is .None; continue }
+            if instead is .Breaks { written } {
+                std.test.assert_eq(name, capture.stood_in ?? broke, "it broke")
+                assert capture.unheard.is_empty() == written
+                if !written { continue }
+            }
             std.test.assert_eq(name, Control.doings().failure, if stops { "Stopped after 10 seconds without words. The text is copied." } else { "" })
-            std.test.assert_eq(name, Room.done(), [if instead is .Some(_) { "copy Hello Anna." } else if stops { "copy Hello Anna. And Bob." } else { "paste Hello Anna. And Bob." }])
+            std.test.assert_eq(name, Room.done(), [if instead is .Asks(_) { "copy Hello Anna." } else if instead is .Breaks { .. } { "copy Hello, Anna and Bob." } else if stops { "copy Hello Anna. And Bob." } else { "paste Hello Anna. And Bob." }])
             assert since_ms(begun) < (up ?? 0) + 11_000
         }
     }

@@ -200,14 +200,14 @@ pub fn WhisperModel.load(on: WhisperBackend, data: str, phrases: [str], over: ||
     while !WhisperHelper.healthy(port) {
         if over() { fail SpeechError { reason: "loading was stopped" } }
         let _ = WhisperHelper.said()
-        if WhisperHelper.ended() is .Some(end) { fail SpeechError { reason: ended_early(end, WhisperHelper.said()) } }
+        if WhisperHelper.ended() is .Some(end) { fail SpeechError { reason: ended_early(on, end, WhisperHelper.said()) } }
         if since_ms(begun) >= WHISPER_READY_MS { fail SpeechError { reason: "the Whisper helper did not become ready in ${WHISPER_READY_MS / 1_000} seconds" } }
         std.sys.Clock.sleep(std.time.millis(WHISPER_LOOK_MS))
     }
     // A card's programs are built with the first request, which would otherwise be the user's.
     if on == .Vulkan {
         let first = try { ask_whisper(port, warm_up(), Vec.filled(SAMPLE_RATE.to_u64(), 0i16), WHISPER_READY_MS) { !over() }? } catch {
-            e => fail SpeechError { reason: if lacks_memory(WhisperHelper.said()) { CARD_FULL } else { "the Whisper helper started, but for its first request it ${whisper_trouble(e)}" } }
+            e => fail SpeechError { reason: if memory_trouble(on, WhisperHelper.said()) is .Some(full) { full } else { "the Whisper helper started, but for its first request it ${whisper_trouble(e)}" } }
         }
         if first is .None { fail SpeechError { reason: "loading was stopped" } }
     }
@@ -226,15 +226,22 @@ priv fn best_card(cards: [Card]) -> Option<u64> {
 
 priv const CARD_FULL: str = "the graphics card has too little free memory for Whisper Turbo. Close other programs that use the card, or choose another model in the settings"
 
-/// Whether the helper says that it got no memory. The words are Vulkan's, those of its library and those of whisper.cpp.
-priv fn lacks_memory(said: str) -> bool {
+priv const COMPUTER_FULL: str = "this computer has too little free memory for Whisper Turbo. Close other programs, or choose another model in the settings"
+
+priv fn says_any(words: str, signs: [str]) -> bool { signs.any({ sign => words.contains(sign) }) }
+
+/// What to tell when the helper says that it got no memory. The words are Vulkan's, those of its library, of whisper.cpp and of C++.
+priv fn memory_trouble(on: WhisperBackend, said: str) -> Option<str> {
     let words = std.text.lower(said)
-    for sign in ["outofdevicememory", "out of memory", "out of device memory", "memory allocation", "failed to allocate"] { if words.contains(sign) { return true } }
-    false
+    let card = says_any(words, ["outofdevicememory", "out of device memory", "device memory allocation"])
+    // The build for a card needs the computer's memory too.
+    let computer = says_any(words, ["outofhostmemory", "bad_alloc", "insufficient memory", "cannot allocate memory", "allocate cpu buffer"])
+    if !card && !computer && !says_any(words, ["out of memory", "memory allocation", "failed to allocate"]) { return .None }
+    .Some(if on == .Cpu || computer && !card { COMPUTER_FULL } else { CARD_FULL })
 }
 
-priv fn ended_early(end: HelperEnd, said: str) -> str {
-    if lacks_memory(said) { return CARD_FULL }
+priv fn ended_early(on: WhisperBackend, end: HelperEnd, said: str) -> str {
+    if memory_trouble(on, said) is .Some(full) { return full }
     let lines: Vec<str> = []
     for line in said.lines() { if !trimmed(line).is_empty() { lines.push(trimmed(line)) } }
     let last = lines.view_of()[lines.len() - std.num.min(lines.len(), SHOWN_LINES)..lines.len()].to_vec()
