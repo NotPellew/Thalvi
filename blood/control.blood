@@ -49,7 +49,7 @@ pub struct Facts {
     /// The recognizer's name in the settings, and the model when it runs on this computer.
     entry: str = ""
     model: Option<str> = .None
-    /// Its kind in the settings.
+    /// Its kind in the settings; empty until the program hears keys.
     kind: str = "realtime"
     /// The user's key rows.
     keys: Vec<(Action, KeyMode)> = []
@@ -118,6 +118,10 @@ pub enum Wanted {
     Models
     /// What came of fetching TinyASR for who chose no recognizer: why it failed, or nothing, and when to try again.
     Fetched { why: str, retry: Retry }
+    /// To tell that the speech model runs on this card, which is slow for it.
+    Slow(str)
+    /// To tell that TinyASR wrote a dictation, because the chosen model could not for this reason.
+    StoodIn(str)
     Quit
 }
 
@@ -158,7 +162,7 @@ pub shareable service Control {
 }
 
 priv struct Shared {
-    now: Doings = Doings { facts: Facts {} }
+    now: Doings = Doings { facts: Facts { kind: "" } }
     presses: std.VecDeque<Press> = std.VecDeque.new<Press>()
     wishes: std.VecDeque<Wanted> = std.VecDeque.new<Wanted>()
     clips: std.VecDeque<ClipNews> = std.VecDeque.new<ClipNews>()
@@ -264,6 +268,7 @@ pub fn Doings.loads(d: Doings) -> bool { d.facts.kind == "on_device" && d.model 
 
 /// What goes on, in the words of Thalvi's `state`.
 pub fn Doings.state(d: Doings) -> str {
+    if d.facts.kind.is_empty() { return "loading" }
     if d.loads() && (d.phase == .Listening || d.phase is .Rest | .Done && d.rest is .Listening | .Keyboard) { return "loading" }
     match d.phase {
         .Listening => "capturing"

@@ -48,8 +48,8 @@ priv const AMD: u32 = 0x1002
 /// The graphics of AMD's Strix Halo, which are part of the processor and still faster than it.
 priv const STRIX_HALO: u32 = 0x1586
 
-/// Whether Unified is faster on it than on the processor. Other graphics that are part of a processor are slower.
-priv fn Card.suits(c: Card) -> bool { c.half && (c.kind == 2 || c.kind == 1 && c.vendor == AMD && c.model == STRIX_HALO) }
+/// Whether speech models are faster on it than on the processor. Other graphics that are part of a processor are slower.
+pub fn Card.suits(c: Card) -> bool { c.half && (c.kind == 2 || c.kind == 1 && c.vendor == AMD && c.model == STRIX_HALO) }
 
 /// The card that speech models run on here, if one is fast enough.
 pub fn fast_card() -> Option<Card> needs { Cards } {
@@ -112,6 +112,8 @@ pub fn Device.line(d: Device, loaded: bool) -> str {
     let verb = if loaded { "Runs" } else { "Will run" }
     match d {
         .Gpu { name, api } => "$verb on the GPU ($name, $api)"
+        // It is tried at each load, and a model stays loaded.
+        .Cpu(.DriverFailed) if loaded => "Runs on the CPU: the GPU did not start, for example because its memory was full. It is tried again when the model loads next, such as after a restart of Thalvi"
         .Cpu(why) => if why.reason().is_empty() { "$verb on the CPU" } else { "$verb on the CPU: ${why.reason()}" }
     }
 }
@@ -126,6 +128,9 @@ pub fn Device.details(d: Device) -> Vec<(str, Detail)> {
 
 /// Seconds of work on a processor for each second of speech, as Thalvi measured it, from which on a model is likely too slow.
 priv const TOO_SLOW_FACTOR: f64 = 0.5
+
+/// Whether the model goes to a card that is slow for it. Whisper takes any that Vulkan finds, as the user chose.
+pub fn SpeechModel.on_slow_card(m: SpeechModel, card: Option<Card>) -> bool { m is .WhisperTurbo { on: .Vulkan } && card is .None }
 
 /// Whether the model will likely not keep up there, or keep the user waiting.
 pub fn SpeechModel.slow_on(m: SpeechModel, d: Device) -> bool {
@@ -182,7 +187,7 @@ pub fn SpeechModel.runs_on(m: SpeechModel, card: Option<Card>, loaded: str, data
     if !loaded.is_empty() { return loaded.clone() }
     match m {
         .WhisperTurbo { on: .Cpu } => "Will run on the CPU, in a helper Thalvi starts"
-        .WhisperTurbo { on: .Vulkan } => "Will run on a GPU through Vulkan, in a helper Thalvi starts; the device is named once it has loaded"
+        .WhisperTurbo { on: .Vulkan } => if m.on_slow_card(card) { "Will run through Vulkan, in a helper Thalvi starts, but no fast graphics card was found here" } else { "Will run on a GPU through Vulkan, in a helper Thalvi starts; the device is named once it has loaded" }
         _ => m.plan(card, data).line(false)
     }
 }

@@ -156,7 +156,7 @@ priv fn Doings.report(d: Doings, now: u64) -> str {
     let recognizer = std.json.object()
     recognizer.push("name", w_text_value(d.facts.entry))
     recognizer.push("kind", w_text_value(d.facts.kind))
-    recognizer.push("status", w_text_value(if state == "paused" { "paused" } else if d.loads() { "loading" } else if !recognizes { "failed" } else if d.facts.unloaded { "unloaded" } else { "ready" }))
+    recognizer.push("status", w_text_value(if state == "paused" { "paused" } else if d.loads() || d.facts.kind.is_empty() { "loading" } else if !recognizes { "failed" } else if d.facts.unloaded { "unloaded" } else { "ready" }))
     if d.facts.model is .Some(model) { recognizer.push("model", w_text_value(model)) }
     let fields: Vec<(str, std.json.Value)> = [
         ("state", w_text_value(state)), ("paused", yes_no(d.facts.paused)), ("copy_error", yes_no(d.trouble is .Some(_))), ("feeding", yes_no(d.is_fed(now)))

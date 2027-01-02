@@ -197,7 +197,7 @@ priv fn beside_the_loop(desktop: str, own: str, beside: Beside) -> Vec<str>
 }
 
 test "while the last words are awaited, a cancel drops them and a refused press starts nothing" {
-    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Room.Of(Scene { said: [] }), Stage.Keys, Stage.Empty, TinyEars.Test(true), Cards.Test(.None), LiveSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Room.Of(Scene { said: [] }), Stage.Keys, Stage.Empty, TinyEars.Test(true, false), Cards.Test(.None), LiveSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
         let told = beside_the_loop("{$STT, $QUIET}", "", .Disturb)?
         let busy = missed("A capture is already running.", "transcribing")
         std.test.assert_eq("the replies", told, [
@@ -254,7 +254,7 @@ test "TinyASR is fetched only for who chose no recognizer, and used as soon as i
         ("{${STT.replace("nemotron_160ms", "whisper_turbo_cpu")}, $QUIET}", "", ["load whisper_turbo_cpu", "load tinyasr", "0 begun, noted: 0, failed: false"]),
     ]
     for (desktop, own, expected) in cases {
-        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Room.Of(Scene { said: [] }), Stage.Keys, Stage.Empty, TinyEars.Test(true), Cards.Test(.None), LiveSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
+        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Room.Of(Scene { said: [] }), Stage.Keys, Stage.Empty, TinyEars.Test(true, false), Cards.Test(.None), LiveSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
             std.test.assert_eq(desktop, beside_the_loop(desktop, own, .TinyComes)?, expected)
         }
     }
@@ -338,8 +338,33 @@ test "a cancel drops the words, but a screen lock before it keeps them" {
     }
 }
 
+test "a dictation that failed leaves its words or its recording on the clipboard" {
+    let pcm: Vec<i16> = Vec.filled(16_000, 9i16)
+    // The words so far, the recording that no model wrote, what the clipboard does, what the user is told and whether a recording lies there.
+    let cases: [(str, Vec<i16>, i32, str, bool); 4] = [
+        ("", pcm.clone(), 0, "Your recording is on the clipboard", true), ("", pcm.clone(), -1, "Nothing was pasted.", true), ("", [], 0, "Nothing was pasted.", false)
+        ("Hello Anna.", pcm, 0, "The words so far are copied.", false),
+    ]
+    for (text, unheard, files, says, saved) in cases {
+        provide { std.sys.Host, std.os.Libc, Room.Of(Scene { said: [], files }), Stage.Empty, LiveSys, Control.Live, Recording.Off } {
+            let dir = std.r#test.TempDir.with_prefix("blood-rescue")?
+            defer { std.r#test.TempDir.close(move dir) ?? () }
+            let settings = Settings.parse("{$QUIET}", dir.path())?
+            let capture = Capture.start(.None, "file", "", 16_000)
+            defer Capture.save(move capture)
+            capture.unheard = unheard.clone()
+            let (last, overlay, transcript) = ("", Overlay.new(), Transcript.of(text))
+            overlay.show(.Finishing, transcript)
+            let start = Start { window: 0, name: "", title: "", key: .None, pasted: .None }
+            rescue(settings, std.path.join(dir.path(), "clips"), start, "It failed.", "it failed", "recognizer", mut transcript, mut last, mut capture, mut overlay)
+            if !Control.doings().failure.contains(says) { std.test.assert_eq("told", Control.doings().failure, says) }
+            assert (std.sys.Fs.list(std.path.join(dir.path(), "clips")) ?? []).is_empty() != saved
+        }
+    }
+}
+
 test "a key that the desktop has not given is told on the overlay" {
-    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Room.Of(Scene { said: [] }), FakePortal.Script, Stage.Empty, TinyEars.Test(true), Cards.Test(.None), LiveSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, Room.Of(Scene { said: [] }), FakePortal.Script, Stage.Empty, TinyEars.Test(true, false), Cards.Test(.None), LiveSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
         let told = beside_the_loop("{$STT, $QUIET}", "", .KeyChanged)?
         assert told[0].starts_with("GNOME has not given Thalvi Ctrl+Alt+F11 yet.")
     }

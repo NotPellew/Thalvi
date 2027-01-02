@@ -302,6 +302,14 @@ priv fn tell_ignored(ignored: [IgnoredSetting]) needs { Control, StartSys, std.s
     Control.blame(notice, "")
 }
 
+/// Tells the user that the chosen model runs, but on a card that is slow for it.
+priv fn tell_slow(hears: Recognizer, card: str) needs { Control, StartSys, std.sys.Stdio } {
+    let .Some(l) = hears.local() else { return }
+    let notice = "${l.model.title()} runs on $card, which is slow for it. Your text may take longer to come than you spoke. Choose another model in the settings, under Recognition, if it takes too long."
+    std.sys.Stdio.eprintln(notice)
+    StartSys.start_notice("${l.model.title()} is slow on this computer", notice)
+}
+
 /// Tells the user that the chosen model is not downloaded, and what hears meanwhile.
 priv fn tell_missing(missing: Option<SpeechModel>, hears: Recognizer) needs { Control, StartSys, std.sys.Stdio } {
     let .Some(model) = missing else { return }
@@ -562,6 +570,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let awaits_tiny = read.awaits_tiny
     // Whether a model was downloaded that may be the one in use.
     let arrived = false
+    // What is still to be told of a dictation that the chosen model did not write.
+    let stood_in: Option<str> = .None
     let live = Live {}
     let looked: u64 = 0
     let calls = CallWatch.new(file.data)
@@ -602,6 +612,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                         std.sys.Stdio.eprintln(why)
                     }
                 }
+                .Slow(card) => tell_slow(settings.recognizer, card)
+                .StoodIn(why) => stood_in = .Some("${SpeechModel.TinyAsr.title()} wrote the last dictation, because $why.")
                 .Quit => return
             }
         }
@@ -724,10 +736,14 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         overlay.expire()
         keys.attend()
         // Not in place of what a dictation came to, and not behind the lock.
-        if !overlay.is_shown() && !is_locked() && keys.trouble() is .Some(why) {
-            overlay.show(.Failed(why.clone()), Transcript {})
-            Control.blame(why, "")
-            std.sys.Stdio.eprintln(why)
+        if !overlay.is_shown() && !is_locked() {
+            let news = stood_in.take()
+            if news is .None { news = keys.trouble() }
+            if news is .Some(why) {
+                overlay.show(.Failed(why.clone()), Transcript {})
+                Control.blame(why, "")
+                std.sys.Stdio.eprintln(why)
+            }
         }
         give_back(mut pasted)
         learned(settings, learning.tick(), mut last)
@@ -936,12 +952,12 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                         " ${model.title()} is lighter${if caution.is_empty() { "" } else { " and hears $caution" }}: choose it in the tray menu or the settings."
                     } else { " Pick a server recognizer in the settings." })
                 }
-                rescue(settings, start, what, reason, if slow { "cant_keep_up" } else { "recognizer" }, mut transcript, mut last, mut capture, mut overlay)
+                rescue(settings, file.clips, start, what, reason, if slow { "cant_keep_up" } else { "recognizer" }, mut transcript, mut last, mut capture, mut overlay)
             }
             ScreenLocked {} => stopped(true, settings, start, mut transcript, mut last, mut capture, mut overlay)?
             Abandoned {} => stopped(is_locked(), settings, start, mut transcript, mut last, mut capture, mut overlay)?
-            MicError { code } => rescue(settings, start, "The microphone failed.", "error $code", "audio", mut transcript, mut last, mut capture, mut overlay)
-            MicStalled {} => rescue(settings, start, "The microphone failed.", "it stopped delivering audio", "audio", mut transcript, mut last, mut capture, mut overlay)
+            MicError { code } => rescue(settings, file.clips, start, "The microphone failed.", "error $code", "audio", mut transcript, mut last, mut capture, mut overlay)
+            MicStalled {} => rescue(settings, file.clips, start, "The microphone failed.", "it stopped delivering audio", "audio", mut transcript, mut last, mut capture, mut overlay)
             _ => ?
         }
         tell_hearing(false)
@@ -1063,8 +1079,8 @@ priv fn withhold(settings: Settings, start: Start, text: str, mut last: str, mut
     overlay.later = .Some(.Failed(note))
 }
 
-/// Ends a dictation that broke off, and copies the words it had. `kind` names the failure in the metrics.
-priv fn rescue(settings: Settings, start: Start, what: str, why: str, kind: str, mut transcript: Transcript, mut last: str, mut capture: Capture, mut overlay: Overlay)
+/// Ends a dictation that broke off, and copies the words it had, or its recording when no model wrote any. `kind` names the failure in the metrics.
+priv fn rescue(settings: Settings, clips: str, start: Start, what: str, why: str, kind: str, mut transcript: Transcript, mut last: str, mut capture: Capture, mut overlay: Overlay)
     needs { DesktopSys, ScreenSys, OverlaySys, TraySys, Control, CueSys, Recording, LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     if !Control.commit() {
         try { stopped(is_locked(), settings, start, mut transcript, mut last, mut capture, mut overlay)? } catch { _ => overlay.clear() }
@@ -1076,7 +1092,8 @@ priv fn rescue(settings: Settings, start: Start, what: str, why: str, kind: str,
     settings.cues.play(.Error)
     capture.fail_as(kind, what)
     let copied = !text.is_empty() && copy_text(text)
-    let note = capture.noted(if copied { "$what The words so far are copied." } else { "$what Nothing was pasted." })
+    let kept = text.is_empty() && !capture.unheard.is_empty() && (try { DesktopSys.window_paste_file(0, save_clip(clips, capture.unheard)?) >= 0 } catch { _ => false })
+    let note = capture.noted(if copied { "$what The words so far are copied." } else if kept { "$what Your recording is on the clipboard: Ctrl+V in a folder or an app within 5 min keeps it." } else { "$what Nothing was pasted." })
     overlay.show_as(.Failed(note.clone()), transcript, Told { kind: if kind == "audio" { .Other } else { .Recognizer } })
     // The model on this computer says it in `what` already.
     let known = std.text.lower(what).contains(std.text.lower(why))
@@ -1939,7 +1956,7 @@ priv fn upload_words(mut session: Hearing, mut framer: Framer, mut source: Sourc
         session.write()
         while !(session.is_done() ?? true) {
             if keys.cancelled() { fail Abandoned {} }
-            let _ = session.hear(mut transcript, 20)?
+            let _ = try { session.hear(mut transcript, 20)? } catch { e => { capture.unheard = session.clip.pcm.clone(); fail e } }
             if session.is_ready() { capture.ready() }
             overlay.tick(transcript)
             source.gather(mut packet)

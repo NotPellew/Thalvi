@@ -57,6 +57,8 @@ pub fn overhear(settings: LocalSettings, places: ModelPlaces, clip: audio.WavCli
                 told(since_ms(started), shown)
             }
         }
+        // This is about the chosen model alone.
+        while Control.wanted() is .Some(news) { if news is .StoodIn(why) { fail SpeechError { reason: why } } }
         let length = pcm.len() * 1_000 / LOCAL_RATE.to_u64()
         Overheard { text: t.text(), load_ms, first_ms: first, last_ms: since_ms(started) - std.num.min(since_ms(started), length) }
     }

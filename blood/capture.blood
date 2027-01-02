@@ -28,6 +28,8 @@ pub struct Capture {
     pub cut: bool = false
     /// Whether an ending waits, and whether its quiet goes on.
     priv armed: bool = false
+    /// All that was said, when the model on this computer got it as a whole and failed.
+    pub unheard: Vec<i16> = []
     priv counting: bool = false
     priv over: bool = false
 }

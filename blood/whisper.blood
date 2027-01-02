@@ -44,8 +44,9 @@ pub struct HelperEnd { code: Option<u64> }
 
 /// The helper's process, on a port that it gets from this program. Each system has its own in `win/serve_win.c` and `linux/serve_linux.c`.
 pub shareable extern service ServeSys {
-    /// Opens a port and starts `program` on it with `args`, each of which ends with a zero. 0, or the system's number for what went wrong.
-    fn serve_start(program: [u8], args: [u8], mut handle: u64, mut port: u32) -> i32 = "thalvi_serve_start"
+    /// Opens a port and starts `program` on it with `args`, each of which ends with a zero. With a `card` that is not negative, it sees only
+    /// that one of Vulkan's list. 0, or the system's number for what went wrong.
+    fn serve_start(program: [u8], args: [u8], card: i32, mut handle: u64, mut port: u32) -> i32 = "thalvi_serve_start"
     /// Takes what it has written since the last time, and returns how much that is.
     fn serve_said(handle: u64, mut out: [u8]) -> u64 = "thalvi_serve_said"
     /// Whether it has ended, with its exit code; that is negative when it had none.
@@ -62,7 +63,8 @@ pub shareable service WhisperHelper {
     /// Whether `program` is the pinned one.
     fn intact(program: str, sha256: str) -> bool fails { std.sys.IoError };
     /// Starts the one helper and returns its port, which no other program gets until `stop`. It ends with this program, however that ends.
-    fn start(program: str, args: Vec<str>) -> u16 fails { NotStarted };
+    /// `card` is the only graphics card that it sees, by its place in `Cards.all`.
+    fn start(program: str, args: Vec<str>, card: Option<u64>) -> u16 fails { NotStarted };
     /// What it has written so far. It waits with its work when nobody takes that from it.
     fn said() -> str;
     fn ended() -> Option<HelperEnd>;
@@ -95,11 +97,11 @@ pub layer WhisperHelper.Live: WhisperHelper needs { ServeSys, Network, std.sys.F
     let words: std.sync.Mutex<std.bytes.Bytes> = nothing_said()
     defer drop_said(move words)
     fn intact(program: str, sha256: str) -> bool fails { std.sys.IoError } { hex(std.crypto.sha256(std.sys.Fs.read(program)?)) == sha256 }
-    fn start(program: str, args: Vec<str>) -> u16 fails { NotStarted } {
+    fn start(program: str, args: Vec<str>, card: Option<u64>) -> u16 fails { NotStarted } {
         let line = std.bytes.Bytes.new()
         for arg in args { line.push_str(arg); line.push_str("\0") }
         let (handle, port): (u64, u32) = (0, 0)
-        let code = ServeSys.serve_start(program, line.view_of(), mut handle, mut port)
+        let code = ServeSys.serve_start(program, line.view_of(), if card is .Some(place) { place.to_i32() } else { -1 }, mut handle, mut port)
         if code != 0 { fail NotStarted { code } }
         words.with { mut w => w.clear() }
         held.with { mut h => h = handle }
@@ -149,6 +151,8 @@ pub linear struct WhisperModel {
     priv port: u16
     priv words: Vec<str>
     pub device: Device
+    /// Whether the card is none that `fast_card` would take.
+    pub slow: bool
 }
 
 /// Half the processor's threads, between one and eight.
@@ -180,12 +184,15 @@ pub fn WhisperModel.load(on: WhisperBackend, data: str, phrases: [str], over: ||
         std.sys.Fs.remove_tree(helper.folder) ?? ()
         fail SpeechError { reason: "the Whisper helper is damaged or another version. Download ${model.title()} again in the settings" }
     }
+    let (card, slow): (Option<u64>, bool) = (.None, false)
     if on == .Vulkan {
         let .Some(cards) = Cards.all() else { fail SpeechError { reason: "Vulkan, which comes with the driver of a graphics card, was not found. $PICK_CPU" } }
         if cards.is_empty() { fail no_gpu() }
+        card = best_card(cards)
+        slow = !cards.any({ c => c.suits() })
     }
     let files = model.files()
-    let port = try { WhisperHelper.start(program, whisper_args(on, files[0].path(data), files[1].path(data), whisper_threads(std.tasks.Tasks.width())))? } catch {
+    let port = try { WhisperHelper.start(program, whisper_args(on, files[0].path(data), files[1].path(data), whisper_threads(std.tasks.Tasks.width())), card)? } catch {
         NotStarted { code } => fail SpeechError { reason: "the Whisper helper could not be started (error $code)" }
     }
     errdefer WhisperHelper.stop()
@@ -200,17 +207,34 @@ pub fn WhisperModel.load(on: WhisperBackend, data: str, phrases: [str], over: ||
     // A card's programs are built with the first request, which would otherwise be the user's.
     if on == .Vulkan {
         let first = try { ask_whisper(port, warm_up(), Vec.filled(SAMPLE_RATE.to_u64(), 0i16), WHISPER_READY_MS) { !over() }? } catch {
-            e => fail SpeechError { reason: "the Whisper helper started, but for its first request it ${whisper_trouble(e)}" }
+            e => fail SpeechError { reason: if lacks_memory(WhisperHelper.said()) { CARD_FULL } else { "the Whisper helper started, but for its first request it ${whisper_trouble(e)}" } }
         }
         if first is .None { fail SpeechError { reason: "loading was stopped" } }
     }
     let device = if on == .Cpu { Device.Cpu(.CpuChoice) } else if card_in(WhisperHelper.said()) is .Some(name) { Device.Gpu { name, api: "Vulkan" } } else { fail no_gpu() }
-    WhisperModel { on, port, words: phrases.to_vec(), device }
+    WhisperModel { on, port, words: phrases.to_vec(), device, slow }
 }
 
 priv fn no_gpu() -> SpeechError { SpeechError { reason: "no GPU was found that Vulkan can use. $PICK_CPU" } }
 
+/// Which card the helper gets, where it would take the first: one that is fast enough, else one of its own. `.None` leaves it to the helper,
+/// which passes over what is no card.
+priv fn best_card(cards: [Card]) -> Option<u64> {
+    if cards.find_index({ c => c.suits() }) is .Some(place) { return .Some(place) }
+    cards.find_index({ c => c.kind == 2 })
+}
+
+priv const CARD_FULL: str = "the graphics card has too little free memory for Whisper Turbo. Close other programs that use the card, or choose another model in the settings"
+
+/// Whether the helper says that it got no memory. The words are Vulkan's, those of its library and those of whisper.cpp.
+priv fn lacks_memory(said: str) -> bool {
+    let words = std.text.lower(said)
+    for sign in ["outofdevicememory", "out of memory", "out of device memory", "memory allocation", "failed to allocate"] { if words.contains(sign) { return true } }
+    false
+}
+
 priv fn ended_early(end: HelperEnd, said: str) -> str {
+    if lacks_memory(said) { return CARD_FULL }
     let lines: Vec<str> = []
     for line in said.lines() { if !trimmed(line).is_empty() { lines.push(trimmed(line)) } }
     let last = lines.view_of()[lines.len() - std.num.min(lines.len(), SHOWN_LINES)..lines.len()].to_vec()

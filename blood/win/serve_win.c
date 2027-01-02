@@ -11,6 +11,9 @@ typedef struct {
     HANDLE job, process, errors;
 } Helper;
 
+// Which of Vulkan's cards ggml sees, by their places in its list.
+#define CARDS L"GGML_VK_VISIBLE_DEVICES"
+
 // `text` in UTF-16, for the caller to free.
 static wchar_t *wide(const char *text, size_t length) {
     int room = length && length < 32768 ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, (int)length, nullptr, 0) : 0;
@@ -80,8 +83,9 @@ void thalvi_serve_stop(uint64_t handle) {
     free(h);
 }
 
-// Starts `program` with `args`. Returns 0, or the system's number for what went wrong.
-int32_t thalvi_serve_start(const char *program, size_t program_length, const char *args, size_t length, uint64_t *handle, uint32_t *port) {
+// Starts `program` with `args`, and unless `card` is negative with only that one of Vulkan's cards to see. Returns 0, or the system's number for
+// what went wrong.
+int32_t thalvi_serve_start(const char *program, size_t program_length, const char *args, size_t length, int32_t card, uint64_t *handle, uint32_t *port) {
     Helper *h = calloc(1, sizeof *h);
     if (!h) return ERROR_OUTOFMEMORY;
     SECURITY_ATTRIBUTES inherited = {.nLength = sizeof inherited, .bInheritHandle = TRUE};
@@ -112,7 +116,14 @@ int32_t thalvi_serve_start(const char *program, size_t program_length, const cha
         start.StartupInfo.hStdInput = given[0];
         start.StartupInfo.hStdError = given[1];
         start.StartupInfo.hStdOutput = given[2];
+        // Who set this by hand has chosen.
+        bool chooses = card >= 0 && !GetEnvironmentVariableW(CARDS, nullptr, 0) && GetLastError() == ERROR_ENVVAR_NOT_FOUND;
+        wchar_t place[12];
+        if (chooses) SetEnvironmentVariableW(CARDS, _itow(card, place, 10));
         ok = CreateProcessW(path, line, nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &start.StartupInfo, &made);
+        DWORD why = GetLastError();
+        if (chooses) SetEnvironmentVariableW(CARDS, nullptr);
+        SetLastError(why);
     }
     if (ok) {
         h->process = made.hProcess;

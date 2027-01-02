@@ -43,13 +43,13 @@ priv layer FakeWhisper.Script: WhisperHelper, FakeWhisper needs { std.sys.Net } 
         if busy { fail std.sys.IoError { kind: .WouldBlock, path: program.clone() } }
         !changed
     }
-    fn start(program: str, args: Vec<str>) -> u16 fails { NotStarted } {
+    fn start(program: str, args: Vec<str>, card: Option<u64>) -> u16 fails { NotStarted } {
         let fd = try { std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), std.sys.ListenOptions {})? } catch { _ => fail NotStarted { code: 1 } }
         let port = try { std.sys.Net.set_nonblocking(fd, true)?; std.sys.Net.local_port(fd)? } catch { _ => 0u16 }
         let old = listener.with { mut l => std.mem.replace(mut l, Vec.new_linear<std.os.Fd>()) }
         Vec.drain_with(move old) { move gone => std.sys.Net.close_quiet(move gone) }
         listener.with { mut l => l.push_linear(move fd) }
-        std.sync.Shared.with_mutex(state) { mut s => s.starts.push(std.text.join(args, " ")); s.running = s.ends.is_empty() }
+        std.sync.Shared.with_mutex(state) { mut s => s.starts.push("${std.text.join(args, " ")}${if card is .Some(place) { " card $place" } else { "" }}"); s.running = s.ends.is_empty() }
         port
     }
     fn said() -> str {
@@ -99,6 +99,12 @@ priv bundle WithHelper = {
     OnnxSys, TinySys, TinyEars.Live, Control.Off, Recording.Off, FakeWhisper.Script
 }
 
+/// The same for a TinyASR of the test, and with somebody who is told things.
+priv bundle WithTinyAndHelper = {
+    std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, http.LiteralLookup, tls.Disabled, std.tasks.PoolTasks
+    OnnxSys, TinySys, Control.Live, Recording.Off, FakeWhisper.Script
+}
+
 priv const RADEON: Card = Card { kind: 2, vendor: 0x1002, model: 0x747e, half: true, name: "Radeon RX 7800" }
 priv const WARMED: str = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"text\":\"\"}"
 
@@ -141,6 +147,8 @@ test "the helper says where it runs, or why it does not start" {
             // Only this one goes, and the other cases still find theirs.
             ("another program", .Cpu, .None, Play { changed: true }, "the Whisper helper is damaged or another version. Download Whisper Turbo · CPU again in the settings", 0)
             ("gone after that", .Cpu, .None, Play {}, "the speech model Whisper Turbo · CPU is missing or damaged. Download it in the settings", 0)
+            ("a full card", .Vulkan, card.clone(), Play { ends: ["ggml_vulkan: Device memory allocation of size 573440000 failed.\nggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory\n"] }, CARD_FULL, 1)
+            ("a full card at the first request", .Vulkan, card.clone(), Play { answers: ["HTTP/1.1 500 No\r\nContent-Length: 0\r\n\r\n"], says: "ggml_vulkan: ErrorOutOfDeviceMemory\n" }, CARD_FULL, 1)
             ("first request fails", .Vulkan, card, Play { answers: ["HTTP/1.1 500 No\r\nContent-Length: 0\r\n\r\n"] }, "the Whisper helper started, but for its first request it answered HTTP 500", 1)
         ]
         for (name, on, cards, play, expected, starts) in cases {
@@ -154,6 +162,89 @@ test "the helper says where it runs, or why it does not start" {
                 } catch { SpeechError { reason } => reason }
                 std.test.assert_eq(name, got, expected)
                 assert FakeWhisper.now().starts.len() == starts && !FakeWhisper.now().running
+            }
+        }
+    }
+}
+
+test "the helper gets the card that is fast, and is known to be slow on any other" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("blood-whisper")?
+        defer std.r#test.TempDir.close(move dir)?
+        pretend_installed(dir.path())?
+        let built_in = Card { kind: 1, vendor: 0x8086, model: 0x9b41, half: true, name: "UHD" }
+        let old = Card { kind: 2, vendor: 0x10de, model: 0x1b80, half: false, name: "GTX" }
+        // The cards, what the helper is told of them, and whether it is slow.
+        let cases: Vec<(str, Vec<Card>, str, bool)> = [
+            ("the fast one comes last", [built_in.clone(), old.clone(), RADEON], " card 2", false), ("an old one", [built_in.clone(), old], " card 1", true), ("built in", [built_in], "", true)
+        ]
+        for (name, cards, told, slow) in cases {
+            provide { WithHelper, Cards.Test(.Some(cards.clone())) } {
+                FakeWhisper.change(Play { answers: [WARMED] })
+                let model = WhisperModel.load(.Vulkan, dir.path(), []) { false }?
+                let found = model.slow
+                WhisperModel.close(move model)
+                let start = FakeWhisper.now().starts[0].clone()
+                std.test.assert_eq(name, start[(start.find(" -dev 0") ?? 0) + 7..], told)
+                assert found == slow && SpeechModel.WhisperTurbo { on: .Vulkan }.on_slow_card(fast_card()) == slow
+            }
+        }
+    }
+}
+
+test "a dictation that Whisper cannot write is kept until its end, and TinyASR writes it where that is here" {
+    let second: Vec<i16> = Vec.filled(16_000, 9i16)
+    let refused = "HTTP/1.1 500 No\r\nContent-Length: 0\r\n\r\n"
+    let last = whole(r#"{"text": "Hello again."}"#)
+    // What the helper does, whether TinyASR is here, and why the first dictation is not Whisper's.
+    let cases: Vec<(str, Play, bool, str)> = [
+        ("does not start", Play { ends: ["ErrorOutOfDeviceMemory"], answers: [WARMED, last.clone()] }, true, CARD_FULL)
+        ("does not start, and nothing else hears", Play { ends: ["ErrorOutOfDeviceMemory"], answers: [WARMED, last.clone()] }, false, CARD_FULL)
+        ("breaks at the end", Play { answers: [WARMED, refused, WARMED, last] }, true, "the Whisper helper answered HTTP 500. It starts again for the next dictation")
+    ]
+    for (name, play, tiny, why) in cases {
+        provide { std.sys.Host } {
+            let dir = std.r#test.TempDir.with_prefix("blood-whisper")?
+            defer std.r#test.TempDir.close(move dir)?
+            pretend_installed(dir.path())?
+            if tiny { hollow(SpeechModel.TinyAsr.files(), dir.path())? }
+            let library = std.path.join(dir.path(), "tinyasr")
+            std.sys.Fs.write(library, [1u8])?
+            provide { WithTinyAndHelper, TinyEars.Test(true, true), Cards.Test(.Some([RADEON])) } {
+                FakeWhisper.change(play)
+                let speech = LocalSpeech.new()
+                defer LocalSpeech.release(move speech)
+                let settings = LocalSettings { model: .WhisperTurbo { on: .Vulkan }, phrases: [] }
+                let orders = speech.orders
+                let heard = speech.heard
+                let places = ModelPlaces { data: dir.path(), runtime: "/runtime", tiny: library }
+                scope {
+                    let worker = fork { recognize(orders, heard, places) }
+                    defer { std.sync.Channel.close(orders); std.tasks.Task.join_ok(move worker) }
+                    {
+                        let s = LocalSession.open(speech, settings)
+                        defer LocalSession.close(move s)
+                        let t = Transcript {}
+                        std.test.assert_eq("$name: it goes on", until(mut s, mut t) { s => !s.is_loading() }, "")
+                        s.write(second)
+                        std.test.assert_eq(name, until(mut s, mut t) { s => s.is_done() }, if tiny { "" } else { why })
+                        std.test.assert_eq(name, t.text(), if tiny { "en1 en-end" } else { "" })
+                        if tiny {
+                            assert Control.wanted() is .Some(.StoodIn(told)) && told == why
+                            // The user talks on, and all of it is written anew.
+                            s.write(Vec.filled(32_000, 9i16))
+                            std.test.assert_eq("$name: talks on", until(mut s, mut t) { s => s.is_done() }, "")
+                            std.test.assert_eq("$name: talks on", t.text(), "en1 en2 en-end")
+                        }
+                    }
+                    let s = LocalSession.open(speech, settings)
+                    defer LocalSession.close(move s)
+                    let t = Transcript {}
+                    std.test.assert_eq("$name: the next one", until(mut s, mut t) { s => !s.is_loading() }, "")
+                    s.write(second)
+                    std.test.assert_eq("$name: the next one", until(mut s, mut t) { s => s.is_done() }, "")
+                    std.test.assert_eq("$name: the next one", t.text(), "Hello again.")
+                }
             }
         }
     }
@@ -294,19 +385,19 @@ test "nobody else gets the helper's port while it loads or after it ended" {
         let windows = std.os.target() is .Windows
         // Programs that never answer stand for a helper that loads for long.
         let (slow, wait): (str, Vec<str>) = if windows { ("C:/Windows/System32/PING.EXE", ["-n", "60", "127.0.0.1"]) } else { ("/bin/sleep", ["60"]) }
-        let port = WhisperHelper.start(slow, wait)?
+        let port = WhisperHelper.start(slow, wait, .None)?
         assert !WhisperHelper.healthy(port) && !is_free(port) && WhisperHelper.ended() is .None
         WhisperHelper.stop()
         assert is_free(port) && WhisperHelper.ended() is .Some(_)
-        let (brief, what): (str, Vec<str>) = if windows { ("C:/Windows/System32/cmd.exe", ["/c", "echo no model>&2& exit 3"]) } else { ("/bin/sh", ["-c", "echo no model >&2; exit 3"]) }
-        let taken = WhisperHelper.start(brief, what)?
+        let (brief, what): (str, Vec<str>) = if windows { ("C:/Windows/System32/cmd.exe", ["/c", "echo card %GGML_VK_VISIBLE_DEVICES% has no model>&2& exit 3"]) } else { ("/bin/sh", ["-c", "echo card $$GGML_VK_VISIBLE_DEVICES has no model >&2; exit 3"]) }
+        let taken = WhisperHelper.start(brief, what, .Some(2))?
         let begun = std.sys.Clock.now()
         while WhisperHelper.ended() is .None && since_ms(begun) < 10_000 { std.sys.Clock.sleep(std.time.millis(5)) }
         assert WhisperHelper.ended() is .Some(end) && end.code == .Some(3)
-        assert trimmed(WhisperHelper.said()) == "no model" && !is_free(taken)
+        assert trimmed(WhisperHelper.said()) == "card 2 has no model" && !is_free(taken)
         WhisperHelper.stop()
         assert is_free(taken)
-        assert try { let _ = WhisperHelper.start("/no/such/program", [])?; false } catch { NotStarted { .. } => true }
+        assert try { let _ = WhisperHelper.start("/no/such/program", [], .None)?; false } catch { NotStarted { .. } => true }
         // One that cannot be read is not taken for another one.
         assert try { let _ = WhisperHelper.intact("/no/such/program", "")?; false } catch { std.sys.IoError { .. } => true }
         assert !WhisperHelper.intact(slow, "")?

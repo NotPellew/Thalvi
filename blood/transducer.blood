@@ -140,6 +140,10 @@ pub fn Transducer.load(model: SpeechModel, card: Option<Card>, data: str, runtim
             fail SpeechError { reason: "${f.fallback.reason()}, and the files of ${model.title()} for the processor are not downloaded. Download the model again in the settings, which brings them" }
         }
     }
+    // Its files are whole, but for the card.
+    if plan == .Cpu(.NoUsableGpu) && !models_ready(model.files(), data) && models_ready(SpeechModel.UnifiedGpu.files(), data) {
+        fail SpeechError { reason: "no usable graphics card was found, and ${model.title()} is downloaded only for one. Check the card and its driver and start Thalvi again, or download the model again in the settings, which brings what the processor needs" }
+    }
     try { Transducer.open(model.parts(data)?, .None, plan, data, runtime, phrases)? } catch { GpuFailure { why, .. } => fail SpeechError { reason: why }, e => fail e }
 }
 

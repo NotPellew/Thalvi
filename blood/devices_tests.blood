@@ -30,6 +30,22 @@ test "a network runs on a card only when no arithmetic is left to the processor"
     for (name, nodes, left, expected) in cases { std.test.assert_eq(name, runs_fully(nodes, left), expected) }
 }
 
+test "the settings say that Whisper is slow where no fast card is, and how Unified gets its card back" {
+    provide { std.sys.MemFs } {
+        let fell_back = Device.Cpu(.DriverFailed).line(true)
+        // The model, whether there is a fast card, what runs it now, what the settings say, and whether the model is slow and that is known.
+        let cases: Vec<(str, bool, str, str, bool, bool)> = [
+            ("whisper_turbo_vulkan", true, "", "the device is named once it has loaded", false, false), ("whisper_turbo_vulkan", false, "", "no fast graphics card was found here", true, true)
+            ("whisper_turbo_vulkan", false, "Runs on the GPU (UHD, Vulkan)", "Runs on the GPU (UHD, Vulkan)", true, true), ("whisper_turbo_cpu", true, "", "Will run on the CPU", true, true)
+            ("unified_160ms", true, fell_back.clone(), "tried again when the model loads next", true, true), ("unified_160ms", true, "", "Will run on the GPU", false, true),
+        ]
+        for (name, fast, line, says, slow, judged) in cases {
+            let news = model_news(if fast { .Some(card_of(2, 0x10de, 0x2c05, true)) } else { .None }, if line.is_empty() { "" } else { name }, line, "/data")
+            for m in news { if m.name == name { std.test.assert_eq("$name: ${m.runs_on}", m.runs_on.contains(says) && m.slow == slow && m.judged == judged, true) } }
+        }
+    }
+}
+
 /// The names of what is downloaded, without what comes before the last dot.
 priv fn names_of(files: [ModelFile]) -> str {
     let out: Vec<str> = []
@@ -83,6 +99,9 @@ test "a card model without what runs it counts as not downloaded, not as a failu
             if slow_files { hollow(SpeechModel.Unified.files(), data)? }
             if runtime { stub(onnx_runtime(data))? }
             if plugin { stub(onnx_plugin(data))? }
+            // Without the card, which may have been there before, its files are no damaged model.
+            let alone = try { Transducer.close(Transducer.load(.Unified, .None, data, speech_runtime(data), [])?); "" } catch { SpeechError { reason } => reason }
+            assert alone.starts_with("no usable graphics card was found, and Nemotron Unified is downloaded only for one.") == !slow_files
             assert SpeechModel.Unified.plan(.Some(card.clone()), data) == device && !SpeechModel.Unified.is_there(.Some(card.clone()), data)
             let why = try { Transducer.close(Transducer.load(.Unified, .Some(card.clone()), data, speech_runtime(data), [])?); "" } catch { SpeechError { reason } => reason }
             if !why.contains(reason) { std.test.assert_eq(name, why, reason) }

@@ -30,6 +30,7 @@ pub shareable service TinyEars {
     fn start(path: str) -> str
     /// Loads the model from `paths`, in the order of its files, with the contents of the last two. Returns its handle, or why not.
     fn open(paths: [str], voice: [u8], languages: [u8]) -> Result<u64, str>
+    fn close(handle: u64)
     /// Begins to hear German or English, favouring `words`, one to a line. Returns why it cannot, or nothing.
     fn begin(handle: u64, german: bool, words: str) -> str
     /// Hears more and returns what became of the text, as TinyASR's JSON.
@@ -53,6 +54,7 @@ pub layer TinyEars.Live: TinyEars needs { TinySys } {
         let handle: u64 = 0
         if TinySys.tiny_open(paths[0], paths[1], paths[2], voice, languages, mut handle, mut why) == 0 { .Ok(handle) } else { .Err(reason_in(why)) }
     }
+    fn close(handle: u64) { TinySys.tiny_close(handle) }
     fn begin(handle: u64, german: bool, words: str) -> str {
         let why: [u8; 512] = [0; 512]
         if TinySys.tiny_begin(handle, if german { 1 } else { 0 }, words, mut why) == 0 { "" } else { reason_in(why) }
@@ -107,9 +109,9 @@ pub fn TinyModel.load(data: str, library: str, phrases: [str]) -> TinyModel need
     }
 }
 
-pub fn TinyModel.close(move t: TinyModel) needs { TinySys } {
+pub fn TinyModel.close(move t: TinyModel) needs { TinyEars } {
     let TinyModel { handle, .. } = move t
-    TinySys.tiny_close(handle)
+    TinyEars.close(handle)
 }
 
 pub fn TinyModel.favour(mut t: TinyModel, phrases: [str]) { t.words = std.text.join(phrases.to_vec(), "\n") }
