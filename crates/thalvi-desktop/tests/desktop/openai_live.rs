@@ -400,6 +400,14 @@ data:[DONE]
             Ok(("Hel", None, false)),
         ),
         (
+            "a last event without a newline, and an error field that is null",
+            STREAM,
+            "data: {\"error\": null, \"text\": \"Hello\"}\n\ndata: {\"text\": \"world.\"}"
+                .to_owned(),
+            Some("Hello world."),
+            Ok(("Hello world.", None, false)),
+        ),
+        (
             "comments and events of other types are ignored",
             STREAM,
             format!(

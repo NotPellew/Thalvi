@@ -6,19 +6,18 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
 use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json, value::RawValue};
+use serde_json::json;
 
 use crate::{frame::Frame, keyring::ApiKey, openai_live::Previews, recognizer::Upsampler};
 
-pub(crate) mod lines;
+pub mod answer;
+pub(crate) mod events;
 
-use lines::{LineTooLong, Lines, MAX_STREAMED};
+use answer::Transcription;
+use events::LineTooLong;
 
 /// What a request is given besides one second per second of audio.
 const BASE_TIMEOUT: Duration = Duration::from_secs(10);
-/// The largest JSON answer read. A capture has at most an hour of speech, whose text is far smaller;
-/// the rest is room for segments, timestamps and other fields a server adds.
-const MAX_ANSWER_BYTES: usize = 4 << 20;
 const SAMPLE_RATE: u32 = 24_000;
 const BOUNDARY: &str = "thalvi-capture-boundary-7d1f0c2a9b3e";
 
@@ -371,29 +370,6 @@ fn wav(frames: &[Frame]) -> Vec<u8> {
     crate::metrics::wav(SAMPLE_RATE, &pcm)
 }
 
-/// The language an answer names, as a code or as an API's English name.
-fn detected_language(answer: &Value) -> Option<Language> {
-    answer
-        .get("language")
-        .and_then(Value::as_str)
-        .and_then(Language::detected)
-}
-
-/// Reads the optional `lengthStop` flag; another type is ignored and said once.
-fn length_stop_flag(answer: &Value, warned: &mut bool) -> bool {
-    match answer.get("lengthStop") {
-        None => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(_) => {
-            if !*warned {
-                *warned = true;
-                tracing::warn!("ignored a lengthStop field that was not a boolean");
-            }
-            false
-        }
-    }
-}
-
 /// Sends the capture as the entry's request kind. A transcriptions request streams: it shows
 /// the text so far as SSE arrives. A chat request shows nothing before its one answer.
 ///
@@ -464,103 +440,6 @@ async fn transcribe_stream(
         .map_err(|_| SecondaryError::Timeout)?
 }
 
-fn append(transcript: &mut String, text: &str) -> Result<(), SecondaryError> {
-    if transcript.len() + text.len() > MAX_STREAMED {
-        return Err(SecondaryError::TooLong);
-    }
-    transcript.push_str(text);
-    Ok(())
-}
-
-/// The fields of a JSON answer that are used, still unparsed. Parsing a whole answer into a
-/// [`Value`] can take a hundred times its size in memory.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Answer<'a> {
-    #[serde(borrow)]
-    text: Option<&'a RawValue>,
-    #[serde(borrow)]
-    choices: Option<&'a RawValue>,
-    #[serde(borrow)]
-    language: Option<&'a RawValue>,
-    #[serde(borrow)]
-    length_stop: Option<&'a RawValue>,
-}
-
-#[derive(Deserialize)]
-struct Choice<'a> {
-    #[serde(borrow)]
-    message: Option<&'a RawValue>,
-}
-
-#[derive(Deserialize)]
-struct Message<'a> {
-    #[serde(borrow)]
-    content: Option<&'a RawValue>,
-}
-
-/// `json` as a `T` when it is an object. Serde would also fill a struct from an array, by position.
-fn object<'a, T: Deserialize<'a>>(json: &'a str) -> Option<T> {
-    if !json.trim_start().starts_with('{') {
-        return None;
-    }
-    serde_json::from_str(json).ok()
-}
-
-/// The text of `field`, or none when it is missing or of another type.
-fn string(field: Option<&RawValue>) -> Option<String> {
-    serde_json::from_str(field?.get()).ok()
-}
-
-/// The text of a chat completion's first choice. The others were checked as JSON with the whole
-/// answer, and are not decoded.
-fn chat_text(answer: &Answer<'_>) -> Option<String> {
-    let choices = answer.choices?.get().strip_prefix('[')?;
-    let first: &RawValue = serde_json::Deserializer::from_str(choices)
-        .into_iter()
-        .next()?
-        .ok()?;
-    let choice: Choice<'_> = object(first.get())?;
-    let message: Message<'_> = object(choice.message?.get())?;
-    string(message.content)
-}
-
-/// Reads a JSON answer whose text `text` finds, and refuses it once it passes [`MAX_ANSWER_BYTES`].
-async fn read_answer(
-    mut response: reqwest::Response,
-    text: impl FnOnce(&Answer<'_>) -> Option<String>,
-) -> Result<Transcript, SecondaryError> {
-    let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| SecondaryError::BadResponse)?
-    {
-        if body.len() + chunk.len() > MAX_ANSWER_BYTES {
-            return Err(SecondaryError::BadResponse);
-        }
-        body.extend_from_slice(&chunk);
-    }
-    let answer: Answer<'_> = std::str::from_utf8(&body)
-        .ok()
-        .and_then(object)
-        .ok_or(SecondaryError::BadResponse)?;
-    let text = text(&answer).ok_or(SecondaryError::BadResponse)?;
-    let length_stop = match answer.length_stop.map(RawValue::get) {
-        None | Some("false") => false,
-        Some("true") => true,
-        Some(_) => {
-            tracing::warn!("ignored a lengthStop field that was not a boolean");
-            false
-        }
-    };
-    Ok(Transcript {
-        text,
-        language: string(answer.language).and_then(|name| Language::detected(&name)),
-        length_stop,
-    })
-}
-
 async fn read_transcription(
     response: reqwest::Response,
     previews: &mut Previews,
@@ -571,76 +450,30 @@ async fn read_transcription(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("text/event-stream"))
     {
-        return read_answer(response, |answer| string(answer.text)).await;
+        return answer::transcription(&read_answer(response).await?);
     }
     let mut stream = response.bytes_stream();
-    let mut lines = Lines::default();
-    let mut transcript = String::new();
-    let mut language = None;
-    let mut length_stop = false;
-    let mut length_stop_warned = false;
-    'reply: while let Some(chunk) = stream.next().await {
-        lines.push(&chunk.map_err(|error| SecondaryError::connection(&error))?);
-        while let Some(line) = lines.take()? {
-            let line = String::from_utf8_lossy(line);
-            if let Some(data) = line.trim().strip_prefix("data:").map(str::trim_start)
-                && !data.is_empty()
-            {
-                if data == "[DONE]" {
-                    break 'reply;
-                }
-                let value: Value =
-                    serde_json::from_str(data).map_err(|_| SecondaryError::BadResponse)?;
-                if value.get("error").is_some()
-                    || value.get("type").and_then(Value::as_str) == Some("error")
-                {
-                    return Err(SecondaryError::ServerError);
-                }
-                if let Some(detected) = detected_language(&value) {
-                    language = Some(detected);
-                }
-                length_stop |= length_stop_flag(&value, &mut length_stop_warned);
-                match value.get("type").and_then(Value::as_str) {
-                    Some("transcript.text.delta") => {
-                        if let Some(delta) = value.get("delta").and_then(Value::as_str) {
-                            append(&mut transcript, delta)?;
-                            previews.add(delta);
-                        }
-                    }
-                    Some("transcript.text.done") => {
-                        if let Some(text) = value.get("text").and_then(Value::as_str) {
-                            transcript.clear();
-                            append(&mut transcript, text)?;
-                            return Ok(Transcript {
-                                text: transcript,
-                                language,
-                                length_stop,
-                            });
-                        }
-                    }
-                    None => {
-                        if let Some(text) = value.get("text").and_then(Value::as_str) {
-                            let before = transcript.len();
-                            if !transcript.is_empty()
-                                && !transcript.chars().last().is_some_and(char::is_whitespace)
-                                && !text.chars().next().is_some_and(char::is_whitespace)
-                            {
-                                append(&mut transcript, " ")?;
-                            }
-                            append(&mut transcript, text)?;
-                            previews.add(&transcript[before..]);
-                        }
-                    }
-                    _ => {}
-                }
+    let mut transcription = Transcription::default();
+    loop {
+        while let Some(piece) = transcription.read()? {
+            previews.add(piece);
+        }
+        if transcription.over() {
+            return Ok(transcription.into_transcript());
+        }
+        match stream.next().await {
+            Some(chunk) => {
+                transcription.push(&chunk.map_err(|error| SecondaryError::connection(&error))?);
             }
+            None => transcription.finish(),
         }
     }
-    Ok(Transcript {
-        text: transcript,
-        language,
-        length_stop,
-    })
+}
+
+async fn read_answer(response: reqwest::Response) -> Result<Vec<u8>, SecondaryError> {
+    answer::read(response)
+        .await
+        .ok_or(SecondaryError::BadResponse)
 }
 
 /// One non-streaming chat completion that carries the WAV as `input_audio`.
@@ -680,7 +513,7 @@ async fn transcribe_chat(
         if !status.is_success() {
             return Err(SecondaryError::Status(status.as_u16()));
         }
-        read_answer(response, chat_text).await
+        answer::chat(&read_answer(response).await?)
     };
     tokio::time::timeout(request_timeout(frames.len()), exchange)
         .await

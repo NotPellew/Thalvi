@@ -12,7 +12,7 @@ use crate::style::Style;
 
 mod reply;
 
-pub use reply::{Piece, Reply, WritingError};
+pub use reply::{Piece, Pieces, Reply, WritingError};
 
 /// How long writing may take in all before nothing is pasted.
 pub const LIMIT: Duration = Duration::from_secs(15);

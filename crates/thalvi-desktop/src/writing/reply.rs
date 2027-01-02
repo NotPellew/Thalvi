@@ -3,11 +3,13 @@
 use std::pin::Pin;
 
 use futures_util::{Stream, StreamExt};
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::{json, value::RawValue};
 
 use super::Endpoint;
 use crate::report::UserError;
-use crate::secondary::lines::{LineTooLong, Lines, MAX_STREAMED};
+use crate::secondary::answer::{fields, first, string};
+use crate::secondary::events::{Events, LineTooLong, MAX_STREAMED};
 
 impl Endpoint {
     /// Streams writing under the selected prompt.
@@ -49,9 +51,7 @@ impl Endpoint {
                     .bytes_stream()
                     .map(|chunk| chunk.map(|bytes| bytes.to_vec())),
             ),
-            lines: Lines::default(),
-            written: 0,
-            over: false,
+            pieces: Pieces::default(),
         })
     }
 }
@@ -154,102 +154,129 @@ pub enum Piece {
 /// One streamed answer, read a piece at a time.
 pub struct Reply {
     chunks: Pin<Box<dyn Stream<Item = reqwest::Result<Vec<u8>>> + Send>>,
-    lines: Lines,
-    /// Bytes of text handed out so far.
-    written: usize,
-    over: bool,
-}
-
-/// What one line of the stream says.
-enum Line {
-    Piece(Piece),
-    Done,
-    Nothing,
+    pieces: Pieces,
 }
 
 impl Reply {
     /// The next piece, or `None` once the answer is complete. Safe to drop and call again.
     ///
     /// # Errors
-    /// [`WritingError::Unreachable`] when the connection breaks,
-    /// [`WritingError::BadResponse`] when a piece is not the chat completions format, or
-    /// [`WritingError::TooLong`] when a line or the whole text passes 1 MiB.
+    /// [`WritingError::Unreachable`] when the connection breaks, or what [`Pieces::read`] fails with.
     pub async fn next(&mut self) -> Result<Option<Piece>, WritingError> {
         loop {
-            if let Some(line) = self.lines.take()? {
-                match read_line(line)? {
-                    Line::Piece(piece) => {
-                        if let Piece::Text(text) = &piece {
-                            self.written += text.len();
-                            if self.written > MAX_STREAMED {
-                                return Err(WritingError::TooLong);
-                            }
-                        }
-                        return Ok(Some(piece));
-                    }
-                    Line::Done => {
-                        self.over = true;
-                        return Ok(None);
-                    }
-                    Line::Nothing => continue,
-                }
-            }
-            if self.over {
-                return Ok(None);
+            let piece = self.pieces.read()?;
+            if piece.is_some() || self.pieces.over() {
+                return Ok(piece);
             }
             match self.chunks.next().await {
-                Some(Ok(bytes)) => self.lines.push(&bytes),
+                Some(Ok(bytes)) => self.pieces.push(&bytes),
                 Some(Err(_)) => return Err(WritingError::Unreachable),
-                None => {
-                    self.over = true;
-                    // An answer that ends without a final newline still ends in a line.
-                    self.lines.push(b"\n");
-                }
+                None => self.pieces.finish(),
             }
         }
     }
 }
 
-fn read_line(line: &[u8]) -> Result<Line, WritingError> {
-    let line = std::str::from_utf8(line).map_err(|_| WritingError::BadResponse)?;
-    let Some(data) = line.trim().strip_prefix("data:") else {
-        return Ok(Line::Nothing);
-    };
-    let data = data.trim();
-    if data == "[DONE]" {
-        return Ok(Line::Done);
+/// The pieces in the bytes of an answer that is streamed as server-sent events.
+#[derive(Default)]
+pub struct Pieces {
+    events: Events,
+    /// Bytes of text handed out so far.
+    written: usize,
+}
+
+/// The fields of one event.
+#[derive(Default, Deserialize)]
+struct Chunk<'a> {
+    #[serde(borrow)]
+    error: Option<&'a RawValue>,
+    #[serde(borrow)]
+    choices: Option<&'a RawValue>,
+}
+
+#[derive(Default, Deserialize)]
+struct Choice<'a> {
+    #[serde(borrow)]
+    finish_reason: Option<&'a RawValue>,
+    #[serde(borrow)]
+    delta: Option<&'a RawValue>,
+}
+
+/// llama.cpp names the reasoning `reasoning_content`; newer vLLM and others name it `reasoning`.
+#[derive(Default, Deserialize)]
+struct Delta<'a> {
+    #[serde(borrow)]
+    content: Option<&'a RawValue>,
+    #[serde(borrow)]
+    reasoning_content: Option<&'a RawValue>,
+    #[serde(borrow)]
+    reasoning: Option<&'a RawValue>,
+}
+
+impl Pieces {
+    pub fn push(&mut self, chunk: &[u8]) {
+        self.events.push(chunk);
     }
-    let piece: Value = serde_json::from_str(data).map_err(|_| WritingError::BadResponse)?;
-    if piece.get("error").is_some() {
+
+    /// No more bytes come.
+    pub fn finish(&mut self) {
+        self.events.finish();
+    }
+
+    /// Whether the answer is complete once [`read`](Self::read) has nothing more.
+    #[must_use]
+    pub fn over(&self) -> bool {
+        self.events.over()
+    }
+
+    /// The next piece, or `None` until more bytes come or the answer is complete.
+    ///
+    /// # Errors
+    /// [`WritingError::BadResponse`] when an event is not the chat completions format,
+    /// [`WritingError::CutOff`] when the model reached its length limit, or
+    /// [`WritingError::TooLong`] when a line or the whole text passes 1 MiB.
+    pub fn read(&mut self) -> Result<Option<Piece>, WritingError> {
+        while let Some(data) = self.events.next()? {
+            let Some(piece) = read_event(data)? else {
+                continue;
+            };
+            if let Piece::Text(text) = &piece {
+                self.written += text.len();
+                if self.written > MAX_STREAMED {
+                    return Err(WritingError::TooLong);
+                }
+            }
+            return Ok(Some(piece));
+        }
+        Ok(None)
+    }
+}
+
+fn read_event(data: &[u8]) -> Result<Option<Piece>, WritingError> {
+    let chunk: Chunk<'_> = std::str::from_utf8(data)
+        .ok()
+        .and_then(fields)
+        .ok_or(WritingError::BadResponse)?;
+    if chunk.error.is_some() {
         return Err(WritingError::BadResponse);
     }
-    if piece
-        .pointer("/choices/0/finish_reason")
-        .and_then(Value::as_str)
-        == Some("length")
-    {
+    let choice: Choice<'_> = first(chunk.choices)
+        .and_then(|choice| fields(choice.get()))
+        .unwrap_or_default();
+    if string(choice.finish_reason).as_deref() == Some("length") {
         return Err(WritingError::CutOff);
     }
-    let Some(delta) = piece.pointer("/choices/0/delta") else {
-        return Ok(Line::Nothing);
-    };
-    let said = |field: &str| {
-        delta
-            .get(field)
-            .and_then(Value::as_str)
-            .filter(|text| !text.is_empty())
-    };
-    if let Some(text) = said("content") {
-        return Ok(Line::Piece(Piece::Text(text.to_owned())));
+    let delta: Delta<'_> = choice
+        .delta
+        .and_then(|delta| fields(delta.get()))
+        .unwrap_or_default();
+    let said = |field| string(field).filter(|text| !text.is_empty());
+    if let Some(text) = said(delta.content) {
+        return Ok(Some(Piece::Text(text)));
     }
-    // llama.cpp names the field `reasoning_content`; newer vLLM and others name it `reasoning`.
-    if said("reasoning_content")
-        .or_else(|| said("reasoning"))
-        .is_some()
-    {
-        return Ok(Line::Piece(Piece::Thinking));
-    }
-    Ok(Line::Nothing)
+    Ok(said(delta.reasoning_content)
+        .or_else(|| said(delta.reasoning))
+        .map(|_| Piece::Thinking))
 }
 
 #[cfg(test)]
@@ -263,9 +290,7 @@ mod tests {
     fn reply_from(parts: Vec<reqwest::Result<Vec<u8>>>) -> Reply {
         Reply {
             chunks: Box::pin(futures_util::stream::iter(parts)),
-            lines: Lines::default(),
-            written: 0,
-            over: false,
+            pieces: Pieces::default(),
         }
     }
 
