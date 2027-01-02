@@ -59,6 +59,9 @@ pub struct LiveStatus {
     /// The speech model that is loaded, and where it runs; both empty when none is.
     loaded: str = ""
     runs_on: str = ""
+    /// The model that the running program downloads, as `KIND NAME`, and how much of it is here in percent.
+    fetching: str = ""
+    percent: u64 = 0
 }
 
 /// The last dictation, also one that failed or was cancelled.

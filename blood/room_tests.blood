@@ -14,6 +14,8 @@ pub struct Scene {
     idle_ms: u64 = 0
     /// What the room itself sounds like, over and over.
     hum: Vec<f32> = [0.0]
+    /// What a paste into a window comes to.
+    pastes: i32 = 0
 }
 
 priv struct Echoes {
@@ -90,7 +92,7 @@ pub layer Room.Of(scene: Scene): MicSys, CueSys, DesktopSys, Room needs { std.sy
     fn window_front() -> u64 { 1 }
     fn window_paste(window: u64, text: [u8]) -> i32 {
         std.sync.Shared.with_mutex(state) { mut s => s.done.push("${if window == 0 { "copy" } else { "paste" }} ${std.text.from_utf8_lossy(text)}") }
-        0
+        if window == 0 { 0 } else { scene.pastes }
     }
     fn window_settled() -> i32 { 0 }
     fn window_paste_keys(on: i32) { }

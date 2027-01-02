@@ -57,7 +57,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   Blood. A model chosen in the released Thalvi then counts only for that one; a speech server chosen there counts in both. Blood keeps
   this in `blood.json` (`choices.blood`), because the released Thalvi ignores everything under `stt`, the speech servers too, when one
   model there is unknown to it, and its next save drops them. An entry without a model is otherwise for Nemotron in both.
-  Who used Nemotron only as the earlier default, with no entry in the settings, moves to TinyASR and downloads it once.
+  Where nobody chose a recognizer, Blood downloads TinyASR in the background when it starts, and the tray shows how far that is. Who
+  has Nemotron from when that was the default goes on with it until then. Without the network it tries again every minute.
   A setting under `stt` that cannot be used has Blood run TinyASR meanwhile, but that is not noted as a choice.
 - **`thalvi speech FILE.wav`** prints what the speech model in the settings hears in a recording, played at its own speed
   (`overheard.blood`), and when each part came. It needs no keys, microphone or clipboard.
@@ -78,8 +79,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - **Whisper Turbo**, on the processor or through Vulkan (`whisper.blood`), experimental as in Thalvi. It runs in Thalvi's own build of whisper.cpp's server,
   which Blood starts with Thalvi's arguments and time limits on a loopback port that Blood opens and keeps, so no other program can get a recording through it
   (`win/serve_win.c`, `linux/serve_linux.c`). Requests from web pages are refused. The helper ends when the model is switched or unloaded, and with Blood, also when that
-  crashes. One that ended by itself is started again for the next dictation. While the settings name Whisper and it is not downloaded, TinyASR hears and a notice
-  says so. A dictation is kept until its end, as for the servers below, and without a voice in it nothing is transcribed. Only the Vulkan one shows words
+  crashes. One that ended by itself is started again for the next dictation. While the settings name Whisper and it is not downloaded, a notice says so, and
+  TinyASR hears where it is there. It is not downloaded for that: who names Whisper has chosen. A dictation is kept until its end, as for the servers below, and without a voice in it nothing is transcribed. Only the Vulkan one shows words
   meanwhile. A cancel while it works restarts it. The model is 575 MB, the helper 1.2 MB (processor) or 15 MB (Vulkan) on Windows; each comes only when it is chosen.
   On an i7-10510U with UHD Graphics neither is usable: 2.1 s of speech took longer than the 22 s it may take. Nor is the processor of GitHub's
   4-core machines fast enough, so CI runs a small Whisper model in its place.
@@ -143,7 +144,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   (`references.blood`).
 - Half a second after a paste, the clipboard gets back everything it held, unless something newer was copied. Text that was not
   pasted stays on it. Clipboard histories leave dictations out: Windows' own, and on Hyprland those that heed KDE's hint for
-  passwords, such as cliphist with wl-clipboard 2.3 or later.
+  passwords, such as cliphist with wl-clipboard 2.3 or later. On GNOME the clipboard does not get back what it held: the dictation
+  stays on it (`linux/clipboard_gnome.c`).
 - **Overlay:** Thalvi's four looks, Plain and Neon also in light colours, with the words as they are heard. Blood draws them, text
   included (`overlay.blood`, `looks.blood`); C only opens the window. Chinese, Japanese and Korean use Windows' own fonts or Noto Sans
   CJK, read once such text comes up (`lettering.blood`, `cff.blood`).

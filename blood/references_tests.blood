@@ -46,6 +46,8 @@ test "each pull request is picked from the menu, and the user hears which were n
             "Copied, because the window changed. Part of the text was already pasted.",
             ["paste \"PR #1\"", "menu 7 Pull requests", "tab", "paste \"done\"", "copy \"PR #1 done\""], 300),
         (Shown { fields: [], pastes: 0 }, false, "PR #1 done", "nowhere", "Copied, because the window changed", ["paste \"PR #1\"", "copy \"PR #1 done\""], 100),
+        // It would have gone on after the text before.
+        (Shown { fields: [], pastes: 0 }, false, " PR #1 done", "nowhere", "Copied, because the window changed", ["paste \" PR #1\"", "copy \"PR #1 done\""], 100),
     ]
     for (shown, enter, text, landed, note, calls, most) in cases {
         let script = shown.clone()

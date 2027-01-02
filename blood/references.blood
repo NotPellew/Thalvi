@@ -219,8 +219,10 @@ priv fn paste_piece(window: u64, piece: str, text: Cut, mut pasted: Option<u64>,
     .Some(given_up(text, if result < 0 { "because the text could not be pasted" } else { "because the window changed" }, part))
 }
 
-/// Copies the whole text after a piece of it did not get there: only the piece would be on the clipboard otherwise.
+/// Copies the whole text after a piece of it did not get there: only the piece would be on the clipboard otherwise. Nobody knows
+/// where the user pastes it, so it goes without the space that would have joined it to the text before.
 priv fn given_up(text: Cut, why: str, part: bool) -> str needs { Pasting } {
-    let copied = Pasting.paste(0, text.whole()) >= 0
+    let whole = text.whole()
+    let copied = Pasting.paste(0, if whole.starts_with(" ") { whole[1..].clone() } else { whole }) >= 0
     "${if copied { "Copied" } else { "Not pasted" }}, $why${if part { ". Part of the text was already pasted." } else { "" }}"
 }

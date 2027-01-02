@@ -52,6 +52,8 @@ pub enum Request {
     Settings(str)
     /// To download `lighter` and use it in place of `slow`, for which it was offered. Only the tray asks for it.
     Switch { slow: SpeechModel, lighter: SpeechModel }
+    /// To download TinyASR, which is used where nobody chose a recognizer. Only the running program asks for it.
+    FetchTiny
     Quit
 }
 
@@ -308,7 +310,7 @@ pub fn Reception.take(mut r: Reception, id: u64, request: Request) -> Option<str
             Control.want(.Quit)
             .Some(granted([("took_effect", yes_no(true))]))
         }
-        .Models | .Download { .. } | .Metrics | .Settings(_) | .Switch { .. } => .Some(declined("Thalvi is busy. Try again in a moment."))
+        .Models | .Download { .. } | .Metrics | .Settings(_) | .Switch { .. } | .FetchTiny => .Some(declined("Thalvi is busy. Try again in a moment."))
     }
 }
 
@@ -510,6 +512,11 @@ pub fn run_errands(errands: std.sync.Channel<Errand>, chat: LocalChat, places: E
             Control.want(.Switched(failed))
             continue
         }
+        if errand.request is .FetchTiny {
+            let (why, again) = try { install_shown(.TinyAsr, places)?; ("", false) } catch { e => (e.message(), e.may_pass()) }
+            Control.want(.Fetched { why, again })
+            continue
+        }
         let reply = match errand.request {
             .Settings(line) => ask_settings(line, errand.busy, over)
             .Metrics => metrics_reply(places)
@@ -648,6 +655,12 @@ priv fn chosen_build(places: ErrandPlaces) -> ChatBuild needs { std.sys.Fs } {
     if writer is .Some(w) && w.here is .Some(build) { build ?? .Vulkan } else { .Vulkan }
 }
 
+/// Downloads a speech model, and other programs and the tray see how far that is.
+priv fn install_shown(model: SpeechModel, places: ErrandPlaces) needs { Cards, Control, Recording, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { ModelError } {
+    defer Control.fetching(.None)
+    install_speech(model, places.data, places.tar) { percent => Control.fetching(.Some(("speech ${model.key()}", percent))) }?
+}
+
 /// Downloads a model as the settings window does.
 priv fn download(chat: LocalChat, kind: str, name: str, places: ErrandPlaces)
     needs { Cards, Control, ChatRuntime, Recording, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refusal } {
@@ -659,11 +672,12 @@ priv fn download(chat: LocalChat, kind: str, name: str, places: ErrandPlaces)
             chat.install(.Some(chosen_build(places))) { percent => Control.fetching(.Some((what.clone(), percent))) }?
         } else if kind == "speech" {
             let .Some(model) = speech_named(name) else { fail Refusal { reason: "$name is not a speech model Thalvi can download." } }
-            install_speech(model, places.data, places.tar) { percent => Control.fetching(.Some((what.clone(), percent))) }?
+            install_shown(model, places)?
+            Control.want(.Models)
         } else {
             let .Some(files) = files_named(kind, name) else { fail Refusal { reason: "$name is not a wake model Thalvi can download." } }
             fetch_models(files, places.data) { percent => Control.fetching(.Some((what.clone(), percent))) }?
-            Control.want(.Wake)
+            Control.want(.Models)
         }
     } catch {
         Refusal { reason } => fail Refusal { reason }

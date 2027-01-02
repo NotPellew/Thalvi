@@ -58,10 +58,10 @@ pub fn Recognizer.missing_whisper(r: Recognizer, data: str) -> Option<SpeechMode
 /// TinyASR with the same words, which hears until then.
 pub fn Recognizer.stand_in(r: Recognizer) -> Recognizer { if r is .Local(l) { .Local(LocalSettings { model: .TinyAsr, phrases: l.phrases.clone() }) } else { r.clone() } }
 
-/// What the user is told about it.
-pub fn stand_in_notice(missing: SpeechModel, data: str) -> str needs { std.sys.Fs } {
-    if SpeechModel.TinyAsr.is_there(.None, data) { "${missing.title()} is not downloaded yet, so TinyASR hears your dictations until then. Download it in the settings, under Recognition." }
-    else { "Neither ${missing.title()} nor TinyASR, which would hear your dictations until then, is downloaded yet. Download one of them in the settings, under Recognition." }
+/// What the user is told about it, when `hears` is used meanwhile. TinyASR is downloaded by itself only for who chose no recognizer.
+pub fn stand_in_notice(missing: SpeechModel, hears: Recognizer) -> str {
+    let meanwhile = if hears.local() is .Some(l) && l.model == .TinyAsr { "so TinyASR hears your dictations until then. Download it in the settings, under Recognition." } else { "so it hears no dictations. Download it in the settings, under Recognition, or choose another model there." }
+    "${missing.title()} is not downloaded yet, $meanwhile"
 }
 
 /// What to tell the user when it fails for `reason`. What goes wrong on this computer is theirs to mend, so that is said.

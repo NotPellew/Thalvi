@@ -360,6 +360,9 @@ priv fn hex(digest: [u8]) -> str {
 }
 
 /// For the user.
+/// Whether another try may work without anyone doing something: the network may not be up yet after a login.
+pub fn ModelError.may_pass(e: ModelError) -> bool { e.failure is .Connect { .. } | .Timeout | .Broken }
+
 pub fn ModelError.message(e: ModelError) -> str {
     let file = match e.kind { .Wake => "wake model ${e.file}", .Speech => "speech model ${e.file}", .SpeechRuntime => "speech runtime ${e.file}", .ChatModel => "chat model ${e.file}", .ChatRuntime => "chat runtime ${e.file}" }
     let text = match e.failure {

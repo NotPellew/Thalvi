@@ -150,8 +150,8 @@ pub fn main() -> u8 {
                 let (recognizer, ignored) = recognizer_at(settings_path())?
                 if !ignored.is_empty() { std.sys.Stdio.eprintln(ignored_notice(ignored)) }
                 if recognizer.missing_whisper(data_folder()) is .Some(missing) {
-                    std.sys.Stdio.eprintln(stand_in_notice(missing, data_folder()))
-                    recognizer = recognizer.stand_in()
+                    if Defaults.look(data_folder()).tiny { recognizer = recognizer.stand_in() }
+                    std.sys.Stdio.eprintln(stand_in_notice(missing, recognizer))
                 }
                 let .Local(chosen) = recognizer else {
                     std.sys.Stdio.eprintln("Thalvi's settings use a speech server")
