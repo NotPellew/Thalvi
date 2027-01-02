@@ -1260,7 +1260,7 @@ mod tests {
 
     #[test]
     fn live_pending_submit_with_preview_requires_final_preview() {
-        let preview = SubmitPreview::default();
+        let preview = SubmitPreview::new("Run tests");
         let status = view(
             Mode::Idle,
             EngineState::PendingEnding {

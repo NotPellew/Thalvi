@@ -1856,10 +1856,7 @@ mod tests {
         let second = tokio::spawn({
             let delivery = Arc::clone(&delivery);
             async move {
-                let submit = CaptureOutcome::Accepted(CaptureRequest {
-                    route: CaptureRoute::Submit,
-                    text: "two".to_owned(),
-                });
+                let submit = crate::engine::fakes::accepted(CaptureRoute::Submit, "two");
                 delivery
                     .finish(&submit, &bound, &config, &recorder)
                     .await

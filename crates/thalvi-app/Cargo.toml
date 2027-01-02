@@ -48,6 +48,7 @@ windows-registry.workspace = true
 windows = { workspace = true, features = ["Win32_System_Registry"] }
 
 [dev-dependencies]
+axum.workspace = true
 proptest.workspace = true
 tauri = { workspace = true, features = ["test"] }
 tokio = { workspace = true, features = ["test-util"] }

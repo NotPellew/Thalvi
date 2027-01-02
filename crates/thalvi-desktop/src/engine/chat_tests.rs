@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::capture::CaptureRequest;
-use crate::chat::{Build, Chat, Files, Launch, Process, Spawn, fakes::FakeLaunch};
+use crate::chat::{Build, Chat, Files, Launch, Line, Process, Spawn, fakes::FakeLaunch};
 use crate::engine::fakes::{FakeCuePlayer, FakeWake};
 use crate::models::{Asset, ModelKind, ModelStore};
 use crate::recognizer::FakeRecognizer;
@@ -108,12 +108,12 @@ async fn write(engine: &mut Engine<FakeRecognizer, FakeWake, FakeCuePlayer>) -> 
 struct ServerOn(u16);
 
 impl Launch for ServerOn {
-    fn port(&self) -> std::io::Result<u16> {
-        Ok(self.0)
+    fn line(&self) -> std::io::Result<Line> {
+        Line::at_port(self.0)
     }
 
-    fn launch(&self, _: &Path, _: &[OsString], port: u16) -> std::io::Result<Box<dyn Process>> {
-        Spawn.launch(&std::env::current_exe()?, &["--help".into()], port)
+    fn launch(&self, _: &Path, _: &[OsString], line: &Line) -> std::io::Result<Box<dyn Process>> {
+        Spawn.launch(&std::env::current_exe()?, &["--help".into()], line)
     }
 }
 

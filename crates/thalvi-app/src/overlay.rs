@@ -1072,7 +1072,7 @@ mod tests {
         let start = Instant::now();
         let mut painter = Painter::new(1.0, Arc::new(Style::of(Look::Gunmetal)), true).unwrap();
         let live_submit = |text: &str| {
-            let preview = SubmitPreview::default();
+            let preview = SubmitPreview::new(text);
             let status = Status::Pending {
                 target: Some("foot".to_owned()),
                 route: CaptureRoute::Submit,

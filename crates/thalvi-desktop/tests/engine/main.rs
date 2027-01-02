@@ -11,11 +11,11 @@ use serde_json::json;
 #[cfg(target_os = "linux")]
 use thalvi_desktop::audio::AudioError;
 use thalvi_desktop::audio::InputGate;
-use thalvi_desktop::capture::{CaptureRequest, CaptureRoute};
+use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::cues::Cue;
 use thalvi_desktop::engine::fakes::{
-    CueControl, CueLog, FakeCuePlayer, FakeFrames, FakeWake, FrameFeed, WakeControl,
+    CueControl, CueLog, FakeCuePlayer, FakeFrames, FakeWake, FrameFeed, WakeControl, accepted,
 };
 use thalvi_desktop::engine::{
     AudioHoldOutcome, CaptureError, CaptureOutcome, Captured, Engine, EngineHandle, EngineState,
@@ -478,13 +478,6 @@ fn failed(error: CaptureError) -> CaptureOutcome {
         error,
         recoverable_text: None,
     }
-}
-
-fn accepted(route: CaptureRoute, text: &str) -> CaptureOutcome {
-    CaptureOutcome::Accepted(CaptureRequest {
-        route,
-        text: text.to_owned(),
-    })
 }
 
 fn capturing(committed: &str, partial: Option<&str>) -> EngineState {

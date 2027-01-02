@@ -236,7 +236,7 @@ mod tests {
                 route: CaptureRoute::Submit,
                 text: text.to_owned(),
                 waiting_for_quiet: false,
-                preview: Some(SubmitPreview::default()),
+                preview: Some(SubmitPreview::new(text)),
             },
             target: None,
             copies: false,

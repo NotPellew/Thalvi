@@ -33,7 +33,9 @@ impl Stopped {
                     .as_ref()
                     .is_some_and(|text| !text.trim().is_empty()),
             }),
-            CaptureOutcome::Accepted(_) | CaptureOutcome::Cancelled { .. } => None,
+            CaptureOutcome::Accepted(_)
+            | CaptureOutcome::Submitted(_)
+            | CaptureOutcome::Cancelled { .. } => None,
         }
     }
 }
@@ -42,6 +44,7 @@ impl Stopped {
 pub(super) fn withheld(outcome: CaptureOutcome) -> CaptureOutcome {
     let recoverable_text = match outcome {
         CaptureOutcome::Accepted(request) => Some(request.text),
+        CaptureOutcome::Submitted(confirmed) => Some(confirmed.text().to_owned()),
         CaptureOutcome::Failed {
             recoverable_text, ..
         } => recoverable_text,

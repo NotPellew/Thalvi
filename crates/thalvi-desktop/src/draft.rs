@@ -92,8 +92,7 @@ impl Draft {
         raw: Option<String>,
         dictation: Option<Dictation>,
     ) -> Option<Self> {
-        if matches!(outcome, CaptureOutcome::Accepted(request) if matches!(request.route, CaptureRoute::Task | CaptureRoute::Control))
-        {
+        if let Some((CaptureRoute::Task | CaptureRoute::Control, _)) = outcome.accepted() {
             return None;
         }
         let capture = Capture::of(outcome, finished, bound.window())?;
@@ -303,10 +302,7 @@ mod tests {
     use crate::metrics::Recorder;
 
     fn outcome_text(outcome: &CaptureOutcome) -> Option<&str> {
-        match outcome {
-            CaptureOutcome::Accepted(request) => Some(&request.text),
-            _ => None,
-        }
+        outcome.accepted().map(|(_, text)| text)
     }
 
     fn paste_outcome(text: &str) -> CaptureOutcome {

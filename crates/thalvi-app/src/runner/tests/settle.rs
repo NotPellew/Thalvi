@@ -7,6 +7,7 @@ use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::delivery::{Delivery, Finished};
 use thalvi_desktop::draft::Drafts;
+use thalvi_desktop::engine::fakes::accepted;
 use thalvi_desktop::engine::{CaptureError, CaptureOutcome};
 use thalvi_desktop::history::Store as History;
 use thalvi_desktop::hold::{HoldInput, Presses, Refusal};
@@ -19,13 +20,6 @@ use tokio::task::LocalSet;
 use super::*;
 use crate::runner::settle::{Settling, delivered, noted, told, undelivered};
 use crate::status::{Failure, FailureKind, Mode};
-
-fn request(route: CaptureRoute, text: &str) -> CaptureOutcome {
-    CaptureOutcome::Accepted(thalvi_desktop::capture::CaptureRequest {
-        route,
-        text: text.to_owned(),
-    })
-}
 
 /// Settles `outcome` as `ended` and returns what the host, the history and the draft saw.
 async fn settled(
@@ -144,7 +138,7 @@ async fn a_paste_with_learning_on_sets_the_history_and_draft_fixes_and_offers_th
     let (finished, history, drafts, learning, _enabled, _cancel) = settle_watching(
         host.clone(),
         r#"{"stt":{"learn_from_corrections":true}}"#,
-        &request(CaptureRoute::Paste, "Cyber X2"),
+        &accepted(CaptureRoute::Paste, "Cyber X2"),
         &dir,
     )
     .await;
@@ -356,7 +350,7 @@ async fn only_a_paste_with_learning_on_arms_a_probe() {
     for (label, config, route, watches) in cases {
         let host = TestHost::watching(FieldSource::default());
         let (_, _, _, _, _enabled, _cancel) =
-            settle_watching(host.clone(), config, &request(route, "cyber x2"), &dir).await;
+            settle_watching(host.clone(), config, &accepted(route, "cyber x2"), &dir).await;
         assert_eq!(host.calls().contains(&"watch_field"), watches, "{label}");
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -372,7 +366,7 @@ async fn a_field_limit_is_kept_for_the_switch() {
         let (_, _, _, learning, _enabled, _cancel) = settle_watching(
             host.clone(),
             r#"{"stt":{"learn_from_corrections":true}}"#,
-            &request(CaptureRoute::Paste, "cyber x2"),
+            &accepted(CaptureRoute::Paste, "cyber x2"),
             &dir,
         )
         .await;
@@ -405,7 +399,7 @@ async fn a_newer_delivery_stops_the_watch_already_running() {
     let (_, _, _, learning, _enabled, mut cancel) = settle_watching(
         host,
         r#"{"stt":{"learn_from_corrections":true}}"#,
-        &request(CaptureRoute::Paste, "cyber x2"),
+        &accepted(CaptureRoute::Paste, "cyber x2"),
         &dir,
     )
     .await;
@@ -549,7 +543,7 @@ async fn turning_learning_off_and_on_ends_a_blocked_watch_but_a_settings_change_
         let _ = std::fs::remove_dir_all(&dir);
         let mut watch = GatedWatch::new(&dir, at_probe);
         let bound = watch.delivery.bind(&watch.recorder).await;
-        let outcome = request(CaptureRoute::Paste, "Cyber X2");
+        let outcome = accepted(CaptureRoute::Paste, "Cyber X2");
         let finished = Settling {
             delivery: &watch.delivery,
             history: &watch.history,
@@ -651,7 +645,7 @@ async fn a_capture_with_text_is_kept_once_and_reaches_no_host_when_a_control_end
     );
     let cases: Vec<Case> = vec![
         (
-            request(CaptureRoute::Paste, "hello world"),
+            accepted(CaptureRoute::Paste, "hello world"),
             false,
             vec!["deliver"],
             Outcome::Accepted,
@@ -659,7 +653,7 @@ async fn a_capture_with_text_is_kept_once_and_reaches_no_host_when_a_control_end
             Some(DraftOutcome::Delivered),
         ),
         (
-            request(CaptureRoute::Paste, "hello world"),
+            accepted(CaptureRoute::Paste, "hello world"),
             true,
             vec![],
             Outcome::Cancelled,
@@ -667,7 +661,7 @@ async fn a_capture_with_text_is_kept_once_and_reaches_no_host_when_a_control_end
             Some(DraftOutcome::Cancelled),
         ),
         (
-            request(CaptureRoute::Submit, "hello world"),
+            accepted(CaptureRoute::Submit, "hello world"),
             true,
             vec![],
             Outcome::Cancelled,
@@ -675,7 +669,7 @@ async fn a_capture_with_text_is_kept_once_and_reaches_no_host_when_a_control_end
             Some(DraftOutcome::Cancelled),
         ),
         (
-            request(CaptureRoute::Control, "play One on Spotify"),
+            accepted(CaptureRoute::Control, "play One on Spotify"),
             true,
             vec![],
             Outcome::Cancelled,
@@ -684,7 +678,7 @@ async fn a_capture_with_text_is_kept_once_and_reaches_no_host_when_a_control_end
         ),
         // A task's text is a command: kept in the history, never offered as a draft.
         (
-            request(CaptureRoute::Task, "open the docs"),
+            accepted(CaptureRoute::Task, "open the docs"),
             true,
             vec![],
             Outcome::Cancelled,
@@ -737,7 +731,7 @@ async fn a_capture_with_text_is_kept_once_and_reaches_no_host_when_a_control_end
 #[tokio::test]
 async fn a_capture_the_speech_server_cut_short_is_kept_as_cut_short_in_history() {
     for length_stop in [true, false] {
-        let outcome = request(CaptureRoute::Paste, "hello world");
+        let outcome = accepted(CaptureRoute::Paste, "hello world");
         let (_, _, entries, _) = settled(&outcome, false, length_stop, 1, None).await;
         assert_eq!(entries[0].length_stop, length_stop);
     }
@@ -764,7 +758,7 @@ async fn a_draft_keeps_the_words_before_cleanup_only_when_they_are_given() {
     ] {
         let cleanup = how.map(|how| (how.to_owned(), raw.map(str::to_owned)));
         let (_, _, entries, view) = settled(
-            &request(CaptureRoute::Paste, "cleaned text"),
+            &accepted(CaptureRoute::Paste, "cleaned text"),
             false,
             false,
             1,

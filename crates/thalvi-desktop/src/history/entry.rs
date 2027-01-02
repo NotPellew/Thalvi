@@ -101,18 +101,19 @@ impl Capture {
         window: Option<String>,
     ) -> Option<Self> {
         let (text, outcome, target) = match outcome {
-            CaptureOutcome::Accepted(request) => {
+            CaptureOutcome::Accepted(_) | CaptureOutcome::Submitted(_) => {
+                let (route, text) = outcome.accepted()?;
                 let outcome = if finished.is_some_and(|finished| finished.delivered) {
                     Outcome::Accepted
                 } else {
                     Outcome::Failed
                 };
-                let target = if request.route == CaptureRoute::Task {
+                let target = if route == CaptureRoute::Task {
                     finished.and_then(|finished| finished.task_target.clone())
                 } else {
                     window
                 };
-                (request.text.clone(), outcome, target)
+                (text.to_owned(), outcome, target)
             }
             CaptureOutcome::Cancelled { dictated } => {
                 (dictated.clone()?, Outcome::Cancelled, window)
