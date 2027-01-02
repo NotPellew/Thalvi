@@ -14,14 +14,23 @@ pub struct Skin {
     scheme: Scheme = .System
 }
 
-/// The look in Thalvi's settings. A name that is none of theirs counts as the default.
+/// The look in Thalvi's settings.
 pub fn Skin.from_settings(json: str) -> Skin fails { std.json.Bad } {
     let settings = std.json.Cursor.new(json)
-    let look = settings.opt_str("look")? ?? ""
-    let scheme = settings.opt_str("color_scheme")? ?? ""
     Skin {
-        look: if look == "neon" { .Neon } else if look == "holo" { .Holo } else if look == "gunmetal" { .Gunmetal } else { .Plain }
-        scheme: if scheme == "light" { .Light } else if scheme == "dark" { .Dark } else { .System }
+        look: match settings.opt_str("look")? ?? "plain" {
+            "plain" => .Plain
+            "neon" => .Neon
+            "holo" => .Holo
+            "gunmetal" => .Gunmetal
+            _ => fail bad_setting("look", "plain, gunmetal, holo or neon")
+        }
+        scheme: match settings.opt_str("color_scheme")? ?? "system" {
+            "system" => .System
+            "light" => .Light
+            "dark" => .Dark
+            _ => fail bad_setting("color_scheme", "system, light or dark")
+        }
     }
 }
 

@@ -15,7 +15,7 @@ pub struct Overheard {
 
 /// Hears `clip` and tells each new state of the text, with how many milliseconds of the recording were over.
 pub fn overhear(settings: LocalSettings, places: ModelPlaces, clip: audio.WavClip, told: |u64, str|) -> Overheard
-    needs { OnnxSys, TinySys, TinyEars, Recording, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { SpeechError } {
+    needs { OnnxSys, TinySys, TinyEars, Control, Recording, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { SpeechError } {
     let speech = LocalSpeech.new()
     defer LocalSpeech.release(move speech)
     let orders = speech.orders

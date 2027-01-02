@@ -41,6 +41,30 @@ void thalvi_start_alert(const char *text, size_t length) {
 }
 
 typedef struct {
+    wchar_t title[128], text[4096];
+} notice_t;
+
+static DWORD WINAPI show_notice(void *at) {
+    notice_t *notice = at;
+    MessageBoxW(nullptr, notice->text, notice->title, MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+    HeapFree(GetProcessHeap(), 0, notice);
+    return 0;
+}
+
+// Tells news while the app goes on. The box does not outlive the app.
+void thalvi_start_notice(const char *title, size_t title_length, const char *text, size_t length) {
+    if (heard) return;
+    notice_t *notice = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *notice);
+    if (!notice) return;
+    MultiByteToWideChar(CP_UTF8, 0, title, (int)title_length, notice->title, ARRAYSIZE(notice->title) - 1);
+    if (MultiByteToWideChar(CP_UTF8, 0, text, (int)length, notice->text, ARRAYSIZE(notice->text) - 1) == 0) {
+        lstrcpyW(notice->text, L"Some settings in desktop.json could not be read. The settings window names them.");
+    }
+    HANDLE thread = CreateThread(nullptr, 0, show_notice, notice, 0, nullptr);
+    if (thread) CloseHandle(thread); else HeapFree(GetProcessHeap(), 0, notice);
+}
+
+typedef struct {
     DWORD ids[OTHERS];
     HANDLE handles[OTHERS];
     DWORD count;

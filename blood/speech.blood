@@ -12,25 +12,40 @@ pub struct Server {
     phrases: Vec<str>
 }
 
-/// Thalvi's settings name no active realtime server.
-@derive(Copy)
-pub struct NoServer {}
+/// Thalvi's settings choose no speech recognizer that runs in Blood.
+pub struct NoServer { reason: str }
 
 /// The active realtime server in Thalvi's `desktop.json`.
 pub fn Server.from_settings(json: str) -> Server fails { std.json.Bad, NoServer } {
     let entries = std.json.Cursor.new(json).field("stt")?.field("entries")?
     while entries.next_elem()? is .Some(entry) {
         if entry.bool_or("active", false)? && entry.str_or("kind", "")? == "realtime" {
+            let model = entry.field("model")?.as_str()?.trim()
+            if model.is_empty() { fail refused_server(entry.str_or("name", "")?, "the model must be nonempty text.") }
             return Server {
-                address: entry.field("address")?.as_str()?
-                model: entry.field("model")?.as_str()?
+                address: live_address(entry)?
+                model
                 api_key: entry.str_or("api_key", "")?
                 phrases: word_list(json)?
             }
         }
     }
-    fail NoServer {}
+    fail NoServer { reason: "no speech recognizer that Blood has is active" }
 }
+
+/// The address of the realtime server `entry`, without a slash at the end.
+pub fn live_address(entry: std.json.Cursor) -> str fails { std.json.Bad, NoServer } {
+    let given = entry.field("address")?.as_str()?.trim()
+    let scheme = given.find("://") ?? 0
+    let secure = std.text.eq_fold(given[0..scheme], "wss")
+    let plain = try {
+        if !secure && !std.text.eq_fold(given[0..scheme], "ws") { fail WritingRefused { reason: "" } }
+        base_url("http${given[scheme..]}")?
+    } catch { WritingRefused { .. } => fail refused_server(entry.str_or("name", "")?, "the address must be a ws or wss URL with a host and no credentials, query or fragment.") }
+    "${if secure { "wss" } else { "ws" }}${plain[4..]}"
+}
+
+priv fn refused_server(name: str, why: str) -> NoServer { NoServer { reason: "Speech server \"$name\": $why" } }
 
 /// What to send a server that accepted the session with `answer`: the word list, if it says that it favours one.
 pub fn Server.words_for(s: Server, answer: str) -> Option<str> {
@@ -50,6 +65,8 @@ pub enum SpeechEvent {
     Partial(str)
     /// A finished stretch of speech.
     Final(str)
+    /// One that the server cut short at its limit, because it repeated itself.
+    CutFinal(str)
     Failed(str)
     Ignored
 }
@@ -59,7 +76,11 @@ pub fn SpeechEvent.parse(message: str) -> SpeechEvent fails { std.json.Bad } {
     let kind = event.str_or("type", "")?
     if kind == "speechStart" { return .Started }
     if kind == "transcript" { return .Partial(event.str_or("transcript", "")?) }
-    if kind == "speechComplete" { return .Final(event.str_or("transcript", "")?) }
+    if kind == "speechComplete" {
+        let text = event.str_or("transcript", "")?
+        // Another type than true or false does not cost the user the text.
+        return if event.bool_or("lengthStop", false) ?? false { .CutFinal(text) } else { .Final(text) }
+    }
     if kind == "error" { return .Failed(event.str_or("message", "speech recognition failed")?) }
     .Ignored
 }
@@ -74,16 +95,25 @@ pub struct Transcript {
     /// The finished texts that `Capture.read` has not seen yet, and whether an unfinished one had words.
     priv fresh: Vec<str> = []
     priv had_partial: bool = false
+    /// Whether the server cut a stretch short.
+    pub cut: bool = false
 }
 
 /// A finished text, to show instead of what was heard.
 pub fn Transcript.of(text: str) -> Transcript { Transcript { done: text.clone() } }
 
+/// Takes the text of everything said so far instead of what was heard.
+pub fn Transcript.replace(mut t: Transcript, text: str) {
+    t.done = ""
+    t.apply(.Final(text.clone()))
+}
+
 pub fn Transcript.apply(mut t: Transcript, event: SpeechEvent) {
     match event {
         .Started => t.open = true
         .Partial(text) => { t.open = true; t.partial = text.clone(); if has_words(text) { t.had_partial = true } }
-        .Final(text) => {
+        .Final(text) | .CutFinal(text) => {
+            if event is .CutFinal(_) { t.cut = true }
             t.done = joined(t.done, text)
             t.fresh.push(text.clone())
             t.partial = ""

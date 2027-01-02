@@ -16,10 +16,8 @@ test "an update is only ever newer, and Stable takes no development build" {
 }
 
 test "the update channel is Thalvi's setting" {
-    assert UpdateChannel.from_settings(r#"{"update_channel": "development"}"#) == .Development
-    for json in ["{}", r#"{"update_channel": "stable"}"#, r#"{"update_channel": "nightly"}"#, r#"{"update_channel": 3}"#] {
-        assert UpdateChannel.from_settings(json) == .Stable
-    }
+    assert UpdateChannel.from_settings(r#"{"update_channel": "development"}"#)? == .Development
+    for json in ["{}", r#"{"update_channel": "stable"}"#] { assert UpdateChannel.from_settings(json)? == .Stable }
 }
 
 priv fn test_feed() -> UpdateFeed { UpdateFeed { stable: "https://x.example/stable.json", development: "https://x.example/dev.json", key: TAURI_KEY } }

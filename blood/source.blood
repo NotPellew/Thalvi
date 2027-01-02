@@ -118,6 +118,23 @@ pub fn Source.rest(mut s: Source, mut packet: Vec<f32>, until: u64) -> Vec<f32> 
     owned(out[0..out.len() - std.num.min(late, out.len())])
 }
 
+/// Takes what was heard by now, for the next reads: the microphone holds only `UNNOTICED_MS` itself. An error comes again there.
+pub fn Source.gather(mut s: Source, mut packet: Vec<f32>) needs { MicSys, std.sys.Clock } {
+    while true {
+        let got = match s.input {
+            .Live(mic) => mic.read(mut packet, 0) ?? 0
+            .Recording(clip) => played(clip, s.at, s.started, mut packet)
+            .Closed => 0
+        }
+        if got == 0 { break }
+        s.at += got
+        append(mut s.again, packet[0..got])
+    }
+}
+
+/// How many samples the next reads return before anything new.
+pub fn Source.waiting(s: Source) -> u64 { s.again.len() }
+
 /// What is due of a recording by now. Goes by the clock, because Windows can sleep half as long again as asked.
 priv fn played(clip: audio.WavClip, at: u64, started: u64, mut out: Vec<f32>) -> u64 needs { std.sys.Clock } {
     let due = (std.sys.Clock.now() - started) / 1_000_000 * clip.sample_rate.to_u64() / 1_000

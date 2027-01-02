@@ -660,6 +660,7 @@ priv fn saved_dictations(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
                             label(mut v, "when", e.when, f.p.muted, mono(13.0))
                             if !e.target.is_empty() { label(mut v, "target", e.target, f.p.muted, mono(13.0)) }
                             label(mut v, "outcome", e.outcome, if e.outcome == "Failed" { f.p.failed } else { f.p.muted }, mono(13.0))
+                            if e.cut { label(mut v, "cut", "Cut short", f.p.failed, mono(13.0)) }
                         }
                         paragraph(mut v, "text", e.text, f.p.text, font(14.0, ui.FACE_REGULAR))
                         if !e.heard.is_empty() { paragraph(mut v, "heard", "Heard: ${e.heard}", f.p.muted, small) }

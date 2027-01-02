@@ -57,13 +57,23 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   Blood. A model chosen in the released Thalvi then counts only for that one; a speech server chosen there counts in both. Blood keeps
   this in `blood.json` (`choices.blood`), because the released Thalvi ignores everything under `stt`, the speech servers too, when one
   model there is unknown to it, and its next save drops them. An entry without a model is otherwise for Nemotron in both.
+  A setting under `stt` that cannot be used has Blood run TinyASR meanwhile, but that is not noted as a choice.
 - **`thalvi speech FILE.wav`** prints what the speech model in the settings hears in a recording, played at its own speed
   (`overheard.blood`), and when each part came. It needs no keys, microphone or clipboard.
 - **Other speech models on this computer:** Nemotron Streaming, Nemotron Unified (on the processor) and Parakeet TDT v3, with Thalvi's
-  words (`local.blood`, `hearing.blood`). `thalvi speech install` downloads the chosen one and Microsoft's ONNX Runtime 1.31.0. It needs
+  words (`local.blood`, `hearing.blood`). `thalvi speech install` downloads the chosen one and Microsoft's ONNX Runtime 1.31.0. A
+  folder with a model of the same kinds works too, as in Thalvi; for it the command gets only ONNX Runtime. It needs
   a fast processor. On Linux, a 9800X3D works 0.35 s (Nemotron) to 0.55 s (Unified) for each second of speech, and Blood uses
   about 0.8 GB with a model loaded. An i7-10510U keeps up with Nemotron while
-  little else runs.
+  little else runs. When the computer falls three seconds behind, the message and the tray offer a lighter model
+  (`SpeechModel.lighter` in `models.blood`) until a dictation works; choosing it in the tray downloads it and changes the recognizer in use.
+  That is TinyASR, also for Parakeet, with a note that it hears only English and German; taking it counts as choosing it in Blood. Without
+  AVX it is Parakeet for the Nemotron models. For TinyASR itself and a folder of the user's own there is none.
+- **Speech servers that take uploads** (`open_ai`, OpenAI's interface or a chat model that hears): the dictation is kept until the key comes up, then sent
+  as one WAV, and its words show as they arrive (`uploads.blood`, `Clip` in `hearing.blood`). After the wake word, the pause before "paste that" ends it, because
+  no words tell sooner; "submit" and tasks still count down after that. Who goes on talking then takes them back, and the next
+  pause has all of it written again, three times at most; after that the text is only copied. Without 240 ms of a voice nothing is sent. Cancel works while the server writes. Where Thalvi drops a dictation that got too long, this one is sent and the text copied, and one that the
+  screen lock ends is kept for after the unlock.
 - **Chat model on this computer:** `thalvi chat install` downloads Thalvi's llama.cpp and Qwen3 4B. When the settings choose it, it
   starts with the first use and ends with Blood (`local_chat.blood`).
 - **Text rules:** replacements, spoken formatting and symbols, numbers as digits, and the style, all from Thalvi's settings
@@ -72,7 +82,11 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   "Gemini four Neon" is written once (`names.blood`). There can be 1,000 replacements. Text with line breaks is only copied when a terminal is in front, unless it is submitted.
 - **Audio:** the recording key pastes what was said while it was down as a WAV file, by default with Alt+X or F10. The file is
   deleted after five minutes. Terminals and the apps the settings skip get it only on the clipboard (`clips.blood`).
-- **Sounds:** Thalvi's five, each with its own switch in the settings.
+- **Sounds:** Thalvi's five, each with its own switch in the settings. The countdown's plays once per ending. The voice
+  detectors skip the microphone while it plays and 320 ms longer, for wireless speakers and echoes (`Mute` in `cues.blood`).
+  Nothing is sent before they have then heard 240 ms without a voice, so a pause before "submit" or a task that is set shorter
+  than about 0.9 s takes up to 0.7 s longer. With a server that takes uploads, a "No" that is over within about 0.5 s of the start of
+  the sound is not noticed.
 - **History:** every dictation goes into Thalvi's own history file. When the speech server fails, the words so far are copied.
 - **Paste a recent dictation:** a tap of the key for "Paste last dictation" pastes the last one. Held, it lists the newest eight on the
   overlay (`list.blood`), also when that is switched off: the arrow keys move, letting go or Enter pastes, and Escape, another window, the
@@ -85,11 +99,24 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   `"key": "keyring"` (`secrets.blood`). A start moves the ones it finds in the file, all or none. Where there is no store they stay in the file.
   Only a start and the settings window ask to unlock the store. At a start everything else works meanwhile, and a change of the settings
   keeps the keys that were read before.
-- **Tray icon:** Thalvi's seven shapes, and a menu to pause, cancel, copy the last dictation, open the settings window and quit.
+- **Control by other programs:** `thalvi state`, `toggle`, `hold-start`, `feed FILE.wav`, `settings set JSON` and the others that
+  `thalvi --help` lists ask the copy that runs and print its reply, with the requests, replies and refusals of Thalvi's `agent.rs`
+  (`commands.blood`, `control.blood`). `thalvi status` is a module for Waybar. Each connection carries one JSON line each way, over a
+  Unix socket in `$XDG_RUNTIME_DIR` or a named pipe (`port/`, `linux/port_linux.c`, `win/port_win.c`). Only the same user gets in, and the client
+  checks that the other side is that user too. The address is Blood's own and holds a number made from the data folder, so a command never
+  reaches Thalvi, or a Blood that runs with other folders; Thalvi's own `thalvi` never reaches Blood. A reply holds neither keys nor what was said, except that
+  the settings have the user's phrases and a failure may name what failed. `settings` and `speech-check` are answered by
+  `thalvi-settings answer` (`settings/answer.blood`), which has the rules. `feed` plays a file in place of the microphone, and `cancel` ends it.
+  `cancel` and `pause` drop a dictation until its text is delivered, and a press that is answered with a refusal never starts one later.
+- **Cut short:** when the speech server ended a text early because it repeated itself, the overlay and the history say so.
+- **Tray icon:** Thalvi's seven shapes, and a menu to pause, cancel, copy the last dictation or a report of the last error (`report.blood`, also `copy-error`), open the settings window and quit.
   Pausing closes the microphone (`tray.blood`).
 - **Microphone:** the one chosen in Thalvi's settings, or the default one. When it goes away, Blood opens it again as soon as it
   is back. Only one Blood runs at a time.
-- Changed settings count from the next dictation on, without a restart.
+- Changed settings count from the next dictation on, without a restart. Without a settings file, Thalvi's defaults count.
+  They also count for each setting that cannot be used, and Blood names it once, in a box when there is no terminal (`usable` in
+  `settings.blood`). The file stays as it is, so there is no backup as with Thalvi, whose next save drops such a setting. A field that only a newer
+  Thalvi knows costs nothing here; Thalvi ignores the whole setting then. Of a repeated field inside a setting, the first counts.
 - A dictation into a window that got one in the last five minutes starts with a space. Not after
   Enter, with or without Shift: the keyboard hook sees it on Windows, and on Hyprland a bind that leaves the key to the app. No app
   is asked what stands before the cursor, so after a click elsewhere the space is one too many, and after Enter and typed words it is missing.
@@ -162,7 +189,7 @@ package for, once per system with the same functions: the microphone (`win/mic_w
 (`win/overlay_win.c`, `linux/overlay_linux.c`), sound output (`win/cue_win.c`, `linux/cue_linux.c`), the login entry
 (`win/login_win.c`, `linux/login_linux.c`), starting without a terminal and quitting (`win/start_win.c`,
 `linux/start_linux.c`), the memory the settings window's helper reads (`win/live_win.c`, `linux/live_linux.c`), the screen lock (`win/screen_win.c`,
-`linux/screen_linux.c`), the store of API keys (`settings/win/secret_win.c`, `settings/linux/secret_linux.c`), and recording calls
+`linux/screen_linux.c`), the way in for other programs (`port/port.c` with `win/port_win.c`, `linux/port_linux.c`), the store of API keys (`settings/win/secret_win.c`, `settings/linux/secret_linux.c`), and recording calls
 (`linux/tape_linux.c`, `win/tape_win.c`). The one for Linux loads PulseAudio's library when a recording starts and declares what it needs of it
 itself (`linux/pulse.h`), so neither building nor dictating needs it.
 
@@ -204,9 +231,14 @@ to an `extern service` changes both C files, and a change that was tried on only
 - Calls on Windows that play to its default *communications* device when that is not the default device: only the latter is recorded. And
   `thalvi quit`, which the installer uses, waits for a running recording and then says that Thalvi still runs; on Linux it leaves one alone.
 - Whisper Turbo, and the graphics card for speech models.
-- The settings `desktop_control` and `control_key`: Blood has no Control key.
-- In the recordings: the device's part of a sound's delay and the stage at which a microphone failed (both `null`); and the metrics `desktop_live_stt`, `desktop_live_stt_first_text`,
-  `desktop_live_stt_delta`, `desktop_recognition_skipped`, `desktop_interrupted_wait`, `desktop_word_list` and `desktop_update`,
+- The language that an upload server says it heard: numbers and style follow only the one in its settings.
+- Words while a recording that will be pasted as a file is taken.
+- A proxy from `HTTPS_PROXY` and the like, for speech servers, chat servers and downloads.
+- The settings `desktop_control` and `control_key`: Blood has no Control key, and refuses `control-toggle`.
+- Hold keys on GNOME.
+- What a screen reader says about a dictation.
+- `thalvi watch`, the live view in a terminal.
+- In the recordings: the device's part of a sound's delay and the stage at which a microphone failed (both `null`); and the metrics `desktop_interrupted_wait`, `desktop_word_list` and `desktop_update`,
   because Blood does none of that. A microphone that does not open is told once, not at every try.
 - In the overlay, variable fonts: Fedora and openSUSE install Noto Sans CJK as such, so Chinese, Japanese and Korean show boxes
   there. On Fedora the package `google-noto-sans-cjk-fonts` brings the kind that works.
@@ -214,7 +246,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 - On Windows: giving the clipboard back when `thalvi` is closed within half a second of a paste.
 - On Linux: other desktops than Hyprland and GNOME, and keeping dictations out of a clipboard history on GNOME.
 
-- In the settings window: updates, and the app menu switch.
+- In the settings window: updates, and the app menu switch. `settings set` refuses `show_in_menu` too.
 - In the settings window on Linux: a file dialog without `zenity` or `kdialog`, and on GNOME the app in front, which GNOME does
   not tell.
 - In the settings window on Linux: changing a key reads the window's own keys, which follow the keyboard layout and lack AltGr.

@@ -7,7 +7,7 @@ namespace thalvi
 /// Thalvi's id for the entry it writes when there was none.
 priv const FIRST_ENTRY: str = "on-device"
 
-/// The settings `json` with TinyASR in the entries of `chosen`.
+/// The settings `json` with TinyASR in the entries of `chosen`. Settings that stand there twice stay so, to be refused later.
 pub fn with_tiny(json: str, chosen: [str]) -> str {
     if chosen.is_empty() { return json.clone() }
     let root = std.json.Value.parse(json) ?? return json.clone()
@@ -34,7 +34,11 @@ pub fn with_own_choices(json: str, path: str) -> str needs { std.sys.Fs } {
     with_tiny(json, choices.tinyasr)
 }
 
+/// Anything that stands there instead of entries counts too: it is a mistake to correct, not the lack of a choice.
 priv fn has_entries(json: str) -> bool {
     let root = std.json.Value.parse(json) ?? return true
-    w_lookup(w_lookup(root, "stt") ?? return false, "entries") is .Some(_)
+    let stt = w_lookup(root, "stt") ?? return false
+    if stt is .Null { return false }
+    if !(stt is .Object { .. }) { return true }
+    match w_lookup(stt, "entries") { .None | .Some(.Null) => false, _ => true }
 }

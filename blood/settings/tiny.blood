@@ -30,7 +30,7 @@ pub fn with_tiny(root: std.json.Value, own: std.json.Value) -> std.json.Value {
 /// `before`, and what goes into `own`.
 pub fn without_tiny(root: std.json.Value, before: std.json.Value, own: std.json.Value) -> (std.json.Value, std.json.Value) {
     // Without entries, dictating noted TinyASR for the one that Thalvi may write.
-    if lookup(root, at("stt.entries")) is .None { return (root.clone(), own.clone()) }
+    if (lookup(root, at("stt.entries")) ?? .Null) is .Null { return (root.clone(), own.clone()) }
     let out = root.clone()
     let chosen = std.buf.new<std.json.Value>()
     let entries = items_at(root, at("stt.entries"))

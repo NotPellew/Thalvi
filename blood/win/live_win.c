@@ -1,10 +1,10 @@
 // A piece of memory in which the running program shows the settings window's helper what goes on. Writing to it
 // never waits for the reader. It is never on disk, and only this account can open it.
 #include <windows.h>
-#include <sddl.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
+#include "account_win.h"
 
 enum { SLOTS = 3, ROOM = 1 << 18 };
 
@@ -27,30 +27,8 @@ static live_t *live;
 
 // One name for each data folder, so that a second program with its own folder has its own memory.
 static void name_of(const char *folder, size_t length, wchar_t name[64]) {
-    uint64_t hash = 0xcbf29ce484222325;
-    for (size_t i = 0; i < length; i++) hash = (hash ^ (uint8_t)folder[i]) * 0x100000001b3;
+    uint64_t hash = folder_number(folder, length);
     wsprintfW(name, L"Local\\thalvi-blood-%08x%08x", (uint32_t)(hash >> 32), (uint32_t)hash);
-}
-
-// Access for this account and nobody else; the caller frees it.
-static PSECURITY_DESCRIPTOR only_me(void) {
-    HANDLE token;
-    union {
-        TOKEN_USER user;
-        BYTE room[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
-    } me;
-    DWORD size;
-    LPWSTR sid = nullptr;
-    PSECURITY_DESCRIPTOR access = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return nullptr;
-    if (GetTokenInformation(token, TokenUser, &me, sizeof me, &size) && ConvertSidToStringSidW(me.user.User.Sid, &sid)) {
-        wchar_t rule[256];
-        wsprintfW(rule, L"D:P(A;;GA;;;%s)", sid);
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(rule, SDDL_REVISION_1, &access, nullptr);
-        LocalFree(sid);
-    }
-    CloseHandle(token);
-    return access;
 }
 
 // Makes the memory that belongs to `folder`. Nonzero when that failed; then nothing is shown.

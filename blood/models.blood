@@ -37,6 +37,8 @@ pub enum SpeechModel {
     Parakeet,
     /// Both Whisper Turbo entries, with the voice detector they need.
     WhisperTurbo,
+    /// A folder of the user's own, with the files of `FOLDER_FILES`.
+    Folder { path: str },
 }
 
 @derive(Eq)
@@ -127,8 +129,24 @@ pub fn WakeSettings.files(s: WakeSettings) -> Vec<ModelFile> {
     out
 }
 
+/// The model to offer when this computer cannot keep up with `m`, if there is one. The offer, its download and the switch all go by
+/// this. `avx` says whether TinyASR can run here. It is offered for Parakeet too: only a server would be left otherwise, and the offer
+/// says which languages it hears. Who uses a model from a folder of their own chose it with care.
+pub fn SpeechModel.lighter(m: SpeechModel, avx: bool) -> Option<SpeechModel> {
+    match m {
+        .Nemotron | .Unified => .Some(if avx { .TinyAsr } else { .Parakeet })
+        .Parakeet => if avx { .Some(.TinyAsr) } else { .None }
+        _ => .None
+    }
+}
+
+/// What to know about a model before it is switched to.
+pub fn SpeechModel.caution(m: SpeechModel) -> str { if m == .TinyAsr { "only English and German" } else { "" } }
+
+/// What is downloaded for the model. Of a folder of the user's own that is nothing.
 pub fn SpeechModel.files(m: SpeechModel) -> Vec<ModelFile> {
     match m {
+        .Folder { .. } => []
         // `TinyModel.load` takes them in this order.
         .TinyAsr => [
             packed("tinyasr.", TINYASR, "en-ru-uk.tzf", (38_257_705, "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69"), 33_400_935, "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53"),

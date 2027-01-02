@@ -1,0 +1,106 @@
+/// What the recorded metrics say about the dictations of the last day, as Thalvi summarizes them (`summarize` in `metrics.rs`).
+namespace thalvi
+
+priv const WINDOW_HOURS: u64 = 24
+/// How many of the last dictations are listed.
+priv const LISTED_CAPTURES: u64 = 3
+/// The stages of a dictation as the reply names them, and their events.
+priv const STAGES: [(str, str); 5] = [
+    ("connect", "desktop_transcription_ready"), ("partial_lag", "desktop_partial_lag"), ("final", "desktop_final_lag")
+    ("delivery", "desktop_host_call"), ("overlay", "desktop_overlay_shown"),
+]
+
+priv struct StageTimes { count: u64 = 0, outcomes: Vec<(str, u64)> = [], took: Vec<f64> = [] }
+
+priv struct CaptureLine { route: Option<str>, outcome: str, source: Option<str> }
+
+/// The log is there but cannot be read, and a summary without it would look complete.
+priv struct UnreadableLog {}
+
+priv fn counted(mut all: Vec<(str, u64)>, name: str) {
+    for i in 0..all.len() {
+        let (known, n) = all[i].clone()
+        if known == name { all[i] = (known, n + 1); return }
+    }
+    all.push((name.clone(), 1))
+}
+
+priv fn counts(all: Vec<(str, u64)>) -> std.json.Value {
+    let sorted = all.clone()
+    sorted.sort_by { (a: (str, u64), b: (str, u64)) -> std.Ordering => std.text.cmp(a.0, b.0) }
+    let out = std.json.object()
+    for (name, n) in sorted { out.push(name, std.json.Value.from_u64(n)) }
+    (move out).finish()
+}
+
+/// The nearest-rank percentile of sorted `values`.
+priv fn percentile(values: [f64], percent: u64) -> std.json.Value {
+    let rank = std.num.max((values.len() * percent + 99) / 100, 1)
+    if rank > values.len() { .Null } else { std.json.Value.from_f64(values[rank - 1]) }
+}
+
+/// The reply to `metrics-summary` for the logs in `folder`, oldest first, at `now` in milliseconds of the calendar.
+pub fn summary_reply(folder: str, now: u64) -> str needs { std.sys.Fs } {
+    let stages: Vec<StageTimes> = []
+    for _ in 0..STAGES.len() { stages.push(StageTimes {}) }
+    let captures: Vec<(str, u64)> = []
+    let recent: Vec<CaptureLine> = []
+    let since = now - std.num.min(WINDOW_HOURS * 3_600_000, now)
+    for name in ["metrics.jsonl.2", "metrics.jsonl.1", "metrics.jsonl"] {
+        let text = try { std.sys.Fs.read_text(std.path.join(folder, name))? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue
+            _ => return declined("Thalvi couldn't read the metrics log.")
+        }
+        for row in text.lines() {
+            let line = try { std.json.Value.parse(row)? } catch { _ => continue }
+            let at: Option<u64> = if w_lookup(line, "ts_ms") is .Some(ms) { ms.as_u64() } else { .None }
+            if (at ?? 0) < since || at is .None { continue }
+            let event = text_in(line, "event") ?? ""
+            let outcome = text_in(line, "outcome") ?? "unknown"
+            if event == "desktop_capture_flow" {
+                counted(mut captures, outcome)
+                recent.push(CaptureLine { route: text_in(line, "route"), outcome, source: text_in(line, "source") })
+                continue
+            }
+            // Of the calls to the desktop, these two deliver a text.
+            if event == "desktop_host_call" && !("deliver copy".split(" ").contains(text_in(line, "call") ?? "")) { continue }
+            for i in 0..STAGES.len() {
+                if STAGES[i].1 != event { continue }
+                stages[i].count += 1
+                counted(mut stages[i].outcomes, outcome)
+                if w_lookup(line, "duration_ms") is .Some(took) && took.as_f64() is .Some(ms) { stages[i].took.push(ms) }
+            }
+        }
+    }
+    let out = std.json.object()
+    for i in 0..STAGES.len() {
+        let took = stages[i].took.clone()
+        took.sort_by { (a: f64, b: f64) -> std.Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+        let stage = std.json.object()
+        stage.push("count", std.json.Value.from_u64(stages[i].count))
+        stage.push("outcomes", counts(stages[i].outcomes))
+        stage.push("p50_ms", percentile(took, 50))
+        stage.push("p95_ms", percentile(took, 95))
+        out.push(STAGES[i].0, (move stage).finish())
+    }
+    let last = std.buf.new<std.json.Value>()
+    for i in recent.len() - std.num.min(recent.len(), LISTED_CAPTURES)..recent.len() {
+        let one = std.json.object()
+        if recent[i].route is .Some(route) { one.push("route", w_text_value(route)) }
+        one.push("outcome", w_text_value(recent[i].outcome))
+        if recent[i].source is .Some(source) { one.push("source", w_text_value(source)) }
+        last.push((move one).finish())
+    }
+    granted([
+        ("enabled", .Bool { value: true }), ("window_hours", std.json.Value.from_u64(WINDOW_HOURS)), ("stages", (move out).finish())
+        ("captures", counts(captures)), ("recent", .List { items: move last }),
+    ])
+}
+
+priv const METRICS_OFF: str = "Metrics are off. Turn them on in Settings → History & privacy, or send settings set with {\"recordings\": {\"metrics\": true}}."
+
+pub fn metrics_reply(places: ErrandPlaces) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let kinds = RecordKinds.from_settings(std.sys.Fs.read_text(places.settings) ?? "{}") ?? RecordKinds {}
+    if !kinds.metrics { return granted([("enabled", .Bool { value: false }), ("message", w_text_value(METRICS_OFF))]) }
+    summary_reply(std.path.join(places.data, "recordings"), now_ms())
+}

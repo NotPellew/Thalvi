@@ -216,11 +216,40 @@ pub struct KeyEvent {
 /// can seem to be the earlier.
 pub fn KeyEvent.since(e: KeyEvent, start: u64) -> u64 { e.at - std.num.min(start, e.at) }
 
+/// What another program pressed, as if it were a key. A key that is no row of the settings gets a number of its own.
+priv fn Keys.pressed_elsewhere(k: Keys) -> Option<KeyEvent> needs { Control, std.sys.Clock } {
+    while Control.pressed() is .Some(p) {
+        // Whoever pressed it was told by now that nothing began.
+        if p.down && std.sys.Clock.now() - std.num.min(p.at, std.sys.Clock.now()) >= PRESS_MS * 1_000_000 { continue }
+        match p.key {
+            .Row(row) => if row < k.binds.len() { return .Some(KeyEvent { row, down: p.down, action: k.binds[row].action, mode: k.binds[row].mode, at: p.at, exact: true }) }
+            .Of(action) => {
+                let row = ELSEWHERE + match action { .Dictate => 0u64, .Write => 1, .PasteLast => 2, _ => 3 }
+                return .Some(KeyEvent { row, down: p.down, action, mode: if action == .PasteLast { .Start } else { .Hold }, at: p.at, exact: true })
+            }
+        }
+    }
+    .None
+}
+
+/// How long a press of another program waits for its turn: a little less than its reply does (`commands.blood`).
+pub const PRESS_MS: u64 = 2_500
+
+/// More than any row has.
+priv const ELSEWHERE: u64 = 1_000
+
+/// Whether the user or another program cancelled what goes on. Leaves the keys for the next dictation.
+pub fn Keys.cancelled(k: Keys) -> bool needs { TraySys, Control } {
+    let clicked = TrayItem.Cancel.clicked()
+    Control.cancelled() || clicked
+}
+
 /// The oldest event nobody asked for yet.
-pub fn Keys.next(k: Keys) -> Option<KeyEvent> needs { KeySys, TraySys, std.sys.Clock } {
-    if TrayItem.Cancel.clicked() {
+pub fn Keys.next(k: Keys) -> Option<KeyEvent> needs { KeySys, TraySys, Control, std.sys.Clock } {
+    if k.cancelled() {
         return .Some(KeyEvent { row: k.binds.len(), down: true, action: .Cancel, mode: .Stop, at: std.sys.Clock.now(), exact: true })
     }
+    if k.pressed_elsewhere() is .Some(event) { return .Some(event) }
     let event = KeySys.key_next()
     if event == 0 { return .None }
     let row = event.abs().to_u64() - 1

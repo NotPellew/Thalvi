@@ -566,7 +566,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut c: ui.Cmds<Msg>) needs { std.sy
 /// The value of a choice that shows a field for a path of the user's own.
 pub const OWN: str = "__own"
 
-priv fn App.go(mut s: App, page: str) needs { std.sys.Clock, std.sys.Fs, Desktop } {
+pub fn App.go(mut s: App, page: str) needs { std.sys.Clock, std.sys.Fs, Desktop } {
     s.page = page.clone()
     s.query = ""
     s.visit += 1

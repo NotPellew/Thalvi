@@ -387,10 +387,10 @@ test "a key is recorded from the window where the system gives none" {
 test "the history lists the newest first and loses only the entry that is deleted" {
     let (texts, kept, damaged, cleared) = provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, PlainDesktop, FakeHelper.Script, WordFolder.Now, Secrets.Test } {
         std.sys.Fs.make_dir_all("/c")?
-        std.sys.Fs.write("/c/history.json", std.bytes.of_str(r#"[{"id": 1, "timestamp_ms": 0, "outcome": "accepted", "text": "old", "mine": true}, {"id": 2, "timestamp_ms": 1, "outcome": "failed", "text": "neu", "corrected": "new"}]"#))?
+        std.sys.Fs.write("/c/history.json", std.bytes.of_str(r#"[{"id": 1, "timestamp_ms": 0, "outcome": "accepted", "text": "old", "mine": true}, {"id": 2, "timestamp_ms": 1, "outcome": "failed", "text": "neu", "corrected": "new", "cleanup": "cleaned; cut short"}]"#))?
         let r = Rig.open("{}", "history")?
         let texts: Vec<str> = []
-        for e in r.s.history { texts.push("${e.outcome}: ${e.text}, ${e.heard}") }
+        for e in r.s.history { texts.push("${e.outcome}: ${e.text}, ${e.heard}${if e.cut { ", cut short" } else { "" }}") }
         let entry = "history.entries/lines/entries/#0"
         r.click(r.at(2, "$entry/sides/actions/history.entry.2"))
         r.click(r.at(2, "$entry/question/actions/ask history.entry.2/answers/yes"))
@@ -402,7 +402,7 @@ test "the history lists the newest first and loses only the entry that is delete
         r.click(r.at(2, "history.clear/sides/control/ask history.clear/answers/yes"))
         (texts, kept, damaged, !std.sys.Fs.exists("/c/history.json")? && r.s.history_problem.is_empty())
     }
-    assert texts == ["Failed: new, neu", "Delivered: old, "]
+    assert texts == ["Failed: new, neu, cut short", "Delivered: old, "]
     assert kept == r#"[{"id":1,"timestamp_ms":0,"outcome":"accepted","text":"old","mine":true}]"#
     assert damaged.contains("is damaged") && cleared
 }

@@ -1,0 +1,59 @@
+namespace thalvi
+
+/// What is ignored of `json`, and what is left of it.
+priv fn ignored_in(json: str) -> (str, str) fails { std.json.Bad } {
+    let (kept, ignored) = usable(json)?
+    let out = ""
+    for i in ignored { out.push("${i.key}: ${i.reason}; ") }
+    (out, kept)
+}
+
+test "a setting that cannot be used counts as its default, and the others stay" {
+    // The setting, and what the user is told about it.
+    let cases: Vec<(str, str)> = [
+        (r#""look": "purple""#, "look: `look` must be plain, gunmetal, holo or neon; "),
+        (r#""color_scheme": "sepia""#, "color_scheme: `color_scheme` must be system, light or dark; "),
+        (r#""update_channel": "nightly""#, "update_channel: `update_channel` must be stable or development; "),
+        (r#""ending_pause": {"paste": -1}"#, "ending_pause: `paste` must be a number of seconds from 0 to 5; "),
+        (r#""capture_limits": {"idle": 9}"#, "capture_limits: `idle` must be a whole number of seconds from 10 to 600; "),
+        (r#""capture_limits": {"max": 3601}"#, "capture_limits: `max` must be a whole number of seconds from 60 to 3600; "),
+        (r#""history": {"limit": 0}"#, "history: `limit` must be a whole number of entries from 1 to 1000; "),
+        (r#""endings": {"paste that": "paste"}"#, "endings: `endings` must be a phrase for each of paste, write, submit, task, scratch and cancel; "),
+        (r#""wake": {"capture": {"model": "hey_you"}}"#, "wake: `model` must be hey_thalvi, hey_mycroft, hey_jarvis, or the path of an .onnx file; "),
+        (r#""wake": {"capture": {"model": "hey_thalvi", "threshold": 1.5}}"#, "wake: `threshold` must be above 0 and at most 1; "),
+        (r#""microphone": " ""#, "microphone: `microphone` must be nonempty text; "),
+        (r#""stt": {"entries": [{"kind": "on_device", "active": true, "model": "tiny"}]}"#, "stt: the speech model tiny does not run in Blood; "),
+        (r#""stt": {"entries": []}"#, "stt: Exactly one live speech server must be active: a realtime recognizer or this computer.; "),
+        (r#""stt": {"entries": [{"kind": "realtime", "name": "Den", "active": true, "model": "m", "address": "ws://someone:SECRET@den/v1"}]}"#, "stt: Speech server \"Den\": the address must be a ws or wss URL with a host and no credentials, query or fragment.; "),
+        (r#""stt": {"entries": [{"kind": "realtime", "name": "Den", "active": true, "model": "m", "address": "ws://den/v1?token=SECRET"}]}"#, "stt: Speech server \"Den\": the address must be a ws or wss URL with a host and no credentials, query or fragment.; "),
+        (r#""stt": {"entries": [{"kind": "realtime", "name": "Den", "active": true, "model": "m", "address": "ws://den/v1#part"}]}"#, "stt: Speech server \"Den\": the address must be a ws or wss URL with a host and no credentials, query or fragment.; "),
+        (r#""stt": {"entries": [{"kind": "realtime", "name": "Den", "active": true, "model": "m", "address": "http://den/v1"}]}"#, "stt: Speech server \"Den\": the address must be a ws or wss URL with a host and no credentials, query or fragment.; "),
+        (r#""stt": {"entries": [{"kind": "realtime", "name": "Den", "active": true, "model": "m", "address": "den:8013"}]}"#, "stt: Speech server \"Den\": the address must be a ws or wss URL with a host and no credentials, query or fragment.; "),
+        (r#""stt": {"entries": [{"kind": "realtime", "name": "Den", "active": true, "model": "m", "address": "ws://"}]}"#, "stt: Speech server \"Den\": the address must be a ws or wss URL with a host and no credentials, query or fragment.; "),
+        (r#""stt": {"entries": [{"kind": "open_ai", "name": "Den", "active": true, "address": "http://a/v1", "model": "m", "language": "german"}]}"#, "stt: Speech server \"Den\": the language must be a two-letter ISO 639-1 code such as de, or empty.; "),
+        (r#""stt": {"entries": [{"kind": "open_ai", "name": "Den", "active": true, "address": "http://a/v1", "model": "m", "request": "foo"}]}"#, "stt: unknown request `foo`; "),
+        (r#""stt": {"entries": [{"kind": "on_device", "active": true}, {"kind": "realtime", "active": true, "address": "ws://den", "model": "m"}]}"#, "stt: Exactly one live speech server must be active: a realtime recognizer or this computer.; "),
+        (r#""stt": {"unload_after_minutes": 7}"#, "stt: `unload_after_minutes` must be 5, 15, 30 or 60; "),
+        (r#""microphone": 5"#, "microphone: a value in it must be text; "),
+        (r#""history": {"limit": "x"}"#, "history: a value in it must be a whole number; "),
+        (r#""ending_pause": {"paste": "x"}"#, "ending_pause: a value in it must be a number; "),
+        (r#""keys": [{"action": "dictate", "key": "F8"}]"#, "keys: `mode` is missing; "),
+        (r#""writing": {"url": "http://a/v1"}"#, "writing: writing.model must be nonempty text.; "),
+        (r#""cues": {"wake": "loud"}"#, "cues: a value in it must be true or false; "),
+        (r#""gnome_paste": true, "gnome_paste": false"#, "gnome_paste: it is there more than once; "),
+        (r#""from_a_later_thalvi": 7"#, ""),
+    ]
+    for (wrong, expected) in cases {
+        let (told, kept) = ignored_in("{\"recordings\": {\"metrics\": true}, $wrong, \"audio\": {\"paste\": false}}")?
+        std.test.assert_eq(wrong, told, expected)
+        let s = Settings.parse(kept, "")?
+        assert s.recordings.metrics && !s.clips.paste && s.endings.pause_ms == 700
+    }
+}
+
+test "the settings count as they are when nothing is wrong, and no others when they are no settings" {
+    let good = r#"{"look": "holo", "history": {"limit": 50}}"#
+    let (told, kept) = ignored_in(good)?
+    assert told.is_empty() && Settings.parse(kept, "")?.history.limit == 50 && Skin.from_settings(kept)?.look == .Holo
+    for broken in ["", "[]", r#"{"look": "holo""#] { assert try { let _ = usable(broken)?; false } catch { std.json.Bad { .. } => true } }
+}

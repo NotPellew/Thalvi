@@ -1,16 +1,23 @@
-/// Has a speech server transcribe finished sound: the pieces of a recorded call. Dictations stream theirs (`session.blood`).
+/// Has a speech server transcribe finished sound: the pieces of a recorded call, or a dictation that the server takes only as a
+/// whole. Realtime servers hear dictations as they go (`session.blood`).
 namespace thalvi
 
 /// How long one piece may take, also while a dictation uses the same server.
 priv const UPLOAD_MS: u64 = 60_000
+/// How long a dictation may take, besides a second for each of its own.
+priv const HEARD_MS: u64 = 10_000
 /// How long a server that is there may take to answer at all.
 priv const THERE_MS: u64 = 3_000
 /// More than any answer to 30 s of speech.
 priv const ANSWER_BYTES: u64 = 1_048_576
 priv const BOUNDARY: str = "thalvi-capture-boundary-7d1f0c2a9b3e"
+/// The languages that Thalvi takes, as in `settings/check.blood`.
+priv const LANGUAGES: str = " aa ab ae af ak am an ar as av ay az ba be bg bi bm bn bo br bs ca ce ch co cr cs cu cv cy da de dv dz ee el en eo es et eu fa ff fi fj fo fr fy ga gd gl gn gu gv ha he hi ho hr ht hu hy hz ia id ie ig ii ik io is it iu ja jv ka kg ki kj kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv mg mh mi mk ml mn mr ms mt my na nb nd ne ng nl nn no nr nv ny oc oj om or os pa pi pl ps pt qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so sq sr ss st su sv sw ta te tg th ti tk tl tn to tr ts tt tw ty ug uk ur uz ve vi vo wa wo xh yi yo za zh zu "
 
 /// An OpenAI-compatible speech server.
 pub struct Uploads {
+    /// What the settings call it.
+    name: str
     /// Without a slash at the end.
     address: str
     model: str
@@ -34,16 +41,26 @@ pub fn Uploads.from_settings(json: str) -> Uploads fails { std.json.Bad, Transcr
 priv fn uploads_to(entry: std.json.Cursor, words: Vec<str>) -> Uploads fails { std.json.Bad, TranscriptFailed } {
     let kind = entry.str_or("kind", "")?
     if kind != "open_ai" && kind != "realtime" { fail no_uploads(entry.str_or("name", "")?) }
-    let address = entry.field("address")?.as_str()?
-    let base = try { base_url(if kind == "realtime" { uploads_beside(address) } else { address })? } catch { _ =>
-        fail TranscriptFailed { reason: "The speech server's address must be an http or https URL with a host, no credentials, query or fragment." }
+    let base = try { if kind == "realtime" { uploads_beside(live_address(entry)?) } else { base_url(entry.field("address")?.as_str()?)? } } catch {
+        NoServer { reason } => fail TranscriptFailed { reason }
+        WritingRefused { .. } => fail TranscriptFailed { reason: "The speech server's address must be an http or https URL with a host, no credentials, query or fragment." }
+        _ => ?
+    }
+    let model = entry.field("model")?.as_str()?.trim()
+    if model.is_empty() { fail TranscriptFailed { reason: "The speech server model must be nonempty text." } }
+    let request = entry.str_or("request", "transcriptions")?
+    if request != "transcriptions" && request != "chat" { fail TranscriptFailed { reason: "unknown request `$request`" } }
+    let language = std.text.ascii_lower_str(entry.str_or("language", "")?.trim())
+    if !language.is_empty() && (language.len() != 2 || !LANGUAGES.contains(" $language ")) {
+        fail TranscriptFailed { reason: "Speech server \"${entry.str_or("name", "")?}\": the language must be a two-letter ISO 639-1 code such as de, or empty." }
     }
     Uploads {
+        name: entry.str_or("name", "")?
         address: base
-        model: entry.field("model")?.as_str()?.trim()
+        model
         key: entry.str_or("api_key", "")?
-        chat: kind == "open_ai" && entry.str_or("request", "")? == "chat"
-        language: if kind == "open_ai" { std.text.ascii_lower_str(entry.str_or("language", "")?.trim()) } else { "" }
+        chat: kind == "open_ai" && request == "chat"
+        language: if kind == "open_ai" { language } else { "" }
         words: words.clone()
     }
 }
@@ -54,7 +71,7 @@ priv fn no_uploads(name: str) -> TranscriptFailed {
 
 /// `wss://host/v1/realtime` as `https://host/v1`.
 priv fn uploads_beside(address: str) -> str {
-    let url = if address.starts_with("ws") { "http${address[2..address.len()]}" } else { address.clone() }
+    let url = "http${address[2..address.len()]}"
     let host = (url.find("://") ?? 0) + 3
     let end = url.find_from("/", std.num.min(host, url.len())) ?? url.len()
     "${url[0..end]}/v1"
@@ -100,20 +117,69 @@ priv fn upload_trouble(e: WritingError) -> str {
     }
 }
 
-priv fn Uploads.send(u: Uploads, wav: Vec<u8>) -> str needs { http.Client } fails { WritingError } {
-    let request = if u.chat { http.ClientRequest.post("${u.address}/chat/completions").with_json_body(u.chat_body(wav)) } else {
-        try {
-            http.ClientRequest.post("${u.address}/audio/transcriptions")
-                .with_header("Content-Type", "multipart/form-data; boundary=$BOUNDARY")?
-                .with_header("Accept", "text/event-stream, application/json")?
-                .with_bytes_body(u.form(wav))
-        } catch { _ => fail .Unreachable }
+/// What is said in `pcm`, 16 kHz mono, of one dictation, in one line. `turn` gets the words so far at least every 50 ms or so, and ends
+/// the request by returning false, which gives `.None`.
+pub fn Uploads.hear(u: Uploads, pcm: [i16], turn: |str| -> bool) -> Option<str> needs { Network, Recording } fails { WritingError } {
+    let begun = std.sys.Clock.now()
+    let wav = try { audio.encode_wav_pcm16(pcm, SAMPLE_RATE, 1)? } catch { _ => fail .BadResponse }
+    let request = u.request(wav)?
+    if !u.key.is_empty() { request = try { request.with_bearer(u.key)? } catch { _ => fail .Unreachable } }
+    let parts: u64 = 0
+    let shown = ""
+    let outcome = "cancelled"
+    defer metric(.LiveStt, outcome, .Some(std.sys.Clock.now() - begun), [("model", .Word(u.model.clone())), ("request", .Word(if u.chat { "chat" } else { "transcriptions" })), ("deltas", .Count(parts))])
+    let deadline = begun + (HEARD_MS + pcm.len() / 16) * 1_000_000
+    let answer = try {
+        converse(move request, if u.chat { .Whole } else { .Transcription }, deadline) { progress =>
+            if progress is .Writing(text) && text != shown {
+                if parts == 0 { metric(.LiveSttFirstText, "ok", .Some(std.sys.Clock.now() - begun), []) }
+                metric(.LiveSttDelta, "ok", .None, [])
+                parts += 1
+                shown = text.clone()
+            }
+            turn(shown)
+        }?
+    } catch { e => { outcome = "error"; fail e } }
+    let .Some(a) = answer else { return .None }
+    let said = if a.form != .Whole { a.text.clone() } else { try { u.whole_answer(std.text.from_utf8_slice(a.pending)?)? } catch { _ => { outcome = "error"; fail .BadResponse } } }
+    outcome = "ok"
+    if parts == 0 { metric(.LiveSttFirstText, "ok", .Some(std.sys.Clock.now() - begun), []) }
+    let kept = without_inventions(said, u.words)
+    if kept != said { metric(.RecognitionSkipped, if is_word_list(said, u.words) { "prompt_echo" } else { "credit" }, .None, [("engine", .Word("openai_upload"))]) }
+    .Some(std.text.join(std.text.split_whitespace(kept), " "))
+}
+
+/// What to tell the user when `hear` failed.
+pub fn Uploads.trouble(u: Uploads, e: WritingError) -> str {
+    let what = match e {
+        .Certificate(problem) => return "The secure connection to ${u.name} failed. ${problem.message()}"
+        .Timeout => "took too long to transcribe this dictation"
+        .Status(code) => "returned HTTP $code"
+        .Unreachable => "could not be reached"
+        _ => "returned an unreadable transcription"
     }
-    let answer = u.asked(move request, UPLOAD_MS)?
+    "The speech server ${u.name} $what. Check the address and API key under Settings → Providers."
+}
+
+priv fn Uploads.request(u: Uploads, wav: Vec<u8>) -> http.ClientRequest fails { WritingError } {
+    if u.chat { return http.ClientRequest.post("${u.address}/chat/completions").with_json_body(u.chat_body(wav)) }
+    try {
+        http.ClientRequest.post("${u.address}/audio/transcriptions")
+            .with_header("Content-Type", "multipart/form-data; boundary=$BOUNDARY")?
+            .with_header("Accept", "text/event-stream, application/json")?
+            .with_bytes_body(u.form(wav))
+    } catch { _ => fail .Unreachable }
+}
+
+/// The text of an answer that came all at once.
+priv fn Uploads.whole_answer(u: Uploads, text: str) -> str fails { std.json.Bad } { if u.chat { chat_answer(text)? } else { std.json.Cursor.new(text).field("text")?.as_str()? } }
+
+priv fn Uploads.send(u: Uploads, wav: Vec<u8>) -> str needs { http.Client } fails { WritingError } {
+    let answer = u.asked(u.request(wav)?, UPLOAD_MS)?
     if !answer.is_ok() { fail .Status(answer.status) }
     try {
         let text = answer.text()?
-        if u.chat { chat_answer(text)? } else if (answer.header("Content-Type") ?? "").contains("text/event-stream") { streamed_answer(text)? } else { std.json.Cursor.new(text).field("text")?.as_str()? }
+        if !u.chat && (answer.header("Content-Type") ?? "").contains("text/event-stream") { streamed_answer(text)? } else { u.whole_answer(text)? }
     } catch { _ => fail .BadResponse }
 }
 
@@ -149,19 +215,25 @@ priv fn streamed_answer(body: str) -> str fails { std.json.Bad } {
         let data = line[5..line.len()].trim()
         if data.is_empty() { continue }
         if data == "[DONE]" { break }
-        let event = std.json.Cursor.new(data)
-        let kind = event.str_or("type", "")?
-        if kind == "error" || event.opt_field("error")? is .Some(_) { fail std.json.Bad { at: 0, field: .Some("error"), expected: "text", found: .Open } }
-        if kind == "transcript.text.delta" { out.push(event.str_or("delta", "")?) }
-        if kind == "transcript.text.done" { if event.opt_str("text")? is .Some(text) { return text } }
-        if !kind.is_empty() { continue }
-        if event.opt_str("text")? is .Some(part) {
-            let apart = out.is_empty() || part.is_empty() || trimmed(out).len() < out.len() || trimmed(part).len() < part.len()
-            if !apart { out.push(" ") }
-            out.push(part)
-        }
+        if add_heard(mut out, data)? { break }
     }
     out
+}
+
+/// Adds what the event `data` brings to `out`; true when that is the whole text.
+priv fn add_heard(mut out: str, data: str) -> bool fails { std.json.Bad } {
+    let event = std.json.Cursor.new(data)
+    let kind = event.str_or("type", "")?
+    if kind == "error" || event.opt_field("error")? is .Some(_) { fail std.json.Bad { at: 0, field: .Some("error"), expected: "text", found: .Open } }
+    if kind == "transcript.text.delta" { out.push(event.str_or("delta", "")?) }
+    if kind == "transcript.text.done" { if event.opt_str("text")? is .Some(text) { out = text; return true } }
+    if !kind.is_empty() { return false }
+    if event.opt_str("text")? is .Some(part) {
+        let apart = out.is_empty() || part.is_empty() || trimmed(out).len() < out.len() || trimmed(part).len() < part.len()
+        if !apart { out.push(" ") }
+        out.push(part)
+    }
+    false
 }
 
 /// Subtitle credits that such models say at the end of silence.

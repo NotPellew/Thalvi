@@ -113,10 +113,8 @@ priv fn with_defaults(root: std.json.Value, what: str) -> std.json.Value {
 
 priv const CHANGED_OUTSIDE: str = "The settings changed outside this window and were read again. Make the change again."
 
-/// Changes the file: all of `edits` or, when Thalvi would refuse the result, none, with the reason.
-pub fn Store.apply(mut s: Store, edits: Vec<Edit>) needs { std.sys.Fs, Secrets } fails { Refused } {
-    if s.reload() { fail Refused { reason: CHANGED_OUTSIDE } }
-    if !s.problem.is_empty() { fail Refused { reason: s.problem.clone() } }
+/// What the file would hold after `edits`, and what Blood's own choices would be, or why Thalvi would refuse that.
+pub fn Store.judged(s: Store, edits: Vec<Edit>) -> (std.json.Value, std.json.Value) fails { Refused } {
     let root = with_tiny(s.root, s.own)
     for e in edits {
         for i in s.ignored {
@@ -134,6 +132,14 @@ pub fn Store.apply(mut s: Store, edits: Vec<Edit>) needs { std.sys.Fs, Secrets }
         for i in s.ignored { if i.key == found.key { known = true } }
         if !known { fail Refused { reason: found.reason.clone() } }
     }
+    (root, own)
+}
+
+/// Changes the file: all of `edits` or, when Thalvi would refuse the result, none, with the reason.
+pub fn Store.apply(mut s: Store, edits: Vec<Edit>) needs { std.sys.Fs, Secrets } fails { Refused } {
+    if s.reload() { fail Refused { reason: CHANGED_OUTSIDE } }
+    if !s.problem.is_empty() { fail Refused { reason: s.problem.clone() } }
+    let (root, own) = s.judged(edits)?
     if root.encode() == s.root.encode() { return s.keep_own(own)? }
     let (kept, undo) = stored_keys(root, s.root)?
     root = move kept

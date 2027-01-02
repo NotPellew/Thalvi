@@ -646,6 +646,7 @@ pub fn report_from_text(text: str) -> FolderReport {
 /// Runs in the detached worker process and leaves the report for the window.
 pub fn sync_worker(desktop_path: str, local_path: str, folder: str, status_path: str) -> u8 needs { std.sys.Fs } {
     let report = sync_folder_guarded(local_path, folder, desktop_path)
+    if status_path.is_empty() { return 0 }
     let text = report_json(report)
     try { std.sys.Fs.write_atomic(status_path, std.bytes.of_str(text))? } catch { _ => return 1 }
     0

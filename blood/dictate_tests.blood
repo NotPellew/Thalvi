@@ -76,3 +76,145 @@ test "a dictation waits for every phrase the server still writes, and no longer"
         assert at == took
     }
 }
+
+test "without a settings file the defaults count, and one that cannot be read is told" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/c")?
+        let file = SettingsFile { path: "/c/desktop.json", data: "/d", clips: "/p" }
+        assert file.read()? == "{}"
+        std.sys.Fs.write("/c/desktop.json", [255u8])?
+        assert try { file.read()? } catch { std.Malformed { .. } => "told", _ => "other" } == "told"
+    }
+}
+
+/// A speech model that hears nothing. It has the last words of a dictation only once `answers`.
+priv fn hear_nothing(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>, answers: std.sync.Atomic<bool>, over: std.sync.Atomic<bool>) needs { std.sys.Clock } {
+    let (session, owed): (u64, u64) = (0, 0)
+    while !over.load(.Acquire) {
+        if owed > 0 && answers.load(.Acquire) { owed -= 1; let _ = heard.try_send(Heard { id: session, news: .Ended { frames: 0, events: [] } }) }
+        match orders.recv_timeout(5_000_000) {
+            .Ok(.Begin { id, .. }) => { session = id; owed = 0; let _ = heard.try_send(Heard { id, news: .Ready(std.sys.Clock.now()) }) }
+            .Ok(.Audio { .. }) => { let _ = heard.try_send(Heard { id: session, news: .Heard { frames: 1, events: [] } }) }
+            .Ok(.End) => owed += 1
+            _ => ()
+        }
+    }
+}
+
+/// The reply to `request` from the loop that runs beside this.
+priv fn told_of(request: Request) -> str needs { Control, std.sys.Clock } {
+    let reception = Reception {}
+    if reception.take(1, request) is .Some(reply) { return reply.clone() }
+    loop {
+        for (_, reply) in reception.look() { return reply.clone() }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+}
+
+/// Waits up to ten seconds until `is` holds.
+priv fn comes(is: |Doings| -> bool) -> bool needs { Control, std.sys.Clock } {
+    let until = std.sys.Clock.now() + 10_000_000_000
+    while std.sys.Clock.now() < until {
+        if is(Control.doings()) { return true }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    false
+}
+
+/// What another program is told when it cancels while the last words are awaited, and when it presses keys then.
+priv fn disturb(answers: std.sync.Atomic<bool>) -> Vec<str> needs { Control, std.sys.Clock } {
+    let told: Vec<str> = []
+    let key = Request.Key { row: 0, down: true }
+    if comes({ d => !d.facts.keys.is_empty() }) {
+        for request in [key.clone(), key.clone(), .Cancel, key.clone(), key.clone(), .Hold { action: .Dictate, down: true }, key.clone()] { told.push(told_of(request)) }
+        answers.store(true, .Release)
+        told.push("over: ${comes({ d => !is_busy(d.phase) })}")
+        // This comes after the presses before it.
+        told.push(told_of(.PasteLast))
+    }
+    let d = Control.doings()
+    told.push("${d.begun} begun, ${d.drops} dropped")
+    Control.want(.Quit)
+    told
+}
+
+test "while the last words are awaited, a cancel drops them and a refused press starts nothing" {
+    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, KeySys, OverlaySys, TraySys, SystemCues, CueSys.Live, TinyEars.Test(true), AppSys, LiveSys, TapeSys, ScreenSys, StartSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("blood-loop")?
+        defer std.r#test.TempDir.close(move dir)?
+        let file = SettingsFile { path: std.path.join(dir.path(), "desktop.json"), data: dir.path(), clips: std.path.join(dir.path(), "clips") }
+        std.sys.Fs.write(file.path, std.bytes.of_str(r#"{"wake": {"enabled": false}, "overlay": {"show": false}, "learn": {"enabled": false}, "keys": [{"action": "dictate", "mode": "toggle", "key": "Ctrl+Alt+F11"}],
+            "cues": {"wake": false, "provisional": false, "cancelled": false, "accepted": false, "error": false}}"#))?
+        let chat = LocalChat.new(file.data)
+        defer LocalChat.release(move chat)
+        let speech = LocalSpeech.new()
+        defer LocalSpeech.release(move speech)
+        let updates = Updates.new(dir.path(), file.data)
+        defer Updates.release(move updates)
+        let wanted: std.sync.Channel<WakeSettings> = std.sync.Channel.new(0)
+        defer std.sync.Channel.release(move wanted)
+        let news: std.sync.Channel<Supply> = std.sync.Channel.new(0)
+        defer std.sync.Channel.release(move news)
+        let unlocked: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move unlocked)
+        let downloads: std.sync.Channel<Errand> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move downloads)
+        let answers: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+        defer { let _ = std.sync.Atomic.into_inner(move answers) }
+        let over: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+        defer { let _ = std.sync.Atomic.into_inner(move over) }
+        let orders = speech.orders
+        let heard = speech.heard
+        let silence = audio.WavClip { samples: Vec.filled(1_920_000, 0.0f32), sample_rate: 16_000, source_channels: 1, bits_per_sample: 16 }
+        let told: Vec<str> = []
+        scope {
+            let model = fork { hear_nothing(orders, heard, answers, over) }
+            defer { over.store(true, .Release); std.tasks.Task.join_ok(move model) }
+            let other = fork { disturb(answers) }
+            let ran = try { listen(file, .Some(silence), speech, chat, updates, false, wanted, news, unlocked, downloads)?; true } catch { _ => false }
+            told = std.tasks.Task.join(move other)?
+            assert ran
+        }
+        let busy = missed("A capture is already running.", "transcribing")
+        std.test.assert_eq("the replies", told, [
+            took("capturing"), took("transcribing"), took("keyboard"), took("capturing"), took("transcribing"), busy.clone(), busy
+            "over: true", missed("No dictation to paste yet", "failed"), "2 begun, 1 dropped",
+        ])
+    }
+}
+
+/// What is left of a dictation after the wake word that the server at `port` writes, with so many seconds before a "submit".
+priv fn dictated_to(live: bool, submit: str, port: u16, move source: Source, data: str, speech: LocalSpeech, chat: LocalChat) -> str
+    needs { MicSys, DesktopSys, Fields, Pasting, ScreenSys, KeySys, OverlaySys, TraySys, Control, CueSys, Recording, LiveSys, AppSys, Network, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { NoServer, std.json.Bad, WritingRefused, SpeechError, MicError, MicStalled, ScreenLocked, Abandoned, std.sys.IoError } {
+    defer Source.close(move source)
+    let entry = "{\"kind\": \"${if live { "realtime" } else { "open_ai" }}\", \"active\": true, \"address\": \"${if live { "ws" } else { "http" }}://127.0.0.1:$port/v1\", \"model\": \"m\"}"
+    let settings = Settings.parse("{\"stt\": {\"entries\": [$entry]}, \"cues\": {\"wake\": false, \"cancelled\": false, \"accepted\": false, \"error\": false}, \"ending_pause\": {\"submit\": $submit}}", data)?
+    let file = SettingsFile { path: std.path.join(data, "desktop.json"), data: data.clone(), clips: data.clone() }
+    let keys = Keys.open([])
+    defer Keys.close(move keys)
+    let packet: Vec<f32> = Vec.filled(MAX_PACKET, 0.0f32)
+    let (learning, last, overlay, transcript) = (Learning {}, "", Overlay.new(), Transcript {})
+    let pasted: Option<u64> = .None
+    let capture = Capture.start(.None, "file", "", 16_000)
+    defer Capture.save(move capture)
+    let start = Start { window: DesktopSys.window_front(), name: "", title: "", key: .None, pasted: .None }
+    let _ = take(settings, file, speech, chat, start, keys, mut capture, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)?
+    "${transcript.text()}$last"
+}
+
+test "a cancel drops the words, but a screen lock before it keeps them" {
+    for locked in [false, true] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.os.Libc, OverlaySys, TraySys, SystemCues, CueSys.Live, LiveSys, Control.Live, Recording.Off } {
+            let settings = Settings.parse(r#"{"cues": {"cancelled": false}}"#, "/d")?
+            let capture = Capture.start(.None, "file", "", 16_000)
+            let (last, overlay, transcript) = ("before", Overlay.new(), Transcript.of("Hello Anna. Submit."))
+            overlay.show(.Finishing, transcript)
+            let start = Start { window: 0, name: "", title: "", key: .None, pasted: .None }
+            stopped(locked, settings, start, mut transcript, mut last, mut capture, mut overlay)?
+            Capture.save(move capture)
+            std.test.assert_eq("the last dictation", last, if locked { "Hello Anna." } else { "before" })
+            assert Control.doings().drops == (if locked { 0u64 } else { 1 }) && !is_busy(Control.doings().phase)
+            assert overlay.later is .Some(.Failed(_)) == locked
+        }
+    }
+}

@@ -97,16 +97,19 @@ static int32_t start(const char *const *arguments, bool unseen) {
 }
 
 // Starts the settings window, which is next to this program, or in `settings` where both are built.
-int32_t thalvi_app_settings(void) {
+// It opens at `page` unless that is empty.
+int32_t thalvi_app_settings(const char *page, size_t size) {
     static const char *const PLACES[] = {"thalvi-settings", "settings/thalvi-settings"};
-    char path[PATH_MAX + 32];
+    char path[PATH_MAX + 32], name_of_page[64];
     ssize_t length = readlink("/proc/self/exe", path, PATH_MAX);
-    if (length <= 0) return 1;
+    if (length <= 0 || size >= sizeof name_of_page) return 1;
     path[length] = 0;
+    memcpy(name_of_page, page, size);
+    name_of_page[size] = 0;
     char *name = strrchr(path, '/') + 1;
     for (size_t i = 0; i < sizeof PLACES / sizeof *PLACES; i++) {
         strcpy(name, PLACES[i]);
-        if (access(path, X_OK) == 0) return start((const char *[]){path, nullptr}, false);
+        if (access(path, X_OK) == 0) return start((const char *[]){path, size > 0 ? "--page" : nullptr, name_of_page, nullptr}, false);
     }
     return 1;
 }

@@ -1,0 +1,25 @@
+namespace thalvi
+
+test "the error report says what failed and where, without keys" {
+    let settings = r#"{"stt": {"phrases": [], "entries": [{"kind": "realtime", "id": "a", "name": "Den", "active": true, "address": "wss://den:8013/v1", "model": "m", "api_key": "sk-secret"}]}, "sttt": {"api_key": "sk-other"}, "start_at_login": true}"#
+    let recognizer = Recognizer.from_settings(settings)?.described("Den")
+    let strange = strange_settings(settings)
+    let at = std.time.parse_rfc3339("2027-01-02T03:04:05Z")?
+    let system = if std.os.target() is .Windows { "windows" } else { "linux" }
+    let cases: Vec<(Option<Trouble>, str, str)> = [
+        (.Some(Trouble { said: "The speech server failed.", cause: "connection refused" }), "GNOME", "Error: The speech server failed.\n\nTechnical cause:\n- connection refused\n\nTime: 2027-01-02 03:04:05 UTC\nThalvi in Blood: $VERSION\nSystem: $system, GNOME\n")
+        (.Some(Trouble { said: "No speech was heard." }), "", "Error: No speech was heard.\n\nTime: 2027-01-02 03:04:05 UTC\nThalvi in Blood: $VERSION\nSystem: $system\n")
+        (.None, "", "Time: 2027-01-02 03:04:05 UTC\nThalvi in Blood: $VERSION\nSystem: $system\n")
+    ]
+    for (trouble, desktop, head) in cases {
+        let text = error_report(trouble, at, desktop, recognizer, "", strange)
+        std.test.assert_eq("the report", text, "$head\nSettings:\n- Speech recognition: the speech server \"Den\" at wss://den:8013/v1\n- Microphone: system default\n- Not a Thalvi setting: \"sttt\"\n")
+    }
+}
+
+test "a speech server's address stays out of the reason why it failed" {
+    let address = "ws://someone:SECRET@den/v1"
+    for err in [http.WsConnError.Protocol(.BadUrl { url: address.clone() }), .Transport(.BadUrl { url: address.clone() }), .Transport(.Insecure { url: address.clone() })] {
+        std.test.assert_eq("the reason", broken(err).reason, "the speech server connection failed: its address cannot be used")
+    }
+}

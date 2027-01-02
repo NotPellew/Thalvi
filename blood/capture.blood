@@ -24,6 +24,8 @@ pub struct Capture {
     priv connected: bool = false
     /// Whether the model on this computer has to be loaded again, because its memory was freed.
     pub reloads: bool = false
+    /// Whether the speech server cut a text short.
+    pub cut: bool = false
     /// Whether an ending waits, and whether its quiet goes on.
     priv armed: bool = false
     priv counting: bool = false
@@ -112,6 +114,7 @@ priv fn Capture.connection(mut c: Capture, outcome: str) needs { Recording, std.
 
 /// Takes in what the recognizer brought since the last call.
 pub fn Capture.read(mut c: Capture, mut t: Transcript) needs { Recording, std.sys.Clock } {
+    c.cut = c.cut || t.cut
     if t.had_partial && !c.answered {
         c.answered = true
         c.lag(.PartialLag, c.first)
@@ -127,6 +130,13 @@ pub fn Capture.read(mut c: Capture, mut t: Transcript) needs { Recording, std.sy
 
 /// The same for words that no final text is awaited for, because the dictation is over.
 pub fn Capture.read_rest(c: Capture, t: Transcript) needs { Recording } { if !t.partial.trim().is_empty() { c.say("heard: ${t.partial}") } }
+
+/// `note` with what the user should know when the server cut a text short.
+pub fn Capture.noted(c: Capture, note: str) -> str {
+    if !c.cut { return note.clone() }
+    let ended = note.ends_with(".") || note.ends_with("!") || note.ends_with("?")
+    "$note${if ended { "" } else { "." }} Cut short: the recognizer repeated itself."
+}
 
 priv fn Capture.lag(c: Capture, event: Event, since: Option<u64>) needs { Recording, std.sys.Clock } {
     if since is .Some(at) { metric(event, "ok", .Some(std.sys.Clock.now() - at), []) }

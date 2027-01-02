@@ -222,7 +222,8 @@ priv fn Paint.halos(mut p: Paint) -> [svg.Canvas; 2] {
     [move over_text, svg.Canvas { width: glow.width, height, pixels: alone }]
 }
 
-pub fn draw_module(mut p: Paint, fonts: Fonts, view: View, words: Laid, panel: Panel) {
+/// Returns where the cancel button is, if there is one.
+pub fn draw_module(mut p: Paint, fonts: Fonts, view: View, words: Laid, panel: Panel) -> Option<Area> {
     p.lay(panel.still, 1.0)
     if panel.look is .Holo { p.sheen(view.seconds) }
     let tone = view.stage.tone()
@@ -230,7 +231,7 @@ pub fn draw_module(mut p: Paint, fonts: Fonts, view: View, words: Laid, panel: P
     if view.stage is .Done(_) {
         p.confirmation(fonts, view.stage.label(), ink)
         p.strip(view, tone, ink, panel.look)
-        return
+        return .None
     }
     let has_line = view.has_words || view.stage is .Failed(_)
     let wave_top = SLOT.y + (if has_line { WAVE_OVER_TEXT } else { WAVE_ALONE })
@@ -258,6 +259,29 @@ pub fn draw_module(mut p: Paint, fonts: Fonts, view: View, words: Laid, panel: P
         if view.stage is .Failed(why) { p.notice(fonts, why) } else { p.ticker(fonts, view, words) }
     }
     p.strip(view, tone, ink, panel.look)
+    if !view.cancellable { return .None }
+    p.button(fonts, panel.look)
+    .Some(BUTTON)
+}
+
+priv const BUTTON: Area = Area { x: SLOT.x + SLOT.w - 24.0, y: SLOT.y + 6.0, w: 18.0, h: 18.0 }
+priv const BUTTON_RADIUS: f64 = 2.0
+priv const BUTTON_SIGN: Face = Face { typeface: .Words, size: 14.0, line: 18.0 }
+
+priv fn Paint.button(mut p: Paint, fonts: Fonts, look: Look) {
+    if look is .Holo {
+        let quiet = rgb(0x8FB3C4)
+        p.box(BUTTON, BUTTON_RADIUS, rgb(0), 0.4)
+        p.border(BUTTON, BUTTON_RADIUS, svg.Rgba8 { a: 102, ..quiet })
+        p.cancel_sign(fonts, BUTTON_SIGN, BUTTON, quiet)
+        return
+    }
+    round_box(mut p.path, BUTTON, BUTTON_RADIUS)
+    p.fill_light(pt(0.0, BUTTON.y), pt(0.0, BUTTON.y + BUTTON.h), [
+        Stop { at: 0.0, color: rgb(0x5C5C60), opacity: 1.0 }, Stop { at: 1.0, color: rgb(0x3A3A3D), opacity: 1.0 }
+    ])
+    p.border(BUTTON, BUTTON_RADIUS, rgb(0x6E6E72))
+    p.cancel_sign(fonts, BUTTON_SIGN, BUTTON, rgb(0xE1E4E7))
 }
 
 /// Holo's sheen, which crosses the panel every few seconds.

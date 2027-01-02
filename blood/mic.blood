@@ -19,15 +19,32 @@ pub fn MicError.kind(e: MicError, chosen: bool) -> str {
     "open_failed"
 }
 
-pub extern service MicSys {
-    /// The microphone called `name`, or the default one for an empty name.
+/// As the system does it. Tests stand in for `MicSys` instead.
+pub extern service SystemMic {
     fn open(name: [u8], mut handle: u64, mut rate: u32) -> i32 = "thalvi_mic_open"
     fn read(handle: u64, mut out: [f32], timeout_ms: u32, mut got: u64) -> i32 = "thalvi_mic_read"
-    /// How often audio was lost since the last call.
     fn mic_gaps(handle: u64) -> u32 = "thalvi_mic_gaps"
-    /// Writes the name of the open device and returns its length: 0 when only the system knows it.
     fn mic_name(handle: u64, mut out: [u8]) -> u64 = "thalvi_mic_name"
     fn close(handle: u64) = "thalvi_mic_close"
+}
+
+pub layer MicSys.Live: MicSys needs { SystemMic } {
+    fn open(name: [u8], mut handle: u64, mut rate: u32) -> i32 { SystemMic.open(name, mut handle, mut rate) }
+    fn read(handle: u64, mut out: [f32], timeout_ms: u32, mut got: u64) -> i32 { SystemMic.read(handle, mut out, timeout_ms, mut got) }
+    fn mic_gaps(handle: u64) -> u32 { SystemMic.mic_gaps(handle) }
+    fn mic_name(handle: u64, mut out: [u8]) -> u64 { SystemMic.mic_name(handle, mut out) }
+    fn close(handle: u64) { SystemMic.close(handle) }
+}
+
+pub service MicSys {
+    /// The microphone called `name`, or the default one for an empty name.
+    fn open(name: [u8], mut handle: u64, mut rate: u32) -> i32;
+    fn read(handle: u64, mut out: [f32], timeout_ms: u32, mut got: u64) -> i32;
+    /// How often audio was lost since the last call.
+    fn mic_gaps(handle: u64) -> u32;
+    /// Writes the name of the open device and returns its length: 0 when only the system knows it.
+    fn mic_name(handle: u64, mut out: [u8]) -> u64;
+    fn close(handle: u64);
 }
 
 /// An open microphone delivering mono samples at `rate` Hz. It must be closed exactly once.

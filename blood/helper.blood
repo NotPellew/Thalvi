@@ -44,7 +44,7 @@ priv fn files_named(kind: str, name: str) -> Option<Vec<ModelFile>> {
 
 /// Whisper Turbo is not among them: it does not run in Blood yet.
 priv fn speech_named(name: str) -> Option<SpeechModel> {
-    for model in [SpeechModel.TinyAsr, .Nemotron, .Unified, .Parakeet] { if model.key() == name { return .Some(model) } }
+    for model in [SpeechModel.TinyAsr, .Nemotron, .Unified, .Parakeet] { if model.key() == name { return .Some(model.clone()) } }
     .None
 }
 

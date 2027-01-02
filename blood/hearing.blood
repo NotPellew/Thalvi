@@ -6,17 +6,33 @@ priv const SERVER_SILENCE: u64 = 19_200
 
 pub enum Recognizer {
     Server(Server)
+    /// A server that takes a dictation only as a whole.
+    Upload(Uploads)
     Local(LocalSettings)
 }
 
 /// The active recognizer in Thalvi's settings.
 pub fn Recognizer.from_settings(json: str) -> Recognizer fails { std.json.Bad, NoServer } {
+    if std.json.Cursor.new(json).opt_field("stt")? is .Some(stt) && stt.opt_field("entries")? is .Some(entries) {
+        let active: u64 = 0
+        let rest = entries
+        while rest.next_elem()? is .Some(entry) { if entry.bool_or("active", false)? { active += 1 } }
+        if active != 1 { fail NoServer { reason: "Exactly one live speech server must be active: a realtime recognizer or this computer." } }
+    }
     let local: Option<LocalSettings> = try { LocalSettings.from_settings(json)? } catch {
         // A model that does not run in Blood.
-        SpeechError { .. } => fail NoServer {}
+        SpeechError { reason } => fail NoServer { reason }
         _ => ?
     }
-    if local is .Some(l) { .Local(l.clone()) } else { .Server(Server.from_settings(json)?) }
+    if local is .Some(l) { return .Local(l.clone()) }
+    if active_kind(json)? == "open_ai" { return .Upload(try { Uploads.from_settings(json)? } catch { TranscriptFailed { reason } => fail NoServer { reason }, _ => ? }) }
+    .Server(Server.from_settings(json)?)
+}
+
+priv fn active_kind(json: str) -> str fails { std.json.Bad } {
+    let rest = std.json.Cursor.new(json).field("stt")?.field("entries")?
+    while rest.next_elem()? is .Some(entry) { if entry.bool_or("active", false)? { return entry.str_or("kind", "")? } }
+    ""
 }
 
 /// What the settings call the active recognizer. A fresh install has none in them.
@@ -28,14 +44,87 @@ pub fn recognizer_name(json: str) -> str fails { std.json.Bad } {
     "On this computer"
 }
 
+pub fn Recognizer.kind(r: Recognizer) -> str { match r { .Server(_) => "realtime", .Upload(_) => "open_ai", .Local(_) => "on_device" } }
+
 /// The settings of the model on this computer, when that is chosen.
 pub fn Recognizer.local(r: Recognizer) -> Option<LocalSettings> { if r is .Local(l) { .Some(l.clone()) } else { .None } }
 
 /// What to tell the user when it fails for `reason`. What goes wrong on this computer is theirs to mend, so that is said.
 pub fn Recognizer.failure(r: Recognizer, reason: str) -> str {
-    if !(r is .Local(_)) || reason.is_empty() { return "The speech server failed." }
-    "${std.text.upper(reason[0..1])}${reason[1..]}."
+    match r {
+        .Server(_) => "The speech server failed."
+        // These reasons are whole sentences.
+        .Upload(_) => reason.clone()
+        .Local(_) => if reason.is_empty() { "The speech model failed." } else { "${std.text.upper(reason[0..1])}${reason[1..]}." }
+    }
 }
+
+/// A dictation that is kept until its end.
+pub struct Clip {
+    pub pcm: Vec<i16> = []
+    priv voice: Voice
+    /// How many samples the voice detector had.
+    priv judged: u64 = 0
+    /// What it has next.
+    priv ears: Vec<i16> = []
+    /// Stretches of 80 ms with a voice in them, and the samples since the last one.
+    priv voiced: u64 = 0
+    priv silent: u64 = 0
+    /// Samples to come in which a voice does not count: the wake word can still end in them.
+    priv called: u64 = 0
+    /// What `voiced` was when its words came.
+    priv written: u64 = 0
+}
+
+priv const CLIP_STRETCH: u64 = 1_280
+/// So many make a dictation worth sending: from silence, such servers invent text.
+priv const VOICED_STRETCHES: u64 = 3
+/// How much silence before the first voice is kept, 2 s.
+priv const CLIP_LEAD: u64 = 32_000
+
+/// What is left of the wake word once it was recognized, at most.
+priv const CALL_TAIL: u64 = 7_680
+
+/// The wake word was just heard.
+pub fn Clip.follow_call(mut c: Clip) { c.called = CALL_TAIL }
+
+/// Keeps 16 kHz samples for the server.
+pub fn Clip.keep(mut c: Clip, pcm: [i16]) { for s in pcm { c.pcm.push(s) } }
+
+/// Looks for a voice in samples that were kept.
+pub fn Clip.listen(mut c: Clip, pcm: [i16]) {
+    for s in pcm { c.ears.push(s) }
+    while c.ears.len() >= CLIP_STRETCH {
+        let speech = false
+        for i in 0..CLIP_STRETCH / VOICE_PART { if c.voice.hears(c.ears[i * VOICE_PART..(i + 1) * VOICE_PART]) { speech = true } }
+        c.ears = c.ears.view_of()[CLIP_STRETCH..c.ears.len()].to_vec()
+        c.judged += CLIP_STRETCH
+        if c.called > 0 { c.called -= std.num.min(CLIP_STRETCH, c.called); speech = false }
+        if speech { c.voiced += 1; c.silent = 0 } else { c.silent += CLIP_STRETCH }
+        if c.voiced == 0 && c.judged > CLIP_LEAD {
+            c.pcm = c.pcm.view_of()[CLIP_STRETCH..c.pcm.len()].to_vec()
+            c.judged -= CLIP_STRETCH
+        }
+    }
+}
+
+/// Lets samples that were kept pass as silent, as `Quiet.skip`.
+pub fn Clip.skip(mut c: Clip, count: u64) {
+    c.called -= std.num.min(count, c.called)
+    c.silent += count
+}
+
+/// Whether there is enough of a voice in it.
+pub fn Clip.spoke(c: Clip) -> bool { c.voiced >= VOICED_STRETCHES }
+
+/// The words of all of it are there.
+pub fn Clip.write(mut c: Clip) { c.written = c.voiced }
+
+/// Whether the user went on talking since.
+pub fn Clip.goes_on(c: Clip) -> bool { c.voiced >= c.written + VOICED_STRETCHES }
+
+/// How long it has been quiet.
+pub fn Clip.quiet_ms(c: Clip) -> u64 { c.silent / 16 }
 
 /// An open recognition, to be closed exactly once.
 pub linear struct Hearing {
@@ -45,6 +134,9 @@ pub linear struct Hearing {
     /// Otherwise the model's; it lies idle beside a server.
     priv here: LocalSession
     priv local: bool
+    /// The server that gets all of it at the end, if one does, and all of it so far.
+    pub uploads: Option<Uploads>
+    pub clip: Clip
 }
 
 /// Connects to the server and waits until it accepts, or begins with the model, which may still be loading.
@@ -52,14 +144,21 @@ pub fn Hearing.open(r: Recognizer, speech: LocalSpeech) -> Hearing from { speech
     match r {
         .Server(server) => {
             let session = Session.open(server)?
-            Hearing { remote: .Some(move session), here: LocalSession.idle(speech), local: false }
+            Hearing { remote: .Some(move session), here: LocalSession.idle(speech), local: false, uploads: .None, clip: Clip { voice: Voice.eager() } }
         }
-        .Local(settings) => Hearing { remote: .None, here: LocalSession.open(speech, settings), local: true }
+        .Upload(u) => Hearing { remote: .None, here: LocalSession.idle(speech), local: false, uploads: .Some(u.clone()), clip: Clip { voice: Voice.eager() } }
+        .Local(settings) => Hearing { remote: .None, here: LocalSession.open(speech, settings), local: true, uploads: .None, clip: Clip { voice: Voice.eager() } }
     }
 }
 
 /// The rate `send` takes audio at.
-pub fn Hearing.rate(h: Hearing) -> u32 { if h.local { LOCAL_RATE } else { SPEECH_RATE } }
+pub fn Hearing.rate(h: Hearing) -> u32 { if h.local { LOCAL_RATE } else if h.uploads is .Some(_) { SAMPLE_RATE } else { SPEECH_RATE } }
+
+/// Whether the words come only once all of it was sent.
+pub fn Hearing.keeps(h: Hearing) -> bool { h.uploads is .Some(_) }
+
+/// Whether something was said that has no words yet, because they come only at the end.
+pub fn Hearing.spoke(h: Hearing) -> bool { h.keeps() && h.clip.spoke() }
 
 priv fn Hearing.back(mut h: Hearing, move session: Session) needs { Network } {
     if std.mem.replace(mut h.remote, .Some(move session)) is .Some(old) { Session.close(move old) }
@@ -67,6 +166,7 @@ priv fn Hearing.back(mut h: Hearing, move session: Session) needs { Network } {
 
 /// Sends mono samples.
 pub fn Hearing.send(mut h: Hearing, pcm: [i16]) needs { Network } fails { SpeechError } {
+    if h.keeps() { h.clip.keep(pcm); return }
     if h.remote.take() is .Some(session) {
         let bad: Option<SpeechError> = try { session.send(pcm)?; .None } catch { e => .Some(e) }
         h.back(move session)
@@ -78,6 +178,7 @@ pub fn Hearing.send(mut h: Hearing, pcm: [i16]) needs { Network } fails { Speech
 
 /// Applies every event that arrives within `wait_ms` to `t`; returns whether there was one.
 pub fn Hearing.hear(mut h: Hearing, mut t: Transcript, wait_ms: u64) -> bool needs { Network } fails { SpeechError } {
+    if h.keeps() { return false }
     if h.remote.take() is .Some(session) {
         let any = false
         let bad: Option<SpeechError> = try { any = session.hear(mut t, wait_ms)?; .None } catch { e => .Some(e) }
@@ -107,7 +208,7 @@ pub fn Hearing.owes(h: Hearing, quiet_ms: u64, settles_ms: u64) -> bool needs { 
 pub fn Hearing.is_done(h: Hearing) -> Option<bool> { if h.local { .Some(h.here.is_done()) } else { .None } }
 
 pub fn Hearing.close(move h: Hearing) needs { Network } {
-    let Hearing { remote, here, local: _ } = move h
+    let Hearing { remote, here, .. } = move h
     LocalSession.close(move here)
     if move remote is .Some(session) { Session.close(move session) }
 }

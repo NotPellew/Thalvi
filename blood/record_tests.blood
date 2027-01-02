@@ -28,7 +28,7 @@ test "each switch records its own kind, as it stood when the dictation began" {
     for kinds in [RecordKinds {}, RecordKinds { metrics: true }, RecordKinds { text: true }, RecordKinds { audio: true }, ALL] {
         let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
         defer std.sync.Channel.release(move notes)
-        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, CueSys, Recording.Queued(notes.sink()) } {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, SystemCues, CueSys.Live, Recording.Queued(notes.sink()) } {
             Recording.choose(kinds)
             let key = KeyEvent { row: 0, action: .Dictate, mode: .Hold, down: true, at: std.sys.Clock.now(), exact: true }
             let capture = Capture.start(.Some(key), "microphone", "My server", 48_000)
@@ -72,7 +72,7 @@ test "each ending is told in the words and names of Thalvi" {
     ] {
         let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
         defer std.sync.Channel.release(move notes)
-        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, CueSys, Recording.Queued(notes.sink()) } {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, SystemCues, CueSys.Live, Recording.Queued(notes.sink()) } {
             Recording.choose(ALL)
             let key = KeyEvent { row: 0, action: .Dictate, mode: .Toggle, down: true, at: std.sys.Clock.now(), exact: true }
             let capture = Capture.start(if by_key { .Some(key) } else { .None }, "file", "", 16_000)
@@ -96,10 +96,24 @@ test "each ending is told in the words and names of Thalvi" {
     }
 }
 
+test "what the user is told says when the server cut the text short" {
+    provide { std.sys.Clock.Test, Recording.Off } {
+        for (event, pasted, failed) in [
+            (SpeechEvent.Final("One."), "Pasted", "It failed."),
+            (.CutFinal("One."), "Pasted. Cut short: the recognizer repeated itself.", "It failed. Cut short: the recognizer repeated itself."),
+        ] {
+            let capture = Capture.start(.None, "file", "", 16_000)
+            let heard = Transcript {}
+            for next in [event.clone(), .Final("Two.")] { heard.apply(next); capture.read(mut heard) }
+            assert capture.noted("Pasted") == pasted && capture.noted("It failed.") == failed
+        }
+    }
+}
+
 test "an ending that waits is told from its first words until it is taken or gone" {
     let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
     defer std.sync.Channel.release(move notes)
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, CueSys, Recording.Queued(notes.sink()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, SystemCues, CueSys.Live, Recording.Queued(notes.sink()) } {
         Recording.choose(RecordKinds { metrics: true })
         let capture = Capture.start(.None, "file", "", 16_000)
         capture.waits(.Nothing, true, true)
@@ -127,7 +141,7 @@ test "a line of metrics has the fields and units of Thalvi" {
 test "the log moves aside when it is full, and two older ones stay" {
     let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
     defer std.sync.Channel.release(move notes)
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, CueSys } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, SystemCues, CueSys.Live } {
         // Each fills a log to the last byte but one, so that nothing fits after it.
         for mark in ["a", "b", "c", "d"] { let _ = notes.try_send(.Metric(std.text.repeat(mark, 5_242_878))) }
         std.sync.Channel.close(notes)
@@ -141,7 +155,7 @@ test "the log moves aside when it is full, and two older ones stay" {
 test "what does not fit in the queue is dropped and counted, and nobody waits" {
     let notes: std.sync.Channel<Note> = std.sync.Channel.new(2)
     defer std.sync.Channel.release(move notes)
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, CueSys, Recording.Queued(notes.sink()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, SystemCues, CueSys.Live, Recording.Queued(notes.sink()) } {
         Recording.choose(RecordKinds { metrics: true })
         for _ in 0..5 { metric(.Numbers, "ok", .None, []) }
         assert Recording.dropped() == 3
@@ -154,7 +168,7 @@ test "what does not fit in the queue is dropped and counted, and nobody waits" {
 test "a sound is told once it is over, or cut short by the next" {
     let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
     defer std.sync.Channel.release(move notes)
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, CueSys } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, SystemCues, CueSys.Live } {
         let sound = Playing { cue: .Wake, at: std.sys.Clock.now() }
         std.sys.Clock.Test.advance(std.time.millis(300))
         let playing: i32 = 40
@@ -178,7 +192,7 @@ test "a sound is told once it is over, or cut short by the next" {
 test "near misses, refusals and a summary come from the wake word's scores" {
     let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
     defer std.sync.Channel.release(move notes)
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, CueSys, Recording.Queued(notes.sink()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, SystemCues, CueSys.Live, Recording.Queued(notes.sink()) } {
         Recording.choose(ALL)
         let stats = WakeStats {}
         let frame: Vec<i16> = Vec.filled(1_280, 2_000)
@@ -206,7 +220,7 @@ test "a watch of a pasted text is told with its end and counts, and without the 
     for (name, fields, expected) in cases {
         let notes: std.sync.Channel<Note> = std.sync.Channel.new(QUEUE)
         defer std.sync.Channel.release(move notes)
-        provide { FakeApps.Script(Shown { fields: fields.clone() }), std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, CueSys, Recording.Queued(notes.sink()) } {
+        provide { FakeApps.Script(Shown { fields: fields.clone() }), std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, SystemCues, CueSys.Live, Recording.Queued(notes.sink()) } {
             Recording.choose(RecordKinds { metrics: true })
             let l = pasted_cyber()
             FakeApps.show(.Waiting)

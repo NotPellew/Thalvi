@@ -148,13 +148,12 @@ test "outlines of the other kind of font are drawn by their programs" {
     for (name, program, expected) in cases { std.test.assert_eq(name, covered(program, points)?, expected) }
 }
 
-test "the look and the colours come from the settings, and unknown names count as the defaults" {
+test "the look and the colours come from the settings" {
     let cases: Vec<(str, Skin)> = [
         ("{}", Skin { look: .Plain, scheme: .System }),
         (r#"{"look": "neon", "color_scheme": "light"}"#, Skin { look: .Neon, scheme: .Light }),
         (r#"{"look": "holo", "color_scheme": "dark"}"#, Skin { look: .Holo, scheme: .Dark }),
         (r#"{"look": "gunmetal"}"#, Skin { look: .Gunmetal, scheme: .System }),
-        (r#"{"look": "Holo", "color_scheme": "blue"}"#, Skin {}),
     ]
     for (json, expected) in cases { std.test.assert_eq(json, Skin.from_settings(json)?, expected) }
 }
@@ -184,6 +183,34 @@ test "a new look shows while a dictation goes on" {
             draw_picture(mut o, Transcript {})
             std.test.assert_eq("$json: panel", color_at(o, 60, 0) != 0, panel)
             std.test.assert_eq("$json: card", color_at(o, 230, 100), card)
+        }
+    }
+}
+
+test "the cancel button shows only while there is something to cancel, and where the desktop takes clicks" {
+    provide { std.sys.Host } {
+        let o = Overlay.new()
+        o.paint = .Some(Paint.new(150)?)
+        let cases: Vec<(Stage, bool)> = [
+            (.Listening, true), (.Recording, true), (.Finishing, true), (.Working(.Writing), true), (.Pending("SUBMIT IN 2 s"), true)
+            (.Working(.Asking), false), (.Done("Pasted"), false), (.Failed("It broke."), false), (.Picking { rows: [], selected: 0 }, false)
+        ]
+        for look in ["plain", "neon", "holo", "gunmetal"] {
+            read_settings(mut o, "{\"look\": \"$look\"}")?
+            for (stage, cancellable) in cases {
+                o.stage = stage.clone()
+                o.clickable = false
+                std.test.assert_eq("$look ${stage.label()}: without clicks", draw_picture(mut o, Transcript {}) is .Some(_), false)
+                o.clickable = true
+                let button = draw_picture(mut o, Transcript {})
+                std.test.assert_eq("$look ${stage.label()}", button is .Some(_), cancellable)
+                let .Some(area) = button else { continue }
+                let place = area.pixels(1.5)
+                // It lies on the pill or the panel, whose corners it does not reach.
+                for (x, y) in [(place[0], place[1]), (place[0] + place[2] - 1, place[1] + place[3] - 1)] {
+                    std.test.assert_eq("$look ${stage.label()} at $x, $y", color_at(o, x.to_u64(), y.to_u64()) != 0, true)
+                }
+            }
         }
     }
 }

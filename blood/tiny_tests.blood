@@ -4,7 +4,7 @@ namespace thalvi
 /// For every second it finishes a word that names its own language and the second.
 priv struct Hearsay { language: str = "", heard: u64 = 0, told: u64 = 0 }
 
-priv layer TinyEars.Test(avx: bool): TinyEars {
+pub layer TinyEars.Test(avx: bool): TinyEars {
     let state: std.sync.Shared<std.sync.Mutex<Hearsay>> = std.sync.Shared.new_mutex(Hearsay {})
     fn fits() -> bool { avx }
     fn start(path: str) -> str { "" }
@@ -127,6 +127,32 @@ test "only Blood runs TinyASR in the entries chosen for it, whatever model Thalv
         assert chosen is .Some(c) && c.model == .TinyAsr
         // Another entry's choice changes nothing.
         assert with_tiny(file, ["e"]) == std.json.Value.parse(file)?.encode()
+    }
+}
+
+/// Settings with one recognizer, on this computer.
+priv fn here_with(model: str) -> str { "{\"stt\": {\"entries\": [{\"kind\": \"on_device\", \"id\": \"on-device\", \"active\": true, \"model\": \"$model\"}]}}" }
+
+test "a setting that cannot be used and a folder of the user's own go with the choice of TinyASR" {
+    // The settings, Blood's own file, the model in use, how many settings are ignored, and whether TinyASR is noted then.
+    let cases: Vec<(str, str, SpeechModel, u64, bool)> = [
+        ("{}", "", .TinyAsr, 0, true), (r#"{"look": "purple"}"#, "", .TinyAsr, 1, true), (r#"{"stt": null}"#, "", .TinyAsr, 0, true)
+        // Mistakes to correct: afterwards the user's own model counts again.
+        (here_with("nemotron"), "", .TinyAsr, 1, false), (r#"{"stt": 5}"#, "", .TinyAsr, 1, false), (r#"{"stt": {"entries": []}}"#, "", .TinyAsr, 1, false)
+        (r#"{"stt": {}, "stt": {}}"#, r#"{"tinyasr": ["on-device"]}"#, .TinyAsr, 1, true)
+        (here_with("/mine"), "", .Folder { path: "/mine" }, 0, false)
+        // Whatever the file names, even what Blood cannot run.
+        (here_with("/mine"), r#"{"tinyasr": ["on-device"]}"#, .TinyAsr, 0, true), (here_with("whisper_turbo"), r#"{"tinyasr": ["on-device"]}"#, .TinyAsr, 0, true),
+    ]
+    for (desktop, own, model, ignored, noted) in cases {
+        provide { std.sys.MemFs, Secrets.Test } {
+            std.sys.Fs.make_dir_all("/c")?
+            if !own.is_empty() { std.sys.Fs.write("/c/blood.json", std.bytes.of_str(own))? }
+            let read = SettingsFile { path: "/c/desktop.json", data: "/data", clips: "/clips" }.understand(desktop, "", [])?
+            if !(read.settings.recognizer.local() is .Some(l) && l.model == model) { std.test.assert_eq(desktop, "another recognizer", model.title()) }
+            std.test.assert_eq(desktop, "${read.ignored.len()}", "$ignored")
+            std.test.assert_eq(desktop, "${!read_choices("/c/blood.json").tinyasr.is_empty()}", "$noted")
+        }
     }
 }
 
