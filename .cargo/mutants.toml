@@ -1,4 +1,4 @@
-# Mutation testing examines only the high-risk state, delivery, hold-key and config-save files;
+# Mutation testing examines only the high-risk state, delivery, hold-key, config-save and server-reply files;
 # the nightly scan reports survivors and timeouts as test gaps. Add the missing test, or record one of
 # three exclusions below with a one-line reason: a proven equivalent, OS-only wiring, or a mutant
 # that makes a loop spin without yielding, so the tests that cover it can only hang (name one).
@@ -17,6 +17,10 @@ examine_globs = [
     "crates/thalvi-desktop/src/engine/conclude.rs",
     "crates/thalvi-desktop/src/engine/write.rs",
     "crates/thalvi-desktop/src/engine/streaming.rs",
+    "crates/thalvi-desktop/src/secondary/answer.rs",
+    "crates/thalvi-desktop/src/secondary/client.rs",
+    "crates/thalvi-desktop/src/secondary/events.rs",
+    "crates/thalvi-desktop/src/writing/reply.rs",
     "crates/thalvi-app/src/settings.rs",
     "crates/thalvi-app/src/runner.rs",
     "crates/thalvi-app/src/runner/apply.rs",
@@ -63,4 +67,12 @@ exclude_re = [
     "^crates/thalvi-desktop/src/engine/interrupt.rs:\\d+:\\d+: replace match guard !live.session.behind\\(\\) with true in Engine<R, W, C>::drain_interrupted$",
     # Equivalent: in the drain loop the release is always Tail or Behind and no ending can be pending, so publish shows the waiting state, never Capturing.partial; live.partial is read only there, by keep_released_partial (guarded by streaming) and on_final (which clears it), so on_partial on a buffering session changes nothing observable.
     "^crates/thalvi-desktop/src/engine/interrupt.rs:\\d+:55: replace match guard streaming with true in Engine<R, W, C>::drain_interrupted$",
+    # Spins: a reply that ended is never over, so its reader asks the ended stream for more again and again without yielding and a_transcriptions_upload_carries_its_options_and_each_kind_of_reply_is_read or an_answer_that_ends_without_done_or_a_final_newline_still_ends hangs.
+    "^crates/thalvi-desktop/src/secondary/answer.rs:\\d+:\\d+: replace Transcription::(finish with \\(\\)|over -> bool with false)$",
+    "^crates/thalvi-desktop/src/secondary/events.rs:\\d+:\\d+: replace Events::(finish with \\(\\)|over -> bool with false)$",
+    "^crates/thalvi-desktop/src/secondary/events.rs:\\d+:\\d+: replace \\|\\| with && in Events::over$",
+    "^crates/thalvi-desktop/src/writing/reply.rs:\\d+:\\d+: replace Pieces::finish with \\(\\)$",
+    # Spins: the same line or an empty piece is read again and again without yielding, and every_session_keeps_the_contract_the_engine_relies_on hangs.
+    "^crates/thalvi-desktop/src/secondary/answer.rs:\\d+:\\d+: replace Transcription::read -> Result<Option<&str>, SecondaryError> with Ok\\(Some\\(\"\"\\)\\)$",
+    "^crates/thalvi-desktop/src/secondary/events.rs:\\d+:26: replace \\+ with [-*] in Lines::take$",
 ]

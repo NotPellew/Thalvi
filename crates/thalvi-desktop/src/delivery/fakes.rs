@@ -1,4 +1,4 @@
-//! A host double that records every call and fails or panics the methods a test names.
+//! A host double that records every call and fails or panics the methods a test names, and a log that keeps warnings.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -313,4 +313,39 @@ impl Host for FakeHost {
     fn open_folder(&self, path: &Path) -> Result<(), HostError> {
         self.record("open_folder", format!("open_folder:{}", path.display()))
     }
+}
+
+/// A warn-level subscriber that keeps every event's message.
+pub struct WarnLog(pub Arc<Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for WarnLog {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() <= tracing::Level::WARN
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Message(String);
+        impl tracing::field::Visit for Message {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+        let mut message = Message(String::new());
+        event.record(&mut message);
+        locked(&self.0).push(message.0);
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
 }

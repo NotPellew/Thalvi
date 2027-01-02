@@ -230,3 +230,26 @@ fn append(transcript: &mut String, text: &str) -> Result<(), SecondaryError> {
     transcript.push_str(text);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::delivery::fakes::WarnLog;
+    use crate::sync::locked;
+
+    #[test]
+    fn a_stream_warns_once_of_length_stops_that_are_not_boolean() {
+        let warned = Arc::new(Mutex::new(Vec::new()));
+        tracing::subscriber::with_default(WarnLog(Arc::clone(&warned)), || {
+            let mut transcription = Transcription::default();
+            transcription.push(&b"data: {\"text\": \"Hi\", \"lengthStop\": \"yes\"}\n".repeat(3));
+            while transcription.read().expect("text").is_some() {}
+        });
+        assert_eq!(
+            *locked(&warned),
+            ["ignored a lengthStop field that was not a boolean"]
+        );
+    }
+}
