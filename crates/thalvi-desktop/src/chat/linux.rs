@@ -1,9 +1,37 @@
 //! Linux process setup for the local chat runtime.
 
-use crate::models::{Asset, ModelKind};
+use super::Line;
+use crate::models::{Asset, ModelKind, hex};
+use std::fs::DirBuilder;
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::PathBuf;
 use std::process::Command;
 
 pub(super) fn no_window(_command: &mut Command) {}
+
+/// A socket in a new folder that only this user can enter, so no other user can listen there
+/// first or connect. A server leaves its socket file behind, so every start needs a new folder.
+pub(super) fn line() -> io::Result<Line> {
+    let mut name = [0_u8; 8];
+    getrandom::fill(&mut name).map_err(io::Error::other)?;
+    let folder = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_dir())
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("thalvi-writing-{}", hex(&name)));
+    DirBuilder::new().mode(0o700).create(&folder)?;
+    let socket = folder.join("llama.sock");
+    Ok(Line {
+        listen: vec!["--host".into(), socket.clone().into()],
+        origin: "http://localhost".to_owned(),
+        client: reqwest::Client::builder()
+            .unix_socket(socket)
+            .build()
+            .map_err(io::Error::other)?,
+        folder: Some(folder),
+    })
+}
 
 pub(super) const CPU_ARCHIVE: Asset<'static> = archive!(
     "llama-b12255-bin-ubuntu-x64.tar.gz",

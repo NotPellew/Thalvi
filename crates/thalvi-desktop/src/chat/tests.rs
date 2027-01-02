@@ -37,10 +37,6 @@ fn chat(test: &str) -> (Chat, LaunchControl, PathBuf) {
     )
 }
 
-fn argv(control: &LaunchControl, index: usize) -> Vec<String> {
-    control.spawned(index).args
-}
-
 /// Starts the server for one use and says how it ended: the endpoint's key, or the error.
 async fn use_it(chat: &mut Chat) -> (Result<String, WritingError>, Vec<bool>) {
     let told = RefCell::new(Vec::new());
@@ -54,7 +50,7 @@ async fn use_it(chat: &mut Chat) -> (Result<String, WritingError>, Vec<bool>) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_server_listens_on_loopback_only_behind_a_fresh_key_with_thinking_off() {
+async fn the_server_listens_only_where_it_is_told_behind_a_fresh_key_with_thinking_off() {
     let (mut chat, control, dir) = chat("args");
     let first = use_it(&mut chat).await.0.expect("starts");
     let spawned = control.spawned(0);
@@ -65,7 +61,7 @@ async fn the_server_listens_on_loopback_only_behind_a_fresh_key_with_thinking_of
             "--host",
             "127.0.0.1",
             "--port",
-            &spawned.port.to_string(),
+            "40000",
             "--api-key",
             &first,
             "--reasoning-budget",
@@ -89,7 +85,6 @@ async fn the_server_listens_on_loopback_only_behind_a_fresh_key_with_thinking_of
             &model,
         ]
     );
-    assert!(!argv(&control, 0).iter().any(|arg| arg.contains("0.0.0.0")));
     assert_eq!(first.len(), 64, "256 bits of key");
 
     control.exit(0);
@@ -231,23 +226,70 @@ fn an_archive_is_accepted_with_exactly_one_server_and_nothing_outside_its_folder
 /// Stands in for the Vulkan `llama-server`: leaves a mark when run, then prints `listing`.
 #[cfg(unix)]
 fn vulkan_server(dir: &Path, listing: &str, exit: u8) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let folder = dir.join(Build::Vulkan.files().folder);
     std::fs::create_dir_all(&folder).expect("folder");
     let server = folder.join("llama-server");
-    // A child writes the script so concurrent test launches cannot inherit a writable fd.
     let script = format!("#!/bin/sh\ntouch \"$0.ran\"\ncat <<'EOF'\n{listing}\nEOF\nexit {exit}\n");
+    write_program(&server, &script);
+    server
+}
+
+#[cfg(unix)]
+fn write_program(path: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    // A child writes the script so concurrent test launches cannot inherit a writable fd.
     let status = Command::new("/bin/sh")
         .arg("-c")
         .arg(r#"set -C; printf '%s' "$1" > "$2""#)
         .arg("sh")
-        .arg(&script)
-        .arg(&server)
+        .arg(script)
+        .arg(path)
         .status()
         .expect("writer");
     assert!(status.success(), "writer: {status}");
-    std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).expect("mode");
-    server
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn every_server_listens_in_its_own_folder_that_no_other_user_can_enter() {
+    use std::os::unix::fs::PermissionsExt;
+    const SOCKET: &str = "THALVI_CHAT_TEST_SOCKET";
+    if let Some(socket) = std::env::var_os(SOCKET) {
+        let listener = tokio::net::UnixListener::bind(socket).expect("free address");
+        let answer = axum::Router::new().fallback(|| async { "the server" });
+        axum::serve(listener, answer).await.expect("serves");
+    }
+    let (dir, store) = installed("socket");
+    let server = dir.join("runtimes/test/llama/llama-server");
+    std::fs::remove_file(&server).expect("placeholder");
+    let script = format!(
+        "#!/bin/sh\nprintf %s \"$2\" > \"$0.host\"\n{SOCKET}=\"$2\" exec '{}' --exact \
+         chat::tests::every_server_listens_in_its_own_folder_that_no_other_user_can_enter\n",
+        std::env::current_exe().expect("test program").display()
+    );
+    write_program(&server, &script);
+    let mut chat = Chat::new(store, Build::Cpu, FILES, Box::new(Spawn));
+    let mut folders = Vec::new();
+    for _ in 0..2 {
+        let ready = chat.ready(|_| ()).await.expect("starts");
+        let url = format!("{}/models", ready.endpoint.url);
+        let answer = ready.client.get(url).send().await.expect("answers");
+        assert_eq!(answer.text().await.expect("text"), "the server");
+
+        let host = std::fs::read_to_string(dir.join("runtimes/test/llama/llama-server.host"));
+        let folder = PathBuf::from(host.expect("host"));
+        let folder = folder.parent().expect("a folder").to_owned();
+        let mode = std::fs::metadata(&folder).expect("folder").permissions();
+        assert_eq!(mode.mode() & 0o777, 0o700, "{}", folder.display());
+        assert!(!folders.contains(&folder), "an address is used once");
+        folders.push(folder);
+        assert!(chat.stop(&crate::metrics::Recorder::disabled().metrics()));
+    }
+    for folder in folders {
+        assert!(!folder.exists(), "{} was left behind", folder.display());
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[cfg(unix)]

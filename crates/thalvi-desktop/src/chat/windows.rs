@@ -1,11 +1,22 @@
 //! Starts the local chat runtime without a console window on Windows.
 
+use super::Line;
 use crate::models::{Asset, ModelKind};
+use std::io;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
 pub(super) fn no_window(command: &mut Command) {
     command.creation_flags(0x0800_0000);
+}
+
+/// A port that was free a moment ago.
+pub(super) fn line() -> io::Result<Line> {
+    Line::at_port(
+        std::net::TcpListener::bind(("127.0.0.1", 0))?
+            .local_addr()?
+            .port(),
+    )
 }
 
 pub(super) const CPU_ARCHIVE: Asset<'static> = archive!(
