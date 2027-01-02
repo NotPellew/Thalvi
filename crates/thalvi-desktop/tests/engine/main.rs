@@ -11,11 +11,11 @@ use serde_json::json;
 #[cfg(target_os = "linux")]
 use thalvi_desktop::audio::AudioError;
 use thalvi_desktop::audio::InputGate;
-use thalvi_desktop::capture::{CaptureRequest, CaptureRoute};
+use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::cues::Cue;
 use thalvi_desktop::engine::fakes::{
-    CueControl, CueLog, FakeCuePlayer, FakeFrames, FakeWake, FrameFeed, WakeControl,
+    CueControl, CueLog, FakeCuePlayer, FakeFrames, FakeWake, FrameFeed, WakeControl, accepted,
 };
 use thalvi_desktop::engine::{
     AudioHoldOutcome, CaptureError, CaptureOutcome, Captured, Engine, EngineHandle, EngineState,
@@ -361,8 +361,7 @@ impl Rig {
     }
 
     async fn finals(&self, text: &str) {
-        self.server
-            .emit(Ok(RecognizerEvent::Final(text.to_owned())));
+        self.server.emit(Ok(RecognizerEvent::Final(text.into())));
         settle().await;
     }
 
@@ -507,13 +506,6 @@ fn failed(error: CaptureError) -> CaptureOutcome {
         error,
         recoverable_text: None,
     }
-}
-
-fn accepted(route: CaptureRoute, text: &str) -> CaptureOutcome {
-    CaptureOutcome::Accepted(CaptureRequest {
-        route,
-        text: text.to_owned(),
-    })
 }
 
 /// Scripts for the commands that run without a spoken ending.

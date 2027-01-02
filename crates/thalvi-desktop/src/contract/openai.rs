@@ -126,11 +126,7 @@ impl Adapter for OpenAi {
         Opened {
             session,
             probe: Box::new(counters),
-            answer: vec![
-                partial("one"),
-                partial("one two"),
-                the_final("one two three"),
-            ],
+            answer: vec![partial("one two"), the_final("one two three")],
             preview: None,
             backend: Box::new((recognizer, EndsWithTest(task))),
         }

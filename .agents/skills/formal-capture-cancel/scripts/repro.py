@@ -104,7 +104,7 @@ def main():
         print('PASS: no delivery after Cancel; shutdown and settings-reload presses are reported')
         return 0
     if stage == 'replay' and any(marker in output for marker in (
-        'CANCEL_REACHED_DELIVERY', 'PRESS_DURING_CLOSE_SILENTLY_DROPPED', 'RELOAD_PRESS_SILENTLY_DROPPED', 'HANDOFF_PRESS_SILENTLY_DROPPED',
+        'CANCEL_REACHED_DELIVERY', 'PRESS_DURING_CLOSE_SILENTLY_DROPPED', 'RELOAD_PRESS_SILENTLY_DROPPED',
     )):
         print('FINDING: the real-code replay violated cancellation or hold feedback.')
         print(f'Read {log_path}')

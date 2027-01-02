@@ -93,7 +93,7 @@ impl SpeechStream for Stream {
     }
 
     fn end_input(&mut self) -> Result<Vec<RecognizerEvent>, RecognizerError> {
-        Ok(vec![RecognizerEvent::Final("Hello".to_owned())])
+        Ok(vec![RecognizerEvent::Final("Hello".into())])
     }
 }
 

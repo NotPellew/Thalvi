@@ -98,7 +98,7 @@ where
         dictation: &Dictation,
         route: Option<CaptureRoute>,
     ) -> Concluded {
-        let accepted = matches!(done, Done::Accepted(_));
+        let accepted = matches!(done, Done::Accepted(_) | Done::Submitted(_));
         let cancel = Arc::clone(&self.cancel_tx);
         let mut concluded = pin!(self.conclude(done, decided, live, dictation, route));
         tokio::select! {
@@ -129,7 +129,9 @@ where
         let streaming = !live.session.buffers_audio();
         if live.released().is_none() {
             match event.take() {
-                Some(Ok(RecognizerEvent::Final(text))) => self.keep_interrupted_final(live, &text),
+                Some(Ok(RecognizerEvent::Final(text))) => {
+                    self.keep_interrupted_final(live, text.text());
+                }
                 Some(Ok(RecognizerEvent::Partial(text))) if streaming => {
                     self.on_partial(live, text);
                 }
@@ -163,7 +165,7 @@ where
             };
             match next {
                 Ok(RecognizerEvent::Final(text)) => {
-                    self.keep_interrupted_final(live, &text);
+                    self.keep_interrupted_final(live, text.text());
                     if live.session.final_completes_input() {
                         break "final";
                     }

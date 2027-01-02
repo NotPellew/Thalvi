@@ -2538,7 +2538,7 @@ mod tests {
             waiting_for_quiet: false,
             pause_ms: 2500,
             copies: false,
-            final_confirmation: Some(thalvi_desktop::engine::SubmitPreview::default()),
+            final_confirmation: Some(thalvi_desktop::engine::SubmitPreview::new("final words")),
         });
         let state = rig.ask(&Request::State);
         assert_eq!(state["overlay"]["state"], "countdown");

@@ -633,7 +633,7 @@ impl Case {
                 };
                 let server = recognition.server.as_mut().unwrap();
                 server.ready();
-                server.emit(Ok(RecognizerEvent::Final(text)));
+                server.emit(Ok(RecognizerEvent::Final(text.into())));
             }
             Action::Fail => {
                 let mut recognition = self.rig.recognition.lock().unwrap();

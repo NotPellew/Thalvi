@@ -111,9 +111,7 @@ async fn a_lock_stops_a_dictation_and_tells_it_after_the_unlock_where_the_next_p
                 }
                 capturing(&mut script, "the capture never started").await;
                 if let Some(said) = said {
-                    script
-                        .server
-                        .emit(Ok(RecognizerEvent::Final(said.to_owned())));
+                    script.server.emit(Ok(RecognizerEvent::Final(said.into())));
                     status_until(&mut script.status, "the words were not heard", |status| {
                         match status {
                             Status::Capturing { committed, .. } => committed == said,
@@ -217,9 +215,9 @@ async fn a_lock_between_two_pieces_stops_the_paste_and_tells_how_it_ended_after_
                 script.wake.fire(WakeEvent::Capture);
                 script.send_frame(&[1_500; FRAME_SAMPLES]);
                 capturing(&mut script, "the capture never started").await;
-                script
-                    .server
-                    .emit(Ok(RecognizerEvent::Final(format!("{whole} {ending}"))));
+                script.server.emit(Ok(RecognizerEvent::Final(
+                    format!("{whole} {ending}").into(),
+                )));
                 if ending == "submit" {
                     status_until(&mut script.status, "nothing to confirm", |status| {
                         status.final_preview().is_some()
@@ -352,7 +350,7 @@ async fn a_lock_stops_a_running_command_and_refuses_the_next_until_the_unlock() 
             capturing(&mut script, "the command never listened").await;
             script
                 .server
-                .emit(Ok(RecognizerEvent::Final("play One on Spotify".to_owned())));
+                .emit(Ok(RecognizerEvent::Final("play One on Spotify".into())));
 
             screen(true);
             for _ in 0..200 {

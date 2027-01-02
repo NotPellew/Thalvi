@@ -355,7 +355,7 @@ async fn a_tap_during_delivery_is_not_refused_again_when_the_microphone_is_lost_
             .await;
             script
                 .server
-                .emit(Ok(RecognizerEvent::Final("Hello".to_owned())));
+                .emit(Ok(RecognizerEvent::Final("Hello".into())));
             status_until(
                 &mut script.status,
                 "the words were not heard",
@@ -525,7 +525,7 @@ async fn a_microphone_that_stops_while_listening_is_closed_and_reported_not_take
             .await;
             script
                 .server
-                .emit(Ok(RecognizerEvent::Final("so far".to_owned())));
+                .emit(Ok(RecognizerEvent::Final("so far".into())));
             script.fail_microphone(thalvi_desktop::audio::AudioError::DeviceLost);
             pump_until("the microphone failure during a capture did not show", || {
                 matches!(

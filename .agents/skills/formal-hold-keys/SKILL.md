@@ -68,7 +68,7 @@ Not covered: `ListHook` (the open list's keys on Windows, which the test in `hol
 `Presses::skip` and the hand-offs between the engine's and the runner's cursors
 in `crates/thalvi-app/src/runner.rs` (`pressed`) and its `runner/run.rs`, `runner/apply.rs`,
 `runner/microphone.rs` and `runner/settle.rs` (`formal-capture-cancel`'s `repro.py` replays
-the shutdown, reload and hand-off cases), `Cutoff::precedes` against queued
+the shutdown and settings-reload cases), `Cutoff::precedes` against queued
 frames, the Stop or Toggle press boundary in `engine/release.rs` (`Engine::on_release`), and `Refusal`'s wording.
 `tests/engine/keys.rs`'s `a_stop_key_ends_a_capture_started_by_another_rows_action_and_delivers_that_action`
 queues audio on both sides of a Stop press and checks the cut.

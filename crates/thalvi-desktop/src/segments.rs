@@ -147,7 +147,7 @@ impl<D: FrameDecoder> Segments<D> {
         self.looked_ahead = false;
         self.shown.clear();
         self.decoder.next_segment();
-        vec![RecognizerEvent::Final(text)]
+        vec![RecognizerEvent::Final(text.into())]
     }
 
     fn take(&mut self, frames: Vec<Vec<usize>>) {
@@ -286,7 +286,7 @@ impl<D: SnapshotDecoder> Revising<D> {
             self.voiced = false;
             self.shown.clear();
             self.decoder.next_segment();
-            return Ok(vec![RecognizerEvent::Final(current)]);
+            return Ok(vec![RecognizerEvent::Final(current.into())]);
         }
         if flush {
             self.audio.clear();
@@ -334,7 +334,7 @@ impl<D: SnapshotDecoder> SpeechStream for Revising<D> {
         Ok(if current.is_empty() {
             Vec::new()
         } else {
-            vec![RecognizerEvent::Final(current)]
+            vec![RecognizerEvent::Final(current.into())]
         })
     }
 }
@@ -353,7 +353,7 @@ impl<D: FrameDecoder> SpeechStream for Segments<D> {
             if !self.ends_here()? {
                 continue;
             }
-            events.push(RecognizerEvent::Final(self.text()));
+            events.push(RecognizerEvent::Final(self.text().into()));
             self.spoken.clear();
             self.trailing_blanks = 0;
             self.looked_ahead = false;
@@ -740,7 +740,7 @@ mod tests {
 
     fn finals(events: Vec<RecognizerEvent>) -> impl Iterator<Item = String> {
         events.into_iter().filter_map(|event| match event {
-            RecognizerEvent::Final(text) => Some(text),
+            RecognizerEvent::Final(text) => Some(text.text().to_owned()),
             _ => None,
         })
     }

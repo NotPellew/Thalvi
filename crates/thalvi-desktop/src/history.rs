@@ -359,8 +359,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::capture::CaptureRequest;
     use crate::engine::CaptureError;
+    use crate::engine::fakes::accepted;
 
     struct TempDir(PathBuf);
 
@@ -409,13 +409,6 @@ mod tests {
             .collect()
     }
 
-    fn request(route: CaptureRoute, text: &str) -> CaptureOutcome {
-        CaptureOutcome::Accepted(CaptureRequest {
-            route,
-            text: text.to_owned(),
-        })
-    }
-
     fn finished(delivered: bool) -> Finished {
         Finished {
             delivered,
@@ -456,37 +449,37 @@ mod tests {
         for (name, outcome, delivery, expected) in [
             (
                 "a delivered paste",
-                request(CaptureRoute::Paste, "hello"),
+                accepted(CaptureRoute::Paste, "hello"),
                 Some(finished(true)),
                 kept("hello", slack(), Outcome::Accepted),
             ),
             (
                 "a delivered submit",
-                request(CaptureRoute::Submit, "hello"),
+                accepted(CaptureRoute::Submit, "hello"),
                 Some(finished(true)),
                 kept("hello", slack(), Outcome::Accepted),
             ),
             (
                 "accepted text the window refused",
-                request(CaptureRoute::Paste, "hello"),
+                accepted(CaptureRoute::Paste, "hello"),
                 Some(finished(false)),
                 kept("hello", slack(), Outcome::Failed),
             ),
             (
                 "accepted text with no delivery result",
-                request(CaptureRoute::Paste, "hello"),
+                accepted(CaptureRoute::Paste, "hello"),
                 None,
                 kept("hello", slack(), Outcome::Failed),
             ),
             (
                 "a task names no window",
-                request(CaptureRoute::Task, "open the docs"),
+                accepted(CaptureRoute::Task, "open the docs"),
                 Some(finished(true)),
                 kept("open the docs", None, Outcome::Accepted),
             ),
             (
                 "a delivered task names its destination, not the wake window",
-                request(CaptureRoute::Task, "open the docs"),
+                accepted(CaptureRoute::Task, "open the docs"),
                 Some(finished_task(true, "https://example.com/docs")),
                 kept(
                     "open the docs",
@@ -496,7 +489,7 @@ mod tests {
             ),
             (
                 "a failed task names what it tried, not the wake window",
-                request(CaptureRoute::Task, "switch to editor"),
+                accepted(CaptureRoute::Task, "switch to editor"),
                 Some(finished_task(false, "the editor")),
                 kept(
                     "switch to editor",
@@ -532,7 +525,7 @@ mod tests {
             ),
             (
                 "accepted blank text",
-                request(CaptureRoute::Submit, "  "),
+                accepted(CaptureRoute::Submit, "  "),
                 Some(finished(true)),
                 None,
             ),

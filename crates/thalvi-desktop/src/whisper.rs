@@ -1094,7 +1094,7 @@ impl<L: Launcher> WhisperSession<L> {
                 if let Some(dropped) = cleaned.dropped {
                     whole_clip::record(&self.shared.metrics, dropped, "whisper_helper");
                 }
-                Ok(RecognizerEvent::Final(cleaned.text))
+                Ok(RecognizerEvent::Final(cleaned.text.into()))
             }
             Ok(Err(error)) => Err(error),
             Err(_) => Err(stopped()),

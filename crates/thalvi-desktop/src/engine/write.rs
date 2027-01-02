@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, watch};
 use tokio::time::Instant;
 
-use super::live::cue_metric;
+use super::live::{cue_metric, newest};
 use super::start::play_cue;
 use super::{
     CaptureError, CaptureOutcome, Cleanup, CuePlayer, Engine, EngineState, Feedback, WakeDetector,
@@ -332,7 +332,9 @@ impl<C: CuePlayer + 'static> Writer<C> {
                 Ok(Some(Piece::Text(piece))) => {
                     first.text.get_or_insert_with(|| started.elapsed());
                     text.push_str(&piece);
-                    self.set_state(&EngineState::Writing { text: text.clone() });
+                    self.set_state(&EngineState::Writing {
+                        text: newest(&text).to_owned(),
+                    });
                 }
                 Ok(None) => break,
                 Err(stop) => {

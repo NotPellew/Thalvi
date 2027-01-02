@@ -33,12 +33,16 @@ mod lock;
 mod microphone;
 mod notices;
 mod pick;
+mod privacy;
 mod publisher;
 mod requests;
 mod settle;
 mod switching;
 
 const WAIT: Duration = Duration::from_secs(5);
+
+/// The title of every window [`TestHost`] names.
+const WINDOW_TITLE: &str = "Vexillon title";
 
 type FieldReads = VecDeque<Result<String, thalvi_desktop::learn::FieldEnd>>;
 
@@ -276,7 +280,7 @@ impl Host for TestHost {
     ) -> Result<thalvi_desktop::host::WindowApp, thalvi_desktop::host::AppMatchLimit> {
         Ok(thalvi_desktop::host::WindowApp::new(
             target.clone(),
-            String::new(),
+            WINDOW_TITLE,
         ))
     }
 
@@ -957,7 +961,8 @@ fn take_warnings() -> Vec<String> {
             .with_max_level(tracing::Level::WARN)
             .with_writer(|| ThreadLog)
             .without_time()
-            .init();
+            .try_init()
+            .ok();
     });
     WARNINGS.take()
 }

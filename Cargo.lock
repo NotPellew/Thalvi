@@ -5399,6 +5399,7 @@ name = "thalvi-app"
 version = "0.1.5"
 dependencies = [
  "auto-launch",
+ "axum",
  "cosmic-text",
  "dirs 7.0.0",
  "libc",

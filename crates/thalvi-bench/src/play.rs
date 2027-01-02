@@ -133,7 +133,7 @@ impl Transcript {
                 TranscriptEvent::Partial(self.text())
             }
             Some(RecognizerEvent::Final(text)) => {
-                self.finals.push(text);
+                self.finals.push(text.text().to_owned());
                 self.partial.clear();
                 finished = silence;
                 TranscriptEvent::Final(self.text())

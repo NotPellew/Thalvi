@@ -5,9 +5,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::interrupt::{interrupts_capture, take_interrupted_frames};
-use super::live::{
-    Done, Interruption, Live, LivePreview, QuietEnding, Release, Started, Step, idle_error,
-};
+use super::live::{Done, Interruption, Live, LivePreview, Release, Started, Step, idle_error};
 use super::submit_preview::{Presentation, PreviewError};
 use super::{CaptureError, CuePlayer, Engine, FrameSource, WakeDetector, until};
 use crate::capture::{
@@ -164,7 +162,7 @@ where
                     None
                 }
                 Step::Quiet => match Self::quiet_allowed(live) {
-                    Ok(()) => self.on_quiet(live.take_quiet_ending()),
+                    Ok(()) => self.on_quiet(live),
                     Err(held) => held,
                 },
                 Step::Silent => Some(Done::Failed(CaptureError::MicStopped)),
@@ -262,11 +260,11 @@ where
             }
             Ok(RecognizerEvent::Final(text)) => {
                 self.note_final_details(&live.session);
-                if has_words(&text) {
+                if has_words(text.text()) {
                     live.last_words = Instant::now();
                     self.lag(Event::FinalLag, live.heard.last.take());
                 }
-                let done = self.on_final(live, &text);
+                let done = self.on_final(live, text.text());
                 // A wake capture's upload ends with this final. An armed submit or task
                 // still waits for its pending ending.
                 let settled_upload = held.is_none()
@@ -407,8 +405,20 @@ where
         }
     }
 
-    fn on_quiet(&self, ending: QuietEnding) -> Option<Done> {
+    fn on_quiet(&self, live: &mut Live<R::Session>) -> Option<Done> {
+        let confirmed = live
+            .submit_preview
+            .as_ref()
+            .and_then(|live| live.preview.confirmed());
+        let ending = live.take_quiet_ending();
         let request = ending.request?;
+        let done = match (request.route, confirmed) {
+            (CaptureRoute::Submit, Some(confirmed)) => Done::Submitted(confirmed),
+            (CaptureRoute::Submit, None) => {
+                return Some(Done::Failed(PreviewError::Unavailable.into()));
+            }
+            _ => Done::Accepted(request),
+        };
         self.ending_state(if ending.without_ending {
             "accepted_without_ending"
         } else {
@@ -418,7 +428,7 @@ where
             self.recorder
                 .metric(Event::EndingPause, "ok", Some(pause), Value::Null);
         }
-        Some(Done::Accepted(request))
+        Some(done)
     }
 
     pub(super) fn ending_state(&self, outcome: &str) {
@@ -436,8 +446,8 @@ where
         let window = pending.window;
         let without_ending = pending.without_ending;
         let source = pending.source;
-        live.submit_preview =
-            (route == CaptureRoute::Submit).then(|| LivePreview::new(Instant::now()));
+        live.submit_preview = (route == CaptureRoute::Submit)
+            .then(|| LivePreview::new(&pending.text, Instant::now()));
         let outcome = match (window, without_ending) {
             (QuietWindow::WaitingForQuiet, false) => "waiting_for_quiet",
             (QuietWindow::WaitingForQuiet, true) => "waiting_for_quiet_without_ending",

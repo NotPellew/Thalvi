@@ -2,4 +2,4 @@
 
 mod client;
 
-pub use client::{Connection, Error, Event, Handshake, parse_event};
+pub use client::{Connection, Error, Event, FinalTranscript, Handshake, parse_event};
