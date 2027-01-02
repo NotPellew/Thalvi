@@ -171,6 +171,37 @@ test "a file of Blood's choices that cannot be read stays as it is" {
     }
 }
 
+test "the default is kept until TinyASR is here, whatever Thalvi writes, and a real choice ends it" {
+    let (thalvi, server) = (here_with("nemotron_160ms"), r#"{"kind": "realtime", "id": "s", "active": ACTIVE, "address": "ws://a", "model": "m"}"#)
+    let (head, tail): (str, str) = (thalvi[0..thalvi.len() - 3].clone(), "]}}")
+    let other = "$head, ${server.replace("ACTIVE", "false")}$tail"
+    let chosen = "${head.replace("true", "false")}, ${server.replace("ACTIVE", "true")}$tail"
+    // The settings after the first start without TinyASR, whether it is still awaited, and what recognizes.
+    let cases: Vec<(str, bool, str)> = [
+        ("{}", true, "TinyASR"), (thalvi.clone(), true, "TinyASR"), (other, true, "TinyASR"), (chosen, false, "a server")
+        // Chosen in Thalvi, for an entry of its own.
+        (here_with("parakeet_tdt_v3").replace("on-device\"", "mine\""), false, "Parakeet TDT v3")
+    ]
+    for (later, awaited, used) in cases {
+        provide { std.sys.MemFs, Secrets.Test } {
+            std.sys.Fs.make_dir_all("/c")?
+            let file = SettingsFile { path: "/c/desktop.json", data: "/data", clips: "/clips" }
+            let missing = Defaults { tiny: false, nemotron: false }
+            assert file.understand("{}", "", [], missing)?.awaits_tiny
+            let read = file.understand(later, "", [], missing)?
+            let now = if read.settings.recognizer.local() is .Some(l) { l.model.title() } else { "a server" }
+            std.test.assert_eq(later, "$now, awaited: ${read.awaits_tiny}", "$used, awaited: $awaited")
+            assert !file.understand(later, "", [], Defaults { tiny: true, nemotron: false })?.awaits_tiny
+            // Who removes it later does not get it again unasked.
+            assert !file.understand(later, "", [], missing)?.awaits_tiny && !read_choices("/c/blood.json").tinyasr_awaited
+        }
+    }
+    provide { std.sys.MemFs } {
+        // Without AVX it can never come, and what Thalvi writes then counts.
+        assert with_own_choices("{}", "/c/blood.json", false, false).awaits_tiny && !std.sys.Fs.exists("/c/blood.json")?
+    }
+}
+
 test "who dictated with the default stays with it when Thalvi writes its own" {
     let written = r#"{"stt":{"entries":[{"kind":"on_device","id":"on-device","active":true,"model":"nemotron_160ms"}]}}"#
     for (first, model) in [("{}", SpeechModel.TinyAsr), (r#"{"stt":{"phrases":["Thalvi"]}}"#, SpeechModel.TinyAsr), (written.clone(), SpeechModel.Nemotron)] {
@@ -203,7 +234,7 @@ test "until TinyASR is here, only who chose no recognizer awaits it, and Nemotro
             let used = if read.settings.recognizer.local() is .Some(l) { l.model.title() } else { "a server" }
             std.test.assert_eq("$desktop $own", "$used, awaited: ${read.awaits_tiny}", "${if model is .Some(m) { m.title() } else { "a server" }}, awaited: $awaited")
             // Otherwise nobody would know later that it still has to come.
-            assert (std.sys.Fs.read_text("/c/blood.json") ?? "") == own
+            assert read_choices("/c/blood.json").tinyasr_awaited == awaited
         }
     }
 }

@@ -98,9 +98,10 @@ priv const TINYASR: str = "https://huggingface.co/TelegramMessenger/TinyASR/reso
 priv const NEMOTRON: str = "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25/resolve/237e551abd7a411ef92d3595454d9f6ab5fe7d6c/"
 priv const PARAKEET: str = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/"
 
-/// The most a download may take besides moving its bytes, and the slowest connection it is given time for.
-priv const BASE_MS: u64 = 120_000
-priv const SLOWEST_BYTES_PER_MS: u64 = 500
+/// How long a server may take to answer, and how long a download may stand still. It may take as long as it needs otherwise: a slow
+/// connection would never finish within a limit, and each try begins anew.
+priv const FIRST_ANSWER_MS: u64 = 60_000
+priv const STANDSTILL_MS: u64 = 60_000
 priv const CONNECT_MS_PER_HOST: u64 = 10_000
 priv const REDIRECTS: u64 = 10
 priv const CHUNK: u64 = 65_536
@@ -278,6 +279,20 @@ priv fn ModelFile.download(f: ModelFile, data: str, received: |u64|) needs { htt
     }
 }
 
+/// Removes the unfinished files in `folder` and the folders in it whose download ended with its program. Only that leaves one.
+pub fn sweep_unfinished(folder: str) needs { std.sys.Fs, std.sys.Process } {
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        let path = std.path.join(folder, entry.name)
+        if entry.kind is .Dir { sweep_unfinished(path); continue }
+        // `std.sys.AtomicFile` names them so, with the number of its process.
+        let at = entry.name.find(".blood-tmp-") ?? continue
+        let rest = entry.name[at + 11..]
+        let owner = std.num.parse_u64(rest[0..rest.find("-") ?? 0]) ?? continue
+        let gone = try { std.sys.Process.kill(owner, 0)?; false } catch { e => e.code == std.os.ESRCH }
+        if gone { std.sys.Fs.remove(path) ?? () }
+    }
+}
+
 /// The whole and checked file under a temporary name next to `path`, which is removed on any failure.
 priv fn ModelFile.receive(f: ModelFile, path: str, received: |u64|) -> std.sys.AtomicFile needs { http.Client, std.sys.Fs } fails { ModelFailure } {
     let body = f.request()?
@@ -309,7 +324,7 @@ priv fn ModelFile.receive(f: ModelFile, path: str, received: |u64|) -> std.sys.A
 
 /// Asks for the file and follows redirects. `http.Client.Redirects` would too, but it hides which server could not be reached.
 priv fn ModelFile.request(f: ModelFile) -> http.BodyHandle needs { http.Client } fails { ModelFailure } {
-    let timeout = http.ClientTimeout { connect_ms: CONNECT_MS_PER_HOST, headers_ms: 0, total_ms: BASE_MS + f.size / SLOWEST_BYTES_PER_MS, idle_ms: 0 }
+    let timeout = http.ClientTimeout { connect_ms: CONNECT_MS_PER_HOST, headers_ms: FIRST_ANSWER_MS, total_ms: 0, idle_ms: STANDSTILL_MS }
     let next = http.ClientRequest.get(f.url).with_timeout(timeout)
     for _ in 0..REDIRECTS + 1 {
         let at = try { http.parse_url(next.url)? } catch { _ => fail .Broken }
@@ -359,10 +374,22 @@ priv fn hex(digest: [u8]) -> str {
     out
 }
 
-/// For the user.
-/// Whether another try may work without anyone doing something: the network may not be up yet after a login.
-pub fn ModelError.may_pass(e: ModelError) -> bool { e.failure is .Connect { .. } | .Timeout | .Broken }
+/// When another try may work without anyone doing something.
+@derive(Copy, Eq)
+pub enum Retry {
+    Never
+    /// Every minute: nothing was moved, and the network may not be up yet after a login.
+    Soon
+    /// After longer waits each time: a file that broke off begins anew.
+    Later
+}
 
+pub fn ModelError.retry(e: ModelError) -> Retry { match e.failure { .Connect { .. } => .Soon, .Timeout | .Broken => .Later, _ => .Never } }
+
+/// How long the next try waits after `broken` downloads in a row that broke off.
+pub fn Retry.wait_s(r: Retry, broken: u64) -> u64 { if r == .Later && broken > 1 { std.num.min(60 << std.num.min(broken - 1, 6), 3_600) } else { 60 } }
+
+/// For the user.
 pub fn ModelError.message(e: ModelError) -> str {
     let file = match e.kind { .Wake => "wake model ${e.file}", .Speech => "speech model ${e.file}", .SpeechRuntime => "speech runtime ${e.file}", .ChatModel => "chat model ${e.file}", .ChatRuntime => "chat runtime ${e.file}" }
     let text = match e.failure {

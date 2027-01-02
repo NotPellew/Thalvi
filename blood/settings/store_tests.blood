@@ -147,9 +147,17 @@ test "choosing TinyASR leaves the released Thalvi the file it can read" {
     assert noted == r#"{"tinyasr":["on-device"]}"#
 }
 
+test "another setting keeps TinyASR awaited, and another model ends that" {
+    let own = r#"{"tinyasr":["on-device"],"tinyasr_awaited":true}"#
+    let (_, kept, _) = models_after("{}", own, [set_to(at("stt.entries.1"), std.json.Value.parse(r#"{"kind":"open_ai","id":"s","name":"Desk","active":false,"address":"http://a/v1","model":"m"}"#)?)])?
+    assert kept == own
+    let (_, left, now) = models_after("{}", own, [pick("parakeet_tdt_v3")])?
+    assert left == "{}" && now == "parakeet_tdt_v3"
+}
+
 test "a new settings file gets TinyASR without naming it" {
     let (after, own, shown) = models_after("{}", "", [set_to(at("stt.entries.0.name"), text_value("Desk"))])?
-    assert shown == TINY && own == r#"{"tinyasr":["on-device"]}"#
+    assert shown == TINY && own == r#"{"tinyasr":["on-device"],"tinyasr_awaited":true}"#
     let entry = lookup(std.json.Value.parse(after)?, at("stt.entries.0")) ?? .Null
     assert text_at(entry, ["name"], "") == "Desk" && lookup(entry, ["model"]) is .None
 }

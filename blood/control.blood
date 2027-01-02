@@ -116,8 +116,8 @@ pub enum Wanted {
     Switched(str)
     /// To look for the models again: one was downloaded.
     Models
-    /// What came of fetching TinyASR for who chose no recognizer: why it failed, or nothing, and whether to try again.
-    Fetched { why: str, again: bool }
+    /// What came of fetching TinyASR for who chose no recognizer: why it failed, or nothing, and when to try again.
+    Fetched { why: str, retry: Retry }
     Quit
 }
 

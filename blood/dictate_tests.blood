@@ -216,7 +216,7 @@ priv fn bring_tiny(orders: std.sync.Channel<Order>, downloads: std.sync.Channel<
     let told = [next_asked(orders, downloads)]
     if told[0] == "fetch" {
         for why in ["", "No network."] {
-            if !why.is_empty() { Control.want(.Fetched { why: why.clone(), again: true }) }
+            if !why.is_empty() { Control.want(.Fetched { why: why.clone(), retry: .Soon }) }
             let _ = comes({ d => d.model == (if why.is_empty() { .Loading } else { .Failed }) && !d.facts.keys.is_empty() })
             let _ = told_of(.Key { row: 0, down: true })
             told.push(Control.doings().failure.clone())
@@ -248,18 +248,31 @@ test "TinyASR is fetched only for who chose no recognizer, and used as soon as i
     }
 }
 
-test "a failed download of TinyASR is tried again after a minute, when that may help" {
-    for again in [true, false] {
+test "a failed download of TinyASR is tried again when that may help, and later each time it broke off" {
+    // When each try failed for that, and how many minutes the next one waits.
+    let cases: Vec<(Retry, Vec<u64>, str)> = [
+        (.Soon, [1, 1, 1], "every minute until it works"), (.Later, [1, 2, 4, 8, 16, 32, 60, 60], "within 60 minutes"), (.Never, [], "The disk is full.")
+    ]
+    for (retry, waits, says) in cases {
         provide { std.sys.Clock.Test } {
             let f = TinyFetch { wanted: true }
             assert f.due() && !(TinyFetch { wanted: false }).due()
-            f.ended("The disk is full.", again)
-            assert !f.due() && f.says(.None).contains("every minute") == again
-            std.sys.Clock.Test.advance(std.time.seconds(60))
-            assert f.due() == again
+            f.ended("The disk is full. Free some.", retry)
+            for minutes in waits {
+                std.sys.Clock.Test.advance(std.time.seconds(minutes.to_i64() * 60 - 1))
+                assert !f.due()
+                std.sys.Clock.Test.advance(std.time.seconds(1))
+                assert f.due()
+                f.ended("The disk is full. Free some.", retry)
+            }
+            assert !f.due() && f.says(.None).contains(says)
+            // It came, but the settings that want it could not be read since. That is no reason to hurry.
+            f.ended("", .Never)
+            assert !f.due()
             // Another download is still before it.
             f.going = true
             assert f.says(.Some(("speech whisper_turbo_cpu", 40))) == "The speech model TinyASR is downloaded after another model, of which 40 % is here. Dictate again once TinyASR is here."
+            assert f.says(.Some(("chat chat", 40))).contains("after another model, of which 40 %")
             assert f.says(.Some(("speech tinyasr", 40))).contains("is being downloaded (40 %)")
         }
     }

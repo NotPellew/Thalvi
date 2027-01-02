@@ -96,6 +96,41 @@ test "a file that is fed must be a regular one" {
     }
 }
 
+test "the running program hears of each model that was downloaded, and whether TinyASR is worth another try" {
+    let broke = http.StubReply.BodyErr { prefix: [], kind: .BodyRead { detail: "reset" } }
+    // What is asked for, whether all is there already, what the server does otherwise, and what the running program is told.
+    let cases: Vec<(Request, bool, http.StubReply, str)> = [
+        (.Download { kind: "speech", name: "tinyasr" }, true, broke.clone(), "models"), (.Download { kind: "wake", name: "hey_thalvi" }, true, broke.clone(), "models")
+        (.Download { kind: "speech", name: "tinyasr" }, false, broke.clone(), "nothing"), (.FetchTiny, true, broke.clone(), "fetched"), (.FetchTiny, false, broke, "later")
+        (.FetchTiny, false, .Err { kind: .Timeout { phase: .Header } }, "later"), (.FetchTiny, false, .Err { kind: .Dns { host: "a", detail: "" } }, "soon"), (.FetchTiny, false, .Ok { status: 404 }, "never")
+    ]
+    for (request, here, reply, expected) in cases {
+        provide { std.sys.Host, PortSys, http.LiteralLookup, tls.Disabled, Control.Live, Recording.Off, Cards.Test(.None), ChatRuntime.Live, http.Client.Stub(http.ClientStubConfig.empty().with_default_reply(reply.clone())) } {
+            let dir = std.r#test.TempDir.with_prefix("blood-errands")?
+            defer std.r#test.TempDir.close(move dir)?
+            let data = dir.path().clone()
+            if here { hollow(SpeechModel.TinyAsr.files(), data)?; hollow(files_named("wake", "hey_thalvi") ?? [], data)? }
+            let chat = LocalChat.new(data)
+            defer LocalChat.release(move chat)
+            let over: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+            defer { let _ = std.sync.Atomic.into_inner(move over) }
+            let errands: std.sync.Channel<Errand> = std.sync.Channel.new(1)
+            defer std.sync.Channel.release(move errands)
+            let _ = errands.try_send(Errand { id: 0, request: request.clone(), busy: false })
+            errands.close()
+            run_errands(errands, chat, ErrandPlaces { settings: "", data, tar: "" }, over)
+            let told = match Control.wanted() {
+                .Some(.Models) => "models"
+                .Some(.Fetched { why, retry }) => if why.is_empty() { "fetched" } else { match retry { .Never => "never", .Soon => "soon", .Later => "later" } }
+                .None => "nothing"
+                _ => "something else"
+            }
+            std.test.assert_eq(expected, told, expected)
+            assert Control.doings().fetching is .None
+        }
+    }
+}
+
 test "switching the model changes only the recognizer in use, while that is the one the offer was for" {
     let other = r#"{"kind":"open_ai","id":"b","name":"Server","active":false,"address":"http://a/v1","model":"m","has_key":true}"#
     let form = r#"{"look": "holo", "stt": {"entries": [{"kind": "on_device", "id": "a", "name": "Here", "active": true}, $other]}}"#.replace("$$other", other)

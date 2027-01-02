@@ -203,26 +203,34 @@ pub struct Understood {
 }
 
 /// Which of the models that were ever the default can be used now.
-pub struct Defaults { tiny: bool, nemotron: bool }
+pub struct Defaults {
+    tiny: bool
+    nemotron: bool
+    /// Whether this computer can run TinyASR at all.
+    fits: bool = true
+}
 
 pub fn Defaults.look(data: str) -> Defaults needs { TinyEars, std.sys.Fs } {
     Defaults {
         tiny: TinyEars.fits() && models_ready(SpeechModel.TinyAsr.files(), data)
         nemotron: SpeechModel.Nemotron.is_there(.None, data)
+        fits: TinyEars.fits()
     }
 }
 
 /// Reads `desktop`, the file's text, with the word list `words`. The user is not asked to unlock the store.
 pub fn SettingsFile.understand(f: SettingsFile, desktop: str, words: str, known: Vec<(str, str)>, here: Defaults) -> Understood needs { Secrets, std.sys.Fs } fails { NoServer, std.json.Bad, WritingRefused } {
     // Before anything is left out: a recognizer that cannot be used is not one that nobody chose.
-    let chosen = with_own_choices(desktop, choices_path(std.path.parent(f.path) ?? ""), here.tiny)
+    let chosen = with_own_choices(desktop, choices_path(std.path.parent(f.path) ?? ""), here.tiny, here.fits)
     let keyed = with_keys(chosen.text, known, false)
     let (text, ignored) = usable(keyed.text)?
     let settings = Settings.parse(effective(text, words), f.data)?
     let missing = settings.recognizer.missing_whisper(f.data)
     if missing is .Some(_) && here.tiny { settings.recognizer = settings.recognizer.stand_in() }
-    if chosen.awaits_tiny && here.nemotron && settings.recognizer.local() is .Some(l) { settings.recognizer = .Local(LocalSettings { model: .Nemotron, phrases: l.phrases.clone() }) }
-    Understood { settings, text, ignored, missing, keys: keyed.keys.clone(), unread: keyed.unread, awaits_tiny: chosen.awaits_tiny }
+    // A server or another model that somebody chose needs no default.
+    let awaits_tiny = chosen.awaits_tiny && settings.recognizer.local() is .Some(l) && l.model == .TinyAsr
+    if awaits_tiny && here.nemotron && settings.recognizer.local() is .Some(l) { settings.recognizer = .Local(LocalSettings { model: .Nemotron, phrases: l.phrases.clone() }) }
+    Understood { settings, text, ignored, missing, keys: keyed.keys.clone(), unread: keyed.unread, awaits_tiny }
 }
 
 /// The recognizer that `understand` finds in the file at `desktop_path`, for a process that only reads it: it notes no choice,
@@ -237,22 +245,31 @@ pub fn recognizer_at(desktop_path: str) -> (Recognizer, Vec<IgnoredSetting>) nee
 pub struct TinyFetch {
     wanted: bool
     going: bool = false
-    /// When the last try failed and why, and whether another may work.
+    /// When the last try failed and why, when another may work, and how many in a row broke off.
     priv failed: Option<u64> = .None
     priv why: str = ""
-    priv again: bool = true
+    priv retry: Retry = .Soon
+    priv broken: u64 = 0
 }
 
 /// Whether it is to begin now.
 pub fn TinyFetch.due(f: TinyFetch) -> bool needs { std.sys.Clock } {
-    f.wanted && !f.going && f.again && (match f.failed { .Some(at) => since_ms(at) >= RETRY_S.to_u64() * 1_000, .None => true })
+    f.wanted && !f.going && f.retry != .Never && f.left_ms() == 0
+}
+
+/// How long the next try still waits.
+priv fn TinyFetch.left_ms(f: TinyFetch) -> u64 needs { std.sys.Clock } {
+    let .Some(at) = f.failed else { return 0 }
+    let (wait, gone) = (f.retry.wait_s(f.broken) * 1_000, since_ms(at))
+    if gone < wait { wait - gone } else { 0 }
 }
 
 /// Takes in that a try ended, with why it failed or nothing.
-pub fn TinyFetch.ended(mut f: TinyFetch, why: str, again: bool) needs { std.sys.Clock } {
+pub fn TinyFetch.ended(mut f: TinyFetch, why: str, retry: Retry) needs { std.sys.Clock } {
     f.going = false
     f.why = why.clone()
-    f.again = again || why.is_empty()
+    f.retry = if why.is_empty() { .Soon } else { retry }
+    f.broken = if why.is_empty() { 0 } else if retry == .Later { f.broken + 1 } else { f.broken }
     f.failed = .Some(std.sys.Clock.now())
 }
 
@@ -260,15 +277,16 @@ pub fn TinyFetch.ended(mut f: TinyFetch, why: str, again: bool) needs { std.sys.
 pub fn TinyFetch.blocks(f: TinyFetch, s: Settings) -> bool { f.wanted && s.recognizer.local() is .Some(l) && l.model == .TinyAsr }
 
 /// What a dictation that cannot begin yet is told. `fetching` is what is downloaded now.
-pub fn TinyFetch.says(f: TinyFetch, fetching: Option<(str, u64)>) -> str {
+pub fn TinyFetch.says(f: TinyFetch, fetching: Option<(str, u64)>) -> str needs { std.sys.Clock } {
     let title = SpeechModel.TinyAsr.title()
     if f.going && fetching is .Some((what, percent)) && what != "speech ${SpeechModel.TinyAsr.key()}" {
         return "The speech model $title is downloaded after another model, of which $percent % is here. Dictate again once $title is here."
     }
     if f.why.is_empty() || (f.going && fetching is .Some(_)) { return "The speech model $title is being downloaded (${if fetching is .Some((_, percent)) { percent } else { 0 }} %). Dictate again once it is here." }
-    if !f.again { return f.why.clone() }
+    if f.retry == .Never { return f.why.clone() }
+    let minutes = std.num.max((f.left_ms() + 59_999) / 60_000, 1)
     // The rest of it asks the user to try again.
-    "${f.why[0..f.why.find(". ") ?? f.why.len() - 1]}. Thalvi tries again every minute until it works."
+    "${f.why[0..f.why.find(". ") ?? f.why.len() - 1]}. Thalvi tries again ${if f.retry == .Soon { "every minute until it works" } else if minutes == 1 { "within a minute" } else { "within $minutes minutes" }}."
 }
 
 /// How much of the speech model `model` is here in percent, when `fetching` is what is downloaded now. Downloads wait for each other.
@@ -304,9 +322,6 @@ pub fn WhisperWatch.moved(mut w: WhisperWatch, missing: Option<SpeechModel>, cho
     w.gone != before
 }
 
-/// How long after a failed download the next try starts: the network may not be up yet after a login.
-priv const RETRY_S: i64 = 60
-
 /// Locked in Thalvi's data folder while Blood runs.
 priv const LOCK: str = "blood.lock"
 
@@ -323,6 +338,7 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
         let next: Option<WakeSettings> = try { .Some(wanted.recv()?) } catch { _ => .None }
         let .Some(settings) = next.take() else { return }
         let told = false
+        let broken: u64 = 0
         while true {
             // Changed settings make the download before them pointless.
             match wanted.try_recv() {
@@ -343,8 +359,10 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
                 if !told { let _ = news.try_send(.Missing(e.message())) }
                 told = true
                 // Anything but the network would fail the same way again.
-                if !e.may_pass() { break }
-                std.sys.Clock.sleep(std.time.seconds(RETRY_S))
+                let retry = e.retry()
+                if retry == .Never { break }
+                if retry == .Later { broken += 1 }
+                std.sys.Clock.sleep(std.time.seconds(retry.wait_s(broken).to_i64()))
             } }
         }
     }
@@ -358,6 +376,7 @@ pub fn dictate(file: SettingsFile, clip: Option<audio.WavClip>, notes: std.sync.
     fails { NoServer, std.json.Bad, WritingRefused, std.sys.IoError, std.Malformed } {
     // Nobody has changed a setting yet: without the folder, the word list could not be written either.
     std.sys.Fs.make_dir_all(std.path.parent(file.path) ?? "")?
+    sweep_unfinished(models_folder(file.data))
     let initial = file.read()?
     let loaded = ensure_words(file.path, initial)
     if !loaded.problem.is_empty() { std.sys.Stdio.eprintln(loaded.problem) }
@@ -576,8 +595,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                     arrived = true
                     if detector is .None { detector = load_wake(settings.wake, file.data, wanted) }
                 }
-                .Fetched { why, again } => {
-                    fetch.ended(why, again)
+                .Fetched { why, retry } => {
+                    fetch.ended(why, retry)
                     if why.is_empty() { arrived = true } else {
                         if fetch.blocks(settings) { Control.model(.Failed) }
                         std.sys.Stdio.eprintln(why)

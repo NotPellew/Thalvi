@@ -3,6 +3,8 @@ namespace thalvi_settings
 /// TinyASR's name in this window. The settings file never holds it, because the released Thalvi would ignore every speech
 /// setting there, and its next save drop them: see `choices.blood` of `thalvi`, which reads what is written here.
 pub const TINY: str = "tinyasr"
+/// Whether that is only the default, whose model has not come yet.
+priv const AWAITED: str = "tinyasr_awaited"
 
 pub fn own_path(desktop_path: str) -> str { std.path.join(std.path.parent(desktop_path) ?? "", "blood.json") }
 
@@ -44,6 +46,8 @@ pub fn without_tiny(root: std.json.Value, before: std.json.Value, own: std.json.
         out = edited(out, if model.is_empty() { removal(place) } else { set_to(place, text_value(model)) })
         chosen.push(text_value(id))
     }
-    let kept = if chosen.len() > 0 { edited(own, set_to([TINY], .List { items: move chosen })) } else { edited(own, removal([TINY])) }
+    let kept = if chosen.len() > 0 { edited(own, set_to([TINY], .List { items: move chosen })) } else { edited(edited(own, removal([TINY])), removal([AWAITED])) }
+    // The default went into the file with another setting. Blood fetches its model, or finds it there.
+    if (lookup(before, at("stt.entries")) ?? .Null) is .Null && lookup(own, [TINY]) is .None && lookup(kept, [TINY]) is .Some(_) { kept = edited(kept, set_to([AWAITED], known_json("true"))) }
     (out, kept)
 }

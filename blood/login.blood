@@ -52,6 +52,8 @@ pub struct BloodChoices {
     transcript_server: str = ""
     /// The ids of the entries in which TinyASR recognizes speech.
     tinyasr: Vec<str> = []
+    /// Whether the first of them is only the default, whose model has not come yet.
+    tinyasr_awaited: bool = false
 }
 
 /// Where they are, in the folder `config` of Thalvi's settings.

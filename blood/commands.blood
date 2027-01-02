@@ -513,8 +513,8 @@ pub fn run_errands(errands: std.sync.Channel<Errand>, chat: LocalChat, places: E
             continue
         }
         if errand.request is .FetchTiny {
-            let (why, again) = try { install_shown(.TinyAsr, places)?; ("", false) } catch { e => (e.message(), e.may_pass()) }
-            Control.want(.Fetched { why, again })
+            let (why, retry): (str, Retry) = try { install_shown(.TinyAsr, places)?; ("", .Never) } catch { e => (e.message(), e.retry()) }
+            Control.want(.Fetched { why, retry })
             continue
         }
         let reply = match errand.request {

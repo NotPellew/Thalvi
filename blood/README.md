@@ -58,7 +58,9 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   this in `blood.json` (`choices.blood`), because the released Thalvi ignores everything under `stt`, the speech servers too, when one
   model there is unknown to it, and its next save drops them. An entry without a model is otherwise for Nemotron in both.
   Where nobody chose a recognizer, Blood downloads TinyASR in the background when it starts, and the tray shows how far that is. Who
-  has Nemotron from when that was the default goes on with it until then. Without the network it tries again every minute.
+  has Nemotron from when that was the default goes on with it until then. Without the network it tries again every minute,
+  and after a download that broke off or stood still for a minute it waits longer each time, up to an hour. `blood.json` notes the default at once,
+  as still to come, so what Thalvi writes into the settings meanwhile does not count as a choice.
   A setting under `stt` that cannot be used has Blood run TinyASR meanwhile, but that is not noted as a choice.
 - **`thalvi speech FILE.wav`** prints what the speech model in the settings hears in a recording, played at its own speed
   (`overheard.blood`), and when each part came. It needs no keys, microphone or clipboard.

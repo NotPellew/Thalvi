@@ -94,6 +94,24 @@ test "a stored file of the wrong size is replaced, or removed when that fails" {
     }
 }
 
+test "what a killed download left is removed, but not what a program that runs still writes" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("blood-models")?
+        defer std.r#test.TempDir.close(move dir)?
+        let models = models_folder(dir.path())
+        std.sys.Fs.make_dir_all(std.path.join(models, "runtimes"))?
+        // No system gives a process this number.
+        let gone = ".m.onnx.blood-tmp-2147483643-1"
+        for name in [gone.clone(), "runtimes/$gone", "m.onnx"] { std.sys.Fs.write(std.path.join(models, name), std.bytes.of_str("x"))? }
+        let busy = std.sys.AtomicFile.create(sample().path(dir.path()), 0o666)?
+        defer std.sys.AtomicFile.abort(move busy)
+        sweep_unfinished(models)
+        let names: Vec<str> = []
+        for entry in std.sys.Fs.list(models)? { names.push(entry.name.clone()) }
+        assert names.len() == 3 && !names.contains(gone) && names.contains("m.onnx") && std.sys.Fs.list(std.path.join(models, "runtimes"))?.is_empty()
+    }
+}
+
 test "the wake word needs its head downloaded unless it is the user's own" {
     let named = WakeSettings.from_settings(r#"{"wake": {"capture": {"model": "hey_jarvis"}}}"#)?.files()
     assert named.len() == 3 && named[2].path("/data") == "/data/models/hey_jarvis_v0.1.onnx"
