@@ -190,6 +190,7 @@ fn writing() -> Cases {
         (WritingError::Status(500), "Writing model failed"),
         (WritingError::BadResponse, "Writing reply unreadable"),
         (WritingError::Empty, "Writing returned no text"),
+        (WritingError::TooLong, "Writing reply too long"),
     ]
     .into_iter()
     .flat_map(|(error, headline)| {

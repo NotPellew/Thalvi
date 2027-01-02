@@ -9,12 +9,27 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use super::{CuePlayer, FrameSource, WakeDetector};
+use super::{CaptureOutcome, CuePlayer, FrameSource, SubmitPreview, WakeDetector};
 use crate::audio::{AudioError, InputGate};
+use crate::capture::{CaptureRequest, CaptureRoute};
 use crate::cues::{Cue, CueError, CueTiming, Mic, Muted};
 use crate::frame::{Frame, Queued};
 use crate::sync::locked;
 use crate::wake::{self, WakeError, WakeEvent, WakeFrame};
+
+/// What a capture that ended with `route` comes to; a submit's text was shown in full.
+#[must_use]
+pub fn accepted(route: CaptureRoute, text: &str) -> CaptureOutcome {
+    let preview = SubmitPreview::new(text);
+    preview.shown();
+    match preview.confirmed() {
+        Some(confirmed) if route == CaptureRoute::Submit => CaptureOutcome::Submitted(confirmed),
+        _ => CaptureOutcome::Accepted(CaptureRequest {
+            route,
+            text: text.to_owned(),
+        }),
+    }
+}
 
 /// Microphone frames a test feeds in, dropped while the gate is off or from before it changed,
 /// as the capture callback does.

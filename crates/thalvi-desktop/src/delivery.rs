@@ -10,7 +10,7 @@ use tokio::task::JoinHandle;
 
 use crate::capture::CaptureRoute;
 use crate::config::DesktopConfig;
-use crate::engine::CaptureOutcome;
+use crate::engine::{CaptureOutcome, ConfirmedSubmit};
 use crate::host::{CopyKind, Delivered, Host, HostError, PasteText, WindowApp};
 use crate::learn::{FieldLimit, FieldProbe};
 use crate::metrics::{Event, Metrics, Recorder};
@@ -27,13 +27,19 @@ use lock::Lock;
 use references::Links;
 use spacing::Continuable;
 
-#[cfg(test)]
-pub(crate) mod fakes;
+pub mod fakes;
 
 /// The window a capture started in, or why none could be bound.
 pub struct Bound<T> {
     result: Result<T, HostError>,
     lock: Lock,
+}
+
+/// What one delivery types. Only a confirmed submit is followed by Enter.
+#[derive(Clone, Copy)]
+enum Typed<'a> {
+    Paste(&'a str),
+    Submit(&'a ConfirmedSubmit),
 }
 
 impl<T: Display> Bound<T> {
@@ -235,6 +241,10 @@ where
                 )
                 .await,
             ),
+            CaptureOutcome::Submitted(confirmed) => Some(
+                self.paste_in(recorder, bound, Typed::Submit(confirmed), false, links())
+                    .await,
+            ),
             CaptureOutcome::Accepted(request) => Some(match request.route {
                 // The engine writes a Write request out and hands on a Paste; one that arrives
                 // unwritten is pasted as recognized, never invented.
@@ -242,20 +252,16 @@ where
                     self.paste_in(
                         recorder,
                         bound,
-                        &request.text,
-                        false,
+                        Typed::Paste(&request.text),
                         config.stt.learn_from_corrections,
                         links(),
                     )
                     .await
                 }
-                CaptureRoute::Write => {
-                    self.paste_in(recorder, bound, &request.text, false, false, links())
-                        .await
-                }
-                CaptureRoute::Submit => {
-                    self.paste_in(recorder, bound, &request.text, true, false, links())
-                        .await
+                // A submit that no preview confirmed is only pasted.
+                CaptureRoute::Write | CaptureRoute::Submit => {
+                    let typed = Typed::Paste(&request.text);
+                    self.paste_in(recorder, bound, typed, false, links()).await
                 }
                 CaptureRoute::Control => return None,
                 CaptureRoute::Task => {
@@ -274,7 +280,7 @@ where
         bound: &Bound<H::Target>,
         text: &str,
     ) -> Finished {
-        self.paste_in(recorder, bound, text, false, false, Links::Plain)
+        self.paste_in(recorder, bound, Typed::Paste(text), false, Links::Plain)
             .await
     }
 
@@ -282,11 +288,14 @@ where
         &self,
         recorder: &Recorder,
         bound: &Bound<H::Target>,
-        text: &str,
-        enter: bool,
+        typed: Typed<'_>,
         learn: bool,
         links: Links,
     ) -> Finished {
+        let (text, enter) = match typed {
+            Typed::Paste(text) => (text, false),
+            Typed::Submit(confirmed) => (confirmed.text(), true),
+        };
         if text.is_empty() && !enter {
             return Finished::kept(
                 "There was nothing to paste.".to_owned(),
@@ -587,6 +596,7 @@ mod tests {
     use crate::audio::AudioError;
     use crate::capture::CaptureRequest;
     use crate::engine::CaptureError;
+    use crate::engine::fakes::accepted;
     use crate::learn::{Field, FieldEnd, FieldProbe, watch as learn_watch};
     use crate::metrics::RecordKinds;
     use crate::recognizer::{ConnectFailure, Detail, RecognizerError, SpeechSource};
@@ -617,13 +627,6 @@ mod tests {
              "label": "the editor"}
         ]
     }"#;
-
-    fn accepted(route: CaptureRoute, text: &str) -> CaptureOutcome {
-        CaptureOutcome::Accepted(CaptureRequest {
-            route,
-            text: text.to_owned(),
-        })
-    }
 
     async fn finish(host: FakeHost, outcome: CaptureOutcome) -> (Option<Finished>, Vec<String>) {
         let delivery = Delivery::new(host);
@@ -986,6 +989,18 @@ mod tests {
                 "{route:?} {text}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_submit_that_no_preview_confirmed_is_pasted_without_enter() {
+        let unconfirmed = CaptureOutcome::Accepted(CaptureRequest {
+            route: CaptureRoute::Submit,
+            text: "run it".to_owned(),
+        });
+        let (finished, seen) = finish(FakeHost::default(), unconfirmed).await;
+        assert!(finished.unwrap().delivered);
+        let pasted = "deliver:the editor:\"run it\":enter=false";
+        assert_eq!(seen, calls(&["capture_target", pasted]));
     }
 
     #[tokio::test]

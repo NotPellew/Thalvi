@@ -11,11 +11,13 @@ use tokio::time::Instant;
 use crate::config::Script;
 use crate::tasks::{self, Task};
 
+mod artifacts;
+
+pub use artifacts::has_words;
+use artifacts::{artifacts_to_end, is_separator};
+
 /// The most characters one capture holds.
 pub const MAX_CAPTURE_CHARS: usize = 20_000;
-
-/// The most characters between the delimiters of an artifact such as `[noise]`.
-const ARTIFACT_BODY_MAX: usize = 32;
 
 /// The most artifacts that may follow an ending phrase.
 const ENDING_ARTIFACTS_MAX: usize = 2;
@@ -644,11 +646,16 @@ impl CaptureSession {
     }
 
     /// `transcript` split into the punctuation closing the last piece and its own words, and the
-    /// capture so far with it.
+    /// capture so far with it. Punctuation a full capture has no room for is dropped.
     fn combined<'a>(&self, transcript: &'a str) -> (&'a str, &'a str, String) {
         let (closing, text) = closing_punctuation(transcript.trim());
-        let closing = if self.pieces.is_empty() { "" } else { closing };
         let mut combined = self.pieces.join(" ");
+        let fits = combined.chars().count() + closing.chars().count() <= MAX_CAPTURE_CHARS;
+        let closing = if self.pieces.is_empty() || !fits {
+            ""
+        } else {
+            closing
+        };
         combined.push_str(closing);
         if !combined.is_empty() {
             combined.push(' ');
@@ -993,79 +1000,6 @@ fn closing_punctuation(text: &str) -> (&str, &str) {
         return ("", text);
     }
     (closing, rest.trim_start())
-}
-
-fn is_separator(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '.' | '!' | '?' | ',' | ';' | ':')
-}
-
-/// Whether `transcript` holds words, not only punctuation or one or two artifacts such as
-/// `[noise]` or `uh`.
-#[must_use]
-pub fn has_words(transcript: &str) -> bool {
-    let chars: Vec<char> = transcript.chars().collect();
-    !chars.iter().all(|c| is_separator(*c)) && !artifacts_to_end(&chars, 1, 2)
-}
-
-/// Whether `chars` is only separators and `min..=max` artifacts, each followed by separators.
-fn artifacts_to_end(chars: &[char], min: usize, max: usize) -> bool {
-    let skipped = chars.iter().take_while(|c| is_separator(**c)).count();
-    let rest = &chars[skipped..];
-    if rest.is_empty() {
-        return min == 0;
-    }
-    max > 0
-        && artifact_lengths(rest)
-            .into_iter()
-            .any(|len| artifacts_to_end(&rest[len..], min.saturating_sub(1), max - 1))
-}
-
-/// Every length of an artifact that `rest` starts with: `[noise]`, `(breathing)`, `<|nospeech|>`,
-/// and the filler sounds uh, um, hm, mh, ah and erm.
-fn artifact_lengths(rest: &[char]) -> Vec<usize> {
-    let mut lengths = Vec::new();
-    delimited(rest, "[", "]", ['[', ']'], &mut lengths);
-    delimited(rest, "(", ")", ['(', ')'], &mut lengths);
-    delimited(rest, "<|", "|>", ['<', '>'], &mut lengths);
-    for filler in ["uh", "um", "hm", "mh", "ah", "erm"] {
-        filler_runs(rest, filler, 0, &mut lengths);
-    }
-    lengths
-}
-
-fn starts_with(chars: &[char], pattern: &str) -> bool {
-    chars.len() >= pattern.len() && chars.iter().zip(pattern.chars()).all(|(a, b)| *a == b)
-}
-
-fn delimited(rest: &[char], open: &str, close: &str, banned: [char; 2], out: &mut Vec<usize>) {
-    if !starts_with(rest, open) {
-        return;
-    }
-    let body = &rest[open.len()..];
-    for count in 1..=ARTIFACT_BODY_MAX {
-        match body.get(count - 1) {
-            Some(c) if !banned.contains(c) && !matches!(c, '\r' | '\n') => {}
-            _ => return,
-        }
-        if starts_with(&body[count..], close) {
-            out.push(open.len() + count + close.len());
-        }
-    }
-}
-
-/// Lengths of `rest`'s prefixes made of one or more repeats of each letter of `letters` in turn.
-fn filler_runs(rest: &[char], letters: &str, used: usize, out: &mut Vec<usize>) {
-    let Some(letter) = letters.chars().next() else {
-        out.push(used);
-        return;
-    };
-    let run = rest[used..]
-        .iter()
-        .take_while(|c| c.eq_ignore_ascii_case(&letter))
-        .count();
-    for take in 1..=run {
-        filler_runs(rest, &letters[1..], used + take, out);
-    }
 }
 
 #[cfg(test)]
@@ -1625,6 +1559,25 @@ mod tests {
     }
 
     #[test]
+    fn a_drawn_out_filler_sound_is_no_word_and_an_endless_one_is_judged_at_once() {
+        let run = "h".repeat(1_000_000);
+        // Judging these took time with the square of the run, so this size never came back.
+        for filler in [
+            format!("u{run}"),
+            format!("u{run}m."),
+            format!("{run}m u{run}"),
+        ] {
+            assert!(!has_words(&filler), "{} letters", filler.len());
+        }
+        let endless = format!("u{run} x");
+        assert!(has_words(&endless));
+        assert_eq!(
+            session().on_final(&endless, Instant::now(), false),
+            Err(CaptureFullError)
+        );
+    }
+
+    #[test]
     fn an_artifact_final_does_not_revive_a_cancelled_ending_or_whole_text_task() {
         let base = Instant::now();
         let mut session = session();
@@ -1919,6 +1872,20 @@ mod tests {
                 assert_eq!(session.pending(), None);
             } else {
                 assert!(result.is_ok(), "{existing} + {}", next.len());
+            }
+        }
+    }
+
+    #[test]
+    fn punctuation_before_finals_without_words_never_grows_a_capture_past_the_limit() {
+        let closing = ".".repeat(6_000);
+        for after in ["uh", "scratch that"] {
+            let mut session = session();
+            feed(&mut session, &["first", "second"]);
+            for _ in 0..5 {
+                feed(&mut session, &[&format!("{closing} {after}")]);
+                let length = session.text().chars().count();
+                assert!(length <= MAX_CAPTURE_CHARS, "{after}: {length}");
             }
         }
     }

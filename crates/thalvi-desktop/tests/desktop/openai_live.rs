@@ -14,7 +14,7 @@ use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use thalvi_desktop::frame::FRAME_SAMPLES;
 use thalvi_desktop::metrics::{RecordKinds, Recorder};
-use thalvi_desktop::openai_live::OpenAiRecognizer;
+use thalvi_desktop::openai_live::{OpenAiRecognizer, OpenAiSession};
 use thalvi_desktop::phrases::WordList;
 use thalvi_desktop::recognizer::{
     Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, TranscriptionFailure,
@@ -27,6 +27,10 @@ use tokio::net::TcpListener;
 #[derive(Clone)]
 enum Reply {
     Answer(u16, &'static str, String),
+    /// Streams bytes that are not all text.
+    Bytes(Vec<u8>),
+    /// Streams the events and then neither goes on nor ends.
+    Paused(String),
     /// Sends every request but one for `/v1/moved` to this location with this status.
     Redirect(u16, String),
     /// Answers with JSON after a delay on the fake clock.
@@ -87,6 +91,15 @@ async fn answer(
     });
     let (status, content_type, body) = match reply {
         Reply::Answer(status, content_type, body) => (status, content_type, Body::from(body)),
+        Reply::Bytes(body) => (200, STREAM, Body::from(body)),
+        Reply::Paused(events) => {
+            let events = stream::iter([Ok::<_, std::io::Error>(events)]);
+            (
+                200,
+                STREAM,
+                Body::from_stream(events.chain(stream::pending())),
+            )
+        }
         Reply::Redirect(..) if moved => (200, JSON, Body::from(r#"{"text": "Hi."}"#)),
         Reply::Redirect(status, location) => {
             return Response::builder()
@@ -135,6 +148,25 @@ fn live(address: &str, request: LiveRequest, key: &str, language: &str) -> OpenA
         request,
         language: Language::parse(language).expect("language"),
     }
+}
+
+/// A capture of one frame that has ended and waits for `reply`.
+async fn listening(reply: Reply, recorder: &Recorder) -> OpenAiSession {
+    let (address, _asked) = serve(reply).await;
+    let recognizer = OpenAiRecognizer::new(
+        "Cloud",
+        live(&address, LiveRequest::Transcriptions, "", ""),
+        reqwest::Client::new(),
+        recorder.metrics(),
+        &WordList::new(Vec::new()).expect("list"),
+    );
+    let mut session = recognizer.connect().await.expect("connects");
+    session
+        .send_frame(&[100; FRAME_SAMPLES])
+        .await
+        .expect("send");
+    session.finish_audio().await.expect("finish");
+    session
 }
 
 /// What one capture of the entry gave the user.
@@ -247,12 +279,12 @@ fn delta(text: &str) -> String {
 /// What a successful row's final answer is, or the failure kind it must report.
 type UploadFinal = Result<(&'static str, Option<&'static str>, bool), TranscriptionFailure>;
 
-/// (case, content type, what the server sends, the previews, the final answer or failure)
+/// (case, content type, what the server sends, the last preview, the final answer or failure)
 type UploadRow = (
     &'static str,
     &'static str,
     String,
-    Vec<&'static str>,
+    Option<&'static str>,
     UploadFinal,
 );
 
@@ -262,14 +294,14 @@ fn plain_upload_rows() -> Vec<UploadRow> {
             "plain JSON",
             JSON,
             r#"{"text": "Hello, world.", "language": "english"}"#.to_owned(),
-            vec![],
+            None,
             Ok(("Hello, world.", Some("en"), false)),
         ),
         (
             "plain JSON as large as allowed",
             JSON,
             padded(r#"{"text": "Hello, world."}"#, ANSWER_LIMIT),
-            vec![],
+            None,
             Ok(("Hello, world.", None, false)),
         ),
         (
@@ -277,28 +309,28 @@ fn plain_upload_rows() -> Vec<UploadRow> {
             JSON,
             r#"{"language": ["english"], "choices": 0, "segments": [{"id": 0}], "text": "Hello, \u00e4 \"world\"."}"#
                 .to_owned(),
-            vec![],
+            None,
             Ok(("Hello, ä \"world\".", None, false)),
         ),
         (
             "plain JSON marked cut short",
             JSON,
             r#"{"text": "Hey, hey, hey.", "lengthStop": true}"#.to_owned(),
-            vec![],
+            None,
             Ok(("Hey, hey, hey.", None, true)),
         ),
         (
             "plain JSON with lengthStop false",
             JSON,
             r#"{"text": "Hello, world.", "lengthStop": false}"#.to_owned(),
-            vec![],
+            None,
             Ok(("Hello, world.", None, false)),
         ),
         (
             "plain JSON with lengthStop of another type",
             JSON,
             r#"{"text": "Hello, world.", "lengthStop": "yes"}"#.to_owned(),
-            vec![],
+            None,
             Ok(("Hello, world.", None, false)),
         ),
     ]
@@ -314,7 +346,7 @@ fn stream_upload_rows() -> Vec<UploadRow> {
             "deltas then the finished text",
             STREAM,
             format!("{}{}{done}", delta("Hel"), delta("lo")),
-            vec!["Hel", "Hello"],
+            Some("Hello"),
             Ok(("Hello, world.", Some("de"), false)),
         ),
         (
@@ -326,14 +358,14 @@ fn stream_upload_rows() -> Vec<UploadRow> {
                 delta("lo"),
                 json!({"type": "transcript.text.done", "text": "Hello, world.", "lengthStop": true})
             ),
-            vec!["Hel", "Hello"],
+            Some("Hello"),
             Ok(("Hello, world.", None, true)),
         ),
         (
             "deltas then [DONE]",
             STREAM,
             format!("{}{}data: [DONE]\n\n", delta("Hel"), delta("lo")),
-            vec!["Hel", "Hello"],
+            Some("Hello"),
             Ok(("Hello", None, false)),
         ),
         (
@@ -349,7 +381,7 @@ data:[DONE]
 
 "#
             .to_owned(),
-            vec!["Hel", "Hello"],
+            Some("Hello"),
             Ok(("Hello", None, false)),
         ),
         (
@@ -357,14 +389,14 @@ data:[DONE]
             STREAM,
             "data: {\"text\": \"Hello\"}\n\ndata: {\"text\": \"world.\"}\n\ndata: [DONE]\n\n"
                 .to_owned(),
-            vec!["Hello", "Hello world."],
+            Some("Hello world."),
             Ok(("Hello world.", None, false)),
         ),
         (
             "a stream that ends without [DONE]",
             STREAM,
             delta("Hel"),
-            vec!["Hel"],
+            Some("Hel"),
             Ok(("Hel", None, false)),
         ),
         (
@@ -374,7 +406,7 @@ data:[DONE]
                 ": ping\n\ndata: {{\"type\": \"other\", \"delta\": \"x\"}}\n\n{}data: [DONE]\n\n",
                 delta("Hel")
             ),
-            vec!["Hel"],
+            Some("Hel"),
             Ok(("Hel", None, false)),
         ),
         (
@@ -382,7 +414,7 @@ data:[DONE]
             STREAM,
             "data: {\"error\":{\"message\":\"SECRET-WORDS overloaded\"}}\n\ndata: [DONE]\n\n"
                 .to_owned(),
-            vec![],
+            None,
             Err(TranscriptionFailure::ServerError),
         ),
         (
@@ -393,7 +425,7 @@ data:[DONE]
                 delta("Hel"),
                 json!({"type": "error", "message": "SECRET-WORDS failed"})
             ),
-            vec!["Hel"],
+            Some("Hel"),
             Err(TranscriptionFailure::ServerError),
         ),
     ]
@@ -407,11 +439,12 @@ fn upload_rows() -> Vec<UploadRow> {
 
 #[tokio::test]
 async fn a_transcriptions_upload_carries_its_options_and_each_kind_of_reply_is_read() {
-    for (how, content_type, body, partials, final_answer) in upload_rows() {
+    for (how, content_type, body, preview, final_answer) in upload_rows() {
         let (address, mut asked) = serve(Reply::Answer(200, content_type, body)).await;
         let entry = live(&address, LiveRequest::Transcriptions, "sk-secret", "de");
         let (heard, lines) = dictate(entry, &["Qwen", "Cybrex2"], 1, &scratch("upload")).await;
-        assert_eq!(heard.partials, partials, "{how}");
+        // How many previews come before it depends on how the network cut the reply.
+        assert_eq!(heard.partials.last().map(String::as_str), preview, "{how}");
         match (final_answer, heard.outcome) {
             (Ok((text, language, length_stop)), outcome) => {
                 assert_eq!(outcome.expect("heard"), text, "{how}");
@@ -482,6 +515,103 @@ async fn a_transcriptions_upload_carries_its_options_and_each_kind_of_reply_is_r
     );
     assert_eq!(asked.field("language"), None);
     assert_eq!(asked.field("prompt"), None);
+}
+
+#[tokio::test]
+async fn a_stream_that_grows_past_the_limit_fails_however_it_grows() {
+    let quarter = "x".repeat(256 * 1024);
+    let done = "data: [DONE]\n\n";
+    let finished = json!({"type": "transcript.text.done", "text": quarter.repeat(5)});
+    // Each byte that is not text is read as a mark of three.
+    let unreadable = [
+        &br#"data: {"type": "transcript.text.done", "text": ""#[..],
+        &vec![0xff; 400 * 1024],
+        b"\"}\n\n",
+    ]
+    .concat();
+    for (how, body) in [
+        ("text", delta(&quarter).repeat(5)),
+        (
+            "text in many pieces",
+            delta(&quarter[..1024]).repeat(1_100) + done,
+        ),
+        ("a line that never ends", quarter.repeat(5)),
+        ("the finished text", format!("data: {finished}\n\n")),
+    ]
+    .map(|(how, body)| (how, Reply::Answer(200, STREAM, body)))
+    .into_iter()
+    .chain([(
+        "a finished text that decodes to more",
+        Reply::Bytes(unreadable),
+    )]) {
+        let (address, _asked) = serve(body).await;
+        let entry = live(&address, LiveRequest::Transcriptions, "", "");
+        let (heard, _) = dictate(entry, &[], 1, &scratch("endless")).await;
+        let Err(RecognizerError::Transcription { failure, message }) = heard.outcome else {
+            panic!("{how}: {:?}", heard.outcome.map(|text| text.len()));
+        };
+        assert_eq!(failure, TranscriptionFailure::BadReply, "{how}");
+        assert!(
+            message.contains("sent more text than a dictation can have"),
+            "{how}: {message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_burst_shows_its_newest_text_and_a_slow_capture_still_gets_the_final() {
+    // Fewer pieces than the recorder queues lines, so none of its lines is lost.
+    let all = "word ".repeat(100);
+    let burst = delta("word ").repeat(100);
+    let mut session = listening(Reply::Paused(burst.clone()), &Recorder::disabled()).await;
+    let shown = tokio::time::timeout(session.final_wait(), async {
+        loop {
+            match session.next_event().await {
+                Ok(RecognizerEvent::Partial(text)) if text == all => break,
+                Ok(RecognizerEvent::Partial(_)) => {}
+                other => panic!("the server has not finished: {other:?}"),
+            }
+        }
+    })
+    .await;
+    session.close().await;
+    assert!(shown.is_ok(), "stuck on an older text");
+
+    let dir = scratch("slow-capture");
+    let kinds = RecordKinds {
+        metrics: true,
+        text: false,
+        audio: false,
+    };
+    let recorder = Recorder::in_dir(kinds, &dir).expect("recorder");
+    let body = burst + "data: [DONE]\n\n";
+    let mut session = listening(Reply::Answer(200, STREAM, body), &recorder).await;
+    let first = session.next_event().await;
+    assert!(
+        matches!(first, Ok(RecognizerEvent::Partial(_))),
+        "{first:?}"
+    );
+    // The upload ends although the capture reads nothing meanwhile.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let written = std::fs::read_to_string(dir.join("metrics.jsonl")).unwrap_or_default();
+            if written.contains("\"desktop_live_stt\"") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the upload waits for the capture");
+    let mut answer = session.next_event().await;
+    if answer == Ok(RecognizerEvent::Partial(all.clone())) {
+        answer = session.next_event().await;
+    }
+    assert_eq!(
+        answer,
+        Ok(RecognizerEvent::Final(all.into())),
+        "at most the newest preview comes before the final"
+    );
 }
 
 #[tokio::test]

@@ -367,13 +367,21 @@ async fn a_session_that_breaks_mid_stream_says_why_and_never_hangs() {
             vec![Message::text("{oops")],
             false,
         ),
+        (
+            "an event of more than 1 MiB",
+            vec![text(
+                &json!({"type": "transcript", "transcript": "x".repeat(1024 * 1024)}),
+            )],
+            false,
+        ),
     ];
     for (how, frames, hangs_up) in rows {
         let address = serve(move |mut socket| async move {
             socket.next().await.unwrap().unwrap();
             socket.send(text(&json!({"sessionId": "s"}))).await.unwrap();
             for frame in frames {
-                socket.send(frame).await.unwrap();
+                // The reader may hang up before it has taken a frame it refuses.
+                let _ = socket.send(frame).await;
             }
             if !hangs_up {
                 while socket.next().await.is_some() {}
@@ -395,7 +403,7 @@ async fn a_session_that_breaks_mid_stream_says_why_and_never_hangs() {
                 matches!(&heard, Err(RecognizerError::Reported { message, .. }) if message.contains("Key revoked.")),
                 "{how}: {heard:?}"
             ),
-            "an event that is not JSON" => assert!(
+            "an event that is not JSON" | "an event of more than 1 MiB" => assert!(
                 matches!(heard, Err(RecognizerError::NotUnderstood { .. })),
                 "{how}: {heard:?}"
             ),

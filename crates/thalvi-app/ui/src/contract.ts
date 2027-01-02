@@ -32,7 +32,7 @@ export type Status =
       /** The desktop can only copy dictation to the clipboard, so a paste or submit ending is a copy. */
       copies: boolean;
     }
-  | { state: "writing"; target: string | null; text: string } // the writing model is at work; text is what has come in so far; cancellable until the paste
+  | { state: "writing"; target: string | null; text: string } // the writing model is at work; text is the newest 16 KiB of what has come in; cancellable until the paste
   | { state: "thinking"; target: string | null } // the writing model is reasoning and has written no text yet; cancellable
   | { state: "startingChat"; target: string | null; again: boolean } // the chat model on this computer is starting before it writes; again: after it stopped
   | { state: "working"; target: string | null; route: Route } // Control remains cancellable during execution

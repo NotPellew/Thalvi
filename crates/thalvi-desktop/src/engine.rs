@@ -54,7 +54,7 @@ pub use finish::{Captured, Cleanup, FinishCancel, Finishing, Settled};
 use live::{Live, Started, Woke};
 pub use outcome::{CaptureError, CaptureOutcome, ListenError};
 pub use screen::{Screen, UntilLocked};
-pub use submit_preview::{PreviewError, SubmitPreview};
+pub use submit_preview::{ConfirmedSubmit, PreviewError, SubmitPreview};
 
 /// How long the wake cue and a recognizer that is not loading a model have to be ready before the capture is abandoned.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(8);
@@ -289,7 +289,8 @@ pub enum EngineState {
     Finishing {
         route: CaptureRoute,
     },
-    /// The writing model is putting the words into proper text; `text` is what has streamed in.
+    /// The writing model is putting the words into proper text; `text` is the newest
+    /// 16 KiB of what has streamed in.
     Writing {
         text: String,
     },
@@ -729,7 +730,12 @@ where
         self.set_state(&match live.text.pending() {
             Some(pending) => EngineState::PendingEnding {
                 route: pending.route,
-                text: pending.text.clone(),
+                // What a submit shows is what its preview confirms.
+                text: live
+                    .submit_preview
+                    .as_ref()
+                    .map_or(pending.text.as_str(), |live| live.preview.text())
+                    .to_owned(),
                 waiting_for_quiet: pending.window == QuietWindow::WaitingForQuiet,
                 preview: live
                     .submit_preview
@@ -738,7 +744,10 @@ where
             },
             None => EngineState::Capturing {
                 committed: live.text.text(),
-                partial: live.partial.clone(),
+                partial: live
+                    .partial
+                    .as_deref()
+                    .map(|text| live::newest(text).to_owned()),
                 notice: live.notice.clone().or_else(|| {
                     (live.hold_route == Some(CaptureRoute::Control))
                         .then(|| "Listening for a command".to_owned())

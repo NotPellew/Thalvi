@@ -9,7 +9,7 @@ use serde_json::json;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::submit_preview::{Presentation, SubmitPreview};
+use super::submit_preview::{ConfirmedSubmit, Presentation, SubmitPreview};
 use super::{
     CaptureError, EndingListener, EngineState, FINISH_LIMIT, MIC_TIMEOUT, MIC_WATCHDOG,
     PREVIEW_WAIT, WORD_SETTLES, cue_name, millis,
@@ -172,8 +172,8 @@ pub(super) struct LivePreview {
 }
 
 impl LivePreview {
-    pub(super) fn new(now: Instant) -> Self {
-        let preview = SubmitPreview::default();
+    pub(super) fn new(text: &str, now: Instant) -> Self {
+        let preview = SubmitPreview::new(text);
         let watch = preview.watch();
         Self {
             preview,
@@ -386,6 +386,7 @@ pub(super) enum Done {
     /// The user said "never mind".
     NeverMind(Option<String>),
     Accepted(CaptureRequest),
+    Submitted(ConfirmedSubmit),
     /// A submit must be cleaned before its confirmation is shown.
     Prepare(CaptureRequest),
     Failed(CaptureError),
@@ -430,6 +431,15 @@ pub(super) fn idle_error(
     } else {
         CaptureError::NoEnding { idle, listener }
     }
+}
+
+/// The most bytes of a text still coming in that are shown. The overlay shows the end of one line,
+/// and each change hands out a whole copy.
+const SHOWN_MAX: usize = 16 * 1024;
+
+/// The newest part of a text still coming in, for showing.
+pub(super) fn newest(text: &str) -> &str {
+    &text[text.ceil_char_boundary(text.len().saturating_sub(SHOWN_MAX))..]
 }
 
 /// What the user dictated, for recovery: the armed ending's text, else everything so far.

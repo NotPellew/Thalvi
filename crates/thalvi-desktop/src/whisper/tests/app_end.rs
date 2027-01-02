@@ -4,7 +4,7 @@ use std::any::Any;
 use std::io::Read;
 
 use super::*;
-use crate::chat::{Launch as _, Spawn};
+use crate::chat::{Launch as _, Line, Spawn};
 
 const APP: &str = "THALVI_WHISPER_KILLED_APP";
 
@@ -20,7 +20,11 @@ async fn a_helper_does_not_outlive_an_app_that_is_killed() {
                 let program = std::env::current_exe().unwrap();
                 Box::new(
                     Spawn
-                        .launch(&program, &HELPER_FIXTURE.map(OsString::from), 0)
+                        .launch(
+                            &program,
+                            &HELPER_FIXTURE.map(OsString::from),
+                            &Line::at_port(0).unwrap(),
+                        )
                         .unwrap(),
                 )
             }
