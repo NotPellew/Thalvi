@@ -51,3 +51,11 @@ test "after a card failed, Unified's files for the processor are wanted too" {
         assert !names_of(model.wanted(card, "/data")).contains("int8")
     }
 }
+
+test "a model's parts are its encoder, decoder, joiner and tokens" {
+    for model in [SpeechModel.Nemotron, .Unified, .UnifiedGpu, .Parakeet] {
+        let parts = parts_of(model.files(), "/data")
+        assert parts.len() == 4
+        for (i, name) in [(0u64, "encoder."), (1, "decoder."), (2, "joiner."), (3, "tokens.txt")] { assert parts[i].contains(name) && !parts[i].ends_with(".data") }
+    }
+}

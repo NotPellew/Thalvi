@@ -105,8 +105,13 @@ priv fn SpeechModel.parts(m: SpeechModel, data: str) -> Vec<str> needs { std.sys
     if m != .Nemotron && m != .Unified && m != .UnifiedGpu && m != .Parakeet { fail SpeechError { reason: "the speech model ${m.title()} does not run in Blood" } }
     let files = m.files()
     if !models_ready(files, data) { fail missing_model(m.title()) }
+    parts_of(files, data)
+}
+
+/// The paths of the files that are loaded. ONNX Runtime reads an encoder's data by itself, from beside it.
+priv fn parts_of(files: [ModelFile], data: str) -> Vec<str> {
     let paths: Vec<str> = []
-    for f in files { paths.push(f.path(data)) }
+    for f in files { if !f.name.ends_with(".data") { paths.push(f.path(data)) } }
     paths
 }
 

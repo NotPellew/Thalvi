@@ -237,9 +237,14 @@ test "a dictation is read while it lasts and as a whole, and nothing waits for a
                     std.test.assert_eq("after a failure", until(mut s, mut t) { s => s.is_done() }, "")
                     assert t.text() == "Guten Morgen, Anna." && FakeWhisper.now().starts.len() == 3
                 }
+                // After a while without a dictation its memory is freed.
+                assert FakeWhisper.now().running
+                speech.unload()
+                let begun = std.sys.Clock.now()
+                while FakeWhisper.now().running && since_ms(begun) < 10_000 { std.sys.Clock.sleep(std.time.millis(5)) }
+                assert !FakeWhisper.now().running
             }
             let play = FakeWhisper.now()
-            assert !play.running
             std.test.assert_eq("warm-up", play.asked[0], "response_format=json language=auto vad=false")
             std.test.assert_eq("finds the language", play.asked[1], "response_format=verbose_json language=auto token_timestamps=false vad=true prompt=Anna")
             std.test.assert_eq("knows the language", play.asked[2], "response_format=json language=german vad=true prompt=Anna")
