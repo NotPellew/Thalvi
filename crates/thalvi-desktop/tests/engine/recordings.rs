@@ -1,10 +1,8 @@
 //! Dictation folders, what each record kind writes into them and the cue lines.
 
 use thalvi_desktop::cues::{Cue, CueTiming};
-use thalvi_desktop::engine::CaptureOutcome;
 use thalvi_desktop::frame::FRAME_SAMPLES;
 use thalvi_desktop::metrics::{RecordKinds, Recorder};
-use thalvi_desktop::wake::WakeEvent;
 use tokio::task::LocalSet;
 
 use super::*;
@@ -72,7 +70,7 @@ async fn a_dictation_wake_gets_a_folder_with_the_last_two_seconds() {
             let task = listen_task(engine, frames, 1);
             hear(&rig, 1, 30).await;
             rig.wake.score(0.8);
-            rig.wake.fire(WakeEvent::Capture);
+            rig.wake.fire();
             hear(&rig, 31, 31).await;
             finished(task).await;
 
@@ -112,13 +110,13 @@ async fn a_clip_holds_only_what_was_heard_since_listening_began() {
                 engine.finish().await;
             });
             hear(&rig, 1, 10).await;
-            rig.wake.fire(WakeEvent::Capture);
+            rig.wake.fire();
             hear(&rig, 11, 11).await;
             wait_for_first_listen.await.unwrap();
             // Audio between two listens is never scored, so it must not join the next clip.
             rig.gate.set_enabled(true);
             hear(&rig, 20, 21).await;
-            rig.wake.fire(WakeEvent::Capture);
+            rig.wake.fire();
             hear(&rig, 22, 22).await;
             finished(task).await;
 
@@ -146,11 +144,11 @@ async fn recordings_changed_between_listens_apply_to_the_next_one() {
                 engine.finish().await;
             });
             hear(&rig, 1, 10).await;
-            rig.wake.fire(WakeEvent::Capture);
+            rig.wake.fire();
             hear(&rig, 11, 11).await;
             hear(&rig, 20, 21).await;
             rig.gate.set_enabled(true);
-            rig.wake.fire(WakeEvent::Capture);
+            rig.wake.fire();
             hear(&rig, 22, 22).await;
             finished(task).await;
 
@@ -470,14 +468,10 @@ async fn the_wake_cue_wait_is_counted_from_the_wake_word_not_from_the_cue_starti
             rig.at(70).await;
             rig.at(70 + 230).await;
             rig.handle.cancel();
-            assert_eq!(
-                finished(task).await,
-                CaptureOutcome::Cancelled { dictated: None }
-            );
-            let lines = read_lines(&dir.join("metrics.jsonl"));
-            let wake = lines
-                .iter()
-                .find(|line| line["event"] == "desktop_ready_cue")
+            assert_eq!(finished(task).await, cancelled(None));
+            let wake = wake_lines(&dir, "desktop_ready_cue")
+                .into_iter()
+                .next()
                 .unwrap();
             assert!((wake["start_ms"].as_f64().unwrap() - 25.0).abs() < 1e-6);
             assert!((wake["audible_ms"].as_f64().unwrap() - 40.0).abs() < 1e-6);
@@ -518,10 +512,9 @@ async fn a_device_that_reports_no_delay_leaves_output_empty_and_a_failed_cue_has
             rig.open().await;
             rig.handle.cancel();
             finished(task).await;
-            let lines = read_lines(&dir.join("metrics.jsonl"));
-            let wake = lines
-                .iter()
-                .find(|line| line["event"] == "desktop_ready_cue")
+            let wake = wake_lines(&dir, "desktop_ready_cue")
+                .into_iter()
+                .next()
                 .unwrap();
             assert_eq!(wake["outcome"], "error");
             for key in ["start_ms", "output_ms", "audible_ms", "perceived_ms"] {

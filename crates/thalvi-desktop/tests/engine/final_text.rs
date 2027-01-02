@@ -4,9 +4,7 @@ use serde_json::json;
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::cues::Cue;
-use thalvi_desktop::engine::{
-    CaptureOutcome, Captured, Cleanup, EngineState, Settled, WakeTrigger,
-};
+use thalvi_desktop::engine::{Captured, Cleanup, EngineState, Settled, WakeTrigger};
 use thalvi_desktop::host::WindowApp;
 use thalvi_desktop::metrics::{RecordKinds, Recorder};
 use thalvi_desktop::secondary::Language;
@@ -208,20 +206,15 @@ async fn paste_applies_replacements_with_or_without_digits_and_tasks_keep_the_or
                 rig.partial(said).await;
                 assert_eq!(
                     rig.state(),
-                    EngineState::Capturing {
-                        committed: String::new(),
-                        partial: Some(said.to_owned()),
-                        notice: None,
-                    },
+                    capturing("", Some(said)),
                     "{name}: live partial is unchanged"
                 );
                 rig.finals(&format!("{said} {ending}")).await;
                 rig.feed_until(3499, Kind::Quiet).await;
                 rig.at(3600).await;
                 assert_eq!(finished(task).await, accepted(route, delivered), "{name}");
-                let counts: Vec<_> = read_lines(&dir.join("metrics.jsonl"))
+                let counts: Vec<_> = wake_lines(&dir, "desktop_numbers")
                     .into_iter()
-                    .filter(|line| line["event"] == "desktop_numbers")
                     .map(|line| line["count"].as_u64().unwrap())
                     .collect();
                 assert_eq!(counts, rewrites.as_slice(), "{name}: count only rewrites");
@@ -454,10 +447,9 @@ async fn cleanup_gets_the_formatted_text_and_the_paste_counts_the_rewrites_witho
                     accepted(CaptureRoute::Paste, delivered),
                     "{name}"
                 );
-                let metrics = read_lines(&dir.join("metrics.jsonl"));
-                let numbers = metrics
-                    .iter()
-                    .find(|line| line["event"] == "desktop_numbers")
+                let numbers = wake_lines(&dir, "desktop_numbers")
+                    .into_iter()
+                    .next()
                     .expect("a numbers metric");
                 assert_eq!(numbers["outcome"], "ok", "{name}");
                 assert_eq!(numbers["count"], 1, "{name}");
@@ -713,9 +705,9 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
                     "{name}: the caller learns how the cleanup went and the words it changed"
                 );
                 assert_eq!(rig.notices(), notice.into_iter().collect::<Vec<_>>(), "{name}");
-                let row = read_lines(&dir.join("metrics.jsonl"))
+                let row = wake_lines(&dir, "desktop_cleanup")
                     .into_iter()
-                    .find(|line| line["event"] == "desktop_cleanup")
+                    .next()
                     .expect("a cleanup metric");
                 assert!(row["model_ms"].is_number(), "{name}: {row}");
                 assert!(row["perceived_ms"].is_number(), "{name}: {row}");
@@ -752,9 +744,7 @@ async fn dictation_cleanup_pastes_the_reply_the_raw_words_or_nothing() {
             cancel.cancel();
             assert_eq!(
                 finished(finishing).await.outcome,
-                CaptureOutcome::Cancelled {
-                    dictated: Some(WORDS.to_owned())
-                }
+                cancelled(Some(WORDS))
             );
             assert_eq!(rig.started(Cue::Cancelled).len(), 1);
             assert_eq!(rig.notices(), Vec::<String>::new());
@@ -804,9 +794,9 @@ async fn cleanup_falls_back_when_the_endpoint_is_not_ready_within_3_s_of_the_fin
             assert_eq!(child.spawns(), 1);
             rig.at(rig.now() + 2_500).await;
             assert_eq!(finished(task).await, accepted(CaptureRoute::Submit, WORDS));
-            let row = read_lines(&dir.join("metrics.jsonl"))
+            let row = wake_lines(&dir, "desktop_cleanup")
                 .into_iter()
-                .find(|line| line["event"] == "desktop_cleanup")
+                .next()
                 .expect("a cleanup metric");
             assert!(
                 row.get("model_ms").is_none_or(serde_json::Value::is_null),
@@ -826,23 +816,10 @@ fn fake_local_chat(
     thalvi_desktop::chat::fakes::LaunchControl,
 ) {
     use thalvi_desktop::chat::fakes::FakeLaunch;
-    use thalvi_desktop::chat::{Build, Chat, Files};
-    use thalvi_desktop::models::{Asset, ModelKind, ModelStore};
+    use thalvi_desktop::chat::{Build, Chat};
+    use thalvi_desktop::models::ModelStore;
 
-    std::fs::create_dir_all(dir.join("runtime")).unwrap();
-    std::fs::write(dir.join("runtime/llama-server"), "fake").unwrap();
-    std::fs::write(dir.join("model.gguf"), "gguf").unwrap();
-    let files = Files {
-        runtime: Build::Cpu.files().runtime,
-        folder: "runtime",
-        model: Asset {
-            kind: ModelKind::ChatModel,
-            file_name: "model.gguf",
-            url: "http://127.0.0.1:9/unused",
-            size: 4,
-            sha256: "unused",
-        },
-    };
+    let files = thalvi_desktop::chat::fakes::install(dir).unwrap();
     let (launch, child) = FakeLaunch::new();
     let chat = Chat::new(
         ModelStore::in_dir(dir.to_owned()),

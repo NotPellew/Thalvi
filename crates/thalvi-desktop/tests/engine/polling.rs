@@ -7,7 +7,7 @@ use thalvi_desktop::audio::AudioError;
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::cues::Cue;
 use thalvi_desktop::engine::fakes::{FakeFrames, FrameFeed};
-use thalvi_desktop::engine::{CaptureOutcome, EngineState, WakeTrigger};
+use thalvi_desktop::engine::{EngineState, WakeTrigger};
 use thalvi_desktop::frame::Frame;
 use thalvi_desktop::hold::HoldInput;
 use thalvi_desktop::metrics::Recorder;
@@ -227,11 +227,7 @@ async fn a_hold_without_a_replaying_final_pastes_at_the_release_wait_or_the_reco
                 );
                 assert_eq!(
                     rig.state(),
-                    EngineState::Capturing {
-                        committed: String::new(),
-                        partial: Some("partial text".to_owned()),
-                        notice: None,
-                    },
+                    capturing("", Some("partial text")),
                     "{limit:?}: an ordinary release shows no finishing state during the wait"
                 );
                 rig.at(paste_at).await;
@@ -241,9 +237,9 @@ async fn a_hold_without_a_replaying_final_pastes_at_the_release_wait_or_the_reco
                     accepted(CaptureRoute::Paste, "partial text"),
                     "{limit:?}"
                 );
-                let waited = read_lines(&dir.join("metrics.jsonl"))
+                let waited = wake_lines(&dir, "desktop_release_wait")
                     .into_iter()
-                    .find(|line| line["event"] == "desktop_release_wait");
+                    .next();
                 assert!(
                     waited.is_none(),
                     "{limit:?}: a caught-up release records no finishing wait, only the model's latency: {waited:?}"
@@ -304,9 +300,9 @@ async fn a_hold_released_while_the_recognizer_is_behind_waits_for_its_final_and_
                 finished(task).await,
                 accepted(CaptureRoute::Paste, "please bring all the coffee we have")
             );
-            let waited = read_lines(&dir.join("metrics.jsonl"))
+            let waited = wake_lines(&dir, "desktop_release_wait")
                 .into_iter()
-                .find(|line| line["event"] == "desktop_release_wait")
+                .next()
                 .expect("the finishing wait is recorded");
             assert_eq!(waited["outcome"], "caught_up", "{waited}");
             assert_eq!(waited["duration_ms"], 1800.0, "{waited}");
@@ -350,9 +346,9 @@ async fn a_hold_ends_when_the_recognizer_answers_the_end_of_its_audio() {
                 finished(task).await,
                 accepted(CaptureRoute::Paste, "reduced our hosting bills")
             );
-            let waited = read_lines(&dir.join("metrics.jsonl"))
+            let waited = wake_lines(&dir, "desktop_release_wait")
                 .into_iter()
-                .find(|line| line["event"] == "desktop_release_wait")
+                .next()
                 .expect("the finishing wait is recorded");
             assert_eq!(waited["outcome"], "caught_up", "{waited}");
             assert_eq!(waited["duration_ms"], 299.0, "{waited}");
@@ -427,9 +423,7 @@ async fn cancelling_a_released_hold_while_behind_or_in_the_post_release_wait_del
                 settle().await;
                 assert_eq!(
                     finished(task).await,
-                    CaptureOutcome::Cancelled {
-                        dictated: Some("hello".to_owned())
-                    },
+                    cancelled(Some("hello")),
                     "behind {behind}: a cancel during the finishing wait delivers nothing"
                 );
                 assert_eq!(rig.started(Cue::Accepted).len(), 0, "behind {behind}");

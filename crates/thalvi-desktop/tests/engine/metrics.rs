@@ -8,7 +8,6 @@ use thalvi_desktop::engine::{CaptureError, CaptureOutcome};
 use thalvi_desktop::metrics::{RecordKinds, Recorder};
 use thalvi_desktop::recognizer::RecognizerError;
 use thalvi_desktop::report::UserError;
-use thalvi_desktop::wake::WakeEvent;
 use tokio::task::LocalSet;
 
 use super::*;
@@ -35,9 +34,9 @@ async fn every_model_call_records_its_latency_and_outcome_apart_from_what_the_us
             );
             let metrics = read_lines(&dir.join("metrics.jsonl"));
             assert_eq!(capture_flow_sources(&dir), ["microphone"]);
-            let flow = metrics
-                .iter()
-                .find(|line| line["event"] == "desktop_capture_flow")
+            let flow = wake_lines(&dir, "desktop_capture_flow")
+                .into_iter()
+                .next()
                 .unwrap();
             assert_eq!(flow["route"], "paste");
             let seen = events(&metrics);
@@ -62,9 +61,9 @@ async fn every_model_call_records_its_latency_and_outcome_apart_from_what_the_us
             assert!(duration_of(&metrics, "desktop_transcription_ready").abs() < 0.5);
             assert!((duration_of(&metrics, "desktop_ready_cue") - 230.0).abs() < 0.5);
             assert!((duration_of(&metrics, "desktop_ending_pause") - 2500.0).abs() < 0.5);
-            let ready = metrics
-                .iter()
-                .find(|line| line["event"] == "desktop_transcription_ready")
+            let ready = wake_lines(&dir, "desktop_transcription_ready")
+                .into_iter()
+                .next()
                 .unwrap();
             assert_eq!(ready["entry"], "On this computer");
 
@@ -94,11 +93,7 @@ async fn a_skipped_buffered_upload_records_why_no_call_was_made() {
             rig.open().await;
             rig.feed_until(1_600, Kind::Quiet).await;
             assert_eq!(finished(task).await, failed(CaptureError::NothingHeard));
-            let lines = read_lines(&dir.join("metrics.jsonl"));
-            let skipped: Vec<_> = lines
-                .iter()
-                .filter(|line| line["event"] == "desktop_recognition_skipped")
-                .collect();
+            let skipped = wake_lines(&dir, "desktop_recognition_skipped");
             assert_eq!(skipped.len(), 1, "{skipped:?}");
             assert_eq!(skipped[0]["outcome"], "silence");
         })
@@ -128,16 +123,14 @@ async fn the_delay_from_speech_to_the_recognizers_words_is_recorded_once_for_par
             rig.feed_until(3499, Kind::Quiet).await;
             rig.at(3500).await;
             finished(task).await;
-            let lines = read_lines(&dir.join("metrics.jsonl"));
-            let ready = lines
-                .iter()
-                .find(|line| line["event"] == "desktop_transcription_ready")
+            let ready = wake_lines(&dir, "desktop_transcription_ready")
+                .into_iter()
+                .next()
                 .unwrap();
             assert_eq!(ready["entry"], "Metrics recognizer");
             let lags = |event: &str| -> Vec<f64> {
-                lines
-                    .iter()
-                    .filter(|line| line["event"] == event)
+                wake_lines(&dir, event)
+                    .into_iter()
                     .map(|line| line["duration_ms"].as_f64().unwrap())
                     .collect()
             };
@@ -187,9 +180,9 @@ async fn a_failed_capture_records_which_kind_of_failure_and_its_calls() {
                     panic!("the capture fails: {outcome:?}");
                 };
                 let lines = read_lines(&dir.join("metrics.jsonl"));
-                let flow = lines
-                    .iter()
-                    .find(|line| line["event"] == "desktop_capture_flow")
+                let flow = wake_lines(&dir, "desktop_capture_flow")
+                    .into_iter()
+                    .next()
                     .unwrap();
                 assert_eq!(
                     (flow["outcome"].as_str(), flow["reason"].as_str()),
@@ -237,7 +230,7 @@ async fn a_near_miss_is_one_line_per_episode_with_its_peak_and_a_crossing_is_non
                 hear(&rig, id, id).await;
             }
             rig.wake.score(0.6);
-            rig.wake.fire(WakeEvent::Capture);
+            rig.wake.fire();
             hear(&rig, 99, 99).await;
             finished(task).await;
 
@@ -273,46 +266,18 @@ async fn a_near_miss_is_one_line_per_episode_with_its_peak_and_a_crossing_is_non
 async fn a_wake_needs_a_sample_peak_of_1500_within_the_last_16_frames() {
     LocalSet::new()
         .run_until(async {
-            // (name, event, peak of the frame k frames before the wake frame (0 = the wake
-            // frame), the peak elsewhere, the peak the refusal records or None for a wake)
-            type Case = (&'static str, WakeEvent, usize, i16, i16, Option<u16>);
+            // (name, peak of the frame k frames before the wake frame (0 = the wake frame),
+            // the peak elsewhere, the peak the refusal records or None for a wake)
+            type Case = (&'static str, usize, i16, i16, Option<u16>);
             let cases: [Case; 6] = [
-                ("faint", WakeEvent::Capture, 0, 1_499, 0, Some(1_499)),
-                ("at the floor", WakeEvent::Capture, 0, 1_500, 0, None),
-                (
-                    "negative faint",
-                    WakeEvent::Capture,
-                    0,
-                    -1_499,
-                    0,
-                    Some(1_499),
-                ),
-                (
-                    "negative at the floor",
-                    WakeEvent::Capture,
-                    0,
-                    -1_500,
-                    0,
-                    None,
-                ),
-                (
-                    "loud 15 frames back",
-                    WakeEvent::Capture,
-                    15,
-                    20_000,
-                    100,
-                    None,
-                ),
-                (
-                    "loud 16 frames back",
-                    WakeEvent::Capture,
-                    16,
-                    20_000,
-                    100,
-                    Some(100),
-                ),
+                ("faint", 0, 1_499, 0, Some(1_499)),
+                ("at the floor", 0, 1_500, 0, None),
+                ("negative faint", 0, -1_499, 0, Some(1_499)),
+                ("negative at the floor", 0, -1_500, 0, None),
+                ("loud 15 frames back", 15, 20_000, 100, None),
+                ("loud 16 frames back", 16, 20_000, 100, Some(100)),
             ];
-            for (name, event, back, peak, elsewhere, refused) in cases {
+            for (name, back, peak, elsewhere, refused) in cases {
                 let dir = record_dir("wake-floor");
                 let recorder = Recorder::in_dir(METRICS_ONLY, &dir).unwrap();
                 let (rig, engine, frames) = Rig::recording("{}", recorder);
@@ -323,7 +288,7 @@ async fn a_wake_needs_a_sample_peak_of_1500_within_the_last_16_frames() {
                     rig.feed
                         .send(peaking(id, if loud { peak } else { elsewhere }));
                     if id == 20 {
-                        rig.wake.fire(event);
+                        rig.wake.fire();
                     }
                     settle().await;
                 }
@@ -332,7 +297,7 @@ async fn a_wake_needs_a_sample_peak_of_1500_within_the_last_16_frames() {
                     Some(level) => {
                         assert!(!task.is_finished(), "{name}: the wake is refused");
                         assert!(rig.gate.is_enabled(), "{name}: the capture never began");
-                        rig.wake.fire(event);
+                        rig.wake.fire();
                         rig.feed.send(peaking(21, elsewhere));
                         settle().await;
                         assert!(!task.is_finished(), "{name}: still refused");
@@ -380,7 +345,7 @@ async fn wake_latency_is_summarized_once_a_minute_and_when_listening_ends() {
             tokio::time::advance(Duration::from_secs(1)).await;
             hear(&rig, 5, 5).await;
             rig.wake.inference(ms(7));
-            rig.wake.fire(WakeEvent::Capture);
+            rig.wake.fire();
             hear(&rig, 6, 6).await;
             finished(task).await;
 
@@ -432,7 +397,7 @@ async fn the_minute_line_counts_seconds_of_sound_and_quiet_and_switches_between_
                         settle().await;
                     }
                 }
-                rig.wake.fire(WakeEvent::Capture);
+                rig.wake.fire();
                 hear(&rig, 999, 999).await;
                 finished(task).await;
 

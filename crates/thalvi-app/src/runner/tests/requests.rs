@@ -16,7 +16,6 @@ use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::models::{CatalogSpeech, ListedSpeech};
 use thalvi_desktop::recognizer::RecognizerEvent;
 use thalvi_desktop::secondary::client::ProviderClient;
-use thalvi_desktop::wake::WakeEvent;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::LocalSet;
 
@@ -681,7 +680,7 @@ async fn a_cancel_or_a_lock_while_the_words_are_written_reaches_the_writing_and_
                 .await;
                 let key = script.link.hold_input();
                 script.server.ready();
-                script.wake.fire(WakeEvent::Capture);
+                script.wake.fire();
                 script.send_frame(&[1_500; FRAME_SAMPLES]);
                 script.server.emit(Ok(RecognizerEvent::Final(
                     "tell Anna I'm late write that out".into(),

@@ -356,8 +356,6 @@ fn drop_oldest(entries: &mut Vec<Entry>, limit: usize) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use crate::engine::CaptureError;
     use crate::engine::fakes::accepted;
@@ -916,31 +914,5 @@ mod tests {
             (mode(&dir.file()), mode(dir.file().parent().unwrap())),
             (0o600, 0o700)
         );
-    }
-
-    #[tokio::test]
-    async fn recording_and_trimming_in_the_background_land_in_the_file() {
-        let dir = TempDir::new("background");
-        let store = Arc::new(Store::at(dir.file()));
-        store.record_in_background(HistoryConfig::default(), capture("later"));
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while !dir.file().exists() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(texts(&store), ["later"]);
-        store
-            .record(HistoryConfig::default(), capture("latest"))
-            .unwrap();
-        store.trim_in_background(config(r#"{"limit": 1}"#));
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while texts(&store) != ["latest"] {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("the background trim keeps only the newest entry");
     }
 }

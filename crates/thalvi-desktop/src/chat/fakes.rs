@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 
-use super::{Launch, Line, Process};
+use super::{Build, Files, Launch, Line, Process};
+use crate::models::{Asset, ModelKind};
 use crate::secondary::client::HelperClient;
 
 /// How a started process behaves until a test says otherwise.
@@ -114,6 +115,27 @@ impl Drop for FakeProcess {
     fn drop(&mut self) {
         self.flags.killed.set(true);
     }
+}
+
+/// Installs a fake CPU runtime and model in `dir` and returns the files they stand for.
+///
+/// # Errors
+/// When a file cannot be created.
+pub fn install(dir: &Path) -> io::Result<Files<'static>> {
+    std::fs::create_dir_all(dir.join("runtime"))?;
+    std::fs::write(dir.join("runtime/llama-server"), "fake")?;
+    std::fs::write(dir.join("model.gguf"), "gguf")?;
+    Ok(Files {
+        runtime: Build::Cpu.files().runtime,
+        folder: "runtime",
+        model: Asset {
+            kind: ModelKind::ChatModel,
+            file_name: "model.gguf",
+            url: "http://127.0.0.1:9/unused",
+            size: 4,
+            sha256: "unused",
+        },
+    })
 }
 
 impl Launch for FakeLaunch {

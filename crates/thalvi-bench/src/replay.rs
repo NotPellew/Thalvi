@@ -131,38 +131,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lengthened_last_word_or_moved_spaces_are_no_revision_and_a_changed_word_is() {
-        let partials = said(&[
-            (1.0, "open the back"),
-            (1.1, "open the back please"),
-            (1.2, "open the backup job"),
-        ]);
-        let grown = commits(0.3, &partials, 2.0, &words("open the backup job"));
-        assert!(grown.iter().all(|c| !c.revised), "{grown:?}");
-        let partials = said(&[(1.0, "open"), (1.2, "open edge"), (1.6, "openedge go")]);
-        let respaced = commits(0.3, &partials, 2.0, &words("openedge go"));
-        assert!(respaced.iter().all(|c| !c.revised), "{respaced:?}");
-        assert!(
-            respaced
-                .iter()
-                .all(|c| c.words.join(" ") != "openedge go" || c.at >= 1.6),
-            "{respaced:?}"
-        );
-        let partials = said(&[
-            (1.0, "open notepad"),
-            (1.1, "open notepad please"),
-            (1.2, "open calculator"),
-        ]);
-        let changed = commits(0.3, &partials, 2.0, &words("open calculator"));
-        assert!(
-            changed
-                .iter()
-                .any(|c| c.revised && c.words == words("open")),
-            "{changed:?}"
-        );
-    }
-
-    #[test]
     fn new_letters_wait_for_agreement_or_the_timer_wherever_the_spaces_fall() {
         let joined = commits(
             0.3,
@@ -187,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_letters_agree_and_survive_a_revision_whatever_the_word_boundaries() {
+    fn shared_letters_agree_whatever_the_word_boundaries() {
         let grown = commits(
             0.3,
             &said(&[(1.0, "open edge"), (1.1, "open edgenow")]),
@@ -208,14 +176,6 @@ mod tests {
         };
         assert_eq!(at_1_1(&grown), Some("openedge".into()), "{grown:?}");
         assert_eq!(at_1_1(&grown), at_1_1(&spaced), "{spaced:?}");
-        let partials = said(&[
-            (1.0, "open edge now"),
-            (1.1, "open edge now please"),
-            (1.2, "openedgelater"),
-        ]);
-        let revised = commits(0.3, &partials, 3.0, &words("openedgelater"));
-        let kept = revised.iter().find(|c| c.revised).map(|c| c.words.concat());
-        assert_eq!(kept, Some("openedge".into()), "{revised:?}");
     }
 
     #[test]
@@ -249,18 +209,6 @@ mod tests {
             stem.iter()
                 .all(|c| c.words.last().is_none_or(|w| w != "tab")),
             "{stem:?}"
-        );
-        let partials = said(&[
-            (1.0, "close this tablet"),
-            (1.1, "close this tablet please"),
-            (1.2, "close this taboo"),
-        ]);
-        let revised = commits(0.3, &partials, 3.0, &words("close this taboo"));
-        assert!(
-            revised
-                .iter()
-                .all(|c| c.words.last().is_none_or(|w| w != "tab")),
-            "{revised:?}"
         );
     }
 

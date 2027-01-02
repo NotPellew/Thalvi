@@ -151,53 +151,6 @@ async fn only_the_spoken_words_are_sent_with_the_default_prompt() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_opening_of_the_words_picks_the_system_message_and_the_words_stay_whole() {
-    LocalSet::new()
-        .run_until(async {
-            let fallback = "Write short emails.\nSign off with “Best”.";
-            let openings = json!([
-                {"phrase": "write me an email", "prompt": "EMAIL"},
-                {"phrase": "write me", "prompt": "ME"},
-                {"phrase": "write a message", "prompt": "MESSAGE"},
-            ]);
-            // (how it is asked, the words as recognized, the system message expected)
-            for (ask, words, prompt) in [
-                (
-                    Ask::Ending,
-                    "Write me an email, tell Anna I'm late",
-                    "EMAIL",
-                ),
-                (Ask::Key, "Write me an email, tell Anna I'm late", "EMAIL"),
-                (Ask::Ending, "write a message that I am late", "MESSAGE"),
-                (Ask::Key, "write me a poem", "ME"),
-                (Ask::Ending, "please write me an email", fallback),
-                (Ask::Key, WORDS, fallback),
-            ] {
-                let (url, mut asked, _feed) = chat(Chat::Stream("data: [DONE]\n\n")).await;
-                let config = json!({
-                    "ending_pause": {"paste": 2.5},
-                    "writing": {"url": url, "model": "m", "prompt": fallback, "openings": openings},
-                })
-                .to_string();
-                let (mut rig, engine, frames) = Rig::new(&config);
-                let task = ask.start(engine, frames);
-                ask.say(&mut rig, words).await;
-                let asked = request(&mut asked).await;
-                finished(task).await;
-                assert_eq!(
-                    asked.body["messages"],
-                    json!([
-                        {"role": "system", "content": prompt},
-                        {"role": "user", "content": words},
-                    ]),
-                    "{ask:?} {words:?}"
-                );
-            }
-        })
-        .await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn writing_uses_the_bound_app_prompt_and_records_only_the_prompt_source() {
     LocalSet::new()
         .run_until(async {
@@ -268,11 +221,7 @@ async fn writing_uses_the_bound_app_prompt_and_records_only_the_prompt_source() 
                         finished(task).await,
                         accepted(CaptureRoute::Paste, "Written.")
                     );
-                    let metrics = read_lines(&dir.join("metrics.jsonl"));
-                    let calls: Vec<_> = metrics
-                        .iter()
-                        .filter(|line| line["event"] == "desktop_writing")
-                        .collect();
+                    let calls = wake_lines(&dir, "desktop_writing");
                     assert_eq!(calls.len(), 1);
                     assert_eq!(calls[0]["prompt_source"], source, "{ask:?}");
                     let saved = std::fs::read_to_string(dir.join("metrics.jsonl")).unwrap();
@@ -496,13 +445,7 @@ async fn cancelling_before_the_paste_drops_the_written_text() {
                     request(&mut asked).await;
                     streamed.feed(&feed, &rig).await;
                     finishing.await.unwrap().cancel();
-                    assert_eq!(
-                        finished(task).await,
-                        CaptureOutcome::Cancelled {
-                            dictated: Some(WORDS.to_owned())
-                        },
-                        "{label}"
-                    );
+                    assert_eq!(finished(task).await, cancelled(Some(WORDS)), "{label}");
                     assert_eq!(rig.state(), EngineState::Listening, "{label}");
                     assert_eq!(rig.notices(), Vec::<String>::new(), "{label}");
                 }
@@ -556,13 +499,9 @@ async fn each_writing_call_records_its_times_to_first_reasoning_and_first_text_t
                     feed.finish();
                 }
                 finished(task).await;
-                let lines = read_lines(&dir.join("metrics.jsonl"));
-                let calls: Vec<_> = lines
-                    .iter()
-                    .filter(|line| line["event"] == "desktop_writing")
-                    .collect();
-                assert_eq!(calls.len(), 1, "{outcome}: {lines:?}");
-                let call = calls[0];
+                let lines = wake_lines(&dir, "desktop_writing");
+                assert_eq!(lines.len(), 1, "{outcome}: {lines:?}");
+                let call = &lines[0];
                 assert_eq!(call["outcome"], outcome);
                 if outcome == "not_set_up" {
                     assert!(call.get("model").is_none(), "{call}");

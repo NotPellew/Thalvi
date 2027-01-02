@@ -47,10 +47,7 @@ async fn the_microphone_level_follows_the_capture_frames_and_is_zero_outside_it(
             rig.feed.send([i16::MAX; FRAME_SAMPLES]);
             settle().await;
             rig.finals("never mind").await;
-            assert_eq!(
-                finished(task).await,
-                CaptureOutcome::Cancelled { dictated: None }
-            );
+            assert_eq!(finished(task).await, cancelled(None));
             assert_eq!(*level.borrow(), 0.0, "the level ends with the capture");
         })
         .await;
@@ -493,21 +490,11 @@ async fn the_wake_cue_and_the_connection_overlap_and_only_audio_after_both_is_se
             rig.server.ready();
             settle().await;
             assert_eq!(tags(&rig.sent()), tags(&[quiet(31), quiet(39)]));
-            assert_eq!(
-                rig.state(),
-                EngineState::Capturing {
-                    committed: String::new(),
-                    partial: None,
-                    notice: None,
-                }
-            );
+            assert_eq!(rig.state(), capturing("", None));
 
             rig.at(800).await;
             rig.finals("never mind").await;
-            assert_eq!(
-                finished(task).await,
-                CaptureOutcome::Cancelled { dictated: None }
-            );
+            assert_eq!(finished(task).await, cancelled(None));
             assert_eq!(
                 rig.cue_log(),
                 [
@@ -554,14 +541,7 @@ async fn a_dictation_waits_for_a_model_read_from_disk_and_sends_what_was_said_me
             settle().await;
             let said: Vec<Frame> = (3..=250).map(quiet).collect();
             assert_eq!(tags(&rig.sent()), tags(&said));
-            assert_eq!(
-                rig.state(),
-                EngineState::Capturing {
-                    committed: String::new(),
-                    partial: None,
-                    notice: None,
-                }
-            );
+            assert_eq!(rig.state(), capturing("", None));
             rig.finals("Hello paste that").await;
             rig.feed_until(21_500, Kind::Quiet).await;
             assert_eq!(finished(task).await, accepted(CaptureRoute::Paste, "Hello"));
@@ -617,11 +597,7 @@ async fn a_dictation_that_cannot_wait_for_the_model_ends_when_it_does_and_says_w
             failed(CaptureError::Recognizer(RecognizerError::said(LOAD_FAILED))),
             Some(12_000),
         ),
-        (
-            Happens::Cancel,
-            CaptureOutcome::Cancelled { dictated: None },
-            None,
-        ),
+        (Happens::Cancel, cancelled(None), None),
     ];
     LocalSet::new()
         .run_until(async {
@@ -655,10 +631,9 @@ async fn a_dictation_that_cannot_wait_for_the_model_ends_when_it_does_and_says_w
                 );
                 assert!(rig.gate.is_enabled(), "{label}");
                 assert_eq!(rig.state(), EngineState::Listening, "{label}");
-                let lines = read_lines(&dir.join("metrics.jsonl"));
-                let ready = lines
-                    .iter()
-                    .find(|line| line["event"] == "desktop_transcription_ready")
+                let ready = wake_lines(&dir, "desktop_transcription_ready")
+                    .into_iter()
+                    .next()
                     .unwrap();
                 let (outcome, waited) = match happens {
                     Happens::DownloadingAtWake(_) => ("downloading", 0.0),
@@ -741,10 +716,7 @@ async fn a_wake_cue_that_is_off_or_fails_still_reopens_the_gate_and_the_capture_
                 };
                 assert_eq!(rig.notices(), expected, "{config}");
                 rig.handle.cancel();
-                assert_eq!(
-                    finished(task).await,
-                    CaptureOutcome::Cancelled { dictated: None }
-                );
+                assert_eq!(finished(task).await, cancelled(None));
             }
         })
         .await;

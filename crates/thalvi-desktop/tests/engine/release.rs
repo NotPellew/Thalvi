@@ -139,11 +139,7 @@ impl Rig {
             self.partial(preview).await;
             assert_eq!(
                 self.state(),
-                EngineState::Capturing {
-                    committed: String::new(),
-                    partial: Some(preview.to_owned()),
-                    notice: None
-                },
+                capturing("", Some(preview)),
                 "the overlay shows the preview"
             );
         }

@@ -711,6 +711,21 @@ mod tests {
         host_with(FakeToolkit::default(), reply)
     }
 
+    fn portal_host() -> (TestGnome, FakePortal, FakeSleep) {
+        let portal = FakePortal::default();
+        let sleep = FakeSleep::default();
+        (
+            host_with_portal(
+                FakeToolkit::default(),
+                portal.clone(),
+                sleep.clone(),
+                |_, _| Ok(String::new()),
+            ),
+            portal,
+            sleep,
+        )
+    }
+
     fn clipboard(host: &TestGnome) -> Vec<String> {
         host.toolkit.clipboard.lock().unwrap().clone()
     }
@@ -786,13 +801,7 @@ mod tests {
     #[test]
     fn with_the_switch_off_no_key_is_pressed_and_no_portal_session_is_opened() {
         // High risk: #104 - a regression here would quietly type into arbitrary windows.
-        let portal = FakePortal::default();
-        let host = host_with_portal(
-            FakeToolkit::default(),
-            portal.clone(),
-            FakeSleep::default(),
-            |_, _| Ok(String::new()),
-        );
+        let (host, portal, _) = portal_host();
         assert_eq!(host.paste_keys(false), Ok(()));
         assert_eq!(host.capture_target(), Ok(Target::Clipboard));
         assert!(host.copies_only());
@@ -819,13 +828,7 @@ mod tests {
     #[test]
     fn with_the_switch_on_a_paste_sets_the_clipboard_then_sends_exactly_ctrl_v_and_reuses_the_session()
      {
-        let portal = FakePortal::default();
-        let host = host_with_portal(
-            FakeToolkit::default(),
-            portal.clone(),
-            FakeSleep::default(),
-            |_, _| Ok(String::new()),
-        );
+        let (host, portal, _) = portal_host();
         host.paste_keys(true).unwrap();
         assert_eq!(host.capture_target(), Ok(Target::FocusedWindow));
         assert_eq!(Target::FocusedWindow.to_string(), "the focused window");
@@ -887,14 +890,7 @@ mod tests {
 
     #[test]
     fn a_submit_waits_250_ms_between_ctrl_v_and_enter() {
-        let portal = FakePortal::default();
-        let sleep = FakeSleep::default();
-        let host = host_with_portal(
-            FakeToolkit::default(),
-            portal.clone(),
-            sleep.clone(),
-            |_, _| Ok(String::new()),
-        );
+        let (host, portal, sleep) = portal_host();
         host.paste_keys(true).unwrap();
         let target = host.capture_target().unwrap();
         assert_eq!(
@@ -919,13 +915,7 @@ mod tests {
 
     #[test]
     fn release_keys_closes_the_session_and_the_next_paste_restores_it_from_the_saved_token() {
-        let portal = FakePortal::default();
-        let host = host_with_portal(
-            FakeToolkit::default(),
-            portal.clone(),
-            FakeSleep::default(),
-            |_, _| Ok(String::new()),
-        );
+        let (host, portal, _) = portal_host();
         host.paste_keys(true).unwrap();
         let target = host.capture_target().unwrap();
         host.deliver(&target, &typed("hi"), false).unwrap();
@@ -996,13 +986,7 @@ mod tests {
             ),
         ];
         for (label, failure, sticky, sentence) in cases {
-            let portal = FakePortal::default();
-            let host = host_with_portal(
-                FakeToolkit::default(),
-                portal.clone(),
-                FakeSleep::default(),
-                |_, _| Ok(String::new()),
-            );
+            let (host, portal, _) = portal_host();
             host.paste_keys(true).unwrap();
             let target = host.capture_target().unwrap();
             match &failure {
@@ -1062,13 +1046,7 @@ mod tests {
 
     #[test]
     fn a_key_failure_after_ctrl_went_down_releases_ctrl_and_reports_maybe_partial() {
-        let portal = FakePortal::default();
-        let host = host_with_portal(
-            FakeToolkit::default(),
-            portal.clone(),
-            FakeSleep::default(),
-            |_, _| Ok(String::new()),
-        );
+        let (host, portal, _) = portal_host();
         host.paste_keys(true).unwrap();
         let target = host.capture_target().unwrap();
         let boom = PortalFailure::Other("The desktop portal failed: boom.".to_owned());
@@ -1099,13 +1077,7 @@ mod tests {
 
     #[test]
     fn a_restore_that_returns_no_new_token_keeps_the_stored_one() {
-        let portal = FakePortal::default();
-        let host = host_with_portal(
-            FakeToolkit::default(),
-            portal.clone(),
-            FakeSleep::default(),
-            |_, _| Ok(String::new()),
-        );
+        let (host, portal, _) = portal_host();
         host.paste_keys(true).unwrap();
         let target = host.capture_target().unwrap();
         host.deliver(&target, &typed("hi"), false).unwrap();

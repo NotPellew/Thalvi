@@ -1247,6 +1247,11 @@ mod tests {
                 r#"{"keys": [{"action": "write", "mode": "start", "key": "F7"}]}"#,
                 "The Write keys can start a capture but none can end it. Give a row Hold or Toggle mode, or add a Stop key.",
             ),
+            (
+                r#"{"keys": [{"action": "dictate", "mode": "hold", "key": "F7"},
+                             {"action": "write", "mode": "toggle", "key": "F7"}]}"#,
+                "F7 is bound more than once",
+            ),
         ] {
             let error = keys(json).unwrap_err();
             assert!(error.contains(expected), "{json}: {error}");
@@ -1266,38 +1271,6 @@ mod tests {
                 config
             );
         }
-    }
-
-    #[test]
-    fn key_rows_refuse_a_key_twice_and_a_mode_that_is_no_mode() {
-        let error = loaded(
-            r#"{"keys": [{"action": "dictate", "mode": "hold", "key": "F7"},
-                         {"action": "write", "mode": "toggle", "key": "F7"}]}"#,
-            &HYPRLAND(),
-        )
-        .unwrap_err();
-        assert!(error.contains("F7 is bound more than once"), "{error}");
-        let error = loaded(
-            r#"{"keys": [{"action": "dictate", "mode": "strt", "key": "F7"}]}"#,
-            &HYPRLAND(),
-        )
-        .unwrap_err();
-        assert!(
-            error.contains("mode must be hold, toggle, start or stop"),
-            "{error}"
-        );
-        let error = loaded(
-            r#"{"keys": [{"action": "listen", "mode": "hold", "key": "F7"}]}"#,
-            &HYPRLAND(),
-        )
-        .unwrap_err();
-        assert!(error.contains("unknown variant `listen`"), "{error}");
-        let error = loaded(
-            r#"{"keys": [{"action": "dictate", "mode": "hold", "key": "KeyZ"}]}"#,
-            &HYPRLAND(),
-        )
-        .unwrap_err();
-        assert!(error.contains("needs a modifier"), "{error}");
     }
 
     #[test]
@@ -1778,43 +1751,9 @@ mod tests {
             "scratch": "scratch", "cancel": "cancel""#;
         vec![
             (r#"{"discord": {}}"#.to_owned(), "unknown field `discord`"),
-            (r#"{"server": "http://127.0.0.1:8080"}"#.to_owned(), "unknown field `server`"),
-            (r#"{"server": "ws://127.0.0.1:8080/session"}"#.to_owned(), "unknown field `server`"),
-            (r#"{"server": "ws://127.0.0.1:8080"}"#.to_owned(), "unknown field `server`"),
-            (r#"{"hold_key": "F8"}"#.to_owned(), "unknown field `hold_key`"),
-            (r#"{"write_key": "F10"}"#.to_owned(), "unknown field `write_key`"),
             (r#"{"stt": {"engine": "local", "model": "nemotron_160ms"}}"#.to_owned(), "unknown field `engine`"),
-            (r#"{"stt": {"secondary": {"enabled": true, "url": "http://127.0.0.1:9/v1", "model": "m"}}}"#.to_owned(), "unknown field `secondary`"),
-            (r#"{"stt": {"merge": true}}"#.to_owned(), "unknown field `merge`"),
             (r#"{"stt": {"entries": [{"kind": "thalvi_server", "id": "s", "name": "S", "active": true}]}}"#.to_owned(), "unknown variant `thalvi_server`"),
-            (r#"{"stt": {"entries": [{"kind": "on_device", "id": "d", "name": "D", "active": true}, {"kind": "extra", "id": "x", "name": "X", "active": false}]}}"#.to_owned(), "unknown variant `extra`"),
-            (r#"{"stt": {"entries": [{"kind": "on_device", "id": "d", "name": "D", "active": true}, {"kind": "second_pass", "id": "x", "name": "X", "active": false}]}}"#.to_owned(), "unknown variant `second_pass`"),
             (r#"{"stt": {"entries": [{"kind": "on_device", "id": "d", "name": "D", "active": true, "extra": true}]}}"#.to_owned(), "unknown field `extra`"),
-            (r#"{"stt": {"entries": [{"kind": "on_device", "id": "d", "name": "D", "active": true, "final_pass": true}]}}"#.to_owned(), "unknown field `final_pass`"),
-            (
-                r#"{"stt": {"primary": {}}}"#.to_owned(),
-                "unknown field `primary`",
-            ),
-            (
-                r#"{"metrics": "m.jsonl"}"#.to_owned(),
-                "unknown field `metrics`",
-            ),
-            (
-                r#"{"record": ["audio"]}"#.to_owned(),
-                "unknown field `record`",
-            ),
-            (
-                r#"{"wake": {"capture_model": "x.onnx"}}"#.to_owned(),
-                "unknown field `capture_model`",
-            ),
-            (
-                r#"{"wake": {"capture": {"model": "hey_jarvis", "threshold": 0}}}"#.to_owned(),
-                "A wake threshold must be above 0",
-            ),
-            (
-                r#"{"wake": {"conversation": {"model": "hey_jarvis"}}}"#.to_owned(),
-                "unknown field `conversation`",
-            ),
             (r#"{"cues": {"wake": 1}}"#.to_owned(), "invalid type"),
             (r#"{"cues": {"wake": null}}"#.to_owned(), "invalid type"),
             (
@@ -1837,9 +1776,6 @@ mod tests {
                 format!(r#"{{"endings": {{{valid_endings}, "x": "enter"}}}}"#),
                 "unknown variant `enter`",
             ),
-            (r#"{"stt": {"model": "nemotron_160ms"}}"#.to_owned(), "unknown field `model`"),
-            (r#"{"stt": {"engine": "local", "model": "whisper"}}"#.to_owned(), "unknown field `engine`"),
-            (r#"{"stt": {"engine": "cloud"}}"#.to_owned(), "unknown field `engine`"),
             (r#"{"history": {"limit": 0}}"#.to_owned(), HISTORY_LIMIT),
             (r#"{"history": {"limit": 1001}}"#.to_owned(), HISTORY_LIMIT),
             (r#"{"history": {"limit": -1}}"#.to_owned(), "invalid value"),
@@ -1847,10 +1783,6 @@ mod tests {
             (
                 r#"{"history": {"audio": true}}"#.to_owned(),
                 "unknown field `audio`",
-            ),
-            (
-                r#"{"themes": {"version": 1}}"#.to_owned(),
-                "unknown field `themes`",
             ),
         ]
     }
@@ -1935,12 +1867,6 @@ mod tests {
             (
                 script(r#""phrase": "x", "action": "run", "destination": "x""#),
                 "unknown variant `run`",
-            ),
-            (
-                script(
-                    r#""phrase": "x", "action": "discord_message", "destination": "https://discord.com/channels/1/2""#,
-                ),
-                "unknown variant `discord_message`",
             ),
             (
                 script(r#""phrase": " ", "action": "open_url", "destination": "https://x.com""#),

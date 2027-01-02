@@ -2,7 +2,6 @@
 
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::cues::Cue;
-use thalvi_desktop::engine::{CaptureOutcome, EngineState};
 use tokio::task::LocalSet;
 
 use super::*;
@@ -121,14 +120,7 @@ async fn speech_during_a_command_pause_cancels_it_and_the_capture_goes_on_as_dic
             rig.feed_until(2000, Kind::Quiet).await;
             rig.partial("and then").await;
             assert_eq!(rig.started(Cue::Cancelled), [2000]);
-            assert_eq!(
-                rig.state(),
-                EngineState::Capturing {
-                    committed: "open google.com".to_owned(),
-                    partial: Some("and then".to_owned()),
-                    notice: None,
-                }
-            );
+            assert_eq!(rig.state(), capturing("open google.com", Some("and then")));
             rig.feed_until(6000, Kind::Quiet).await;
             assert!(!task.is_finished(), "the cancelled command is not run");
             rig.finals("and then paste that").await;
@@ -160,23 +152,9 @@ async fn text_that_is_not_the_whole_command_never_runs_without_an_ending() {
                 rig.feed_until(8000, Kind::Quiet).await;
                 assert!(!task.is_finished(), "{said}: nothing runs by itself");
                 assert_eq!(rig.started(Cue::Provisional).len(), 0, "{said}");
-                assert_eq!(
-                    rig.state(),
-                    EngineState::Capturing {
-                        committed: said.to_owned(),
-                        partial: None,
-                        notice: None,
-                    },
-                    "{said}"
-                );
+                assert_eq!(rig.state(), capturing(said, None), "{said}");
                 rig.handle.cancel();
-                assert_eq!(
-                    finished(task).await,
-                    CaptureOutcome::Cancelled {
-                        dictated: Some(said.to_owned())
-                    },
-                    "{said}"
-                );
+                assert_eq!(finished(task).await, cancelled(Some(said)), "{said}");
             }
         })
         .await;

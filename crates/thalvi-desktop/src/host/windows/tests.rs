@@ -64,6 +64,8 @@ pub(super) struct State {
     menu: Option<(Hwnd, &'static str)>,
     /// Whether the hook takes the open list's keys.
     list_keys: bool,
+    /// This process's integrity level, or `None` when it cannot be read.
+    own_integrity: Option<u32>,
 }
 
 pub(super) struct Fake(Mutex<State>);
@@ -79,6 +81,7 @@ impl Fake {
             ]),
             stack: vec![NOTEPAD, OTHER, EDITOR],
             browser_open: true,
+            own_integrity: Some(MEDIUM),
             ..State::default()
         }))
     }
@@ -173,7 +176,7 @@ impl Win32 for Fake {
         self.with(|state| state.sleeps.push(duration));
     }
     fn own_integrity(&self) -> Option<u32> {
-        Some(MEDIUM)
+        self.read(|state| state.own_integrity)
     }
     fn send_input(&self, events: &[KeyEvent]) -> usize {
         let mut state = self.0.lock().unwrap();
@@ -392,71 +395,9 @@ fn the_console_and_windows_terminal_are_terminals() {
 
 #[test]
 fn unreadable_own_permissions_make_the_desktop_unsupported() {
-    struct Blind(Fake);
-    impl Win32 for Blind {
-        fn foreground(&self) -> Option<Hwnd> {
-            self.0.foreground()
-        }
-        fn title(&self, window: Hwnd) -> String {
-            self.0.title(window)
-        }
-        fn class(&self, window: Hwnd) -> String {
-            self.0.class(window)
-        }
-        fn process(&self, window: Hwnd) -> Option<Process> {
-            self.0.process(window)
-        }
-        fn app_windows(&self) -> Vec<Hwnd> {
-            self.0.app_windows()
-        }
-        fn minimized(&self, window: Hwnd) -> bool {
-            self.0.minimized(window)
-        }
-        fn restore(&self, window: Hwnd) {
-            self.0.restore(window);
-        }
-        fn foreground_window(&self, window: Hwnd) {
-            self.0.foreground_window(window);
-        }
-        fn sleep(&self, duration: Duration) {
-            self.0.sleep(duration);
-        }
-        fn own_integrity(&self) -> Option<u32> {
-            None
-        }
-        fn send_input(&self, events: &[KeyEvent]) -> usize {
-            self.0.send_input(events)
-        }
-        fn clipboard_sequence(&self) -> u32 {
-            self.0.clipboard_sequence()
-        }
-        fn snapshot_clipboard(&self) -> Result<Vec<Clip>, Unsnapshottable> {
-            self.0.snapshot_clipboard()
-        }
-        fn set_clipboard(&self, clips: &[Clip]) -> Result<u32, ClipboardRefusal> {
-            self.0.set_clipboard(clips)
-        }
-        fn restore_clipboard(
-            &self,
-            clips: &[Clip],
-            written: u32,
-        ) -> Result<bool, ClipboardRefusal> {
-            self.0.restore_clipboard(clips, written)
-        }
-        fn open_url(&self, url: &str) -> bool {
-            self.0.open_url(url)
-        }
-        fn list_keys(&self, on: bool) {
-            self.0.list_keys(on);
-        }
-        fn selected_in_list(&self, window: Hwnd, list: &str) -> Option<String> {
-            self.0.selected_in_list(window, list)
-        }
-    }
-    assert!(matches!(
-        Windows::new(Blind(Fake::desktop())),
-        Err(HostError::Unsupported(_))
-    ));
+    let fake = Fake::desktop();
+    fake.with(|state| state.own_integrity = None);
+    assert!(matches!(Windows::new(fake), Err(HostError::Unsupported(_))));
 }
 
 #[test]
@@ -627,7 +568,18 @@ fn a_shell_in_front_at_delivery_pastes_only_when_the_bound_window_comes_back() {
 
         let result = desktop.deliver(&target, &text("hi"), false);
 
-        assert!(result.is_ok(), "{result:?}");
+        let shell = ShellCheck {
+            class: "Shell_TrayWnd".to_owned(),
+        };
+        assert_eq!(
+            result,
+            Ok(if pasted {
+                Delivered::InWindowAfterShell(shell)
+            } else {
+                Delivered::CopiedFromShell(shell)
+            }),
+            "{grants_after:?}"
+        );
         let sent = desktop.api.read(|state| state.sent.clone());
         assert_eq!(!sent.is_empty(), pasted, "{grants_after:?}");
         assert_eq!(desktop.api.read(texts), ["hi"]);
@@ -641,37 +593,6 @@ fn a_shell_in_front_at_delivery_pastes_only_when_the_bound_window_comes_back() {
             "only a paste gives the clipboard back: {restored:?}"
         );
     }
-}
-
-#[tokio::test]
-async fn a_shell_in_front_says_the_text_was_copied_instead_of_delivered() {
-    let desktop = windows(Fake::desktop());
-    desktop
-        .api
-        .with(|state| shell_in_front(state, "Shell_TrayWnd"));
-    let delivery = Delivery::new(desktop);
-    let recorder = Recorder::disabled();
-    let config = DesktopConfig::from_json_str("{}").unwrap();
-
-    let bound = delivery.bind(&recorder).await;
-    let finished = delivery
-        .finish(
-            &crate::engine::CaptureOutcome::Accepted(crate::capture::CaptureRequest {
-                route: crate::capture::CaptureRoute::Paste,
-                text: "hi".to_owned(),
-            }),
-            &bound,
-            &config,
-            &recorder,
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(
-        finished.notice,
-        "Copied — the desktop was in front. Press Ctrl+V to paste."
-    );
-    assert!(finished.delivered, "the copy is still a delivery");
 }
 
 #[tokio::test]

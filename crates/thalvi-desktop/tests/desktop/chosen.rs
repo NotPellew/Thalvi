@@ -15,7 +15,7 @@ use thalvi_desktop::engine::{Engine, Parts};
 use thalvi_desktop::frame::FRAME_SAMPLES;
 use thalvi_desktop::hold::HoldInput;
 use thalvi_desktop::metrics::{Event, Recorder};
-use thalvi_desktop::models::{CatalogSpeech, ModelFiles, ModelStore};
+use thalvi_desktop::models::{CatalogSpeech, ModelStore};
 use thalvi_desktop::recognizer::{
     RELEASE_LIMIT, Recognizer, RecognizerEvent, RecognizerSession, UPSAMPLED_SAMPLES,
 };
@@ -282,12 +282,7 @@ async fn retuning_the_engine_warms_a_preview_for_a_cached_catalog_model() {
     let models = dir.join("models");
     std::fs::create_dir_all(&models).expect("model folder");
     let model = CatalogSpeech::ParakeetTdtV3;
-    for asset in model.assets().files() {
-        std::fs::File::create(models.join(asset.file_name))
-            .expect("model file")
-            .set_len(asset.size)
-            .expect("model size");
-    }
+    crate::models::seed(&models, &model.assets());
     let config = DesktopConfig::from_json_str(
         &json!({
             "keys": [{"key": "F10", "action": "audio", "mode": "hold"}],

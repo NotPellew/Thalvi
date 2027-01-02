@@ -8,7 +8,6 @@ use thalvi_desktop::engine::fakes::FakeFrames;
 use thalvi_desktop::engine::{CaptureOutcome, WakeTrigger};
 use thalvi_desktop::feed::{Clip, Fed, Feed, FeedEnd, Feeder};
 use thalvi_desktop::metrics::Recorder;
-use thalvi_desktop::wake::WakeEvent;
 use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinHandle, LocalSet};
 
@@ -32,7 +31,7 @@ fn feeder_for(rig: &Rig) -> (Feeder, Arc<watch::Sender<bool>>) {
 /// Starts `clip` with the wake word heard on its first frame.
 fn feed_wake(rig: &Rig, feeder: &Feeder, clip: Clip) -> oneshot::Receiver<FeedEnd> {
     let (feed, ended) = Feed::new(clip);
-    rig.wake.fire(WakeEvent::Capture);
+    rig.wake.fire();
     feeder.start(feed);
     ended
 }
@@ -153,12 +152,7 @@ async fn cancel_stops_the_feed_and_the_capture_it_started_and_a_second_file_wait
             rig.handle.cancel();
             feeder.cancel();
             let (outcome, mut fed) = finished(task).await;
-            assert_eq!(
-                outcome,
-                CaptureOutcome::Cancelled {
-                    dictated: Some("Hello".to_owned())
-                }
-            );
+            assert_eq!(outcome, cancelled(Some("Hello")));
             settle().await;
             assert_eq!(ended.try_recv(), Ok(FeedEnd::Cancelled));
             assert!(!*feeding.borrow());

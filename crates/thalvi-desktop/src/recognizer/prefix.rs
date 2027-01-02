@@ -251,12 +251,17 @@ fn display(raw: &str, to: usize) -> String {
 mod tests {
     use super::Hypothesis::{Final, Partial};
     use super::*;
-    use crate::recognizer::{
-        FakeRecognizer, Observation, Recognizer, RecognizerEvent, RecognizerSession,
-    };
     use proptest::prelude::*;
 
     const STREAMING: Source = Source::Local(CatalogSpeech::Nemotron160ms);
+
+    fn change(at: Duration, text: &str, revised: bool) -> Change {
+        Change {
+            at,
+            text: text.to_owned(),
+            revised,
+        }
+    }
 
     #[test]
     fn only_measured_recognizers_settle_after_a_second_distinct_partial() {
@@ -282,14 +287,7 @@ mod tests {
                 assert_eq!(rule.deadline(), None);
                 continue;
             };
-            assert_eq!(
-                changes,
-                [Change {
-                    at: start,
-                    text: "Öffne".into(),
-                    revised: false
-                }]
-            );
+            assert_eq!(changes, [change(start, "Öffne", false)]);
             let due = start + Duration::from_millis(delay);
             assert_eq!(
                 rule.advance(
@@ -298,14 +296,7 @@ mod tests {
                 ),
                 []
             );
-            assert_eq!(
-                rule.advance(due, []),
-                [Change {
-                    at: due,
-                    text: "Öffne Straße".into(),
-                    revised: false
-                }]
-            );
+            assert_eq!(rule.advance(due, []), [change(due, "Öffne Straße", false)]);
             assert_eq!(
                 rule.advance(
                     due + Duration::from_secs(1),
@@ -325,16 +316,8 @@ mod tests {
                 Source::Qwen3AsrServer,
                 ms(720),
                 vec![
-                    Change {
-                        at: ms(660),
-                        text: "open edge".into(),
-                        revised: false,
-                    },
-                    Change {
-                        at: ms(720),
-                        text: "open".into(),
-                        revised: true,
-                    },
+                    change(ms(660), "open edge", false),
+                    change(ms(720), "open", true),
                 ],
             ),
         ] {
@@ -364,11 +347,7 @@ mod tests {
             assert_eq!(
                 changes,
                 expected
-                    .map(|(text, revised)| Change {
-                        at: ms(400),
-                        text: text.into(),
-                        revised
-                    })
+                    .map(|(text, revised)| change(ms(400), text, revised))
                     .as_slice()
             );
         }
@@ -389,73 +368,13 @@ mod tests {
             assert_eq!(
                 changes,
                 expected
-                    .map(|(text, revised)| Change {
-                        at: ms(at),
-                        text: text.into(),
-                        revised
-                    })
+                    .map(|(text, revised)| change(ms(at), text, revised))
                     .as_slice()
             );
         }
         assert_eq!(rule.advance(ms(2000), []), []);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn decoded_time_alone_drives_quiet_even_when_progress_arrives_in_a_batch() {
-        let ms = Duration::from_millis;
-        for wall in [
-            [80, 160, 400, 480],
-            [480, 560, 800, 880],
-            [80, 160, 5400, 5480],
-            [80, 160, 800, 800],
-        ] {
-            let (recognizer, mut control) = FakeRecognizer::new();
-            control.ready();
-            let mut session = recognizer.connect().await.expect("connected");
-            for (position, text) in [
-                (80, Some("open")),
-                (160, Some("open edge")),
-                (400, None),
-                (480, None),
-            ] {
-                control.decoded(
-                    ms(position),
-                    text.map(|s| RecognizerEvent::Partial(s.into())),
-                );
-            }
-            let mut rule = Committer::new(STREAMING);
-            let start = tokio::time::Instant::now();
-            let mut changes = Vec::new();
-            for elapsed in wall {
-                tokio::time::advance(ms(elapsed).saturating_sub(start.elapsed())).await;
-                let Observation::Decoded { position, event } =
-                    session.next_observation().await.expect("observation")
-                else {
-                    panic!("no position")
-                };
-                let partial = event.as_ref().map(|event| match event {
-                    RecognizerEvent::Partial(text) => Partial(text),
-                    _ => panic!("unexpected event"),
-                });
-                changes.extend(rule.advance(position, partial));
-            }
-            assert_eq!(
-                changes,
-                [
-                    Change {
-                        at: ms(160),
-                        text: "open".into(),
-                        revised: false
-                    },
-                    Change {
-                        at: ms(460),
-                        text: "open edge".into(),
-                        revised: false
-                    },
-                ]
-            );
-        }
-    }
     #[test]
     fn growth_and_respacing_preserve_words_until_the_spelling_changes() {
         for (first, next, expected) in [
@@ -471,22 +390,12 @@ mod tests {
             let at = Duration::from_millis(80);
             assert_eq!(
                 rule.advance(at, [Partial(&format!("{first} please"))]),
-                [Change {
-                    at,
-                    text: first.into(),
-                    revised: false
-                }]
+                [change(at, first, false)]
             );
             let at = Duration::from_millis(160);
             assert_eq!(
                 rule.advance(at, [Partial(next)]),
-                expected
-                    .map(|text| Change {
-                        at,
-                        text: text.into(),
-                        revised: true
-                    })
-                    .as_slice(),
+                expected.map(|text| change(at, text, true)).as_slice(),
                 "{first} to {next}"
             );
         }

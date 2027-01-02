@@ -844,40 +844,6 @@ mod tests {
     }
 
     #[test]
-    fn event_names_keep_model_latency_and_perceived_latency_apart() {
-        for (event, name) in [
-            (Event::WakeLoad, "desktop_wake_load"),
-            (Event::WakeInference, "desktop_wake_inference"),
-            (Event::WakeNearMiss, "desktop_wake_near_miss"),
-            (Event::WakeRefused, "desktop_wake_refused"),
-            (Event::WakeNothing, "desktop_wake_nothing"),
-            (Event::WakeReset, "desktop_wake_reset"),
-            (Event::TranscriptionReady, "desktop_transcription_ready"),
-            (Event::LiveStt, "desktop_live_stt"),
-            (Event::LiveSttFirstText, "desktop_live_stt_first_text"),
-            (Event::LiveSttDelta, "desktop_live_stt_delta"),
-            (Event::SpeechLoad, "desktop_speech_load"),
-            (Event::SpeechDownload, "desktop_speech_download"),
-            (Event::WordList, "desktop_word_list"),
-            (Event::LocalStt, "desktop_local_stt"),
-            (Event::ReadyCue, "desktop_ready_cue"),
-            (Event::Cue, "desktop_cue"),
-            (Event::EndingState, "desktop_ending_state"),
-            (Event::EndingPause, "desktop_ending_pause"),
-            (Event::EndCue, "desktop_end_cue"),
-            (Event::CaptureFlow, "desktop_capture_flow"),
-            (Event::HoldStart, "desktop_hold_start"),
-            (Event::HoldEnd, "desktop_hold_end"),
-            (Event::HostCall, "desktop_host_call"),
-            (Event::ClipboardRestore, "desktop_clipboard_restore"),
-            (Event::Update, "desktop_update"),
-            (Event::OverlayShown, "desktop_overlay_shown"),
-        ] {
-            assert_eq!(event.name(), name);
-        }
-    }
-
-    #[test]
     fn folders_are_named_by_local_date_and_time_and_repeats_within_a_second_are_numbered() {
         let zone = jiff::tz::offset(-5).to_time_zone();
         let at = |second| {

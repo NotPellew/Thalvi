@@ -26,7 +26,6 @@ use thalvi_desktop::recognizer::echo::{
     EchoCall, EchoControl, EchoRecognizer, Logged, Shape, marked,
 };
 use thalvi_desktop::secondary::client::ProviderClient;
-use thalvi_desktop::wake::WakeEvent;
 use tokio::task::LocalSet;
 use tokio::time::Instant;
 
@@ -355,7 +354,7 @@ impl Rig {
             settle().await;
             return !self.listening();
         }
-        self.wake.fire(WakeEvent::Capture);
+        self.wake.fire();
         // The microphone is closed until a cue ends, so the word may have to be said again.
         for _ in 0..100 {
             let mut wake = [0; FRAME_SAMPLES];

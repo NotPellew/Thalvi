@@ -15,7 +15,7 @@ use crate::capture::{CaptureRequest, CaptureRoute};
 use crate::cues::{Cue, CueError, CueTiming, Mic, Muted};
 use crate::frame::{Frame, Queued};
 use crate::sync::locked;
-use crate::wake::{self, WakeError, WakeEvent, WakeFrame};
+use crate::wake::{self, WakeError, WakeFrame};
 
 /// What a capture that ended with `route` comes to; a submit's text was shown in full.
 #[must_use]
@@ -158,7 +158,7 @@ impl FrameSource for FakeFrames {
 
 /// What a [`FakeWake`] and its [`WakeControl`] share.
 struct WakeState {
-    next: Cell<Option<Result<WakeEvent, ()>>>,
+    next: Cell<Option<Result<(), ()>>>,
     score: Cell<f32>,
     inference: Cell<Duration>,
     resets: Cell<u32>,
@@ -186,9 +186,9 @@ impl FakeWake {
 }
 
 impl WakeControl {
-    /// The next frame scored reports `event`.
-    pub fn fire(&self, event: WakeEvent) {
-        self.0.next.set(Some(Ok(event)));
+    /// The next frame scored wakes.
+    pub fn fire(&self) {
+        self.0.next.set(Some(Ok(())));
     }
 
     /// The frames scored from now on get this dictation score.
@@ -201,7 +201,7 @@ impl WakeControl {
         self.0.score.set(score);
         self.0
             .next
-            .set(wake::dictation_event(score, threshold).map(Ok));
+            .set(wake::dictation_event(score, threshold).then_some(Ok(())));
     }
 
     /// The frames scored from now on report taking `took`.
@@ -232,8 +232,8 @@ impl WakeDetector for FakeWake {
         self.0.scored.set(self.0.scored.get() + 1);
         let event = match self.0.next.take() {
             Some(Err(())) => return Err(WakeError::Inference("scripted failure".to_owned())),
-            Some(Ok(event)) => Some(event),
-            None => None,
+            Some(Ok(())) => true,
+            None => false,
         };
         let capture = self.0.score.get();
         Ok(WakeFrame {

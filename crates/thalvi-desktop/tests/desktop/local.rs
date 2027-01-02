@@ -86,6 +86,8 @@ struct Fake {
     held_back: Option<&'static str>,
     /// Records the size of each batch when the stream opts into frame batching.
     batches: Option<Arc<Mutex<Vec<usize>>>>,
+    /// Fuses the queued end with the final batch and records that batch's size.
+    fused: Option<Arc<Mutex<Vec<usize>>>>,
     /// The model fails when the input ends.
     end_fails: bool,
     /// Holds the model on its first batch of several frames.
@@ -144,6 +146,7 @@ struct FakeStream {
     done: mpsc::Sender<()>,
     held_back: Option<&'static str>,
     batches: Option<Arc<Mutex<Vec<usize>>>>,
+    fused: Option<Arc<Mutex<Vec<usize>>>>,
     end_fails: bool,
     batch_gate: Option<Gate>,
     ends: Arc<AtomicUsize>,
@@ -176,6 +179,7 @@ impl SpeechModel for Fake {
             done: self.done.clone(),
             held_back: self.held_back,
             batches: self.batches.clone(),
+            fused: self.fused.clone(),
             end_fails: self.end_fails,
             batch_gate: locked(&self.batch_gate).take(),
             ends: Arc::clone(&self.ends),
@@ -208,7 +212,13 @@ impl SpeechStream for FakeStream {
     }
 
     fn batches_frames(&self) -> bool {
-        self.batches.is_some()
+        self.batches.is_some() || self.fused.is_some()
+    }
+
+    fn finish_batch(&mut self, frames: &[Frame]) -> Option<Reply> {
+        let sizes = self.fused.as_ref()?;
+        locked(sizes).push(frames.len());
+        Some(Ok(vec![RecognizerEvent::Final("hello world".into())]))
     }
 
     fn end_input(&mut self) -> Reply {
@@ -279,6 +289,7 @@ fn rig_on(
         release_limit: RELEASE_LIMIT,
         held_back: None,
         batches: None,
+        fused: None,
         end_fails: false,
         batch_gate: Mutex::new(None),
         ends: Arc::clone(&ends),
@@ -317,54 +328,54 @@ impl Rig {
             release_limit: RELEASE_LIMIT,
             held_back: None,
             batches: None,
+            fused: None,
             end_fails: false,
             batch_gate: Mutex::new(None),
             ends: Arc::new(AtomicUsize::new(0)),
         });
     }
 
+    /// Changes the model the next load provides.
+    fn next(&self, change: impl FnOnce(&mut Fake)) {
+        change(
+            locked(&self.recognizer.source().fakes)
+                .front_mut()
+                .expect("a model to load"),
+        );
+    }
+
     /// Makes the model the next load provides opt into frame batching and records each batch size.
     fn then_batch(&self) -> Arc<Mutex<Vec<usize>>> {
         let batches = Arc::new(Mutex::new(Vec::new()));
-        locked(&self.recognizer.source().fakes)
-            .front_mut()
-            .expect("a model to load")
-            .batches = Some(Arc::clone(&batches));
+        self.next(|model| model.batches = Some(Arc::clone(&batches)));
         batches
+    }
+
+    /// Makes the stream fuse the queued end with the final batch and records that batch's size.
+    fn then_fuse_end(&self) -> Arc<Mutex<Vec<usize>>> {
+        let sizes = Arc::new(Mutex::new(Vec::new()));
+        self.next(|model| model.fused = Some(Arc::clone(&sizes)));
+        sizes
     }
 
     /// Makes the model the next load provides hold `text` back until the input ends.
     fn then_hold_back(&self, text: &'static str) {
-        locked(&self.recognizer.source().fakes)
-            .front_mut()
-            .expect("a model to load")
-            .held_back = Some(text);
+        self.next(|model| model.held_back = Some(text));
     }
 
     /// Holds the model the next load provides on its first batch of several frames.
     fn then_gate_batch(&self, gate: Gate) {
-        *locked(
-            &locked(&self.recognizer.source().fakes)
-                .front_mut()
-                .expect("a model to load")
-                .batch_gate,
-        ) = Some(gate);
+        self.next(|model| *locked(&model.batch_gate) = Some(gate));
     }
 
     /// Makes the model the next load provides fail when the input ends.
     fn then_fail_at_end(&self) {
-        locked(&self.recognizer.source().fakes)
-            .front_mut()
-            .expect("a model to load")
-            .end_fails = true;
+        self.next(|model| model.end_fails = true);
     }
 
     /// Sets how long the model the next load provides takes for its final after the release.
     fn then_release_limit(&self, limit: Duration) {
-        locked(&self.recognizer.source().fakes)
-            .front_mut()
-            .expect("a model to load")
-            .release_limit = limit;
+        self.next(|model| model.release_limit = limit);
     }
 
     /// Waits for the worker to finish and returns every metrics line written.
@@ -418,59 +429,13 @@ async fn the_session_reports_how_long_its_model_takes_for_its_final_after_the_re
         rig.then_release_limit(limit);
         let session = rig.recognizer.connect().await.expect("connects");
         assert_eq!(session.release_limit(), limit, "{name}");
+        assert!(
+            !session.needs_release_silence(),
+            "local sessions flush themselves on input_ended instead of taking synthetic silence"
+        );
         session.close().await;
         let _ = rig.metrics().await;
     }
-}
-
-#[tokio::test]
-async fn a_released_hold_stays_behind_until_the_model_answers_the_end_of_its_audio() {
-    // Nemotron Unified holds the last word back until the release flush's silence gives it the
-    // right context, so the wait must last until that answer, not until the flush is sent.
-    let rig = rig(
-        "release-flush",
-        |n| match n {
-            0 => Ok(vec![partial("reduced our hosting")]),
-            _ => Ok(vec![]),
-        },
-        None,
-        0,
-    );
-    rig.then_hold_back("reduced our hosting bills");
-    let mut session = rig.recognizer.connect().await.expect("connects");
-    assert!(
-        !session.needs_release_silence(),
-        "local sessions flush themselves on input_ended instead of taking synthetic silence"
-    );
-    session.send_frame(&FRAME).await.expect("sends");
-    session.hold_released();
-    for _ in 0..10 {
-        session.send_frame(&FRAME).await.expect("sends");
-    }
-    session.input_ended();
-    tokio::time::timeout(WAIT, async {
-        assert_eq!(
-            session.next_event().await,
-            Ok(partial("reduced our hosting"))
-        );
-        assert!(
-            session.behind(),
-            "the model has not brought out the words it held back from the release flush yet"
-        );
-        assert_eq!(
-            session.next_event().await,
-            Ok(RecognizerEvent::Final("reduced our hosting bills".into()))
-        );
-        assert_eq!(session.next_event().await, Ok(RecognizerEvent::Ended));
-    })
-    .await
-    .expect("the model answers the end of its input");
-    assert!(
-        !session.behind(),
-        "the model has answered every frame and the end of the hold's audio"
-    );
-    session.close().await;
-    let _ = rig.metrics().await;
 }
 
 #[tokio::test]
@@ -1006,23 +971,7 @@ async fn a_catalog_model_is_cached_for_an_export_when_the_files_that_export_load
         Adapters::default(),
     );
     let on_disk = |assets: thalvi_desktop::models::SpeechAssets<'_>| {
-        for asset in [
-            Some(assets.encoder),
-            assets.encoder_data,
-            Some(assets.decoder),
-            Some(assets.joiner),
-            Some(assets.tokens),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let path = dir.join(asset.file_name);
-            std::fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
-            std::fs::File::create(path)
-                .expect("file")
-                .set_len(asset.size)
-                .expect("size");
-        }
+        crate::models::seed(&dir, &assets);
     };
     let cached = async || {
         [
@@ -1192,124 +1141,12 @@ async fn everyone_waiting_for_a_load_gets_its_outcome_instead_of_starting_anothe
     assert_eq!(rig.recognizer.source().started.load(Ordering::SeqCst), 1);
 }
 
-struct FusedSource {
-    gate: Mutex<Option<Gate>>,
-    sizes: Arc<Mutex<Vec<usize>>>,
-    ends: Arc<AtomicUsize>,
-    done: mpsc::Sender<()>,
-}
-
-struct FusedModel {
-    gate: Mutex<Option<Gate>>,
-    sizes: Arc<Mutex<Vec<usize>>>,
-    ends: Arc<AtomicUsize>,
-    done: mpsc::Sender<()>,
-}
-
-struct FusedStream {
-    gate: Option<Gate>,
-    sizes: Arc<Mutex<Vec<usize>>>,
-    ends: Arc<AtomicUsize>,
-    done: mpsc::Sender<()>,
-}
-
-impl Drop for FusedStream {
-    fn drop(&mut self) {
-        let _ = self.done.send(());
-    }
-}
-
-impl ModelSource for FusedSource {
-    type Model = FusedModel;
-
-    fn load(
-        &self,
-        _step: impl Fn(Step) + Send + Sync,
-    ) -> impl Future<Output = Result<Self::Model, RecognizerError>> + Send {
-        let model = FusedModel {
-            gate: Mutex::new(locked(&self.gate).take()),
-            sizes: Arc::clone(&self.sizes),
-            ends: Arc::clone(&self.ends),
-            done: self.done.clone(),
-        };
-        std::future::ready(Ok(model))
-    }
-}
-
-impl SpeechModel for FusedModel {
-    type Stream = FusedStream;
-
-    fn device(&self) -> Device {
-        Device::Cpu(Fallback::CpuModel)
-    }
-
-    fn holds_text_for_end(&self) -> bool {
-        true
-    }
-
-    fn stream(&self) -> Self::Stream {
-        FusedStream {
-            gate: locked(&self.gate).take(),
-            sizes: Arc::clone(&self.sizes),
-            ends: Arc::clone(&self.ends),
-            done: self.done.clone(),
-        }
-    }
-}
-
-impl SpeechStream for FusedStream {
-    fn accept(&mut self, _frames: &[Frame]) -> Reply {
-        if let Some(gate) = self.gate.take() {
-            let _ = gate.started.send(());
-            let _ = gate.release.recv_timeout(WAIT);
-        }
-        Ok(vec![partial("hel")])
-    }
-
-    fn batches_frames(&self) -> bool {
-        true
-    }
-
-    fn finish_batch(&mut self, frames: &[Frame]) -> Option<Reply> {
-        locked(&self.sizes).push(frames.len());
-        Some(Ok(vec![RecognizerEvent::Final("hello world".into())]))
-    }
-
-    fn end_input(&mut self) -> Reply {
-        self.ends.fetch_add(1, Ordering::SeqCst);
-        Ok(vec![])
-    }
-}
-
 #[tokio::test]
 async fn a_queued_end_fuses_with_the_final_batch_when_the_stream_supports_it() {
     let (hold, gate) = gate();
-    let sizes = Arc::new(Mutex::new(Vec::new()));
-    let ends = Arc::new(AtomicUsize::new(0));
-    let (done_tx, done) = mpsc::channel();
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("local-fused-end");
-    let _ = std::fs::remove_dir_all(&dir);
-    let recorder = Recorder::in_dir(
-        RecordKinds {
-            metrics: true,
-            ..RecordKinds::default()
-        },
-        &dir,
-    )
-    .expect("recorder");
-    let recognizer = LocalRecognizer::new(
-        FusedSource {
-            gate: Mutex::new(Some(gate)),
-            sizes: Arc::clone(&sizes),
-            ends: Arc::clone(&ends),
-            done: done_tx,
-        },
-        "fused-model",
-        "fused-model",
-        recorder.metrics(),
-    );
-
-    let mut session = recognizer.connect().await.expect("connects");
+    let rig = rig("fused-end", |_| Ok(vec![partial("hel")]), Some(gate), 0);
+    let sizes = rig.then_fuse_end();
+    let mut session = rig.recognizer.connect().await.expect("connects");
     session.send_frame(&FRAME).await.expect("sends");
     hold.model_started();
     for _ in 0..4 {
@@ -1344,22 +1181,12 @@ async fn a_queued_end_fuses_with_the_final_batch_when_the_stream_supports_it() {
         "queued frames and end-of-input fuse into one finish_batch call"
     );
     assert_eq!(
-        ends.load(Ordering::SeqCst),
+        rig.ends.load(Ordering::SeqCst),
         0,
         "end_input is not called separately after finish_batch"
     );
     session.close().await;
-    tokio::task::spawn_blocking(move || done.recv_timeout(WAIT))
-        .await
-        .expect("join")
-        .expect("worker finishes");
-    recorder.finish().await;
-    let text = std::fs::read_to_string(dir.join("metrics.jsonl")).expect("metrics");
-    let metric = text
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("json"))
-        .find(|line| line["event"] == "desktop_local_stt")
-        .expect("stt metric");
+    let metric = rig.metric().await;
     assert_eq!(metric["outcome"], "ok");
     assert_eq!(metric["frames"], 5);
 }

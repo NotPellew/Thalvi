@@ -19,7 +19,6 @@ use thalvi_desktop::recognizer::{
     FakeControl, FakeRecognizer, Recognizer, RecognizerError, RecognizerEvent,
 };
 use thalvi_desktop::secondary::client::ProviderClient;
-use thalvi_desktop::wake::WakeEvent;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
@@ -582,7 +581,7 @@ impl Case {
 
     fn send_wake(&self) {
         let devices = self.rig.devices.borrow();
-        devices.wake.as_ref().unwrap().fire(WakeEvent::Capture);
+        devices.wake.as_ref().unwrap().fire();
         let mut frame = [0; FRAME_SAMPLES];
         frame[0] = 1_500;
         if let Some(feed) = &devices.feed {

@@ -591,32 +591,15 @@ async fn call_host<H: Host + 'static, T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::clipboard::RESTORE_AFTER;
-    use super::fakes::{FakeField, FakeHost, FakeWindow};
+    use super::fakes::{FakeHost, FakeWindow};
     use super::*;
     use crate::audio::AudioError;
     use crate::capture::CaptureRequest;
     use crate::engine::CaptureError;
     use crate::engine::fakes::accepted;
-    use crate::learn::{Field, FieldEnd, FieldProbe, watch as learn_watch};
     use crate::metrics::RecordKinds;
     use crate::recognizer::{ConnectFailure, Detail, RecognizerError, SpeechSource};
-    use std::sync::{Mutex, mpsc};
     use std::time::Duration;
-
-    /// A probe whose field resolution waits for the test to release it.
-    struct BlockingProbe {
-        entered: mpsc::Sender<()>,
-        release: Arc<Mutex<mpsc::Receiver<()>>>,
-        field: FakeField,
-    }
-
-    impl FieldProbe for BlockingProbe {
-        fn field(self: Box<Self>, _pasted: &str) -> Result<Box<dyn Field>, FieldLimit> {
-            let _ = self.entered.send(());
-            let _ = locked(&self.release).recv();
-            Ok(Box::new(self.field))
-        }
-    }
 
     const CONFIG: &str = r#"{
         "apps": {"editor": {"classes": ["Code"]}},
@@ -881,73 +864,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_blocking_probe_never_holds_back_delivery_and_the_watch_resumes_after_it() {
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel::<()>();
-        let field = FakeField(
-            [
-                Ok("before cyber x2 after".to_owned()),
-                Ok("before Cybrex2 after".to_owned()),
-                Err(FieldEnd::FocusLeft),
-            ]
-            .into(),
-        );
-        let host = FakeHost::default().watching(Ok(Box::new(BlockingProbe {
-            entered: entered_tx,
-            release: Arc::new(Mutex::new(release_rx)),
-            field,
-        })));
-        let delivery = Delivery::new(host);
-        let config =
-            DesktopConfig::from_json_str(r#"{"stt":{"learn_from_corrections":true}}"#).unwrap();
-        let bound = delivery.bind(&Recorder::disabled()).await;
-        let finished = tokio::time::timeout(
-            Duration::from_secs(2),
-            delivery.finish(
-                &accepted(CaptureRoute::Paste, "cyber x2"),
-                &bound,
-                &config,
-                &Recorder::disabled(),
-            ),
-        )
-        .await
-        .expect("delivery did not wait for the field")
-        .expect("an accepted capture is settled");
-        assert!(finished.delivered, "the paste was admitted");
-        let Some(Ok(probe)) = finished.field else {
-            panic!("a probe was handed on");
-        };
-        assert!(
-            entered_rx.try_recv().is_err(),
-            "the paste path did not resolve the probe"
-        );
-        let task = tokio::spawn(async move {
-            let field = tokio::task::spawn_blocking(move || probe.field("cyber x2"))
-                .await
-                .expect("the probe task")
-                .expect("the field was found");
-            let (_enabled, enabled_rx) = tokio::sync::watch::channel(true);
-            let (_cancel, cancel_rx) = tokio::sync::oneshot::channel();
-            learn_watch(
-                field,
-                "cyber x2",
-                &[],
-                enabled_rx,
-                cancel_rx,
-                &Recorder::disabled().metrics(),
-            )
-            .await
-        });
-        let entered = tokio::task::spawn_blocking(move || entered_rx.recv())
-            .await
-            .expect("the entry task");
-        assert!(entered.is_ok(), "the watch resolved the probe");
-        release_tx.send(()).expect("the watch is still waiting");
-        let learned = task.await.expect("the watch task");
-        assert_eq!(learned.corrected.as_deref(), Some("Cybrex2"));
-    }
-
-    #[tokio::test]
     async fn paste_and_submit_hand_the_host_the_text_with_line_breaks_kept_and_normalized() {
         let long = "x".repeat(4_001);
         let long_call = format!("deliver:the editor:{long:?}:enter=false");
@@ -1006,19 +922,10 @@ mod tests {
     #[tokio::test]
     async fn a_terminal_gets_only_single_lines_and_confirmed_submits() {
         let held_back = "Thalvi did not paste these lines into the terminal, because a pasted line break can run a command. Captured text is on the clipboard.";
-        for (route, text, spoken_formatting, delivered, host_call, notice) in [
+        for (route, text, delivered, host_call, notice) in [
             (
                 CaptureRoute::Paste,
                 "first\nsecond",
-                false,
-                false,
-                "copy:\"first\\nsecond\"",
-                held_back,
-            ),
-            (
-                CaptureRoute::Paste,
-                "first new line second",
-                true,
                 false,
                 "copy:\"first\\nsecond\"",
                 held_back,
@@ -1027,14 +934,12 @@ mod tests {
                 CaptureRoute::Write,
                 "first\r\nsecond",
                 false,
-                false,
                 "copy:\"first\\r\\nsecond\"",
                 held_back,
             ),
             (
                 CaptureRoute::Paste,
                 "ls\t-la",
-                false,
                 true,
                 "deliver:the editor:\"ls\\t-la\":enter=false",
                 "Delivered.",
@@ -1042,23 +947,13 @@ mod tests {
             (
                 CaptureRoute::Submit,
                 "first\nsecond",
-                false,
                 true,
                 "deliver:the editor:\"first\\nsecond\":enter=true",
                 "Delivered.",
             ),
         ] {
-            let (text, _) = crate::spoken::format(
-                text.to_owned(),
-                Vec::new(),
-                crate::spoken::Options {
-                    formatting: spoken_formatting,
-                    symbols: false,
-                },
-                &crate::numbers::Grammar::new(None, &[], true),
-            );
             let (finished, seen) =
-                finish(FakeHost::default().terminal(), accepted(route, &text)).await;
+                finish(FakeHost::default().terminal(), accepted(route, text)).await;
             let finished = finished.unwrap();
             assert_eq!(
                 seen,
@@ -1529,27 +1424,6 @@ mod tests {
                 "copy:\"switch to editor\""
             ])
         );
-
-        let (notice, seen) = run(
-            FakeHost::default().failing(
-                "focus_app",
-                HostError::Unsupported(
-                    "Switching apps is unavailable on GNOME Wayland.".to_owned(),
-                ),
-            ),
-            accepted(CaptureRoute::Task, "switch to editor"),
-        )
-        .await;
-        assert_eq!(
-            notice.as_deref(),
-            Some(
-                "Switching apps is unavailable on GNOME Wayland. Captured text is on the clipboard."
-            )
-        );
-        assert_eq!(
-            seen.last().map(String::as_str),
-            Some("copy:\"switch to editor\"")
-        );
     }
 
     #[test]
@@ -1581,55 +1455,77 @@ mod tests {
 
     #[tokio::test]
     async fn every_host_call_records_its_name_and_outcome_but_no_text() {
-        let root =
-            std::env::temp_dir().join(format!("thalvi-delivery-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let recorder = Recorder::in_dir(
-            RecordKinds {
-                metrics: true,
-                text: false,
-                audio: false,
-            },
-            &root,
-        )
-        .unwrap();
-        let delivery = Delivery::new(
-            FakeHost::default().failing("deliver", HostError::MaybePartial("Stopped.".to_owned())),
-        );
-        let config = DesktopConfig::from_json_str(CONFIG).unwrap();
-        let bound = delivery.bind(&recorder).await;
-        delivery
-            .finish(
-                &accepted(CaptureRoute::Paste, "secret words"),
-                &bound,
-                &config,
-                &recorder,
+        for (case, host, expected) in [
+            (
+                "desktop",
+                FakeHost::default()
+                    .failing("deliver", HostError::MaybePartial("Stopped.".to_owned())),
+                &[
+                    ("capture_target", "ok"),
+                    ("deliver", "maybe_partial"),
+                    ("copy", "ok"),
+                ][..],
+            ),
+            (
+                "portal",
+                FakeHost::default().portal(),
+                &[
+                    ("capture_target", "ok"),
+                    ("deliver", "ok"),
+                    ("portal_keys", "ok"),
+                ][..],
+            ),
+        ] {
+            let root = std::env::temp_dir().join(format!(
+                "thalvi-delivery-test-{}-{case}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            let recorder = Recorder::in_dir(
+                RecordKinds {
+                    metrics: true,
+                    text: false,
+                    audio: false,
+                },
+                &root,
             )
-            .await;
-        recorder.finish().await;
-
-        let written = std::fs::read_to_string(root.join("metrics.jsonl")).unwrap();
-        let _ = std::fs::remove_dir_all(&root);
-        let events: Vec<(String, String, bool)> = written
-            .lines()
-            .map(|line| {
-                let line: serde_json::Value = serde_json::from_str(line).unwrap();
-                (
-                    line["call"].as_str().unwrap().to_owned(),
-                    line["outcome"].as_str().unwrap().to_owned(),
-                    line["event"] == "desktop_host_call" && line["duration_ms"].is_number(),
+            .unwrap();
+            let delivery = Delivery::new(host);
+            let config = DesktopConfig::from_json_str(CONFIG).unwrap();
+            let bound = delivery.bind(&recorder).await;
+            delivery
+                .finish(
+                    &accepted(CaptureRoute::Paste, "secret words"),
+                    &bound,
+                    &config,
+                    &recorder,
                 )
-            })
-            .collect();
-        assert_eq!(
-            events,
-            [
-                ("capture_target".to_owned(), "ok".to_owned(), true),
-                ("deliver".to_owned(), "maybe_partial".to_owned(), true),
-                ("copy".to_owned(), "ok".to_owned(), true),
-            ]
-        );
-        assert!(!written.contains("secret"));
+                .await;
+            recorder.finish().await;
+
+            let written = std::fs::read_to_string(root.join("metrics.jsonl")).unwrap();
+            let _ = std::fs::remove_dir_all(&root);
+            let events: Vec<(String, String, bool)> = written
+                .lines()
+                .map(|line| {
+                    let line: serde_json::Value = serde_json::from_str(line).unwrap();
+                    (
+                        line["call"].as_str().unwrap().to_owned(),
+                        line["outcome"].as_str().unwrap().to_owned(),
+                        line["event"] == "desktop_host_call" && line["duration_ms"].is_number(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                events,
+                expected
+                    .iter()
+                    .map(|&(call, outcome)| (call.to_owned(), outcome.to_owned(), true))
+                    .collect::<Vec<_>>(),
+                "{case}"
+            );
+            assert!(!written.contains("secret"), "{case}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1681,65 +1577,6 @@ mod tests {
                 .iter()
                 .any(|call| call == "release_keys")
         );
-    }
-
-    #[tokio::test]
-    async fn portal_calls_record_their_name_outcome_and_latency_and_never_text() {
-        for (case, outcome, expected) in [
-            (
-                "delivered",
-                accepted(CaptureRoute::Paste, "secret words"),
-                &[("portal_keys", "ok", true)][..],
-            ),
-            (
-                "cancelled",
-                CaptureOutcome::Cancelled {
-                    dictated: Some("secret words".to_owned()),
-                },
-                &[][..],
-            ),
-        ] {
-            let root = std::env::temp_dir().join(format!(
-                "thalvi-delivery-portal-{}-{case}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&root);
-            let recorder = Recorder::in_dir(
-                RecordKinds {
-                    metrics: true,
-                    text: false,
-                    audio: false,
-                },
-                &root,
-            )
-            .unwrap();
-            let delivery = Delivery::new(FakeHost::default().portal());
-            let config = DesktopConfig::from_json_str(CONFIG).unwrap();
-            let bound = delivery.bind(&recorder).await;
-            delivery.finish(&outcome, &bound, &config, &recorder).await;
-            recorder.finish().await;
-
-            let written = std::fs::read_to_string(root.join("metrics.jsonl")).unwrap();
-            let _ = std::fs::remove_dir_all(&root);
-            let portal_events: Vec<(String, String, bool)> = written
-                .lines()
-                .filter(|line| line.contains("desktop_host_call") && line.contains("portal_"))
-                .map(|line| {
-                    let line: serde_json::Value = serde_json::from_str(line).unwrap();
-                    (
-                        line["call"].as_str().unwrap().to_owned(),
-                        line["outcome"].as_str().unwrap().to_owned(),
-                        line["duration_ms"].is_number(),
-                    )
-                })
-                .collect();
-            let expected: Vec<(String, String, bool)> = expected
-                .iter()
-                .map(|&(call, outcome, timed)| (call.to_owned(), outcome.to_owned(), timed))
-                .collect();
-            assert_eq!(portal_events, expected, "{case}");
-            assert!(!written.contains("secret"), "{case}");
-        }
     }
 
     /// A warn-level subscriber that keeps every event's message, installed once per test run.

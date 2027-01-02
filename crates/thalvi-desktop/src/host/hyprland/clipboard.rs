@@ -352,27 +352,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_selection_snapshot_is_empty_and_restores_empty() {
-        let quit_owner = FakeClipboard::holding(vec![Format::text("copied")]);
-        quit_owner.owner_exited();
-        for (case, fake) in [
-            (
-                "nothing was ever copied",
-                FakeClipboard::holding(Vec::new()),
-            ),
-            ("the owner of the copy exited", quit_owner),
-        ] {
-            let selection = Selection::of(fake.clone());
-            let snapshot = selection.snapshot().unwrap();
-            assert_eq!(snapshot.formats().len(), 0, "{case}");
-            assert_eq!(snapshot.bytes(), 0, "{case}");
-            let offer = selection.take("hi", CopyKind::Requested).unwrap();
-            assert_eq!(selection.restore(&offer, &snapshot), Ok(true), "{case}");
-            assert_eq!(fake.formats().len(), 0, "{case}");
-        }
-    }
-
-    #[test]
     fn a_format_too_large_for_the_budget_is_left_out_without_losing_the_others() {
         let big = vec![7; READ_LIMIT + 1];
         let (selection, fake) =

@@ -8,7 +8,6 @@ use axum::response::IntoResponse;
 use serde_json::json;
 use thalvi_desktop::feed::Feed;
 use thalvi_desktop::recognizer::RecognizerEvent;
-use thalvi_desktop::wake::WakeEvent;
 use tokio::task::LocalSet;
 
 use super::fed::spoken_clip;
@@ -43,7 +42,7 @@ async fn writing_server() -> (u16, Arc<Mutex<Vec<(HeaderMap, String)>>>) {
 async fn dictate(script: &mut FedRun, words: String) {
     let before = script.pasted().len();
     script.server.ready();
-    script.wake.fire(WakeEvent::Capture);
+    script.wake.fire();
     let (feed, _ended) = Feed::new(spoken_clip());
     script.link.send(Control::Feed(feed));
     status_until(&mut script.status, "no capture started", |status| {

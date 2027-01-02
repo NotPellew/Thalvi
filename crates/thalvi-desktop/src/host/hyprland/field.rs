@@ -31,22 +31,6 @@ trait Source: Send + Sync {
     fn wait(&self, since: Instant, window: u32, until: Instant) -> Option<Seen>;
 }
 
-/// The registry call that tells apps an assistive client is listening.
-trait Subscribe: Send + Sync {
-    /// Register `object:text-changed` for the listener named `bus_name`.
-    fn register(&self, bus_name: &str) -> zbus::Result<()>;
-}
-
-/// Announce the listener so apps start emitting text events to it.
-fn announce(registrar: &dyn Subscribe) -> bool {
-    registrar.register("").is_ok()
-}
-
-/// Re-announce when a new application connects to the accessibility bus.
-fn reannounce(registrar: &dyn Subscribe) {
-    let _ = announce(registrar);
-}
-
 const WAIT: Duration = Duration::from_secs(1);
 const MAX_CHARS: usize = 20_000;
 /// Chromium and Electron apps need their renderer accessibility switched on.
@@ -59,28 +43,22 @@ type Key = (String, String);
 type Recent = (Instant, u32, Key, Arc<dyn Object>);
 type Seen = (Instant, u32, Arc<dyn Object>);
 
-/// A connection's view of the registry, used to announce the listener.
-struct Registry {
-    connection: Connection,
-}
-
-impl Subscribe for Registry {
-    fn register(&self, bus_name: &str) -> zbus::Result<()> {
-        Proxy::new(
-            &self.connection,
-            "org.a11y.atspi.Registry",
-            "/org/a11y/atspi/registry",
-            "org.a11y.atspi.Registry",
-        )?
-        .call(
-            "RegisterEvent",
-            &(
-                "object:text-changed".to_owned(),
-                Vec::<String>::new(),
-                bus_name.to_owned(),
-            ),
-        )
-    }
+/// Announces the listener on `connection`'s accessibility bus so apps start emitting text events.
+fn register(connection: &Connection) -> zbus::Result<()> {
+    Proxy::new(
+        connection,
+        "org.a11y.atspi.Registry",
+        "/org/a11y/atspi/registry",
+        "org.a11y.atspi.Registry",
+    )?
+    .call(
+        "RegisterEvent",
+        &(
+            "object:text-changed".to_owned(),
+            Vec::<String>::new(),
+            String::new(),
+        ),
+    )
 }
 
 /// One AT-SPI object that changed. Holds no text until a watch asks for it.
@@ -315,10 +293,7 @@ impl A11y {
         let a11y = ConnectionBuilder::address(address.as_str())
             .and_then(ConnectionBuilder::build)
             .ok()?;
-        let registry = Registry {
-            connection: a11y.clone(),
-        };
-        if !announce(&registry) {
+        if register(&a11y).is_err() {
             return None;
         }
         let messages = MessageIterator::for_match_rule(
@@ -352,9 +327,7 @@ impl A11y {
         self.events.wake_all();
 
         let owner_watcher = Arc::clone(&self);
-        let registrar: Arc<dyn Subscribe> = Arc::new(Registry {
-            connection: a11y.clone(),
-        });
+        let registrar = a11y.clone();
         let own = a11y
             .unique_name()
             .map_or_else(String::new, ToString::to_string);
@@ -373,7 +346,7 @@ impl A11y {
                     };
                     owner_watcher.pids.forget(&name);
                     if !owner.is_empty() && name != own {
-                        reannounce(registrar.as_ref());
+                        let _ = register(&registrar);
                     }
                 }
             })
@@ -599,35 +572,6 @@ mod tests {
             let event = self.events.get(at)?;
             let _ = window;
             Some((event.0, event.1, Arc::new(event.2.clone())))
-        }
-    }
-
-    #[derive(Default)]
-    struct FakeRegistry {
-        names: Mutex<Vec<String>>,
-    }
-
-    impl Subscribe for FakeRegistry {
-        fn register(&self, bus_name: &str) -> zbus::Result<()> {
-            locked(&self.names).push(bus_name.to_owned());
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn the_listener_announces_itself_to_apps_that_connect_later() {
-        let cases: Vec<(&str, bool)> = vec![
-            ("the initial registration names no listener", true),
-            ("a new app connection re-announces the listener", false),
-        ];
-        for (name, initial) in cases {
-            let registry = Arc::new(FakeRegistry::default());
-            if initial {
-                assert!(announce(registry.as_ref()));
-            } else {
-                reannounce(registry.as_ref());
-            }
-            assert_eq!(*locked(&registry.names), vec![String::new()], "{name}");
         }
     }
 

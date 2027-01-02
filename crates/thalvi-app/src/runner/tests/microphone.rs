@@ -488,7 +488,6 @@ async fn changed_settings_publish_the_selected_microphone() {
 #[tokio::test(start_paused = true)]
 async fn a_microphone_that_stops_while_listening_is_closed_and_reported_not_taken_for_a_clip() {
     use thalvi_desktop::recognizer::RecognizerEvent;
-    use thalvi_desktop::wake::WakeEvent;
 
     LocalSet::new()
         .run_until(async {
@@ -544,7 +543,7 @@ async fn a_microphone_that_stops_while_listening_is_closed_and_reported_not_take
 
             script.server.connect_again();
             script.server.ready();
-            script.wake.fire(WakeEvent::Capture);
+            script.wake.fire();
             let mut heard = [0_i16; thalvi_desktop::frame::FRAME_SAMPLES];
             heard[1] = 1_500;
             script.send_frame(&heard);
@@ -815,7 +814,6 @@ async fn a_switch_that_crashes_shows_the_failure_and_reopens_the_microphone_on_s
 #[tokio::test(start_paused = true)]
 async fn a_microphone_that_goes_silent_in_a_capture_is_reopened_and_works_again() {
     use thalvi_desktop::engine::fakes::CueLog;
-    use thalvi_desktop::wake::WakeEvent;
 
     LocalSet::new()
         .run_until(async {
@@ -828,7 +826,7 @@ async fn a_microphone_that_goes_silent_in_a_capture_is_reopened_and_works_again(
                 assert_eq!(script.opens.get(), 1);
                 if dictation {
                     script.server.ready();
-                    script.wake.fire(WakeEvent::Capture);
+                    script.wake.fire();
                     let mut heard = [0_i16; thalvi_desktop::frame::FRAME_SAMPLES];
                     heard[1] = 1_500;
                     script.send_frame(&heard);

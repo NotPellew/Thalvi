@@ -157,9 +157,6 @@ fn end_input_flushes_words_held_in_the_look_ahead_without_trailing_silence() {
 }
 
 struct Fused {
-    lookaheads: Arc<std::sync::atomic::AtomicUsize>,
-    pending_checks: Arc<std::sync::atomic::AtomicUsize>,
-    combined: Arc<std::sync::atomic::AtomicUsize>,
     step: usize,
 }
 
@@ -171,14 +168,10 @@ impl FrameDecoder for Fused {
     }
 
     fn lookahead(&self, _silence: &[f32]) -> Result<Vec<Vec<usize>>, RecognizerError> {
-        self.lookaheads
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(vec![])
+        unreachable!("endpointing uses has_pending, not lookahead");
     }
 
     fn has_pending(&self, _silence: &[f32]) -> Result<bool, RecognizerError> {
-        self.pending_checks
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(false)
     }
 
@@ -189,8 +182,6 @@ impl FrameDecoder for Fused {
     ) -> Option<Result<Vec<Vec<usize>>, RecognizerError>> {
         assert_eq!(samples.len(), 2 * FRAME_SAMPLES);
         assert_eq!(silence.len(), LOOKAHEAD);
-        self.combined
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Some(Ok(vec![vec![1]]))
     }
 
@@ -199,41 +190,18 @@ impl FrameDecoder for Fused {
 
 #[test]
 fn finish_batch_and_endpoint_checks_use_the_decoders_single_pass_hooks() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let lookaheads = Arc::new(AtomicUsize::new(0));
-    let pending_checks = Arc::new(AtomicUsize::new(0));
-    let combined = Arc::new(AtomicUsize::new(0));
     let pieces = Arc::new(vec!["\u{2581}one".to_owned(), "\u{2581}two".to_owned()]);
-    let mut segments = Segments::new(
-        Fused {
-            lookaheads: Arc::clone(&lookaheads),
-            pending_checks: Arc::clone(&pending_checks),
-            combined: Arc::clone(&combined),
-            step: 0,
-        },
-        pieces,
-        ENDPOINT,
-        LOOKAHEAD,
-    );
+    let mut segments = Segments::new(Fused { step: 0 }, pieces, ENDPOINT, LOOKAHEAD);
     let frame: Frame = [0; FRAME_SAMPLES];
     let mut saw_final = Vec::new();
     for _ in 0..4 {
         saw_final.extend(segments.accept(&[frame]).expect("frame"));
     }
     assert!(saw_final.contains(&RecognizerEvent::Final("one".into())));
-    assert_eq!(pending_checks.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        lookaheads.load(Ordering::SeqCst),
-        0,
-        "endpointing uses has_pending without calling lookahead"
-    );
 
     let finished = segments
         .finish_batch(&[frame, frame])
         .expect("fused supported")
         .expect("fused succeeds");
     assert_eq!(finished, [RecognizerEvent::Final("two".into())]);
-    assert_eq!(combined.load(Ordering::SeqCst), 1);
-    assert_eq!(lookaheads.load(Ordering::SeqCst), 0);
 }

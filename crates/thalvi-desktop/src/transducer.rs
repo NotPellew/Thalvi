@@ -2315,13 +2315,25 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Default)]
-    struct ReplayFake {
+    #[derive(Clone)]
+    struct Scripted<F> {
         windows: Arc<Mutex<Vec<usize>>>,
-        decoded: Arc<Mutex<usize>>,
+        decode: F,
     }
 
-    impl Backend for ReplayFake {
+    impl<F> Scripted<F>
+    where
+        F: FnMut(&mut Decoding, std::ops::Range<usize>) -> Vec<Vec<usize>> + Clone + Send + 'static,
+    {
+        fn new(windows: Arc<Mutex<Vec<usize>>>, decode: F) -> Self {
+            Self { windows, decode }
+        }
+    }
+
+    impl<F> Backend for Scripted<F>
+    where
+        F: FnMut(&mut Decoding, std::ops::Range<usize>) -> Vec<Vec<usize>> + Clone + Send + 'static,
+    {
         fn encode(
             &mut self,
             _features: Vec<f32>,
@@ -2343,21 +2355,26 @@ mod tests {
             range: std::ops::Range<usize>,
             carried: &mut Decoding,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
-            *self.decoded.lock().unwrap() += range.len();
-            let at = carried.predictor.as_ref().map_or(0, |p| p.output.len());
-            carried.predictor = Some(Predictor {
-                output: vec![0.0; at + range.len()],
-                ..Predictor::default()
-            });
-            Ok((at..at + range.len()).map(|token| vec![token]).collect())
+            Ok((self.decode)(carried, range))
         }
     }
 
     #[test]
     fn replayed_windows_keep_each_frame_once_and_the_final_commits_what_was_tentative() {
-        let backend = ReplayFake::default();
-        let windows = Arc::clone(&backend.windows);
-        let decoded = Arc::clone(&backend.decoded);
+        let windows = Arc::new(Mutex::new(Vec::new()));
+        let decoded = Arc::new(Mutex::new(0));
+        let backend = Scripted::new(Arc::clone(&windows), {
+            let decoded = Arc::clone(&decoded);
+            move |carried: &mut Decoding, range: std::ops::Range<usize>| -> Vec<Vec<usize>> {
+                *decoded.lock().unwrap() += range.len();
+                let at = carried.predictor.as_ref().map_or(0, |p| p.output.len());
+                carried.predictor = Some(Predictor {
+                    output: vec![0.0; at + range.len()],
+                    ..Predictor::default()
+                });
+                (at..at + range.len()).map(|token| vec![token]).collect()
+            }
+        });
         let mut stream = Replayed::new(backend, Arc::new(Vec::new()));
         for count in [8, 16, 24, 32, 40, 48, 56, 64] {
             let frames = stream.snapshot(&sound(count * 1280, 0), false).unwrap();
@@ -2394,46 +2411,6 @@ mod tests {
                 .concat(),
             (0..8).collect::<Vec<_>>()
         );
-    }
-
-    #[derive(Clone)]
-    struct SpliceFake {
-        frames: Vec<Vec<usize>>,
-        windows: Vec<usize>,
-    }
-
-    impl Backend for SpliceFake {
-        fn encode(
-            &mut self,
-            _features: Vec<f32>,
-            valid: usize,
-        ) -> Result<Encoding, RecognizerError> {
-            let count = valid / 8;
-            self.windows.push(count);
-            Ok(Encoding {
-                values: Vec::new(),
-                stride: count,
-                count,
-            })
-        }
-
-        fn decode(
-            &mut self,
-            _encoded: &[f32],
-            _stride: usize,
-            range: std::ops::Range<usize>,
-            _carried: &mut Decoding,
-        ) -> Result<Vec<Vec<usize>>, RecognizerError> {
-            let mut frames: Vec<_> = self
-                .frames
-                .iter()
-                .skip(range.start)
-                .take(range.len())
-                .cloned()
-                .collect();
-            frames.resize_with(range.len(), Vec::new);
-            Ok(frames)
-        }
     }
 
     const SPLICE_PIECES: [&str; 12] = [
@@ -2566,14 +2543,25 @@ mod tests {
         };
         let mut failures = Vec::new();
         for (case, shown, tail, heard, expected) in cases {
-            let backend = SpliceFake {
-                frames: frames(tail, OFFSET),
-                windows: Vec::new(),
-            };
+            let windows = Arc::new(Mutex::new(Vec::new()));
+            let tail = frames(tail, OFFSET);
+            let backend = Scripted::new(
+                Arc::clone(&windows),
+                move |_: &mut Decoding, range: std::ops::Range<usize>| -> Vec<Vec<usize>> {
+                    let mut frames: Vec<_> = tail
+                        .iter()
+                        .skip(range.start)
+                        .take(range.len())
+                        .cloned()
+                        .collect();
+                    frames.resize_with(range.len(), Vec::new);
+                    frames
+                },
+            );
             let mut stream = Replayed::new(backend, Arc::clone(&pieces));
             stream.shown = frames(shown, 0);
             let final_frames = stream.finish(&sound(END * 1280, 0)).unwrap();
-            assert_eq!(stream.backend.windows, heard, "{case}");
+            assert_eq!(*windows.lock().unwrap(), heard, "{case}");
             assert_eq!(final_frames.len(), END, "{case}");
             let actual = final_frames
                 .iter()
@@ -2588,41 +2576,6 @@ mod tests {
         assert!(failures.is_empty(), "{failures:?}");
     }
 
-    /// A model whose windowed decoding loses the speech after its first words.
-    #[derive(Clone, Default)]
-    struct Wanders {
-        encoded: Arc<Mutex<Vec<usize>>>,
-    }
-
-    impl Backend for Wanders {
-        fn encode(
-            &mut self,
-            _features: Vec<f32>,
-            valid: usize,
-        ) -> Result<Encoding, RecognizerError> {
-            let count = valid / 8;
-            self.encoded.lock().unwrap().push(count);
-            Ok(Encoding {
-                values: Vec::new(),
-                stride: count,
-                count,
-            })
-        }
-
-        fn decode(
-            &mut self,
-            _encoded: &[f32],
-            _stride: usize,
-            range: std::ops::Range<usize>,
-            _carried: &mut Decoding,
-        ) -> Result<Vec<Vec<usize>>, RecognizerError> {
-            let whole = range.start == 0;
-            Ok(range
-                .map(|frame| if whole { vec![frame] } else { Vec::new() })
-                .collect())
-        }
-    }
-
     #[test]
     fn a_decoding_that_goes_quiet_while_the_speech_goes_on_is_replayed_whole_by_a_preview_with_speech_and_by_the_final()
      {
@@ -2631,8 +2584,16 @@ mod tests {
             ("a preview without speech", false, 24),
             ("the final", false, 72),
         ] {
-            let backend = Wanders::default();
-            let encoded = Arc::clone(&backend.encoded);
+            let encoded = Arc::new(Mutex::new(Vec::new()));
+            let backend = Scripted::new(
+                Arc::clone(&encoded),
+                |_: &mut Decoding, range: std::ops::Range<usize>| -> Vec<Vec<usize>> {
+                    let whole = range.start == 0;
+                    range
+                        .map(|frame| if whole { vec![frame] } else { Vec::new() })
+                        .collect()
+                },
+            );
             let mut stream = Replayed::new(backend, Arc::new(Vec::new()));
             for count in [8, 16, 24, 32, 40, 48, 56, 64] {
                 stream.snapshot(&sound(count * 1280, 0), false).unwrap();
@@ -2657,54 +2618,6 @@ mod tests {
         }
     }
 
-    /// Every whole decode of fewer than 24 frames hears a word on each frame. The window that
-    /// follows a commit hears words up to `window`, and the whole stretch heard again at 24 frames
-    /// hears them all only when `whole` is set.
-    #[derive(Clone)]
-    struct Loses {
-        window: usize,
-        whole: bool,
-    }
-
-    impl Backend for Loses {
-        fn encode(
-            &mut self,
-            _features: Vec<f32>,
-            valid: usize,
-        ) -> Result<Encoding, RecognizerError> {
-            let count = valid / 8;
-            Ok(Encoding {
-                values: Vec::new(),
-                stride: count,
-                count,
-            })
-        }
-
-        fn decode(
-            &mut self,
-            _encoded: &[f32],
-            _stride: usize,
-            range: std::ops::Range<usize>,
-            _carried: &mut Decoding,
-        ) -> Result<Vec<Vec<usize>>, RecognizerError> {
-            let hears = |frame: usize| match (range.start, range.len()) {
-                (0, ..24) => true,
-                (0, _) => self.whole,
-                _ => frame < self.window,
-            };
-            Ok(range
-                .clone()
-                .map(|frame| {
-                    if hears(frame) {
-                        vec![frame]
-                    } else {
-                        Vec::new()
-                    }
-                })
-                .collect())
-        }
-    }
-
     #[test]
     fn a_preview_that_loses_the_words_the_last_one_showed_hears_the_stretch_whole() {
         for (case, window, whole, expected) in [
@@ -2712,7 +2625,29 @@ mod tests {
             ("the whole stretch hears no words", 8, false, 8),
             ("seven frames lost", 9, true, 9),
         ] {
-            let mut stream = Replayed::new(Loses { window, whole }, Arc::new(Vec::new()));
+            let mut stream = Replayed::new(
+                Scripted::new(
+                    Arc::default(),
+                    move |_: &mut Decoding, range: std::ops::Range<usize>| -> Vec<Vec<usize>> {
+                        let hears = |frame: usize| match (range.start, range.len()) {
+                            (0, ..24) => true,
+                            (0, _) => whole,
+                            _ => frame < window,
+                        };
+                        range
+                            .clone()
+                            .map(|frame| {
+                                if hears(frame) {
+                                    vec![frame]
+                                } else {
+                                    Vec::new()
+                                }
+                            })
+                            .collect()
+                    },
+                ),
+                Arc::new(Vec::new()),
+            );
             for count in [8, 16] {
                 stream.snapshot(&sound(count * 1280, 0), false).unwrap();
             }

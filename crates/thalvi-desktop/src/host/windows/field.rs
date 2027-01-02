@@ -583,30 +583,21 @@ mod tests {
     const TARGET: Hwnd = 42;
     const OTHER: Hwnd = 43;
 
-    #[derive(Default)]
-    struct ElementState {
-        root: Option<Hwnd>,
-        protected: bool,
-        texts: Vec<Result<String, FieldEnd>>,
-        reads: usize,
-    }
-
     /// An element the fake holds, shared with the field that keeps reading it.
     #[derive(Clone)]
-    struct FakeElement(Arc<Mutex<ElementState>>);
+    struct FakeElement(Arc<Mutex<ElementCase>>);
 
     impl FakeElement {
         fn new(case: &ElementCase) -> Self {
-            Self(Arc::new(Mutex::new(ElementState {
+            Self(Arc::new(Mutex::new(ElementCase {
                 root: case.root,
                 protected: case.protected,
                 texts: case.texts.clone(),
-                reads: 0,
             })))
         }
 
-        fn reads(&self) -> usize {
-            self.0.lock().expect("no poison").reads
+        fn remaining(&self) -> usize {
+            self.0.lock().expect("no poison").texts.len()
         }
     }
 
@@ -617,7 +608,6 @@ mod tests {
                 !state.texts.is_empty(),
                 "the fake was asked for more text than this row allows"
             );
-            state.reads += 1;
             state.texts.remove(0)
         }
     }
@@ -665,13 +655,13 @@ mod tests {
             state.focused = index;
         }
 
-        fn reads(&self) -> Vec<usize> {
+        fn remaining(&self) -> Vec<usize> {
             self.0
                 .lock()
                 .expect("no poison")
                 .elements
                 .iter()
-                .map(FakeElement::reads)
+                .map(FakeElement::remaining)
                 .collect()
         }
     }
@@ -768,15 +758,17 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(actual, row.reads, "{}", row.name);
         }
-        let counts = fake.reads();
+        let remaining = fake.remaining();
         assert_eq!(
-            counts[0],
-            row.elements[0].texts.len(),
-            "{}: text requests to the held field",
+            remaining[0], 0,
+            "{}: every text of the held field was read",
             row.name
         );
         assert!(
-            counts[1..].iter().all(|count| *count == 0),
+            remaining[1..]
+                .iter()
+                .zip(&row.elements[1..])
+                .all(|(left, case)| *left == case.texts.len()),
             "{}: text was requested from a different control",
             row.name
         );

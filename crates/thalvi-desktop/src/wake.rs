@@ -31,14 +31,8 @@ const MEL_LEAD_IN: usize = 480;
 const WARM_UP_FRAMES: usize = 5;
 const SEED_SAMPLES: usize = 64_000;
 
-/// The dictation head crossed its threshold.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WakeEvent {
-    Capture,
-}
-
-pub(crate) fn dictation_event(score: f32, threshold: f32) -> Option<WakeEvent> {
-    (score >= threshold).then_some(WakeEvent::Capture)
+pub(crate) fn dictation_event(score: f32, threshold: f32) -> bool {
+    score >= threshold
 }
 
 /// What one frame produced.
@@ -47,7 +41,7 @@ pub struct WakeFrame {
     pub capture: f32,
     /// Real time spent on this frame, for the opt-in metrics.
     pub inference: Duration,
-    pub event: Option<WakeEvent>,
+    pub event: bool,
 }
 
 /// Why wake config was rejected. Messages are shown to the user as written.
@@ -552,106 +546,40 @@ pub(crate) mod tests {
     /// A dimension of -1 is a symbolic or unnamed one, as ONNX Runtime reports it.
     #[test]
     fn a_head_must_take_16_by_96_floats_and_return_one_float() {
-        let double = TensorElementType::Float64;
-        let int = TensorElementType::Int64;
-        // (inputs, outputs, valid)
-        let cases: Vec<(Vec<Outlet>, Vec<Outlet>, bool)> = vec![
-            (
-                vec![outlet(FLOAT, &[-1, 16, 96])],
-                vec![outlet(FLOAT, &[-1, 1])],
-                true,
-            ),
-            (
-                vec![outlet(FLOAT, &[1, 16, 96])],
-                vec![outlet(FLOAT, &[1, 1])],
-                true,
-            ),
-            (
-                vec![outlet(FLOAT, &[1, 0, 96])],
-                vec![outlet(FLOAT, &[1, 1])],
-                false,
-            ),
-            (
-                vec![outlet(FLOAT, &[1, 15, 96])],
-                vec![outlet(FLOAT, &[1, 1])],
-                false,
-            ),
-            (
-                vec![outlet(FLOAT, &[1, 17, 96])],
-                vec![outlet(FLOAT, &[1, 1])],
-                false,
-            ),
-            (
-                vec![outlet(FLOAT, &[1, 120, 96])],
-                vec![outlet(FLOAT, &[1, 1])],
-                false,
-            ),
-            (
-                vec![outlet(FLOAT, &[1, 121, 96])],
-                vec![outlet(FLOAT, &[1, 1])],
-                false,
-            ),
-            (
-                vec![outlet(FLOAT, &[1, -1, 96])],
-                vec![outlet(FLOAT, &[1, 1])],
-                false,
-            ),
-            (
-                vec![outlet(FLOAT, &[2, 16, 96])],
-                vec![outlet(FLOAT, &[1, 1])],
-                false,
-            ),
-            (
-                vec![outlet(FLOAT, &[1, 16, 95])],
-                vec![outlet(FLOAT, &[1, 1])],
-                false,
-            ),
-            (
-                vec![outlet(FLOAT, &[1, 16, 96])],
-                vec![outlet(FLOAT, &[1, 2])],
-                false,
-            ),
-            (
-                vec![outlet(FLOAT, &[1, 16, 96])],
-                vec![outlet(FLOAT, &[1, -1])],
-                false,
-            ),
-            (
-                vec![outlet(double, &[1, 16, 96])],
-                vec![outlet(FLOAT, &[1, 1])],
-                false,
-            ),
-            (
-                vec![outlet(FLOAT, &[1, 16, 96])],
-                vec![outlet(int, &[1, 1])],
-                false,
-            ),
-            (
-                vec![outlet(FLOAT, &[16, 96])],
-                vec![outlet(FLOAT, &[1, 1])],
-                false,
-            ),
-            (
-                vec![outlet(FLOAT, &[1, 16, 96])],
-                vec![outlet(FLOAT, &[1, 1, 1])],
-                false,
-            ),
-            (
-                vec![outlet(FLOAT, &[1, 16, 96]), outlet(FLOAT, &[1, 16, 96])],
-                vec![outlet(FLOAT, &[1, 1])],
-                false,
-            ),
-            (vec![outlet(FLOAT, &[1, 16, 96])], vec![], false),
+        type Dims = &'static [i64];
+        type Case = (&'static [Dims], &'static [Dims], bool);
+        let float = |dims: &[i64]| outlet(FLOAT, dims);
+        let cases: [Case; 16] = [
+            (&[&[-1, 16, 96]], &[&[-1, 1]], true),
+            (&[&[1, 16, 96]], &[&[1, 1]], true),
+            (&[&[1, 0, 96]], &[&[1, 1]], false),
+            (&[&[1, 15, 96]], &[&[1, 1]], false),
+            (&[&[1, 17, 96]], &[&[1, 1]], false),
+            (&[&[1, 120, 96]], &[&[1, 1]], false),
+            (&[&[1, 121, 96]], &[&[1, 1]], false),
+            (&[&[1, -1, 96]], &[&[1, 1]], false),
+            (&[&[2, 16, 96]], &[&[1, 1]], false),
+            (&[&[1, 16, 95]], &[&[1, 1]], false),
+            (&[&[1, 16, 96]], &[&[1, 2]], false),
+            (&[&[1, 16, 96]], &[&[1, -1]], false),
+            (&[&[16, 96]], &[&[1, 1]], false),
+            (&[&[1, 16, 96]], &[&[1, 1, 1]], false),
+            (&[&[1, 16, 96], &[1, 16, 96]], &[&[1, 1]], false),
+            (&[&[1, 16, 96]], &[], false),
         ];
         for (index, (inputs, outputs, valid)) in cases.iter().enumerate() {
+            let inputs: Vec<_> = inputs.iter().map(|dims| float(dims)).collect();
+            let outputs: Vec<_> = outputs.iter().map(|dims| float(dims)).collect();
             assert_eq!(
-                check_head(inputs, outputs).is_ok(),
+                check_head(&inputs, &outputs).is_ok(),
                 *valid,
-                "case {index}: {:?} -> {:?}",
-                inputs.iter().map(Outlet::dtype).collect::<Vec<_>>(),
-                outputs.iter().map(Outlet::dtype).collect::<Vec<_>>()
+                "case {index}: {inputs:?} -> {outputs:?}"
             );
         }
+        let double = TensorElementType::Float64;
+        let int = TensorElementType::Int64;
+        assert!(check_head(&[outlet(double, &[1, 16, 96])], &[outlet(FLOAT, &[1, 1])]).is_err());
+        assert!(check_head(&[outlet(FLOAT, &[1, 16, 96])], &[outlet(int, &[1, 1])]).is_err());
     }
 
     fn read(json: &str) -> Result<WakeConfig, String> {

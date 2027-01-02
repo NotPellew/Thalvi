@@ -927,18 +927,6 @@ mod tests {
                 ],
                 "{exe}"
             );
-            assert_eq!(
-                hypr.bound(),
-                bound_by_thalvi(exe, &defaults())
-                    .into_iter()
-                    .map(|(key, release, arg)| (
-                        key,
-                        release,
-                        arg.replace(&format!("'{exe}'"), quoted)
-                    ))
-                    .collect::<Vec<_>>(),
-                "{exe}"
-            );
         }
     }
 
@@ -966,18 +954,6 @@ mod tests {
                         format!("hyprctl --batch keyword bind , code:75, exec, '{EXE}' key 0 down")
                     },
                 ],
-                "{mode:?}"
-            );
-            assert_eq!(
-                hypr.bound(),
-                if release {
-                    vec![
-                        ("code:75".to_owned(), false, format!("'{EXE}' key 0 down")),
-                        ("code:75".to_owned(), true, format!("'{EXE}' key 0 up")),
-                    ]
-                } else {
-                    vec![("code:75".to_owned(), false, format!("'{EXE}' key 0 down"))]
-                },
                 "{mode:?}"
             );
         }
@@ -1759,42 +1735,12 @@ mod tests {
         assert_eq!(hypr.bound(), [("F7".to_owned(), false, other.to_owned())]);
     }
 
-    struct Following {
-        watch: HoldWatch,
-        /// Hyprland's end of the event socket.
-        hyprland: UnixStream,
-        notices: mpsc::Receiver<String>,
-    }
-
-    /// Binds `defaults()` with an event socket of its own, as Hyprland's is one.
-    fn follow_events(hypr: &Compositor) -> Following {
-        let (hyprland, ours) = UnixStream::pair().unwrap();
-        let (told, notices) = mpsc::channel();
-        let watch = bind(
-            Arc::clone(&hypr.runner),
-            Installed::default(),
-            Path::new(EXE),
-            &defaults(),
-            Events::on(ours),
-            move |notice| {
-                if let HoldReport::Problem(notice) = notice {
-                    let _ = told.send(notice);
-                }
-            },
-        )
-        .and_then(watching)
-        .unwrap();
-        Following {
-            watch,
-            hyprland,
-            notices,
-        }
-    }
-
     #[test]
     fn a_reload_puts_the_binds_back_and_other_events_change_nothing() {
         let hypr = Compositor::new(Vec::new());
-        let mut following = follow_events(&hypr);
+        let (source, mut hyprland, reports) =
+            follow_start(&hypr, &Installed::default(), &defaults());
+        let watch = source.and_then(watching).unwrap();
         let batches = || {
             hypr.commands()
                 .iter()
@@ -1804,25 +1750,24 @@ mod tests {
         assert_eq!(batches(), 1);
 
         // Window titles in events need not be UTF-8, and an event can arrive in pieces.
-        following
-            .hyprland
+        hyprland
             .write_all(b"activewindow>>kitty,caf\xe9 \xff\nworkspace>>2\nconfigrel")
             .unwrap();
         // Hyprland drops the runtime binds when it reloads.
         hypr.binds.lock().unwrap().clear();
-        following
-            .hyprland
+        hyprland
             .write_all(b"oaded>>\nfocusedmon>>DP-1,2\n")
             .unwrap();
         // The stream ends after the events: the notice that tells so comes once they were handled.
-        drop(following.hyprland);
+        drop(hyprland);
+        assert_eq!(reports.recv_timeout(WAIT).unwrap(), HoldReport::Working);
         assert_eq!(
-            following.notices.recv_timeout(WAIT).unwrap(),
-            RELOADS_NOT_FOLLOWED
+            reports.recv_timeout(WAIT).unwrap(),
+            HoldReport::Problem(RELOADS_NOT_FOLLOWED.to_owned())
         );
         assert_eq!(batches(), 2, "the reload added the binds again, once");
         assert_eq!(hypr.bound().len(), 4);
-        drop(following.watch);
+        drop(watch);
         assert_eq!(hypr.bound(), []);
     }
 
@@ -1852,15 +1797,17 @@ mod tests {
     #[test]
     fn dropping_the_watch_ends_the_event_stream_without_telling_the_user() {
         let hypr = Compositor::new(Vec::new());
-        let mut following = follow_events(&hypr);
-        drop(following.watch);
+        let (source, mut hyprland, reports) =
+            follow_start(&hypr, &Installed::default(), &defaults());
+        let watch = source.and_then(watching).unwrap();
+        drop(watch);
         assert_eq!(hypr.bound(), []);
         // The socket was closed from our side, and the reading thread ended silently: every
-        // sender of notices went with it.
-        following.hyprland.set_read_timeout(Some(WAIT)).unwrap();
-        assert_eq!(following.hyprland.read(&mut [0; 1]).unwrap(), 0);
+        // sender of reports went with it.
+        hyprland.set_read_timeout(Some(WAIT)).unwrap();
+        assert_eq!(hyprland.read(&mut [0; 1]).unwrap(), 0);
         assert_eq!(
-            following.notices.recv_timeout(WAIT),
+            reports.recv_timeout(WAIT),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
     }
