@@ -397,22 +397,51 @@ priv fn converse(move request: http.ClientRequest, form: AnswerForm, deadline: u
     let config = client_config()
     let core = try { http.ClientReactorCore.open(config)? } catch { _ => fail .Unreachable }
     defer http.ClientReactorCore.shutdown(move core)
-    try {
-        let secure = http.parse_url(request.url)?.scheme is http.Scheme.Https
-        // The limits of the request itself stay off: `deadline` covers all of it.
-        let whole = request.with_timeout(http.ClientTimeout { connect_ms: 0, headers_ms: 0, total_ms: 0, idle_ms: 0 })
-        let _ = core.submit_open(config.resolve_request(move whole, if secure { .Some(tls.TrustStore.system()?) } else { .None })?, std.sys.Clock.now())?
-    } catch { _ => fail .Unreachable }
+    // The limits of the request itself stay off: `deadline` covers all of it.
+    let whole = request.with_timeout(http.ClientTimeout { connect_ms: 0, headers_ms: 0, total_ms: 0, idle_ms: 0 })
     let answer = Answer { form }
-    let .Some(opened) = open_answer(mut core, answer, deadline, turn)? else { return .None }
+    let hops: u64 = 0
+    loop {
+        try {
+            let secure = http.parse_url(whole.url)?.scheme is http.Scheme.Https
+            let _ = core.submit_open(config.resolve_request(whole.clone(), if secure { .Some(tls.TrustStore.system()?) } else { .None })?, std.sys.Clock.now())?
+        } catch { _ => fail .Unreachable }
+        let .Some(opened) = open_answer(mut core, answer, deadline, turn)? else { return .None }
+        let moved = moved_to(whole.url, opened.status, opened.headers.get("Location") ?? "")
+        if moved is .Some(url) && hops < REDIRECTS {
+            hops += 1
+            whole.url = url.clone()
+            abandon(mut core, .Some(move opened))
+            continue
+        }
+        return hear_out(mut core, move opened, mut answer, deadline, turn)?
+    }
+}
+
+/// Where an answer with `status` sends a request for `url`. Another server gets neither the words nor the key, and one that wants
+/// to be asked without them has no answer to them.
+priv fn moved_to(url: str, status: u16, location: str) -> Option<str> {
+    if status != 307 && status != 308 { return .None }
+    try {
+        let here = http.parse_url(url)?
+        let there = http.resolve_location(here, location)?
+        if there.scheme != here.scheme || there.port != here.port || !std.text.eq_fold(there.host, here.host) { return .None }
+        let origin = url[0..url.find_from("/", url.find("://")? + 3) ?? url.len()]
+        .Some("$origin${there.target}")
+    } catch { _ => .None }
+}
+
+/// Reads the answer that began with `opened`.
+priv fn hear_out(mut core: http.ClientReactorCore, move opened: http.OpenedResponse, mut answer: Answer, deadline: u64, turn: |Progress| -> bool) -> Option<Answer>
+    needs { Network } fails { WritingError } {
     let (status, headers, body) = http.OpenedResponse.into_parts(move opened)
-    if form == .Transcription && !(headers.get("Content-Type") ?? "").contains("text/event-stream") { answer.form = .Whole }
+    if answer.form == .Transcription && !(headers.get("Content-Type") ?? "").contains("text/event-stream") { answer.form = .Whole }
     let heard = try { Result<bool, WritingError>.Ok(read_answer(mut core, body, status, mut answer, deadline, turn)?) } catch { err => Result<bool, WritingError>.Err(err) }
     let _ = try { let _ = core.submit_close(move body, .Abort, std.sys.Clock.now())?; true } catch { _ => false }
     match heard {
         .Err(err) => fail err
         .Ok(false) => .None
-        .Ok(true) => .Some(move answer)
+        .Ok(true) => .Some(answer.clone())
     }
 }
 
@@ -573,6 +602,8 @@ priv fn Answer.take(mut a: Answer, bytes: [u8]) fails { WritingError } {
 priv fn Answer.read_line(mut a: Answer, line: str) fails { WritingError } {
     if !line.starts_with("data:") { return }
     let data = trimmed(line[5..line.len()])
+    // Some servers keep the connection open with these.
+    if data.is_empty() { return }
     if data == "[DONE]" { a.over = true; return }
     if a.form == .Transcription {
         try { a.over = add_heard(mut a.text, data)? } catch { _ => fail .BadResponse }
