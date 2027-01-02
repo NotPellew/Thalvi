@@ -2,7 +2,7 @@
 
 import { vi } from "vitest";
 import { type AudioStatus, type PasteKeysState, type Backend, type BuildInfo, type ChatBuild, type ChatModelInfo, type CurrentApp, type Draft, type HistoryEntry, type KeyDefaults, type KeyGrant, type Learning, type LiveEntry, type PendingModel, type SpeechEntry, type SwitchState, type Settings, type SpeechModelInfo, type SpeechModelProgress, type Status, type UpdateState, type WakeModelInfo } from "./contract.ts";
-import { applyPatch } from "./fake.ts";
+import { applyPatch, UNIFIED_LANGUAGES } from "./fake.ts";
 import type { SettingsPatch } from "./patch.ts";
 
 export const CHAT_MODEL: ChatModelInfo = {
@@ -53,34 +53,6 @@ export const WAKE_MODELS_INFO: WakeModelInfo[] = [
   { name: "hey_thalvi", title: "Hey Thalvi", size: 395_406, cached: true, threshold: 0.7 },
   { name: "hey_mycroft", title: "Hey Mycroft", size: 857_691, cached: false, threshold: 0.5 },
   { name: "hey_jarvis", title: "Hey Jarvis", size: 1_271_370, cached: false, threshold: 0.5 },
-];
-
-const UNIFIED_LANGUAGES = [
-  "Bulgarian",
-  "Croatian",
-  "Czech",
-  "Danish",
-  "Dutch",
-  "English",
-  "Estonian",
-  "Finnish",
-  "French",
-  "German",
-  "Greek",
-  "Hungarian",
-  "Italian",
-  "Latvian",
-  "Lithuanian",
-  "Maltese",
-  "Polish",
-  "Portuguese",
-  "Romanian",
-  "Russian",
-  "Slovak",
-  "Slovenian",
-  "Spanish",
-  "Swedish",
-  "Ukrainian",
 ];
 
 export const NEMOTRON: SpeechModelInfo = {

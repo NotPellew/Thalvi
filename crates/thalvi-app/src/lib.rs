@@ -20,6 +20,8 @@ mod settings;
 mod startup;
 mod status;
 mod switch;
+#[cfg(test)]
+mod test_scratch;
 mod tray;
 mod update;
 mod updater;

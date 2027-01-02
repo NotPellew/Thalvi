@@ -377,6 +377,42 @@ mod tests {
         }
     }
 
+    fn pending(waiting_for_quiet: bool, text: &str, pause_ms: u64) -> Status {
+        Status::Pending {
+            target: None,
+            route: CaptureRoute::Paste,
+            text: text.to_owned(),
+            waiting_for_quiet,
+            pause_ms,
+            copies: false,
+            final_confirmation: None,
+        }
+    }
+
+    fn capturing_status(committed: &str, partial: Option<&str>, notice: Option<&str>) -> Status {
+        Status::Capturing {
+            target: None,
+            committed: committed.to_owned(),
+            partial: partial.map(str::to_owned),
+            notice: notice.map(str::to_owned),
+        }
+    }
+
+    fn writing(text: &str) -> Status {
+        Status::Writing {
+            target: None,
+            text: text.to_owned(),
+        }
+    }
+
+    fn words(committed: &str, partial: &str, caret: bool) -> Line {
+        Line::Words {
+            committed: committed.to_owned(),
+            partial: partial.to_owned(),
+            caret,
+        }
+    }
+
     #[test]
     fn the_countdown_names_the_action_and_its_target_in_whole_seconds_rounded_up() {
         let cases = [
@@ -429,21 +465,12 @@ mod tests {
 
     #[test]
     fn a_countdown_keeps_its_start_while_the_pending_status_updates() {
-        let pending = |quiet: bool| Status::Pending {
-            target: None,
-            route: CaptureRoute::Paste,
-            text: "hello".to_owned(),
-            waiting_for_quiet: quiet,
-            pause_ms: 2500,
-            copies: false,
-            final_confirmation: None,
-        };
         let mut view = View::new(false);
-        view.set_status(pending(false), 1.0);
-        view.set_status(pending(false), 2.0);
+        view.set_status(pending(false, "hello", 2500), 1.0);
+        view.set_status(pending(false, "hello", 2500), 2.0);
         assert_eq!(view.label.as_deref(), Some("PASTE IN 2 s"));
-        view.set_status(pending(true), 3.0);
-        view.set_status(pending(false), 4.0);
+        view.set_status(pending(true, "hello", 2500), 3.0);
+        view.set_status(pending(false, "hello", 2500), 4.0);
         assert_eq!(view.label.as_deref(), Some("PASTE IN 3 s"));
     }
 
@@ -458,14 +485,7 @@ mod tests {
             causes: Vec::new(),
         };
         for (status, label, tone) in [
-            (
-                Status::Writing {
-                    target: target(),
-                    text: String::new(),
-                },
-                "WRITING…",
-                Tone::Working,
-            ),
+            (writing(""), "WRITING…", Tone::Working),
             (
                 Status::Thinking { target: target() },
                 "THINKING…",
@@ -669,30 +689,7 @@ mod tests {
 
     #[test]
     fn the_line_shows_a_notice_always_and_the_words_only_with_the_draft_on() {
-        let capturing = |notice: Option<&str>| Status::Capturing {
-            target: None,
-            committed: "hello".to_owned(),
-            partial: Some("wor".to_owned()),
-            notice: notice.map(str::to_owned),
-        };
-        let pending = Status::Pending {
-            target: None,
-            route: CaptureRoute::Paste,
-            text: "hello".to_owned(),
-            waiting_for_quiet: false,
-            pause_ms: 2000,
-            copies: false,
-            final_confirmation: None,
-        };
-        let writing = Status::Writing {
-            target: None,
-            text: "hello".to_owned(),
-        };
-        let words = |committed: &str, partial: &str, caret| Line::Words {
-            committed: committed.to_owned(),
-            partial: partial.to_owned(),
-            caret,
-        };
+        let capturing = |notice: Option<&str>| capturing_status("hello", Some("wor"), notice);
         let cases = [
             (
                 capturing(Some("Speak up")),
@@ -731,10 +728,14 @@ mod tests {
             ),
             (capturing(None), false, Line::None),
             (capturing(None), true, words("hello", "wor", true)),
-            (pending.clone(), true, words("hello", "", false)),
-            (pending, false, Line::None),
-            (writing.clone(), true, words("hello", "", true)),
-            (writing, false, Line::None),
+            (
+                pending(false, "hello", 2000),
+                true,
+                words("hello", "", false),
+            ),
+            (pending(false, "hello", 2000), false, Line::None),
+            (writing("hello"), true, words("hello", "", true)),
+            (writing("hello"), false, Line::None),
         ];
         for (status, draft, line) in cases {
             let mut view = View::new(false);
@@ -747,34 +748,13 @@ mod tests {
     #[test]
     fn flipping_the_draft_switch_rebuilds_the_current_line_and_nothing_else_and_clears_the_words_a_working_delivery_keeps()
      {
-        let words = |committed: &str, partial: &str, caret| Line::Words {
-            committed: committed.to_owned(),
-            partial: partial.to_owned(),
-            caret,
-        };
-        let pending = Status::Pending {
-            target: None,
-            route: CaptureRoute::Paste,
-            text: "hello".to_owned(),
-            waiting_for_quiet: false,
-            pause_ms: 2000,
-            copies: false,
-            final_confirmation: None,
-        };
-        let capturing = Status::Capturing {
-            target: None,
-            committed: "hello".to_owned(),
-            partial: Some("wor".to_owned()),
-            notice: None,
-        };
-        let writing = Status::Writing {
-            target: None,
-            text: "hello".to_owned(),
-        };
         for (status, shown) in [
-            (pending, words("hello", "", false)),
-            (capturing, words("hello", "wor", true)),
-            (writing, words("hello", "", true)),
+            (pending(false, "hello", 2000), words("hello", "", false)),
+            (
+                capturing_status("hello", Some("wor"), None),
+                words("hello", "wor", true),
+            ),
+            (writing("hello"), words("hello", "", true)),
         ] {
             let mut view = View::new(false);
             view.set_status(status.clone(), 0.0);
@@ -790,13 +770,7 @@ mod tests {
         }
 
         let mut view = View::new(false);
-        view.set_status(
-            Status::Writing {
-                target: None,
-                text: "hello".to_owned(),
-            },
-            0.0,
-        );
+        view.set_status(writing("hello"), 0.0);
         view.set_status(
             Status::Working {
                 target: None,
@@ -811,15 +785,7 @@ mod tests {
 
     #[test]
     fn the_view_animates_while_its_wave_countdown_or_sweep_moves() {
-        let pending = Status::Pending {
-            target: None,
-            route: CaptureRoute::Paste,
-            text: String::new(),
-            waiting_for_quiet: false,
-            pause_ms: 2000,
-            copies: false,
-            final_confirmation: None,
-        };
+        let pending = pending(false, "", 2000);
         let working = Status::Working {
             target: None,
             route: CaptureRoute::Paste,

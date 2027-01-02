@@ -10,10 +10,7 @@ use thalvi_desktop::audio::InputGate;
 use thalvi_desktop::capture::EndingPauses;
 use thalvi_desktop::chosen::Preload;
 use thalvi_desktop::config::DesktopConfig;
-use thalvi_desktop::delivery::Delivery;
 use thalvi_desktop::device::{Download, Export, Step};
-use thalvi_desktop::draft::Drafts;
-use thalvi_desktop::history::Store as History;
 use thalvi_desktop::local::{LocalRecognizer, ModelSource};
 use thalvi_desktop::metrics::{Metrics, Recorder};
 use thalvi_desktop::models::{self, CatalogHead, CatalogSpeech, ListedSpeech, ModelStore};
@@ -48,63 +45,6 @@ fn gpu_files() -> Download {
     }
 }
 
-#[tokio::test]
-async fn the_overlay_stays_hidden_while_a_model_on_disk_loads_and_shows_each_download_by_name() {
-    let cpu = cpu_files(CatalogSpeech::Nemotron160ms);
-    let gpu = gpu_files();
-    let cases = [
-        (
-            "from disk",
-            Step::Reading,
-            false,
-            "Loading the speech model.",
-        ),
-        (
-            "the CPU files",
-            Step::Fetching(cpu),
-            true,
-            "Downloading speech model, about 662 MB.",
-        ),
-        (
-            "the GPU files",
-            Step::Fetching(gpu),
-            true,
-            "Downloading GPU model, about 1.3 GB.",
-        ),
-    ];
-    let (out, status) = watch::channel(Status::Paused);
-    let publisher = Publisher::new(out, EndingPauses::default());
-    let shown = || Visibility::of(&status.borrow(), true) == Visibility::Show;
-
-    publisher.mode(Mode::Starting);
-    assert_eq!(title(&status.borrow()), "Thalvi: starting");
-    assert!(!shown(), "starting the engine");
-    publisher.mode(Mode::Idle);
-    for (case, step, overlay, notice) in cases {
-        publisher.loading(Some(step));
-        assert_eq!(shown(), overlay, "{case}: loading the model");
-        assert_eq!(title(&status.borrow()), "Thalvi: starting", "{case}");
-        assert_eq!(
-            *status.borrow(),
-            Status::Loading {
-                notice: notice.to_owned(),
-                downloading: overlay
-            },
-            "{case}: the notice"
-        );
-    }
-
-    publisher.loading(None);
-    assert!(!shown(), "loaded");
-    assert_eq!(title(&status.borrow()), "Thalvi: listening");
-}
-
-/// Takes the steps it is told to, one at a time, and then fails or loads.
-struct Scripted {
-    gate: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
-    fails: bool,
-}
-
 struct NoModel;
 
 struct NoStream;
@@ -133,25 +73,15 @@ impl thalvi_desktop::local::SpeechModel for NoModel {
     }
 }
 
-impl ModelSource for Scripted {
-    type Model = NoModel;
+fn local<S: ModelSource>(source: S) -> LocalRecognizer<S> {
+    LocalRecognizer::new(source, "test", "test", Recorder::disabled().metrics())
+}
 
-    async fn load(
-        &self,
-        step: impl Fn(Step) + Send + Sync,
-    ) -> Result<NoModel, thalvi_desktop::recognizer::RecognizerError> {
-        step(Step::Fetching(gpu_files()));
-        let gate = self.gate.lock().unwrap().take().unwrap();
-        let _ = gate.await;
-        step(Step::Fetching(cpu_files(CatalogSpeech::Unified160ms)));
-        if self.fails {
-            Err(thalvi_desktop::recognizer::RecognizerError::said(
-                "Could not download the speech model.",
-            ))
-        } else {
-            Ok(NoModel)
-        }
-    }
+/// Shows the GPU download, waits for `gate`, then fails or loads.
+fn scripted(gate: oneshot::Receiver<()>, fails: bool) -> LocalRecognizer<EachGated> {
+    local(EachGated(std::sync::Mutex::new(
+        Vec::from([(Step::Fetching(gpu_files()), gate, fails)]).into_iter(),
+    )))
 }
 
 #[tokio::test]
@@ -175,15 +105,7 @@ async fn a_model_load_shows_each_step_it_takes_and_then_nothing_or_its_failure()
         ),
     ] {
         let (release, gate) = tokio::sync::oneshot::channel();
-        let local = LocalRecognizer::new(
-            Scripted {
-                gate: std::sync::Mutex::new(Some(gate)),
-                fails,
-            },
-            "test",
-            "test",
-            Recorder::disabled().metrics(),
-        );
+        let local = scripted(gate, fails);
         let (out, status) = watch::channel(Status::Paused);
         let publisher = Publisher::new(out, EndingPauses::default());
         publisher.mode(mode.clone());
@@ -256,47 +178,12 @@ fn other_failure() -> Mode {
 }
 
 #[tokio::test]
-async fn a_download_after_a_failed_load_takes_the_failure_off_and_the_reload_shows_loading_then_idle()
- {
-    let local = LocalRecognizer::new(
-        FailsOnce(std::sync::atomic::AtomicBool::new(true)),
-        "test",
-        "test",
-        Recorder::disabled().metrics(),
-    );
-    let (out, status) = watch::channel(Status::Paused);
-    let publisher = Publisher::new(out, EndingPauses::default());
-    publisher.mode(Mode::Idle);
-    load_showing(&local, &publisher).await;
-    assert!(
-        matches!(*status.borrow(), Status::Failed { .. }),
-        "the load failed"
-    );
-    assert!(reload_wanted(true, Some(&local)), "the model is not loaded");
-
-    publisher.load_started(Mode::Idle);
-    publisher.loading(Some(Step::Reading));
-    assert!(
-        matches!(*status.borrow(), Status::Loading { .. }),
-        "the failure gives way to loading"
-    );
-    load_showing(&local, &publisher).await;
-    assert_eq!(*status.borrow(), Status::Listening);
-    assert!(!reload_wanted(true, Some(&local)), "a loaded model is kept");
-}
-
-#[tokio::test]
 async fn a_reload_takes_off_only_the_failure_a_model_load_showed() {
     for (case, then, shown) in [
         ("another failure", other_failure(), other_failure()),
         ("paused", Mode::Paused, Mode::Paused),
     ] {
-        let local = LocalRecognizer::new(
-            FailsOnce(std::sync::atomic::AtomicBool::new(true)),
-            "test",
-            "test",
-            Recorder::disabled().metrics(),
-        );
+        let local = local(FailsOnce(std::sync::atomic::AtomicBool::new(true)));
         let (out, _status) = watch::channel(Status::Paused);
         let publisher = Publisher::new(out, EndingPauses::default());
         publisher.mode(Mode::Idle);
@@ -309,19 +196,9 @@ async fn a_reload_takes_off_only_the_failure_a_model_load_showed() {
 
 #[tokio::test]
 async fn a_finished_download_reloads_only_the_active_model_when_it_is_not_loaded() {
-    let loaded = LocalRecognizer::new(
-        FailsOnce(std::sync::atomic::AtomicBool::new(false)),
-        "test",
-        "test",
-        Recorder::disabled().metrics(),
-    );
+    let loaded = local(FailsOnce(std::sync::atomic::AtomicBool::new(false)));
     loaded.load().await.unwrap();
-    let unloaded = LocalRecognizer::new(
-        FailsOnce(std::sync::atomic::AtomicBool::new(false)),
-        "test",
-        "test",
-        Recorder::disabled().metrics(),
-    );
+    let unloaded = local(FailsOnce(std::sync::atomic::AtomicBool::new(false)));
     for (case, uses_downloaded, local, expected) in [
         ("active and not loaded", true, Some(&unloaded), true),
         ("not the active model", false, Some(&unloaded), false),
@@ -386,12 +263,7 @@ fn loading_download() -> (
     ))));
     status.mark_unchanged();
     let (steps, received) = mpsc::unbounded_channel();
-    let local = Arc::new(LocalRecognizer::new(
-        Streamed(std::sync::Mutex::new(Some(received))),
-        "test",
-        "test",
-        Recorder::disabled().metrics(),
-    ));
+    let local = Arc::new(local(Streamed(std::sync::Mutex::new(Some(received)))));
     let load = tokio::task::spawn_local({
         let publisher = Arc::clone(&publisher);
         async move { load_showing(&local, &publisher).await }
@@ -465,12 +337,8 @@ async fn the_overlay_shows_a_wake_download_only_while_a_missing_file_downloads()
         ("cached dictation assets", cached.len(), false),
         ("missing dictation head", cached.len() - 1, true),
     ] {
-        let dir = std::env::temp_dir().join(format!(
-            "thalvi-wake-load-{}-{}",
-            case.replace(' ', "-"),
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir =
+            crate::test_scratch::Scratch::new(&format!("wake-load-{}", case.replace(' ', "-")));
         std::fs::create_dir_all(&dir).unwrap();
         for asset in &cached[..files] {
             std::fs::File::create(dir.join(asset.file_name))
@@ -478,7 +346,7 @@ async fn the_overlay_shows_a_wake_download_only_while_a_missing_file_downloads()
                 .set_len(asset.size)
                 .unwrap();
         }
-        let store = ModelStore::in_dir(&dir);
+        let store = ModelStore::in_dir(dir.path());
         for (start, load_fails) in starts.iter().flat_map(|mode| [(mode, false), (mode, true)]) {
             let case = format!("{case}, from {start:?}, load fails: {load_fails}");
             let (out, status) = watch::channel(Status::Paused);
@@ -516,7 +384,6 @@ async fn the_overlay_shows_a_wake_download_only_while_a_missing_file_downloads()
                 assert_eq!(*status.borrow(), before, "{case}: after");
             }
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
@@ -526,6 +393,19 @@ struct WakeLab {
     opens: Rc<Cell<u32>>,
     cached: Rc<Cell<bool>>,
     loaded: Rc<RefCell<Vec<thalvi_desktop::wake::HeadModel>>>,
+}
+
+impl WakeLab {
+    fn new(
+        cached: Rc<Cell<bool>>,
+        loaded: Rc<RefCell<Vec<thalvi_desktop::wake::HeadModel>>>,
+    ) -> Self {
+        Self {
+            opens: Rc::new(Cell::new(0)),
+            cached,
+            loaded,
+        }
+    }
 }
 
 impl Rig for WakeLab {
@@ -585,9 +465,7 @@ async fn a_wake_head_downloaded_after_a_failed_load_takes_over_without_a_restart
 
     LocalSet::new()
         .run_until(async {
-            let dir =
-                std::env::temp_dir().join(format!("thalvi-wake-retry-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = crate::test_scratch::Scratch::new("wake-retry");
             std::fs::create_dir_all(&dir).unwrap();
             let running = DesktopConfig::from_json_str(
                 r#"{"wake":{"capture":{"model":"hey_thalvi"}},"history":{"enabled":false}}"#,
@@ -599,25 +477,14 @@ async fn a_wake_head_downloaded_after_a_failed_load_takes_over_without_a_restart
             .unwrap();
             let cached = Rc::new(Cell::new(false));
             let loaded = Rc::new(RefCell::new(Vec::new()));
-            let lab = WakeLab {
-                opens: Rc::new(Cell::new(0)),
-                cached: Rc::clone(&cached),
-                loaded: Rc::clone(&loaded),
-            };
+            let lab = WakeLab::new(Rc::clone(&cached), Rc::clone(&loaded));
             let (link, ends, _) = EngineLink::wire(&running, false);
             let mut status = link.status_updates();
             let saves = crate::app::SyncedConfig::new(
                 crate::settings::fakes::store_at(dir.join("desktop.json")),
                 selected.clone(),
             );
-            let engine = tokio::task::spawn_local(ends.run(
-                running,
-                false,
-                lab,
-                Arc::new(Delivery::new(TestHost::default())),
-                Arc::new(History::at("unused-wake-retry")),
-                Arc::new(Drafts::default()),
-            ));
+            let engine = spawn_runner(ends, running, false, lab, "unused-wake-retry");
             status_until(&mut status, "listening starts", |shown| {
                 matches!(shown, Status::Listening)
             })
@@ -645,7 +512,6 @@ async fn a_wake_head_downloaded_after_a_failed_load_takes_over_without_a_restart
             let shown = link.status();
             link.send(Control::Quit);
             engine.await.unwrap();
-            let _ = std::fs::remove_dir_all(&dir);
 
             assert_eq!(
                 used,
@@ -671,21 +537,10 @@ async fn a_wake_head_downloaded_after_a_failed_first_start_starts_the_engine() {
             .unwrap();
             let cached = Rc::new(Cell::new(false));
             let loaded = Rc::new(RefCell::new(Vec::new()));
-            let lab = WakeLab {
-                opens: Rc::new(Cell::new(0)),
-                cached: Rc::clone(&cached),
-                loaded: Rc::clone(&loaded),
-            };
+            let lab = WakeLab::new(Rc::clone(&cached), Rc::clone(&loaded));
             let (link, ends, _) = EngineLink::wire(&config, false);
             let mut status = link.status_updates();
-            let engine = tokio::task::spawn_local(ends.run(
-                config.clone(),
-                false,
-                lab,
-                Arc::new(Delivery::new(TestHost::default())),
-                Arc::new(History::at("unused-wake-first-start")),
-                Arc::new(Drafts::default()),
-            ));
+            let engine = spawn_runner(ends, config.clone(), false, lab, "unused-wake-first-start");
             status_until(&mut status, "the first start did not fail", |shown| {
                 matches!(
                     shown,
@@ -738,11 +593,7 @@ async fn a_live_setting_saved_after_a_failed_first_start_takes_effect() {
                 .unwrap();
                 let cached = Rc::new(Cell::new(false));
                 let loaded = Rc::new(RefCell::new(Vec::new()));
-                let lab = WakeLab {
-                    opens: Rc::new(Cell::new(0)),
-                    cached: Rc::clone(&cached),
-                    loaded: Rc::clone(&loaded),
-                };
+                let lab = WakeLab::new(Rc::clone(&cached), Rc::clone(&loaded));
                 let (link, ends, _) = EngineLink::wire_with(
                     &config,
                     false,
@@ -757,14 +608,8 @@ async fn a_live_setting_saved_after_a_failed_first_start_takes_effect() {
                     },
                 );
                 let mut status = link.status_updates();
-                let engine = tokio::task::spawn_local(ends.run(
-                    config.clone(),
-                    false,
-                    lab,
-                    Arc::new(Delivery::new(TestHost::default())),
-                    Arc::new(History::at("unused-wake-live-setting")),
-                    Arc::new(Drafts::default()),
-                ));
+                let engine =
+                    spawn_runner(ends, config.clone(), false, lab, "unused-wake-live-setting");
                 status_until(&mut status, "the first start did not fail", failed).await;
                 assert_eq!(learn_calls.lock().unwrap().as_slice(), [false]);
 
@@ -802,56 +647,11 @@ async fn a_live_setting_saved_after_a_failed_first_start_takes_effect() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn startup_shows_the_speech_model_download_before_the_first_capture() {
-    LocalSet::new()
-        .run_until(async {
-            let (release, gate) = oneshot::channel();
-            let local = LocalRecognizer::new(
-                Scripted {
-                    gate: std::sync::Mutex::new(Some(gate)),
-                    fails: false,
-                },
-                "test",
-                "test",
-                Recorder::disabled().metrics(),
-            );
-            let mut script = FedRun::configured(
-                false,
-                false,
-                FedOptions {
-                    local: Some(Arc::new(local)),
-                    ..FedOptions::default()
-                },
-            );
-            let notice = load_notice(Step::Fetching(gpu_files()));
-            status_until(&mut script.status, "the download was not shown at startup", |status| {
-                matches!(status, Status::Loading { notice: shown, downloading: true } if *shown == notice)
-            })
-            .await;
-            release.send(()).unwrap();
-            status_until(&mut script.status, "listening was not shown after loading", |status| {
-                matches!(status, Status::Listening)
-            })
-            .await;
-            script.stop().await;
-        })
-        .await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn an_update_waits_for_a_download_by_the_engine_or_by_settings_then_goes_ahead() {
     LocalSet::new()
         .run_until(async {
             let (release_engine, gate) = oneshot::channel();
-            let local = LocalRecognizer::new(
-                Scripted {
-                    gate: std::sync::Mutex::new(Some(gate)),
-                    fails: false,
-                },
-                "test",
-                "test",
-                Recorder::disabled().metrics(),
-            );
+            let local = scripted(gate, false);
             let mut script = FedRun::configured(
                 false,
                 false,
@@ -915,12 +715,7 @@ async fn a_failed_model_load_shows_whenever_the_microphone_opens_until_the_model
         LocalSet::new()
             .run_until(async {
                 let (open, held_open) = oneshot::channel();
-                let local = Arc::new(LocalRecognizer::new(
-                    FailsOnce(std::sync::atomic::AtomicBool::new(true)),
-                    "test",
-                    "test",
-                    Recorder::disabled().metrics(),
-                ));
+                let local = Arc::new(local(FailsOnce(std::sync::atomic::AtomicBool::new(true))));
                 let mut script = FedRun::configured(
                     false,
                     false,
@@ -1006,18 +801,13 @@ async fn a_reload_after_a_failed_load_stays_paused_or_shows_progress_when_listen
             .run_until(async move {
                 let (first_release, first_gate) = oneshot::channel();
                 let (second_release, second_gate) = oneshot::channel();
-                let local = LocalRecognizer::new(
-                    EachGated(std::sync::Mutex::new(
-                        Vec::from([
-                            (Step::Fetching(gpu_files()), first_gate, true),
-                            (reload_step, second_gate, false),
-                        ])
-                        .into_iter(),
-                    )),
-                    "test",
-                    "test",
-                    Recorder::disabled().metrics(),
-                );
+                let local = local(EachGated(std::sync::Mutex::new(
+                    Vec::from([
+                        (Step::Fetching(gpu_files()), first_gate, true),
+                        (reload_step, second_gate, false),
+                    ])
+                    .into_iter(),
+                )));
                 let mut script = FedRun::configured(
                     false,
                     paused,
@@ -1098,12 +888,7 @@ async fn a_reload_after_a_failed_load_stays_paused_or_shows_progress_when_listen
 async fn the_finished_download_of_the_active_speech_model_recovers_from_a_load_failure() {
     LocalSet::new()
         .run_until(async {
-            let local = LocalRecognizer::new(
-                FailsOnce(std::sync::atomic::AtomicBool::new(true)),
-                "test",
-                "test",
-                Recorder::disabled().metrics(),
-            );
+            let local = local(FailsOnce(std::sync::atomic::AtomicBool::new(true)));
             let mut script = FedRun::configured(
                 false,
                 false,

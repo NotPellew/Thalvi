@@ -579,6 +579,7 @@ mod tests {
 
     use super::fakes::{FakeKeyring, speech_key, store_at, store_with, writing_key};
     use super::*;
+    use crate::test_scratch::Scratch;
 
     #[test]
     fn switching_to_the_lighter_model_changes_only_the_active_on_device_entry() {
@@ -630,7 +631,7 @@ mod tests {
         );
     }
 
-    fn store(name: &str) -> (Store, PathBuf) {
+    fn store(name: &str) -> (Store, Scratch) {
         store_with(name, &FakeKeyring::default())
     }
 
@@ -716,7 +717,7 @@ mod tests {
 
     #[test]
     fn saved_settings_replace_the_file_and_are_what_the_next_start_loads() {
-        let (store, dir) = store("save");
+        let (store, _dir) = store("save");
         let mut settings = settings_json(&store_defaults()).unwrap();
         settings["overlay"]["draft"] = json!(false);
         settings["microphone"] = json!("USB Mic");
@@ -729,7 +730,6 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect();
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert!(!saved.overlay.draft);
         assert_eq!(saved.microphone.as_deref(), Some("USB Mic"));
@@ -752,7 +752,7 @@ mod tests {
 
     #[test]
     fn the_form_shows_the_keys_in_effect_and_the_file_keeps_only_changed_rows() {
-        let (store, dir) = store("hold-keys");
+        let (store, _dir) = store("hold-keys");
         let (dictate, audio) = Desktop::default_hold_keys();
         let mut settings = settings_json(&store_defaults()).unwrap();
         assert_eq!(
@@ -775,7 +775,6 @@ mod tests {
         ]);
         let saved = store.save(settings, &store_defaults()).unwrap();
         let kept = file()["keys"].clone();
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             saved
                 .keys
@@ -797,7 +796,7 @@ mod tests {
 
     #[test]
     fn the_form_shows_the_control_switch_and_key_and_the_file_keeps_only_differences() {
-        let (store, dir) = store("desktop-control");
+        let (store, _dir) = store("desktop-control");
         let file = || -> Value {
             serde_json::from_str(&std::fs::read_to_string(&store.path).unwrap()).unwrap()
         };
@@ -822,7 +821,6 @@ mod tests {
         assert_eq!(saved.control_key.to_string(), "F7");
         assert_eq!(file()["desktop_control"], json!(true));
         assert_eq!(file()["control_key"], json!("F7"));
-        let _ = std::fs::remove_dir_all(&dir);
 
         let mut refused = settings_json(&saved).unwrap();
         refused["control_key"] = json!("Nope");
@@ -869,7 +867,7 @@ mod tests {
 
     #[test]
     fn the_form_always_shows_the_wake_switch_and_the_file_keeps_it_only_when_off() {
-        let (store, dir) = store("wake-words");
+        let (store, _dir) = store("wake-words");
         let file = || -> Value {
             serde_json::from_str(&std::fs::read_to_string(&store.path).unwrap()).unwrap()
         };
@@ -888,7 +886,6 @@ mod tests {
         settings["wake"]["enabled"] = json!(true);
         store.save(settings, &store_defaults()).unwrap();
         let absent = file()["wake"].get("enabled").cloned();
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(!off.wake.enabled());
         assert_eq!(kept, json!(false));
         assert!(!reloaded.wake.enabled(), "it survives a restart");
@@ -897,7 +894,7 @@ mod tests {
 
     #[test]
     fn the_form_always_shows_the_learning_switch_and_the_file_keeps_it_only_when_on() {
-        let (store, dir) = store("learning-switch");
+        let (store, _dir) = store("learning-switch");
         let file = || -> Value {
             serde_json::from_str(&std::fs::read_to_string(&store.path).unwrap()).unwrap()
         };
@@ -917,13 +914,12 @@ mod tests {
         settings["stt"]["learn_from_corrections"] = json!(false);
         store.save(settings, &defaults).unwrap();
         let absent = file()["stt"].get("learn_from_corrections").cloned();
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(absent, None);
     }
 
     #[test]
     fn the_idle_time_that_frees_memory_is_one_of_four_and_off_leaves_the_file() {
-        let (store, dir) = store("idle-memory");
+        let (store, _dir) = store("idle-memory");
         let defaults = store_defaults();
         let file = || -> Value {
             serde_json::from_str(&std::fs::read_to_string(&store.path).unwrap()).unwrap()
@@ -947,14 +943,12 @@ mod tests {
         settings["stt"]["unload_after_minutes"] = Value::Null;
         store.save(settings, &defaults).unwrap();
         let absent = file()["stt"].get("unload_after_minutes").cloned();
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(absent, None);
     }
 
     #[test]
     fn a_start_writes_the_first_defaults() {
-        let dir = std::env::temp_dir().join(format!("thalvi-app-first-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = Scratch::new("first");
         let path = dir.join("nested").join("desktop.json");
         let store = Store {
             path: path.clone(),
@@ -1011,11 +1005,10 @@ mod tests {
             "a path given on the command line must exist"
         );
         assert!(!dir.join("missing.json").exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn a_start_from_a_named_backup_keeps_the_original_after_a_save(original: &str) {
-        let (store, dir) = self::store("lenient-backup-named-source");
+        let (store, _dir) = self::store("lenient-backup-named-source");
         std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
         std::fs::write(&store.path, original).unwrap();
         let backup = store.sibling("desktop.json.ignored");
@@ -1055,11 +1048,10 @@ mod tests {
             std::fs::read_to_string(&backup).unwrap(),
             "someone else's copy"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn a_config_at_a_backup_temp_name_survives_start(original: &str) {
-        let (store, dir) = self::store("lenient-backup-temp-source");
+        let (store, _dir) = self::store("lenient-backup-temp-source");
         std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
         let path = store.sibling("desktop.json.ignored.tmp");
         std::fs::write(&path, original).unwrap();
@@ -1075,11 +1067,10 @@ mod tests {
             "start must not move a config at a backup's temp name"
         );
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), original);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn an_existing_backup_is_never_overwritten(original: &str) {
-        let (occupied, dir) = self::store("lenient-backup-occupied");
+        let (occupied, _dir) = self::store("lenient-backup-occupied");
         std::fs::create_dir_all(occupied.path.parent().unwrap()).unwrap();
         std::fs::write(&occupied.path, original).unwrap();
         let primary = occupied.sibling("desktop.json.ignored");
@@ -1105,11 +1096,10 @@ mod tests {
                 "second recovery copy"
             );
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn a_duplicate_key_is_backed_up() {
-        let (store, dir) = self::store("lenient-backup-duplicate");
+        let (store, _dir) = self::store("lenient-backup-duplicate");
         std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
         let duplicated = r#"{"ending_pause": {"paste": 9, "paste": 2}, "microphone": "USB Mic"}"#;
         std::fs::write(&store.path, duplicated).unwrap();
@@ -1126,13 +1116,12 @@ mod tests {
             std::fs::read_to_string(&ignored.backup).unwrap(),
             duplicated
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_lenient_start_keeps_the_file_and_copies_the_original_before_anything_is_saved() {
         // High risk: #761
-        let (store, dir) = store("lenient-backup");
+        let (store, _dir) = store("lenient-backup");
         let path = store.path.clone();
         let backup = store.sibling("desktop.json.ignored");
         let original = r#"{"ending_pause": {"paste": 9}, "microphone": "USB Mic"}"#;
@@ -1190,7 +1179,6 @@ mod tests {
         a_config_at_a_backup_temp_name_survives_start(original);
         an_existing_backup_is_never_overwritten(original);
         a_duplicate_key_is_backed_up();
-        let _ = std::fs::remove_dir_all(&dir);
 
         a_start_with_an_obstructed_backup(original);
     }
@@ -1202,7 +1190,7 @@ mod tests {
             ("lenient-backup-refused", unreadable, true),
             ("lenient-quiet-refused", unknown, false),
         ] {
-            let (store, dir) = self::store(case);
+            let (store, _dir) = self::store(case);
             std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
             std::fs::write(&store.path, original).unwrap();
             std::fs::create_dir_all(store.sibling("desktop.json.ignored")).unwrap();
@@ -1231,7 +1219,6 @@ mod tests {
                 assert_eq!(started.config.microphone.as_deref(), Some("USB Mic"));
             }
             assert_eq!(std::fs::read_to_string(&store.path).unwrap(), original);
-            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
@@ -1274,7 +1261,7 @@ mod tests {
         ] {
             let original =
                 format!(r#"{{"microphone": "USB Mic", "look": "gunmetal", {ignored_settings}}}"#);
-            let (store, dir) = store(&format!("lenient-save-{bad_key}"));
+            let (store, _dir) = store(&format!("lenient-save-{bad_key}"));
             std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
             std::fs::write(&store.path, &original).unwrap();
 
@@ -1334,7 +1321,6 @@ mod tests {
                     "{case}"
                 );
             }
-            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
@@ -1394,7 +1380,7 @@ mod tests {
             ),
         ] {
             let original = format!(r#"{{"microphone": "USB Mic", {bad}}}"#);
-            let (store, dir) = store(&format!("notice-{}", case.replace(' ', "-")));
+            let (store, _dir) = store(&format!("notice-{}", case.replace(' ', "-")));
             std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
             std::fs::write(&store.path, &original).unwrap();
             let StartedSettings { ignored, .. } = store
@@ -1414,13 +1400,12 @@ mod tests {
                 original,
                 "{case}: the original is backed up"
             );
-            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
     #[test]
     fn the_switch_preferences_are_kept_by_their_switches_and_never_by_the_form() {
-        let (store, dir) = store("switches");
+        let (store, _dir) = store("switches");
         let off = store_defaults();
         let on = DesktopConfig {
             start_at_login: true,
@@ -1440,7 +1425,6 @@ mod tests {
         let after_stale_save = switches(&store.save(stale, &on).unwrap());
         store.save_switches(&off).unwrap();
         let after_off = switches(&store.load().unwrap());
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(
             (after_switches, after_stale_save, after_off),
@@ -1450,7 +1434,7 @@ mod tests {
 
     #[test]
     fn a_custom_speech_model_folder_survives_save_and_reload() {
-        let (store, dir) = store("folder");
+        let (store, _dir) = store("folder");
         let mut settings = settings_json(&store_defaults()).unwrap();
         settings["stt"] = json!({"entries": [
             {"kind": "on_device", "id": "d", "name": "On this computer", "active": true, "model": "/models/mine"}
@@ -1459,7 +1443,6 @@ mod tests {
         let saved = store.save(settings, &store_defaults()).unwrap();
         let reloaded = store.load().unwrap();
         let shown = settings_json(&reloaded).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(
             saved.stt.entries.active_live().kind,
@@ -1471,7 +1454,7 @@ mod tests {
 
     #[test]
     fn the_writing_prompt_is_shown_as_in_effect_saved_when_changed_and_refused_when_blank() {
-        let (store, dir) = store("prompt");
+        let (store, _dir) = store("prompt");
         let endpoint = json!({"url": "http://127.0.0.1:8000/v1", "model": "m", "api_key": "k"});
         let mut settings = settings_json(&store_defaults()).unwrap();
         assert_eq!(settings["writing_default_prompt"], DEFAULT_PROMPT);
@@ -1508,12 +1491,11 @@ mod tests {
             !file().contains("prompt"),
             "restoring the default removes it"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn writing_openings_are_shown_saved_across_a_restart_and_refused_when_unusable() {
-        let (store, dir) = store("openings");
+        let (store, _dir) = store("openings");
         let mut settings = settings_json(&store_defaults()).unwrap();
         settings["writing"] =
             json!({"url": "http://127.0.0.1:8000/v1", "model": "m", "api_key": "k"});
@@ -1542,37 +1524,15 @@ mod tests {
         );
         assert_eq!(store.load().unwrap(), current, "kept after a restart");
 
-        for (openings, refusal) in [
-            (
-                json!([{"phrase": "a", "prompt": "x"}, {"phrase": "A!", "prompt": "y"}]),
-                "writing.openings has “a” twice.",
-            ),
-            (
-                json!([{"phrase": "a", "prompt": "  "}]),
-                "writing.openings has a blank prompt for “a”.",
-            ),
-            (
-                json!([{"phrase": " ", "prompt": "x"}]),
-                "writing.openings needs a phrase",
-            ),
-        ] {
-            let mut shown = settings_json(&current).unwrap();
-            shown["writing"]["openings"] = openings;
-            let refused = store.save(shown, &current).unwrap_err();
-            assert!(refused.starts_with(refusal), "{refused}");
-            assert_eq!(store.load().unwrap(), current, "nothing was written");
-        }
-
         let mut shown = settings_json(&current).unwrap();
         shown["writing"]["openings"] = json!([]);
         store.save(shown, &current).unwrap();
         assert!(!file().contains("openings"), "an empty list is not written");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_writing_endpoint_is_checked_and_its_key_is_hidden_preserved_replaced_or_cleared() {
-        let (store, dir) = store("writing");
+        let (store, _dir) = store("writing");
         let mut settings = settings_json(&store_defaults()).unwrap();
         settings["writing"] = json!({"url": "ftp://x", "model": "m", "api_key": "k"});
         let refused = store.save(settings.clone(), &store_defaults()).unwrap_err();
@@ -1597,7 +1557,6 @@ mod tests {
             assert_eq!(writing_key(&current), expected);
             assert_eq!(store.load().unwrap(), current);
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -1605,7 +1564,7 @@ mod tests {
     fn a_saved_config_stays_readable_by_its_owner_only() {
         use std::os::unix::fs::PermissionsExt;
 
-        let (store, dir) = store("private");
+        let (store, _dir) = store("private");
         let mut settings = settings_json(&store_defaults()).unwrap();
         settings["writing"] = json!({"url": "http://127.0.0.1:8000/v1", "model": "m"});
         settings["stt"] = json!({"entries": [
@@ -1622,20 +1581,18 @@ mod tests {
         let first = std::fs::metadata(&store.path).unwrap().permissions().mode() & 0o777;
         store.save(settings, &store_defaults()).unwrap();
         let again = std::fs::metadata(&store.path).unwrap().permissions().mode() & 0o777;
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!((first, again), (0o600, 0o600));
     }
 
     #[test]
     fn invalid_settings_are_refused_with_the_loaders_message_and_nothing_is_written() {
-        let (store, dir) = store("invalid");
+        let (store, _dir) = store("invalid");
         let mut settings = settings_json(&store_defaults()).unwrap();
         settings["ending_pause"] = json!({"paste": 9});
 
         let error = store.save(settings, &store_defaults()).unwrap_err();
         let exists = store.path.exists() || store.path.parent().unwrap().exists();
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(
             error,

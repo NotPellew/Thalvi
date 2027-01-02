@@ -49,19 +49,15 @@ type FieldReads = VecDeque<Result<String, thalvi_desktop::learn::FieldEnd>>;
 
 /// The reads a watched field will give.
 #[derive(Clone, Default)]
-struct FieldSource(Arc<Mutex<(FieldReads, usize)>>);
+struct FieldSource(Arc<Mutex<FieldReads>>);
 
 impl FieldSource {
     fn text(&self, text: &str) {
-        self.0.lock().unwrap().0.push_back(Ok(text.to_owned()));
+        self.0.lock().unwrap().push_back(Ok(text.to_owned()));
     }
 
     fn end(&self, end: thalvi_desktop::learn::FieldEnd) {
-        self.0.lock().unwrap().0.push_back(Err(end));
-    }
-
-    fn reads(&self) -> usize {
-        self.0.lock().unwrap().1
+        self.0.lock().unwrap().push_back(Err(end));
     }
 }
 
@@ -107,9 +103,12 @@ impl thalvi_desktop::learn::Field for TestField {
         if let Some(gate) = self.gate.take() {
             gate.wait();
         }
-        let mut source = self.source.0.lock().unwrap();
-        source.1 += 1;
-        source.0.pop_front().unwrap_or(Ok(String::new()))
+        self.source
+            .0
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Ok(String::new()))
     }
 }
 
@@ -663,6 +662,23 @@ fn feed_config() -> DesktopConfig {
         .unwrap()
 }
 
+fn spawn_runner<S: Rig<Host = TestHost> + 'static>(
+    ends: RunnerEnds,
+    config: DesktopConfig,
+    paused: bool,
+    rig: S,
+    history: impl Into<std::path::PathBuf>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::task::spawn_local(ends.run(
+        config,
+        paused,
+        rig,
+        Arc::new(Delivery::new(TestHost::default())),
+        Arc::new(History::at(history)),
+        Arc::new(Drafts::default()),
+    ))
+}
+
 struct FedRun {
     link: EngineLink,
     running: tokio::task::JoinHandle<()>,
@@ -855,6 +871,13 @@ impl FedRun {
         self.texts.lock().unwrap().clone()
     }
 
+    async fn listening(&self) {
+        yield_until("listening never started", || {
+            matches!(&*self.status.borrow(), Status::Listening)
+        })
+        .await;
+    }
+
     async fn checkpoint(&self) {
         let (reply, done) = oneshot::channel();
         self.link.send(Control::RestartIfIdle(Restart::new(
@@ -947,7 +970,6 @@ fn take_warnings() -> Vec<String> {
 
 fn recorded_events(dir: &std::path::Path, event: Event) -> Vec<Value> {
     let log = std::fs::read_to_string(dir.join("metrics.jsonl")).unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
     log.lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .filter(|line| line["event"] == event.name())

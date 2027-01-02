@@ -281,17 +281,16 @@ mod tests {
         }
 
         for path in ["Thalvi_0.1.5_amd64 (1).AppImage", "My Apps/Thalvi.AppImage"] {
-            let home = std::env::temp_dir().join(format!("thalvi-login-{}", std::process::id()));
+            let home = crate::test_scratch::Scratch::new("login");
             let child = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", LAUNCH_TEST, "--nocapture"])
-                .env("THALVI_LOGIN_TEST_HOME", &home)
-                .env("HOME", &home)
+                .env("THALVI_LOGIN_TEST_HOME", home.as_os_str())
+                .env("HOME", home.as_os_str())
                 .env("APPIMAGE", home.join(path))
                 .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
                 .env_remove("XDG_CURRENT_DESKTOP")
                 .output()
                 .unwrap();
-            let _ = fs::remove_dir_all(&home);
             assert!(
                 child.status.success(),
                 "{path}: {}",

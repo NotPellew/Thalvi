@@ -55,12 +55,14 @@ mod tests {
 
     #[test]
     fn only_the_appimage_it_runs_from_still_there_in_a_writable_folder_updates_itself() {
-        let dir = std::env::temp_dir().join(format!("thalvi-updater-image-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_scratch::Scratch::new("updater-image");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Thalvi.AppImage");
         std::fs::write(&path, "image").unwrap();
-        assert_eq!(unsupported_for(Some(&path), |folder| folder == dir), None);
+        assert_eq!(
+            unsupported_for(Some(&path), |folder| folder == dir.path()),
+            None
+        );
 
         let loose = unsupported_for(None, |_| true).unwrap();
         assert!(
@@ -77,7 +79,6 @@ mod tests {
 
         std::fs::rename(&path, dir.join("Thalvi-old.AppImage")).unwrap();
         let missing = unsupported_for(Some(&path), |_| true);
-        let _ = std::fs::remove_dir_all(&dir);
         let missing = missing.expect("a missing AppImage cannot update itself");
         assert!(missing.contains(&named), "{missing}");
         assert!(missing.contains("moved, renamed or deleted"), "{missing}");
@@ -86,12 +87,10 @@ mod tests {
 
     #[test]
     fn a_folder_that_cannot_be_written_is_found_without_leaving_anything_behind() {
-        let dir = std::env::temp_dir().join(format!("thalvi-updater-probe-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_scratch::Scratch::new("updater-probe");
         assert!(!can_write(&dir), "a folder that is not there");
         std::fs::create_dir_all(&dir).unwrap();
         assert!(can_write(&dir));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

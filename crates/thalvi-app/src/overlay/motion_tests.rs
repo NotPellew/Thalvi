@@ -4,49 +4,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use thalvi_desktop::config::Look;
-use thalvi_desktop::host::{HostError, OverlayFrame};
+use thalvi_desktop::host::OverlayFrame;
 use thalvi_desktop::theme::{Style, overlay};
 
 use super::neon::Neon;
 use super::paint::{Canvas, Text};
 use super::painter::Painter;
 use super::view::{HEIGHT, View, WIDTH};
-use super::{Message, Overlaying, Surface, view};
+use super::{Message, Overlaying, view};
+use crate::overlay::tests::{Fake, capturing};
 use crate::status::Status;
-
-#[derive(Default)]
-struct SpySurface {
-    calls: Vec<&'static str>,
-}
-
-impl Surface for SpySurface {
-    fn place(&mut self) -> Result<f32, HostError> {
-        Ok(1.0)
-    }
-
-    fn show(&mut self, _: &OverlayFrame) -> Result<(), HostError> {
-        self.calls.push("show");
-        Ok(())
-    }
-
-    fn present(&mut self, _: &OverlayFrame) -> Result<(), HostError> {
-        self.calls.push("present");
-        Ok(())
-    }
-
-    fn hide(&mut self) {
-        self.calls.push("hide");
-    }
-}
-
-fn capturing() -> Status {
-    Status::Capturing {
-        target: None,
-        committed: String::new(),
-        partial: None,
-        notice: None,
-    }
-}
 
 fn recording() -> Status {
     Status::RecordingAudio {
@@ -68,7 +35,7 @@ fn live_ribbons_breathe_at_idle_grow_on_quiet_speech_and_dim_after_speech() {
         let mut neon = Neon::new(theme);
         let mut shown = View::new(false);
         shown.set_draft(false);
-        shown.set_status(capturing(), 0.0);
+        shown.set_status(capturing(""), 0.0);
         let mut render = |clock: f64, level: f32| {
             shown.poll(clock, level);
             let mut canvas = Canvas::new(WIDTH, HEIGHT, 1.0).unwrap();
@@ -212,9 +179,9 @@ fn a_settled_wave_wakes_immediately_when_speech_arrives() {
     let start = std::time::Instant::now();
     let at = |ms: u64| start + Duration::from_millis(ms);
     let mut painter = Painter::new(1.0, Arc::new(Style::of(Look::Plain)), true).unwrap();
-    let mut surface = SpySurface::default();
+    let mut surface = Fake::default();
     let mut overlay = Overlaying::new(false, start);
-    overlay.take(Message::Status(Box::new(capturing())), at(0));
+    overlay.take(Message::Status(Box::new(capturing(""))), at(0));
     overlay.settle(&mut surface, &mut painter, 0.0, at(0));
     assert_eq!(surface.calls, ["show"]);
 

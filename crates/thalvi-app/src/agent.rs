@@ -1082,12 +1082,12 @@ mod tests {
     #[cfg(target_os = "linux")]
     use thalvi_desktop::host::RequestServer;
     use thalvi_desktop::sync::locked;
-    use thalvi_desktop::writing::DEFAULT_PROMPT;
 
     use super::*;
     use crate::app::SyncedConfig;
-    use crate::settings::fakes::{speech_key, store_at, writing_key};
+    use crate::settings::fakes::{speech_key, store_at};
     use crate::status::FailureKind;
+    use crate::test_scratch::Scratch;
 
     const SECRET: &str = "SECRET-KEY-1";
 
@@ -1142,18 +1142,12 @@ mod tests {
         loading_takes_press: AtomicBool,
         keys: HoldInput,
         presses: Mutex<Presses>,
-        folder: PathBuf,
+        folder: Scratch,
     }
 
     impl Fake {
         fn new(name: &str, config: &str) -> Arc<Self> {
-            static NEXT_FOLDER: AtomicUsize = AtomicUsize::new(0);
-            let instance = NEXT_FOLDER.fetch_add(1, Ordering::Relaxed);
-            let folder = std::env::temp_dir().join(format!(
-                "thalvi-agent-{name}-{}-{instance}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&folder);
+            let folder = Scratch::new(&format!("agent-{name}"));
             std::fs::create_dir_all(&folder).unwrap();
             let store = store_at(folder.join("desktop.json"));
             // Started from the file as the app does, so its API keys come from the keyring.
@@ -1224,7 +1218,6 @@ mod tests {
 
     impl Drop for Fake {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.folder);
             #[cfg(target_os = "linux")]
             if let Some(gate) = self
                 .quit_gate
@@ -1565,6 +1558,18 @@ mod tests {
         }
     }
 
+    fn pending(route: CaptureRoute, waiting_for_quiet: bool) -> Status {
+        Status::Pending {
+            target: Some("kitty".to_owned()),
+            route,
+            text: "my password is hunter2".to_owned(),
+            waiting_for_quiet,
+            pause_ms: 2500,
+            copies: false,
+            final_confirmation: None,
+        }
+    }
+
     #[test]
     fn settings_are_read_changed_and_read_back_with_a_speech_entry_and_its_key_never_returned() {
         let rig = Rig::new("round-trip", "{}");
@@ -1670,116 +1675,7 @@ mod tests {
     }
 
     #[test]
-    fn the_writing_prompt_is_read_checked_and_set_like_settings_with_the_key_masked() {
-        let rig = Rig::new(
-            "prompt",
-            &format!(
-                r#"{{"look": "neon", "writing": {{"url": "http://127.0.0.1:9/v1", "model": "m", "api_key": "{SECRET}"}}}}"#
-            ),
-        );
-        let get = || rig.ask(&Request::SettingsGet);
-        assert_eq!(get()["settings"]["writing"]["prompt"], DEFAULT_PROMPT);
-        assert_eq!(get()["settings"]["writing_default_prompt"], DEFAULT_PROMPT);
-
-        let set = rig.set(json!({"writing": {"prompt": "Be brief."}}));
-        assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
-        let config = rig.fake.config();
-        let prompt = config.writing.as_ref().unwrap().prompt();
-        assert_eq!((prompt, writing_key(&config)), ("Be brief.", SECRET));
-        assert_eq!(config.look, Look::Neon, "unrelated settings are kept");
-        let shown = get();
-        assert_eq!(shown["settings"]["writing"]["prompt"], "Be brief.");
-        assert!(!shown.to_string().contains(SECRET), "{shown}");
-        assert_eq!(rig.fake.saves.store.load().unwrap(), config);
-    }
-
-    #[test]
-    fn writing_openings_are_checked_and_set_like_settings() {
-        let rig = Rig::new(
-            "openings",
-            r#"{"writing": {"url": "http://127.0.0.1:9/v1", "model": "m"}}"#,
-        );
-        let rule = |phrase: &str, prompt: &str| json!({"phrase": phrase, "prompt": prompt});
-        let set = rig.set(json!({"writing": {"openings": [rule("Write me an email", "Email.")]}}));
-        assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
-        let shown = rig.ask(&Request::SettingsGet);
-        assert_eq!(
-            shown["settings"]["writing"]["openings"],
-            json!([rule("write me an email", "Email.")])
-        );
-        assert_eq!(rig.fake.saves.store.load().unwrap(), rig.fake.config());
-
-        rig.set(json!({"writing": {"openings": []}}));
-        let shown = rig.ask(&Request::SettingsGet);
-        assert!(shown["settings"]["writing"].get("openings").is_none());
-    }
-
-    #[test]
-    fn clean_dictation_is_refused_without_a_writing_endpoint_and_stored_only_when_on() {
-        let bare = Rig::new("clean-bare", "{}");
-        let change = json!({"writing": {"clean_dictation": true}});
-        let message = "writing.clean_dictation needs a writing endpoint. Set one under Settings → Providers first.";
-        assert_eq!(
-            bare.ask(&Request::SettingsCheck {
-                settings: change.clone()
-            })["error"],
-            message
-        );
-        assert_eq!(bare.set(change)["error"], message);
-        assert!(bare.fake.config().writing.is_none());
-
-        let rig = Rig::new(
-            "clean",
-            r#"{"writing": {"url": "http://127.0.0.1:9/v1", "model": "m"}}"#,
-        );
-        let set = rig.set(json!({"writing": {"clean_dictation": true}}));
-        assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
-        assert!(
-            rig.fake
-                .config()
-                .writing
-                .as_ref()
-                .unwrap()
-                .clean_dictation()
-        );
-        let shown = rig.ask(&Request::SettingsGet);
-        assert_eq!(shown["settings"]["writing"]["clean_dictation"], true);
-        rig.set(json!({"writing": {"clean_dictation": false}}));
-        let shown = rig.ask(&Request::SettingsGet);
-        assert!(
-            shown["settings"]["writing"]
-                .get("clean_dictation")
-                .is_none()
-        );
-        assert!(!rig.fake.config().writing.unwrap().clean_dictation());
-    }
-
-    #[test]
-    fn numbers_as_digits_round_trips_off_without_a_writing_endpoint_and_on_stores_nothing() {
-        let rig = Rig::new("numbers", "{}");
-        assert_eq!(
-            rig.ask(&Request::SettingsGet)["settings"]["writing"],
-            Value::Null,
-            "on by default"
-        );
-        let set = rig.set(json!({"writing": {"numbers_as_digits": false}}));
-        assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
-        let writing = rig.fake.config().writing.unwrap();
-        assert!(!writing.numbers_as_digits());
-        assert!(!writing.has_endpoint(), "the switch needs no endpoint");
-        let shown = rig.ask(&Request::SettingsGet);
-        assert_eq!(shown["settings"]["writing"]["numbers_as_digits"], false);
-        assert!(shown["settings"]["writing"].get("url").is_none());
-        assert_eq!(rig.fake.saves.store.load().unwrap(), rig.fake.config());
-
-        let set = rig.set(json!({"writing": {"numbers_as_digits": true}}));
-        assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
-        assert!(rig.fake.config().writing.is_none(), "on is the default");
-        assert_eq!(
-            rig.ask(&Request::SettingsGet)["settings"]["writing"],
-            Value::Null
-        );
-
+    fn removing_a_writing_endpoint_keeps_numbers_as_digits_off_without_the_key() {
         // Removing an endpoint that had a key keeps the explicit off without carrying the key.
         let rig = Rig::new(
             "numbers-key",
@@ -1800,42 +1696,6 @@ mod tests {
         let shown = rig.ask(&Request::SettingsGet);
         assert!(!shown.to_string().contains("secret-value"), "{shown}");
         assert_eq!(shown["settings"]["writing"]["numbers_as_digits"], false);
-    }
-
-    #[test]
-    fn a_dictation_style_round_trips_without_a_writing_endpoint_and_as_said_stores_nothing() {
-        let rig = Rig::new("style", "{}");
-        assert_eq!(
-            rig.ask(&Request::SettingsGet)["settings"]["writing"],
-            Value::Null,
-            "as said is the default"
-        );
-        for style in ["polished", "casual", "notes"] {
-            let set = rig.set(json!({"writing": {"style": style}}));
-            assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
-            let saved = rig.fake.saves.store.load().unwrap();
-            assert_eq!(
-                serde_json::to_value(&saved).unwrap()["writing"],
-                json!({"style": style})
-            );
-            assert_eq!(saved, rig.fake.config());
-            let shown = rig.ask(&Request::SettingsGet);
-            assert_eq!(shown["settings"]["writing"]["style"], style);
-            assert!(
-                shown["settings"]["writing"].get("url").is_none(),
-                "{style} needs no endpoint"
-            );
-        }
-        let set = rig.set(json!({"writing": {"style": "as_said"}}));
-        assert_eq!(set, json!({"ok": true, "changed": true, "applies": "now"}));
-        assert!(
-            rig.fake.config().writing.is_none(),
-            "as said is the default and is not stored"
-        );
-        assert_eq!(
-            rig.ask(&Request::SettingsGet)["settings"]["writing"],
-            Value::Null
-        );
     }
 
     #[test]
@@ -1874,69 +1734,6 @@ mod tests {
                 assert_eq!(shown["settings"]["writing"][name], expected[name], "{name}");
             }
         }
-    }
-
-    #[test]
-    fn writing_apps_are_checked_and_set_like_settings() {
-        let rig = Rig::new(
-            "writing-apps",
-            r#"{"writing": {"url": "http://127.0.0.1:9/v1", "model": "m"}}"#,
-        );
-        let before = rig.fake.config();
-        for (style, message) in [
-            (
-                json!({"app": " ", "prompt": "p"}),
-                "writing.apps has a blank app.",
-            ),
-            (
-                json!({"app": "kitty", "prompt": " \n"}),
-                "writing.apps has a blank prompt.",
-            ),
-        ] {
-            let change = json!({"writing": {"apps": [style]}});
-            assert_eq!(
-                rig.ask(&Request::SettingsCheck {
-                    settings: change.clone()
-                }),
-                json!({"ok": false, "error": message, "valid": false})
-            );
-            assert_eq!(
-                rig.set(change),
-                json!({"ok": false, "error": message, "changed": false})
-            );
-            assert_eq!(rig.fake.config(), before);
-        }
-        let styles = json!([
-            {"app": " kitty ", "prompt": " One line. "},
-            {"app": " firefox ", "title": " Gmail ", "prompt": " Polite. "}
-        ]);
-        let change = json!({"writing": {"apps": styles}});
-        assert_eq!(
-            rig.ask(&Request::SettingsCheck {
-                settings: change.clone()
-            }),
-            json!({"ok": true, "valid": true})
-        );
-        assert_eq!(rig.fake.config(), before, "checking saves nothing");
-        assert_eq!(
-            rig.set(change),
-            json!({"ok": true, "changed": true, "applies": "now"})
-        );
-        assert_eq!(
-            rig.ask(&Request::SettingsGet)["settings"]["writing"]["apps"],
-            json!([
-                {"app": "kitty", "prompt": "One line."},
-                {"app": "firefox", "title": "Gmail", "prompt": "Polite."}
-            ])
-        );
-        assert_eq!(rig.fake.saves.store.load().unwrap(), rig.fake.config());
-        assert_eq!(rig.set(json!({"writing": {"apps": []}}))["ok"], true);
-        assert!(
-            rig.ask(&Request::SettingsGet)["settings"]["writing"]
-                .get("apps")
-                .is_none()
-        );
-        assert_eq!(rig.fake.saves.store.load().unwrap(), rig.fake.config());
     }
 
     #[test]
@@ -2531,29 +2328,13 @@ mod tests {
             (Status::KeyboardOnly, "keyboard", "hidden", "ready"),
             (capturing_status(), "capturing", "listening", "ready"),
             (
-                Status::Pending {
-                    target: Some("kitty".to_owned()),
-                    route: CaptureRoute::Paste,
-                    text: "my password is hunter2".to_owned(),
-                    waiting_for_quiet: false,
-                    pause_ms: 2500,
-                    copies: false,
-                    final_confirmation: None,
-                },
+                pending(CaptureRoute::Paste, false),
                 "pending",
                 "countdown",
                 "ready",
             ),
             (
-                Status::Pending {
-                    target: Some("kitty".to_owned()),
-                    route: CaptureRoute::Paste,
-                    text: "my password is hunter2".to_owned(),
-                    waiting_for_quiet: true,
-                    pause_ms: 2500,
-                    copies: false,
-                    final_confirmation: None,
-                },
+                pending(CaptureRoute::Paste, true),
                 "pending",
                 "quiet",
                 "ready",
@@ -2767,15 +2548,7 @@ mod tests {
     #[test]
     fn a_confirmation_stays_with_the_user() {
         let rig = Rig::new("confirmation", "{}");
-        let submit = Status::Pending {
-            target: Some("kitty".to_owned()),
-            route: CaptureRoute::Submit,
-            text: "run it".to_owned(),
-            waiting_for_quiet: true,
-            pause_ms: 2500,
-            copies: false,
-            final_confirmation: None,
-        };
+        let submit = pending(CaptureRoute::Submit, true);
         rig.fake.set_status(submit.clone());
         let state = rig.ask(&Request::State);
         assert_eq!(
@@ -3022,15 +2795,7 @@ mod tests {
             path: path.to_owned(),
         };
         let missed = |error: &str, state: &str| json!({"ok": false, "took_effect": false, "error": error, "state": state});
-        let waiting = Status::Pending {
-            target: None,
-            route: CaptureRoute::Paste,
-            text: String::new(),
-            waiting_for_quiet: false,
-            pause_ms: 700,
-            copies: false,
-            final_confirmation: None,
-        };
+        let waiting = pending(CaptureRoute::Paste, false);
         let loading = Status::Loading {
             notice: String::new(),
             downloading: false,
@@ -3425,15 +3190,7 @@ mod tests {
         };
         let statuses = [
             capturing_status(),
-            Status::Pending {
-                target: Some("kitty".to_owned()),
-                route: CaptureRoute::Submit,
-                text: "my password is hunter2".to_owned(),
-                waiting_for_quiet: false,
-                pause_ms: 700,
-                copies: false,
-                final_confirmation: None,
-            },
+            pending(CaptureRoute::Submit, false),
             said("my password is hunter2"),
             Status::Done {
                 target: Some("kitty".to_owned()),

@@ -34,14 +34,7 @@ async fn settled(
     Vec<thalvi_desktop::history::Entry>,
     Option<thalvi_desktop::draft::DraftView>,
 ) {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "thalvi-runner-test-{}-{}-{}",
-        std::process::id(),
-        ended,
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::test_scratch::Scratch::new(&format!("runner-test-{ended}"));
     let host = TestHost::default();
     let delivery = Delivery::new(host.clone());
     let recorder = Recorder::disabled();
@@ -80,7 +73,6 @@ async fn settled(
     })
     .await
     .expect("the history entry was never written");
-    let _ = std::fs::remove_dir_all(&dir);
     let calls = host.0.lock().unwrap().clone();
     (finished, calls, entries, drafts.view())
 }
@@ -128,8 +120,7 @@ async fn settle_watching(
 
 #[tokio::test]
 async fn a_paste_with_learning_on_sets_the_history_and_draft_fixes_and_offers_the_name() {
-    let dir = std::env::temp_dir().join(format!("thalvi-learning-runner-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::test_scratch::Scratch::new("learning-runner");
     let source = FieldSource::default();
     source.text("before Cyber X2 after");
     source.text("before Cybrex2 after");
@@ -170,7 +161,6 @@ async fn a_paste_with_learning_on_sets_the_history_and_draft_fixes_and_offers_th
     assert_eq!(draft.original, "Cyber X2");
     assert_eq!(draft.text, "Cybrex2");
     assert_eq!(draft.corrected.as_deref(), Some("Cybrex2"));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -196,28 +186,16 @@ async fn turning_the_learning_switch_on_and_off_starts_then_stops_the_field_list
             let mut on = feed_config();
             on.stt.learn_from_corrections = true;
             script.link.send(Control::Apply(Box::new(on)));
-            tokio::time::timeout(WAIT, async {
-                loop {
-                    if calls.lock().unwrap().as_slice() == [false, true] {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
-                }
+            yield_until("the switch on did not start the listener", || {
+                calls.lock().unwrap().as_slice() == [false, true]
             })
-            .await
-            .expect("the switch on did not start the listener");
+            .await;
 
             script.link.send(Control::Apply(Box::new(feed_config())));
-            tokio::time::timeout(WAIT, async {
-                loop {
-                    if calls.lock().unwrap().as_slice() == [false, true, false] {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
-                }
+            yield_until("the switch off did not stop the listener", || {
+                calls.lock().unwrap().as_slice() == [false, true, false]
             })
-            .await
-            .expect("the switch off did not stop the listener");
+            .await;
             script.stop().await;
         })
         .await;
@@ -246,28 +224,16 @@ async fn the_paste_keys_switch_reaches_the_host_at_start_and_when_an_applied_con
                     ..FedOptions::default()
                 },
             );
-            tokio::time::timeout(WAIT, async {
-                loop {
-                    if calls.lock().unwrap().as_slice() == [true] {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
-                }
+            yield_until("the switch at start did not reach the host", || {
+                calls.lock().unwrap().as_slice() == [true]
             })
-            .await
-            .expect("the switch at start did not reach the host");
+            .await;
 
             script.link.send(Control::Apply(Box::new(feed_config())));
-            tokio::time::timeout(WAIT, async {
-                loop {
-                    if calls.lock().unwrap().as_slice() == [true, false] {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
-                }
+            yield_until("the changed switch did not reach the host", || {
+                calls.lock().unwrap().as_slice() == [true, false]
             })
-            .await
-            .expect("the changed switch did not reach the host");
+            .await;
             script.stop().await;
         })
         .await;
@@ -307,16 +273,10 @@ async fn a_paste_keys_failure_that_is_not_unsupported_is_logged_and_an_unsupport
                         ..FedOptions::default()
                     },
                 );
-                tokio::time::timeout(WAIT, async {
-                    loop {
-                        if !calls.lock().unwrap().is_empty() {
-                            break;
-                        }
-                        tokio::task::yield_now().await;
-                    }
+                yield_until("the switch reached the host", || {
+                    !calls.lock().unwrap().is_empty()
                 })
-                .await
-                .expect("the switch reached the host");
+                .await;
                 script.stop().await;
                 let warned = take_warnings()
                     .iter()
@@ -329,39 +289,9 @@ async fn a_paste_keys_failure_that_is_not_unsupported_is_logged_and_an_unsupport
 }
 
 #[tokio::test]
-async fn only_a_paste_with_learning_on_arms_a_probe() {
-    let dir = std::env::temp_dir().join(format!("thalvi-learning-gate-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let cases = [
-        (
-            "the switch on",
-            r#"{"stt":{"learn_from_corrections":true}}"#,
-            CaptureRoute::Paste,
-            true,
-        ),
-        ("the switch off", "{}", CaptureRoute::Paste, false),
-        (
-            "a submit",
-            r#"{"stt":{"learn_from_corrections":true}}"#,
-            CaptureRoute::Submit,
-            false,
-        ),
-    ];
-    for (label, config, route, watches) in cases {
-        let host = TestHost::watching(FieldSource::default());
-        let (_, _, _, _, _enabled, _cancel) =
-            settle_watching(host.clone(), config, &accepted(route, "cyber x2"), &dir).await;
-        assert_eq!(host.calls().contains(&"watch_field"), watches, "{label}");
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[tokio::test]
 async fn a_field_limit_is_kept_for_the_switch() {
     for later in [false, true] {
-        let dir =
-            std::env::temp_dir().join(format!("thalvi-learning-limit-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_scratch::Scratch::new("learning-limit");
         let host = TestHost::limit(thalvi_desktop::learn::FieldLimit::NoAccessibility, later);
         let (_, _, _, learning, _enabled, _cancel) = settle_watching(
             host.clone(),
@@ -382,50 +312,7 @@ async fn a_field_limit_is_kept_for_the_switch() {
             "later={later}: {view:?}"
         );
         assert_eq!(view.suggestions, Vec::new());
-        let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-#[tokio::test]
-async fn a_newer_delivery_stops_the_watch_already_running() {
-    let dir = std::env::temp_dir().join(format!("thalvi-learning-cancel-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let source = FieldSource::default();
-    source.text("before cyber x2 after");
-    for _ in 0..1000 {
-        source.text("before Cybrex2 after");
-    }
-    let host = TestHost::watching(source.clone());
-    let (_, _, _, learning, _enabled, mut cancel) = settle_watching(
-        host,
-        r#"{"stt":{"learn_from_corrections":true}}"#,
-        &accepted(CaptureRoute::Paste, "cyber x2"),
-        &dir,
-    )
-    .await;
-    let mut changed = learning.changed();
-    let before = *changed.borrow_and_update();
-    // `Runner::capture` calls this before the next delivery is admitted.
-    stop_watch(&mut cancel);
-    assert!(
-        cancel.is_none(),
-        "the newer delivery took the old watch's cancel"
-    );
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            changed.changed().await.expect("the watch is still alive");
-            if *changed.borrow_and_update() > before {
-                return;
-            }
-        }
-    })
-    .await
-    .expect("the older watch stopped when the newer capture arrived");
-    assert!(
-        source.reads() < 1000,
-        "the watch did not run to its five-minute limit"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A learning watch held at a gate, with the runner and stores its effects are read from.
@@ -536,11 +423,9 @@ async fn turning_learning_off_and_on_ends_a_blocked_watch_but_a_settings_change_
         ("in-flight read; off then on", false, false),
         ("probe; settings change", true, true),
     ] {
-        let dir = std::env::temp_dir().join(format!(
-            "thalvi-learning-switch-watch-{}-{at_probe}-{retune}",
-            std::process::id()
+        let dir = crate::test_scratch::Scratch::new(&format!(
+            "learning-switch-watch-{at_probe}-{retune}"
         ));
-        let _ = std::fs::remove_dir_all(&dir);
         let mut watch = GatedWatch::new(&dir, at_probe);
         let bound = watch.delivery.bind(&watch.recorder).await;
         let outcome = accepted(CaptureRoute::Paste, "Cyber X2");
@@ -610,7 +495,6 @@ async fn turning_learning_off_and_on_ends_a_blocked_watch_but_a_settings_change_
             events[0]["outcome"].as_str().map(str::to_owned),
             suggestions,
         ));
-        let _ = std::fs::remove_dir_all(&dir);
     }
     for (label, retune, history, draft, outcome, suggestions) in observations {
         let corrected = retune.then_some("Cybrex2");

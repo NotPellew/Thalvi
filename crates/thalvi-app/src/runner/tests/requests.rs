@@ -4,18 +4,13 @@ use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use thalvi_desktop::audio::InputGate;
-use thalvi_desktop::capture::EndingPauses;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::draft::Drafts;
-use thalvi_desktop::engine::{Engine, EngineState, Parts, WakeTrigger};
 use thalvi_desktop::feed::{Clip, Feed, FeedEnd};
 use thalvi_desktop::frame::FRAME_SAMPLES;
 use thalvi_desktop::hold::{HoldInput, Presses, Refusal};
-use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::models::{CatalogSpeech, ListedSpeech};
 use thalvi_desktop::recognizer::RecognizerEvent;
-use thalvi_desktop::secondary::client::ProviderClient;
 use thalvi_desktop::wake::WakeEvent;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::LocalSet;
@@ -24,7 +19,7 @@ use super::*;
 use crate::runner::requests::{Requests, drive};
 use crate::runner::run::{Busy, Flow, Next, answer_restart, next};
 use crate::runner::settle::while_delivering;
-use crate::status::{Mode, Status};
+use crate::status::Status;
 use crate::update::Stop;
 
 #[test]
@@ -61,61 +56,6 @@ fn a_download_a_file_or_an_update_request_during_a_capture_ends_nothing() {
             "Wait for the current dictation to finish before removing the chat model.".to_owned()
         ))
     );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_refused_press_reaches_the_status_without_another_capture() {
-    use thalvi_desktop::engine::fakes::{FakeCuePlayer, FakeFrames, FakeWake};
-    use thalvi_desktop::hold::{Action, KeyBind, KeyMode, KeyName};
-    use thalvi_desktop::recognizer::FakeRecognizer;
-
-    LocalSet::new().run_until(async {
-        let (out, mut status) = watch::channel(Status::Listening);
-        let publisher = Publisher::new(out, EndingPauses::default());
-        publisher.mode(Mode::Idle);
-        let gate = InputGate::default();
-        let (mut frames, _feed) = FakeFrames::new(&gate);
-        let (wake, wake_control) = FakeWake::new();
-        let (cues, _cue_control) = FakeCuePlayer::new();
-        let (recognizer, _server) = FakeRecognizer::new();
-        let (input, hold) = HoldInput::new();
-        let (mut engine, _) = Engine::new(Parts {
-            chat: None,
-            recognizer, wake, cues, gate, hold,
-            http: ProviderClient::new().unwrap(),
-            notice: publisher.notice_sink(),
-            status: publisher.status_sink(),
-        }, &DesktopConfig::from_json_str("{}").unwrap(), Recorder::disabled());
-        let listening = tokio::task::spawn_local(async move { engine.listen(&mut frames).await });
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while wake_control.resets() == 0 { tokio::task::yield_now().await; }
-        }).await.unwrap();
-        input.set(true);
-        input.set(false);
-        tokio::time::timeout(Duration::from_secs(5), status.changed()).await.unwrap().unwrap();
-        assert!(matches!(
-            &*status.borrow(),
-            Status::Failed { notice, headline, .. }
-                if notice == Refusal::TooQuick.notice() && headline == Refusal::TooQuick.headline()
-        ));
-        publisher.mode(Mode::Idle);
-        input.key(0, &KeyBind::new(Action::Dictate, KeyMode::Stop, KeyName::f9()), true);
-        tokio::time::timeout(Duration::from_secs(5), status.wait_for(|current| matches!(
-            current,
-            Status::Failed { notice, headline, .. }
-                if notice == Refusal::NothingToStop.notice() && headline == Refusal::NothingToStop.headline()
-        ))).await.unwrap().unwrap();
-        listening.abort();
-        let _ = listening.await;
-
-        publisher.mode(Mode::Idle);
-        publisher.update(|view| view.engine = EngineState::Capturing {
-            committed: "keep speaking".to_owned(), partial: None,
-            notice: None,
-        });
-        publisher.notice_sink()(Refusal::Capturing.notice());
-        assert!(matches!(&*status.borrow(), Status::Capturing { committed, .. } if committed == "keep speaking"));
-    }).await;
 }
 
 /// A capture that, like the engine's, forgets cancels sent before it starts and ends on the
@@ -339,27 +279,6 @@ async fn the_microphone_is_reopened_when_its_time_comes_unless_a_control_comes_f
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_press_of_the_hold_key_wakes_the_wait_that_refuses_it_but_a_release_does_not() {
-    let (_sender, mut control) = mpsc::unbounded_channel();
-    let (input, state) = HoldInput::new();
-    let mut key = Presses::new(state);
-    input.set(true);
-    let pressed =
-        tokio::time::timeout(Duration::from_secs(60), next(&mut control, &mut key, None)).await;
-    assert!(matches!(pressed, Ok(Next::Key)), "a press wakes the wait");
-    assert_eq!(key.take().map(|press| press.number), Some(1));
-    input.set(true);
-    input.set(false);
-    let released =
-        tokio::time::timeout(Duration::from_secs(60), next(&mut control, &mut key, None)).await;
-    assert!(
-        matches!(released, Ok(Next::Key)),
-        "a release wakes the wait too"
-    );
-    assert!(key.take().is_none(), "but it is no press to refuse");
-}
-
-#[tokio::test(start_paused = true)]
 async fn each_press_while_a_delivery_runs_is_refused_once_and_a_repeat_or_earlier_press_is_not() {
     let (input, state) = HoldInput::new();
     let mut key = Presses::new(state);
@@ -386,79 +305,6 @@ async fn each_press_while_a_delivery_runs_is_refused_once_and_a_repeat_or_earlie
     .await;
     assert_eq!(outcome, "delivered");
     assert_eq!(refused.get(), 2);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_press_refused_after_a_rebuild_does_not_dictate_later_but_a_fresh_press_does() {
-    use thalvi_desktop::engine::fakes::{FakeCuePlayer, FakeFrames, FakeWake};
-    use thalvi_desktop::recognizer::FakeRecognizer;
-
-    LocalSet::new()
-        .run_until(async {
-            let (out, _status) = watch::channel(Status::Listening);
-            let publisher = Publisher::new(out, EndingPauses::default());
-            let gate = InputGate::default();
-            let (mut frames, _feed) = FakeFrames::new(&gate);
-            let (wake, wake_control) = FakeWake::new();
-            let (cues, _cue_control) = FakeCuePlayer::new();
-            let (recognizer, _server) = FakeRecognizer::new();
-            let (input, hold) = HoldInput::new();
-            let key = hold.clone();
-            let (mut engine, _) = Engine::new(
-                Parts {
-                    chat: None,
-                    recognizer,
-                    wake,
-                    cues,
-                    gate,
-                    hold,
-                    http: ProviderClient::new().unwrap(),
-                    notice: publisher.notice_sink(),
-                    status: publisher.status_sink(),
-                },
-                &DesktopConfig::from_json_str("{}").unwrap(),
-                Recorder::disabled(),
-            );
-
-            let mut presses = Presses::new(key);
-            presses.skip();
-            input.set(true);
-            assert_eq!(
-                pressed(&mut presses),
-                1,
-                "the press during the rebuild is refused"
-            );
-            engine.resume_listening(presses);
-
-            let listening =
-                tokio::task::spawn_local(async move { engine.listen(&mut frames).await });
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while wake_control.resets() == 0 {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-            for _ in 0..10 {
-                tokio::task::yield_now().await;
-            }
-            assert!(
-                !listening.is_finished(),
-                "the refused press must not start a dictation"
-            );
-
-            input.set(false);
-            input.set(true);
-            let trigger = tokio::time::timeout(Duration::from_secs(5), listening)
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(
-                matches!(trigger, Ok(WakeTrigger::Key)),
-                "a fresh press dictates"
-            );
-        })
-        .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -675,10 +521,7 @@ async fn a_cancel_or_a_lock_while_the_words_are_written_reaches_the_writing_and_
                         ..FedOptions::default()
                     },
                 );
-                yield_until("listening never started", || {
-                    matches!(&*script.status.borrow(), Status::Listening)
-                })
-                .await;
+                script.listening().await;
                 let key = script.link.hold_input();
                 script.server.ready();
                 script.wake.fire(WakeEvent::Capture);

@@ -697,20 +697,21 @@ impl Overlaying {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::VecDeque;
     use std::time::Duration;
 
     use thalvi_desktop::capture::CaptureRoute;
 
     use crate::status::FailureKind;
+    use crate::test_scratch::Scratch;
 
     use super::*;
 
     /// Records what the overlay's thread asked of it.
     #[derive(Default)]
-    struct Fake {
-        calls: Vec<&'static str>,
+    pub(super) struct Fake {
+        pub(super) calls: Vec<&'static str>,
         /// Refuses show and present while set.
         refuse: bool,
         /// The next present reports the surface gone.
@@ -763,10 +764,10 @@ mod tests {
         }
     }
 
-    fn capturing() -> Status {
+    pub(super) fn capturing(committed: &str) -> Status {
         Status::Capturing {
             target: None,
-            committed: "hello".to_owned(),
+            committed: committed.to_owned(),
             partial: None,
             notice: None,
         }
@@ -793,7 +794,11 @@ mod tests {
             let _ = overlay.settle(&mut surface, &mut painter, 0.5, now);
             overlay.deadline()
         };
-        let first = step(Some(Message::Status(Box::new(capturing()))), false, at(0));
+        let first = step(
+            Some(Message::Status(Box::new(capturing("hello")))),
+            false,
+            at(0),
+        );
         assert_eq!(first, Some(at(0) + view::FRAME), "the wave's next frame");
         // Nothing changed and no frame is due: the surface is left alone.
         step(None, false, at(10));
@@ -813,7 +818,7 @@ mod tests {
         );
         step(None, true, at(1100));
         step(
-            Some(Message::Status(Box::new(capturing()))),
+            Some(Message::Status(Box::new(capturing("hello")))),
             false,
             at(2000),
         );
@@ -935,7 +940,6 @@ mod tests {
             );
         }
     }
-
     #[test]
     fn the_countdown_counts_down_on_the_overlay_threads_own_clock() {
         let start = Instant::now();
@@ -957,12 +961,15 @@ mod tests {
         let mut painter = Painter::new(1.0, Arc::new(Style::of(Look::Gunmetal)), true).unwrap();
         let mut surface = Fake::default();
         let mut overlay = Overlaying::new(false, start);
-        overlay.take(Message::Status(Box::new(capturing())), start);
+        overlay.take(Message::Status(Box::new(capturing("hello"))), start);
         overlay.settle(&mut surface, &mut painter, 0.0, start);
         surface.vanish = true;
         overlay.shown = Shown::Showing { stale: true };
         overlay.settle(&mut surface, &mut painter, 0.0, start + view::FRAME);
-        overlay.take(Message::Status(Box::new(capturing())), start + view::FRAME);
+        overlay.take(
+            Message::Status(Box::new(capturing("hello"))),
+            start + view::FRAME,
+        );
         overlay.settle(&mut surface, &mut painter, 0.0, start + view::FRAME);
         assert_eq!(surface.calls, ["show", "present", "show"]);
     }
@@ -979,7 +986,7 @@ mod tests {
         let mut overlay = Overlaying::new(true, start);
         let again =
             |overlay: &mut Overlaying, surface: &mut Fake, painter: &mut Painter, now: Instant| {
-                overlay.take(Message::Status(Box::new(capturing())), now);
+                overlay.take(Message::Status(Box::new(capturing("hello"))), now);
                 overlay.settle(surface, painter, 0.0, now);
             };
         again(&mut overlay, &mut surface, &mut painter, start);
@@ -1025,7 +1032,7 @@ mod tests {
         overlay.shown = Shown::Showing { stale: true };
         overlay.settle(&mut surface, &mut painter, 0.0, start + 3 * RETRY_AFTER);
         overlay.take(
-            Message::Status(Box::new(capturing())),
+            Message::Status(Box::new(capturing("hello"))),
             start + 3 * RETRY_AFTER + Duration::from_millis(40),
         );
         overlay.settle(
@@ -1048,7 +1055,7 @@ mod tests {
             ..Fake::default()
         };
         let mut overlay = Overlaying::new(true, start);
-        overlay.take(Message::Status(Box::new(capturing())), start);
+        overlay.take(Message::Status(Box::new(capturing("hello"))), start);
         overlay.settle(&mut surface, &mut painter, 0.0, start);
         let hide_at = start + Duration::from_millis(20);
         overlay.take(Message::Visibility(Visibility::Hide), hide_at);
@@ -1135,7 +1142,7 @@ mod tests {
         let start = Instant::now();
         let mut painter = Painter::new(1.0, Arc::new(Style::of(Look::Gunmetal)), true).unwrap();
         let (mut surface, mut overlay) = (Fake::default(), Overlaying::new(false, start));
-        overlay.take(Message::Status(Box::new(capturing())), start);
+        overlay.take(Message::Status(Box::new(capturing("hello"))), start);
         overlay.settle(&mut surface, &mut painter, 0.0, start);
         assert_eq!(surface.calls, ["show"], "capturing shows the overlay");
         overlay.take(Message::Enabled(false), start);
@@ -1202,33 +1209,6 @@ mod tests {
         assert!(overlay.failure().is_none());
     }
 
-    /// A folder removed when the test ends. The recorder creates it on the first line it writes.
-    struct Scratch(std::path::PathBuf);
-
-    impl Scratch {
-        fn new(tag: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "thalvi-overlay-test-{tag}-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |since| since.as_nanos())
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
-            Self(dir)
-        }
-
-        fn path(&self) -> &std::path::Path {
-            &self.0
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// One show, from the ask through the frame attaching. Returns the lines written under `root`.
     async fn shown_lines(
         overlay: &mut Overlaying,
@@ -1240,7 +1220,7 @@ mod tests {
             pending: true,
             ..Fake::default()
         };
-        overlay.take(Message::Status(Box::new(capturing())), start);
+        overlay.take(Message::Status(Box::new(capturing("hello"))), start);
         overlay.settle(&mut surface, &mut painter, 0.0, start);
         surface.pending = false;
         let placed = start + PLACE_AFTER;

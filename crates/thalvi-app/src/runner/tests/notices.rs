@@ -361,10 +361,7 @@ async fn an_idle_tap_is_told_once_and_leaves_the_next_wake_capture_alone() {
             for cancelled in [false, true] {
                 let label = if cancelled { "cancelled" } else { "delivered" };
                 let mut script = FedRun::start(false, false);
-                yield_until("listening did not start", || {
-                    matches!(&*script.status.borrow(), Status::Listening)
-                })
-                .await;
+                script.listening().await;
                 let key = script.link.hold_input();
                 key.set(true);
                 key.set(false);
@@ -458,10 +455,7 @@ async fn a_final_cut_short_by_the_speech_server_says_so_in_the_done_notice() {
                 (false, "Delivered."),
             ] {
                 let mut script = FedRun::start(false, false);
-                yield_until("listening did not start", || {
-                    matches!(&*script.status.borrow(), Status::Listening)
-                })
-                .await;
+                script.listening().await;
                 script.server.ready();
                 script.server.length_stop(cut_short);
                 script.wake.fire(WakeEvent::Capture);
@@ -511,11 +505,7 @@ async fn a_cut_short_final_after_the_microphone_fails_marks_the_notice_and_histo
 
     LocalSet::new()
         .run_until(async {
-            let dir = std::env::temp_dir().join(format!(
-                "thalvi-notice-cut-short-{}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = crate::test_scratch::Scratch::new("notice-cut-short");
             let history = Arc::new(History::at(dir.join("history.json")));
             let config = DesktopConfig::from_json_str(
                 r#"{"ending_pause":{"paste":0},"history":{"enabled":true}}"#,
@@ -530,10 +520,7 @@ async fn a_cut_short_final_after_the_microphone_fails_marks_the_notice_and_histo
                     ..Default::default()
                 },
             );
-            yield_until("listening did not start", || {
-                matches!(&*script.status.borrow(), Status::Listening)
-            })
-            .await;
+            script.listening().await;
             script.server.ready();
             script.server.buffer_audio();
             script.server.length_stop(true);
@@ -582,7 +569,6 @@ async fn a_cut_short_final_after_the_microphone_fails_marks_the_notice_and_histo
             assert_eq!(entries[0].outcome, Outcome::Failed);
             assert!(entries[0].length_stop);
             script.stop().await;
-            let _ = std::fs::remove_dir_all(&dir);
         })
         .await;
 }
@@ -596,10 +582,7 @@ async fn a_press_right_after_a_tap_dictates_and_is_not_refused() {
             // How long after the tap's release the key goes down again.
             for gap in [0, 20, 80] {
                 let mut script = FedRun::start(false, false);
-                yield_until("listening did not start", || {
-                    matches!(&*script.status.borrow(), Status::Listening)
-                })
-                .await;
+                script.listening().await;
                 let key = script.link.hold_input();
                 key.set(true);
                 status_until(&mut script.status, "the tap did not start", |status| {
@@ -711,10 +694,7 @@ async fn a_failure_reported_at_startup_or_during_a_capture_is_shown_afterwards()
                 for (case, (reported, expected)) in cases().into_iter().enumerate() {
                     let mut script = FedRun::start(false, false);
                     if capturing {
-                        yield_until("listening did not start", || {
-                            matches!(&*script.status.borrow(), Status::Listening)
-                        })
-                        .await;
+                        script.listening().await;
                         cancelled_capture(&mut script, reported).await;
                     } else {
                         for control in reported {
@@ -825,10 +805,7 @@ async fn the_runner_reports_an_overlay_failure_and_clears_it_on_recovery() {
                 script.stop().await;
             }
             let script = FedRun::start(false, false);
-            yield_until("listening did not start", || {
-                matches!(&*script.status.borrow(), Status::Listening)
-            })
-            .await;
+            script.listening().await;
             script
                 .link
                 .send(Control::HoldKeyFailed("Hold key refused.".to_owned()));
@@ -850,10 +827,7 @@ async fn the_runner_reports_an_overlay_failure_and_clears_it_on_recovery() {
                 "overlay recovery must leave the unrelated failure visible"
             );
             script.link.send(Control::HoldKeyWorks);
-            yield_until("the hold-key failure did not clear", || {
-                matches!(&*script.status.borrow(), Status::Listening)
-            })
-            .await;
+            script.listening().await;
             script.stop().await;
         })
         .await;

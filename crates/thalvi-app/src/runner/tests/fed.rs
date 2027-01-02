@@ -174,10 +174,7 @@ async fn a_fed_hold_announces_finishing_once_at_release_then_where_the_words_wen
                         ..FedOptions::default()
                     },
                 );
-                yield_until("listening never started", || {
-                    matches!(&*script.status.borrow(), Status::Listening)
-                })
-                .await;
+                script.listening().await;
                 script.server.ready();
                 if buffered {
                     script.server.buffer_audio();
@@ -330,10 +327,7 @@ async fn a_nemotron_that_cannot_keep_up_offers_parakeet_until_a_capture_succeeds
         LocalSet::new()
             .run_until(async {
                 let mut script = FedRun::start(false, false);
-                yield_until("listening did not start", || {
-                    matches!(&*script.status.borrow(), Status::Listening)
-                })
-                .await;
+                script.listening().await;
                 cant_keep_up(&mut script, "Nemotron Streaming").await;
                 let failed = status_json(&script);
                 assert_eq!(
@@ -409,10 +403,7 @@ async fn a_parakeet_that_cannot_keep_up_offers_nothing_and_points_to_a_server_re
                     ..FedOptions::default()
                 },
             );
-            yield_until("listening did not start", || {
-                matches!(&*script.status.borrow(), Status::Listening)
-            })
-            .await;
+            script.listening().await;
             cant_keep_up(&mut script, "Parakeet TDT v3").await;
             let failed = status_json(&script);
             script.stop().await;
@@ -615,10 +606,7 @@ async fn scripted_feed_keeps_pause_keys_retry_and_a_connected_microphone() {
                     .await;
                     assert!(script.audio.borrow().active.is_none(), "{label}");
                 } else {
-                    yield_until(&format!("{label}: listening never started"), || {
-                        matches!(&*script.status.borrow(), Status::Listening)
-                    })
-                    .await;
+                    script.listening().await;
                     assert_eq!(
                         script.audio.borrow().active.as_deref(),
                         Some("Test microphone"),
@@ -695,10 +683,7 @@ async fn the_paste_last_key_pastes_the_last_dictation_again_and_says_when_there_
     LocalSet::new()
         .run_until(async {
             let mut script = FedRun::start(false, false);
-            yield_until("listening never started", || {
-                matches!(&*script.status.borrow(), Status::Listening)
-            })
-            .await;
+            script.listening().await;
             let key = script.link.hold_input();
             let stop = KeyBind::new(Action::Dictate, KeyMode::Stop, KeyName::f9());
             key.key(0, &stop, true);
@@ -765,8 +750,7 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
     use thalvi_desktop::hold::{Action, Refusal};
     use thalvi_desktop::recognizer::RecognizerEvent;
     const SPOTIFY: &str = "play One on Spotify";
-    let dir = std::env::temp_dir().join(format!("thalvi-command-history-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::test_scratch::Scratch::new("command-history");
     let history = Arc::new(History::at(dir.join("history.json")));
     for (words, end, expected) in [
         ("book a flight", End::Final, "Can't do that yet."),
@@ -858,5 +842,4 @@ async fn control_stops_while_settling_and_never_becomes_paste_last() {
                 history.clear().unwrap();
             }).await;
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -641,6 +641,7 @@ fn shadow(
 mod tests {
     use super::*;
     use crate::overlay::pixels::{pixel, point};
+    use crate::overlay::tests::capturing;
     use thalvi_desktop::{config::Look, theme::Style};
 
     fn dark() -> Theme {
@@ -1067,15 +1068,6 @@ mod tests {
             .count()
     }
 
-    fn capturing() -> Status {
-        Status::Capturing {
-            target: None,
-            committed: String::new(),
-            partial: None,
-            notice: None,
-        }
-    }
-
     #[test]
     fn neons_dot_and_bars_take_the_tone_and_its_ending_words_their_own() {
         let pending = |waiting_for_quiet| Status::Pending {
@@ -1115,7 +1107,7 @@ mod tests {
         };
         let all = 0..COLUMNS;
         let (live, waiting, counting, busy) = (
-            look(capturing()),
+            look(capturing("")),
             look(pending(true)),
             look(pending(false)),
             look(working),
@@ -1193,7 +1185,7 @@ mod tests {
             notice: "Delivered.".to_owned(),
             wake_words: true,
         };
-        let (listening, finished) = (width(look(capturing())), width(look(done)));
+        let (listening, finished) = (width(look(capturing(""))), width(look(done)));
         assert!(listening > finished + 20, "{listening} {finished}");
     }
 }

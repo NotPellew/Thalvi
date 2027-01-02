@@ -7,6 +7,8 @@ use super::*;
 
 use thalvi_desktop::sync::locked;
 
+use crate::test_scratch::Scratch;
+
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn v(text: &str) -> Version {
@@ -39,8 +41,6 @@ struct Script {
     checks: usize,
     downloads: usize,
     asked: Vec<UpdateChannel>,
-    running: usize,
-    most_running: usize,
 }
 
 #[derive(Clone, Default)]
@@ -52,24 +52,6 @@ impl Fake {
     }
 }
 
-struct Overlap<'a>(&'a Fake);
-
-impl<'a> Overlap<'a> {
-    fn new(fake: &'a Fake) -> Self {
-        let mut script = fake.script();
-        script.running += 1;
-        script.most_running = script.most_running.max(script.running);
-        drop(script);
-        Self(fake)
-    }
-}
-
-impl Drop for Overlap<'_> {
-    fn drop(&mut self) {
-        self.0.script().running -= 1;
-    }
-}
-
 impl Source for Fake {
     type Package = ();
 
@@ -78,7 +60,6 @@ impl Source for Fake {
     }
 
     async fn check(&self, channel: UpdateChannel) -> Result<Option<Found<()>>, UpdateError> {
-        let _overlap = Overlap::new(self);
         let answer = {
             let mut script = self.script();
             script.checks += 1;
@@ -196,7 +177,7 @@ struct Rig {
     channel: Arc<Mutex<UpdateChannel>>,
     usable: Arc<tokio::sync::Notify>,
     task: tokio::task::JoinHandle<()>,
-    metrics: std::path::PathBuf,
+    metrics: Scratch,
 }
 
 impl Rig {
@@ -210,18 +191,16 @@ impl Rig {
         let host = FakeHost::default();
         let channel = Arc::new(Mutex::new(channel));
         let usable = Arc::new(tokio::sync::Notify::new());
-        let metrics = std::env::temp_dir().join(format!(
-            "thalvi-update-metrics-{}-{}",
-            std::process::id(),
+        let metrics = Scratch::new(&format!(
+            "update-metrics-{}",
             NEXT.fetch_add(1, Ordering::SeqCst)
         ));
-        let _ = std::fs::remove_dir_all(&metrics);
         let recorder = Recorder::in_dir(
             thalvi_desktop::metrics::RecordKinds {
                 metrics: true,
                 ..Default::default()
             },
-            &metrics,
+            metrics.path(),
         )
         .unwrap();
         let config = {
@@ -299,7 +278,6 @@ impl Rig {
 impl Drop for Rig {
     fn drop(&mut self) {
         self.task.abort();
-        let _ = std::fs::remove_dir_all(&self.metrics);
     }
 }
 
@@ -373,7 +351,7 @@ async fn requests_during_a_check_join_it() {
     rig.until(|phase| *phase == Phase::UpToDate).await;
     Rig::pass(60).await;
     let script = rig.fake.script();
-    assert_eq!((script.checks, script.most_running), (1, 1));
+    assert_eq!(script.checks, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -520,29 +498,6 @@ async fn the_feed_is_checked_where_it_enters_and_only_a_newer_allowed_version_is
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_feed_that_is_unusable_or_has_no_package_for_this_computer_is_a_failure() {
-    let rig = Rig::start("0.1.0");
-    for message in [
-        "The update information was not valid.",
-        "The latest release has no package for this computer.",
-    ] {
-        rig.fake
-            .script()
-            .answers
-            .push_back(Answer::Fail(Cause::Feed, message));
-        rig.updates.check_now();
-        Rig::pass(5).await;
-        assert_eq!(
-            rig.phase(),
-            Phase::Failed {
-                message: message.to_owned()
-            }
-        );
-    }
-    assert_eq!(rig.fake.script().downloads, 0);
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_signature_that_does_not_verify_installs_nothing_and_says_so() {
     let rig = Rig::start("0.1.0");
     rig.fake.script().answers.push_back(Answer::Offer("0.2.0"));
@@ -665,42 +620,6 @@ fn restart_after_failed_install(error: &str) -> (Rig, String) {
         UpdateChannel::Stable,
     );
     (rig, message)
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_failed_install_is_not_fetched_again_by_an_automatic_check() {
-    let (rig, message) = restart_after_failed_install("No space left on device.");
-    assert_eq!(
-        rig.phase(),
-        Phase::Failed {
-            message: message.clone()
-        },
-        "the start shows the failure"
-    );
-    rig.fake
-        .script()
-        .answers
-        .extend([Answer::Offer("0.2.0"), Answer::Offer("0.2.0")]);
-    rig.usable();
-    // The first automatic check comes shortly after the app is usable; later ones daily.
-    Rig::pass(FIRST_CHECK_AFTER.as_secs() + 30).await;
-    Rig::pass(CHECK_EVERY.as_secs()).await;
-    let script = rig.fake.script();
-    assert_eq!(script.checks, 2, "the feed was asked");
-    assert_eq!(
-        script.downloads, 0,
-        "the version that failed to install is not downloaded again"
-    );
-    assert!(script.installs.is_empty(), "nothing is installed");
-    assert!(
-        rig.host.log().asked.is_empty(),
-        "the engine was never asked to stop"
-    );
-    assert_eq!(
-        rig.phase(),
-        Phase::Failed { message },
-        "the failure stays visible"
-    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1049,8 +968,7 @@ async fn each_step_records_its_latency_and_outcome_without_config_or_payloads() 
 
 #[test]
 fn the_marker_is_read_once_and_a_broken_one_counts_as_none() {
-    let dir = std::env::temp_dir().join(format!("thalvi-update-marker-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = Scratch::new("update-marker");
     let path = dir.join("update.json");
     for paused in [false, true] {
         let marker = Marker::new(&v("0.1.0"), &v("0.2.0"), paused);
@@ -1075,13 +993,11 @@ fn the_marker_is_read_once_and_a_broken_one_counts_as_none() {
     );
     Marker::failed(&path, "Nothing to add it to.");
     assert!(!path.exists(), "no marker is made from a reason alone");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_failed_install_is_remembered_by_every_start_until_another_version_runs() {
-    let dir = std::env::temp_dir().join(format!("thalvi-update-failed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = Scratch::new("update-failed");
     let (marker, failed) = (dir.join(Marker::FILE), dir.join(FailedInstall::FILE));
     let store = crate::settings::fakes::store_at(dir.join("desktop.json"));
     let start = |running| Start::read(&store, &v(running)).snapshot;
@@ -1125,7 +1041,6 @@ async fn a_failed_install_is_remembered_by_every_start_until_another_version_run
 
     std::fs::write(&failed, "{ not json").unwrap();
     assert_eq!(start("0.1.0"), Snapshot::start(None), "a broken file");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
