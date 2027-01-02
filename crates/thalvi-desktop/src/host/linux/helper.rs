@@ -7,6 +7,8 @@
 )]
 
 use std::io;
+use std::net::{Ipv4Addr, TcpListener};
+use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 
@@ -22,6 +24,16 @@ pub(crate) fn spawn_helper(command: &mut Command) -> io::Result<Child> {
         });
     }
     command.spawn()
+}
+
+/// Opens a free loopback port, which no other program can take or share until every copy of it is closed.
+pub(crate) fn hold_port() -> io::Result<TcpListener> {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+}
+
+/// Starts a helper as [`spawn_helper`] does, with a copy of `listener` as its standard input to serve on.
+pub(crate) fn spawn_on(command: &mut Command, listener: &TcpListener) -> io::Result<Child> {
+    spawn_helper(command.stdin(OwnedFd::from(listener.try_clone()?)))
 }
 
 /// The bytes of memory process `pid` holds, also those swapped out, as an idle model's soon are; `None` when it

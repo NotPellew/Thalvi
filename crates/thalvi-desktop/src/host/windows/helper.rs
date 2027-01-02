@@ -6,14 +6,18 @@
 )]
 
 use std::ffi::c_void;
-use std::io;
+use std::io::{self, Write};
 use std::mem::size_of;
-use std::os::windows::io::AsRawHandle;
+use std::net::{Ipv4Addr, TcpListener};
+use std::os::windows::io::{AsRawHandle, AsRawSocket, RawSocket};
 use std::os::windows::process::CommandExt;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 
 use ::windows::Win32::Foundation::HANDLE;
+use ::windows::Win32::Networking::WinSock::{
+    SO_EXCLUSIVEADDRUSE, SOCKET, SOL_SOCKET, WSADuplicateSocketW, WSAPROTOCOL_INFOW, setsockopt,
+};
 use ::windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -34,6 +38,61 @@ pub(crate) fn spawn_helper(command: &mut Command) -> io::Result<Child> {
         return Err(error);
     }
     Ok(child)
+}
+
+/// Opens a free loopback port, which no other program can take or share until every copy of it is closed.
+/// Needs a Tokio runtime.
+pub(crate) fn hold_port() -> io::Result<TcpListener> {
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    // SAFETY: `socket` is open through the call, which reads the four bytes of a Win32 BOOL.
+    let set = unsafe {
+        setsockopt(
+            winsock(socket.as_raw_socket())?,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            Some(&1_i32.to_ne_bytes()),
+        )
+    };
+    if set != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    socket.bind((Ipv4Addr::LOCALHOST, 0).into())?;
+    let listener = socket.listen(128)?.into_std()?;
+    listener.set_nonblocking(false)?;
+    Ok(listener)
+}
+
+/// Starts a helper as [`spawn_helper`] does and writes what it opens its copy of `listener` with to its
+/// standard input. A helper that does not get all of it says so and ends, as one that fails to start does.
+pub(crate) fn spawn_on(command: &mut Command, listener: &TcpListener) -> io::Result<Child> {
+    let mut child = spawn_helper(command.stdin(Stdio::piped()))?;
+    if let Some(mut stdin) = child.stdin.take()
+        && let Ok(copy) = copy_for(child.id(), listener)
+    {
+        let _ = stdin.write_all(&copy);
+    }
+    Ok(child)
+}
+
+/// The bytes of the `WSAPROTOCOL_INFOW` with which process `pid`, and no other, can open `listener`.
+fn copy_for(pid: u32, listener: &TcpListener) -> io::Result<Vec<u8>> {
+    let mut info = WSAPROTOCOL_INFOW::default();
+    // SAFETY: `listener` is open through the call, which fills the one struct it is given.
+    if unsafe { WSADuplicateSocketW(winsock(listener.as_raw_socket())?, pid, &raw mut info) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the struct is plain integers without padding and lives until its bytes are copied.
+    let bytes = unsafe {
+        std::slice::from_raw_parts(
+            (&raw const info).cast::<u8>(),
+            size_of::<WSAPROTOCOL_INFOW>(),
+        )
+    };
+    Ok(bytes.to_vec())
+}
+
+fn winsock(raw: RawSocket) -> io::Result<SOCKET> {
+    usize::try_from(raw).map(SOCKET).map_err(io::Error::other)
 }
 
 /// The job that every helper joins. It is never closed, so Windows closes it when the app ends
