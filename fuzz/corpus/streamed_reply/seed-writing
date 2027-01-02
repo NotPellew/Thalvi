@@ -1,0 +1,12 @@
+: keep-alive
+
+data: {"choices":[{"delta":{"role":"assistant"}}]}
+
+data: {"choices":[{"delta":{"reasoning_content":"Anna"}}]}
+
+data: {"choices":[{"delta":{"content":"Héllo"}}]}
+
+data: {"choices":[{"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+
