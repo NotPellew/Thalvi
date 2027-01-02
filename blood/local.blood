@@ -89,6 +89,8 @@ pub enum News {
     Ended { frames: u64, events: Vec<SpeechEvent> }
     /// The language of the words that come next.
     Speaks(Option<str>)
+    /// The model does not write this dictation, for this reason. It is kept until its end and then read as a whole by what stands in.
+    Kept(str)
     Failed(str)
 }
 
@@ -135,7 +137,12 @@ priv struct Desk {
     heard: view std.sync.Channel<Heard>
     /// The orders not carried out yet.
     waiting: std.VecDeque<Order>
+    /// Whether the user was told that the graphics card is slow.
+    warned: bool = false
 }
+
+/// The model broke in the middle of the dictation `id`. `read` is all of it, when it has ended and is to be read as a whole.
+priv struct ModelBroke { id: u64, read: Option<Vec<i16>>, why: str }
 
 /// Drops everything but which model to have ready.
 priv fn Desk.forget(mut d: Desk) {
@@ -175,15 +182,58 @@ pub fn recognize(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>
             _ => { next = desk.next(); continue }
         }
         next = try { desk.hold(places, settings, order)? } catch {
-            SpeechError { reason } => { desk.tell(id, .Failed(reason)); desk.next() }
+            SpeechError { reason } => if id != 0 { desk.keep(id, places, settings, reason, .None) } else { desk.tell(id, .Failed(reason)); desk.next() }
+            ModelBroke { id: broken, read, why } => {
+                let newer = desk.keep(broken, places, settings, why, read)
+                // Ready again for the next dictation.
+                if newer is .Some(.Drop(_)) { .Some(.Load(settings.clone())) } else { move newer }
+            }
         }
     }
+}
+
+/// Goes on with the dictation `id`, whose model failed for the reason `why`: it is kept until its end, and then TinyASR writes it where that is
+/// here. `read` is all of it, when it has ended already. Returns the order that ends it.
+priv fn Desk.keep(mut d: Desk, id: u64, places: ModelPlaces, settings: LocalSettings, why: str, read: Option<Vec<i16>>) -> Option<Order> needs { ModelHosts } {
+    d.tell(id, .Kept(why.clone()))
+    if read is .Some(pcm) { d.write_instead(id, places, settings, why, pcm) } else { d.tell(id, .Ready(std.sys.Clock.now())) }
+    loop {
+        let .Some(order) = d.next() else { return .None }
+        match order {
+            .Whole { pcm, last } => if last { d.write_instead(id, places, settings, why, pcm) } else { d.tell(id, .Heard { frames: 0, events: [] }) }
+            .Audio { .. } | .End => ()
+            _ => return .Some(move order)
+        }
+    }
+}
+
+priv fn Desk.write_instead(d: Desk, id: u64, places: ModelPlaces, settings: LocalSettings, why: str, pcm: [i16]) needs { ModelHosts } {
+    try {
+        let (text, language) = tiny_words(places, settings.phrases, pcm)?
+        d.tell(id, .Speaks(.Some(language)))
+        d.tell(id, .Ended { frames: 0, events: if text.is_empty() { [] } else { [.Final(text)] } })
+    } catch { SpeechError { .. } => d.tell(id, .Failed(why.clone())) }
+}
+
+/// What TinyASR makes of a whole dictation, and its language.
+priv fn tiny_words(places: ModelPlaces, phrases: [str], pcm: [i16]) -> (str, str) needs { TinyEars, std.sys.Fs } fails { SpeechError } {
+    let model = TinyModel.load(places.data, places.tiny, phrases)?
+    defer TinyModel.close(move model)
+    let (hearing, t) = (TinyHearing { german: false }, Transcript {})
+    let from: u64 = 0
+    while from < pcm.len() {
+        let to = std.num.min(from + MAX_BATCH * LOCAL_FRAME, pcm.len())
+        for e in hearing.hear(model, pcm[from..to], { _ => })? { t.apply(e) }
+        from = to
+    }
+    for e in hearing.finish(model, [], { _ => })? { t.apply(e) }
+    (t.text(), if hearing.german { "de" } else { "en" })
 }
 
 /// Loads the model `settings` name and carries out `first` and what follows with it. Returns the order that needs another
 /// model or none, or needs this one loaded again after it failed.
 priv fn Desk.hold(mut d: Desk, places: ModelPlaces, settings: LocalSettings, first: Order) -> Option<Order>
-    needs { ModelHosts, Control, Recording } fails { SpeechError } {
+    needs { ModelHosts, Control, Recording } fails { SpeechError, ModelBroke } {
     let started = std.sys.Clock.now()
     Control.model(.Loading)
     let model = try { LoadedModel.load(settings, places) { d.orders.is_closed() }? } catch { e => {
@@ -196,6 +246,10 @@ priv fn Desk.hold(mut d: Desk, places: ModelPlaces, settings: LocalSettings, fir
     Control.model(.Ready)
     Control.runs(settings.model.key(), model.device().line(true))
     defer Control.runs("", "")
+    if model.is_slow() && !d.warned && model.device() is .Gpu { name, .. } {
+        d.warned = true
+        Control.want(.Slow(name.clone()))
+    }
     metric(.SpeechLoad, "ok", .Some(std.sys.Clock.now() - started), details)
     defer LoadedModel.close(move model)
     let phrases = settings.phrases.clone()
@@ -236,10 +290,7 @@ priv fn Desk.hold(mut d: Desk, places: ModelPlaces, settings: LocalSettings, fir
             }
             .Whole { pcm, last } => if recognition.take() is .Some(going) {
                 // Whatever is asked for meanwhile ends the reading: the end of this dictation, or something newer.
-                let read = try { model.read(mut going, pcm, last) { d.waiting.is_empty() && d.orders.len() == 0 && !d.orders.is_closed() }? } catch { SpeechError { reason } => {
-                    d.tell(session, .Failed(reason))
-                    return .Some(.Load(settings.clone()))
-                } }
+                let read = try { model.read(mut going, pcm, last) { d.waiting.is_empty() && d.orders.len() == 0 && !d.orders.is_closed() }? } catch { SpeechError { reason } => fail ModelBroke { id: session, read: .Some(pcm.clone()), why: reason } }
                 recognition = .Some(move going)
                 let events: Vec<SpeechEvent> = []
                 if read is .Words { text, language } {
@@ -283,9 +334,7 @@ priv fn Desk.hold(mut d: Desk, places: ModelPlaces, settings: LocalSettings, fir
                     } catch { SpeechError { reason } => {
                         tally.add(frames, begun, .None)
                         tally.report("error", .None, details)
-                        d.tell(session, .Failed(reason))
-                        // The model may be what broke, so the next session gets it anew.
-                        return d.next()
+                        fail ModelBroke { id: session, read: .None, why: reason }
                     } }
                     recognition = .Some(move going)
                 }
@@ -366,6 +415,8 @@ pub linear struct LocalSession {
     priv read: u64 = 0
     /// The language of the words, as far as the model told.
     pub language: Option<str> = .None
+    /// Why the model does not write it, when something else does.
+    pub kept: Option<str> = .None
 }
 
 /// Begins a session at once; the model hears what is sent as soon as it is loaded.
@@ -402,6 +453,15 @@ priv fn LocalSession.note(mut s: LocalSession, heard: Heard) {
         .Heard { frames, events } => { s.reading = false; s.take(frames, events) }
         .Speaks(language) => s.language = language.clone()
         .Ended { frames, events } => { s.ends -= 1; s.take(frames, events) }
+        .Kept(why) => {
+            s.kept = .Some(why.clone())
+            // One that was heard as it came is now sent again at its end.
+            if !s.whole {
+                s.whole = true
+                s.ends = 0
+                s.sent.clear()
+            }
+        }
         .Failed(why) => s.failure = .Some(why.clone())
     }
 }

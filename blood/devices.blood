@@ -3,9 +3,12 @@
 namespace thalvi
 
 pub shareable extern service GpuSys {
+    /// Has Vulkan load the drivers that are here now. 0, 1 when none works, 2 without Vulkan.
+    fn gpu_open(mut handle: u64) -> i32 = "thalvi_gpu_open"
+    fn gpu_close(handle: u64) = "thalvi_gpu_close"
     /// The facts about card `index`: its kind in Vulkan's numbers, its maker, its model and whether it computes with 16-bit floats.
-    /// 0 when there is one, 1 when there are no more, 2 without Vulkan.
-    fn gpu_look(index: u32, mut kind: u32, mut vendor: u32, mut model: u32, mut half: u32, mut name: [u8]) -> i32 = "thalvi_gpu_look"
+    /// 0 when there is one, 1 when there are no more.
+    fn gpu_look(handle: u64, index: u32, mut kind: u32, mut vendor: u32, mut model: u32, mut half: u32, mut name: [u8]) -> i32 = "thalvi_gpu_look"
 }
 
 /// A graphics card.
@@ -26,19 +29,56 @@ pub shareable service Cards {
     fn all() -> Option<Vec<Card>>
 }
 
-pub layer Cards.Live: Cards needs { GpuSys } {
-    fn all() -> Option<Vec<Card>> {
+/// Why `GraphicsDrivers.open` opened none.
+@derive(Copy)
+pub enum NoDrivers { NoVulkan, NoneWorks }
+
+/// The drivers of the graphics cards. Tests stand in for them here.
+pub shareable service GraphicsDrivers {
+    /// Loads those that are here now. They stay loaded until all that was opened is closed.
+    fn open() -> u64 fails { NoDrivers };
+    /// What they see now, in Vulkan's order.
+    fn cards(handle: u64) -> Vec<Card>;
+    fn close(handle: u64);
+}
+
+pub layer GraphicsDrivers.Live: GraphicsDrivers needs { GpuSys } {
+    fn open() -> u64 fails { NoDrivers } {
+        let handle: u64 = 0
+        match GpuSys.gpu_open(mut handle) { 0 => handle, 1 => fail .NoneWorks, _ => fail .NoVulkan }
+    }
+    fn cards(handle: u64) -> Vec<Card> {
         let out: Vec<Card> = []
         loop {
             let (kind, vendor, model, half): (u32, u32, u32, u32) = (0, 0, 0, 0)
             let name: [u8; 256] = [0; 256]
-            match GpuSys.gpu_look(out.len().to_u32(), mut kind, mut vendor, mut model, mut half, mut name) {
-                0 => out.push(Card { kind, vendor, model, half: half != 0, name: reason_in(name) })
-                1 => break
-                _ => return .None
-            }
+            if GpuSys.gpu_look(handle, out.len().to_u32(), mut kind, mut vendor, mut model, mut half, mut name) != 0 { break }
+            out.push(Card { kind, vendor, model, half: half != 0, name: reason_in(name) })
         }
-        .Some(out)
+        out
+    }
+    fn close(handle: u64) { GpuSys.gpu_close(handle) }
+}
+
+priv fn no_drivers() -> std.sync.Mutex<u64> { std.sync.Mutex.new(0u64) }
+
+priv fn drop_drivers(move held: std.sync.Mutex<u64>) needs { GraphicsDrivers } {
+    let handle = std.sync.Mutex.into_inner(move held)
+    if handle != 0 { GraphicsDrivers.close(handle) }
+}
+
+/// Each look opens the drivers anew, which finds a card that came or went, and only then closes what the look before opened: NVIDIA's driver
+/// does not load any more once a program has loaded and unloaded it about 13 times.
+pub layer Cards.Live: Cards needs { GraphicsDrivers } {
+    let held: std.sync.Mutex<u64> = no_drivers()
+    defer drop_drivers(move held)
+    fn all() -> Option<Vec<Card>> {
+        held.with { mut before =>
+            let now = try { GraphicsDrivers.open()? } catch { NoDrivers.NoVulkan => return .None, NoDrivers.NoneWorks => return .Some([]) }
+            if before != 0 { GraphicsDrivers.close(before) }
+            before = now
+            .Some(GraphicsDrivers.cards(now))
+        }
     }
 }
 
@@ -48,8 +88,8 @@ priv const AMD: u32 = 0x1002
 /// The graphics of AMD's Strix Halo, which are part of the processor and still faster than it.
 priv const STRIX_HALO: u32 = 0x1586
 
-/// Whether Unified is faster on it than on the processor. Other graphics that are part of a processor are slower.
-priv fn Card.suits(c: Card) -> bool { c.half && (c.kind == 2 || c.kind == 1 && c.vendor == AMD && c.model == STRIX_HALO) }
+/// Whether speech models are faster on it than on the processor. Other graphics that are part of a processor are slower.
+pub fn Card.suits(c: Card) -> bool { c.half && (c.kind == 2 || c.kind == 1 && c.vendor == AMD && c.model == STRIX_HALO) }
 
 /// The card that speech models run on here, if one is fast enough.
 pub fn fast_card() -> Option<Card> needs { Cards } {
@@ -112,6 +152,8 @@ pub fn Device.line(d: Device, loaded: bool) -> str {
     let verb = if loaded { "Runs" } else { "Will run" }
     match d {
         .Gpu { name, api } => "$verb on the GPU ($name, $api)"
+        // It is tried at each load, and a model stays loaded.
+        .Cpu(.DriverFailed) if loaded => "Runs on the CPU: the GPU did not start, for example because its memory was full. It is tried again when the model loads next, such as after a restart of Thalvi"
         .Cpu(why) => if why.reason().is_empty() { "$verb on the CPU" } else { "$verb on the CPU: ${why.reason()}" }
     }
 }
@@ -126,6 +168,9 @@ pub fn Device.details(d: Device) -> Vec<(str, Detail)> {
 
 /// Seconds of work on a processor for each second of speech, as Thalvi measured it, from which on a model is likely too slow.
 priv const TOO_SLOW_FACTOR: f64 = 0.5
+
+/// Whether the model goes to a card that is slow for it. Whisper takes any that Vulkan finds, as the user chose.
+pub fn SpeechModel.on_slow_card(m: SpeechModel, card: Option<Card>) -> bool { m is .WhisperTurbo { on: .Vulkan } && card is .None }
 
 /// Whether the model will likely not keep up there, or keep the user waiting.
 pub fn SpeechModel.slow_on(m: SpeechModel, d: Device) -> bool {
@@ -182,7 +227,7 @@ pub fn SpeechModel.runs_on(m: SpeechModel, card: Option<Card>, loaded: str, data
     if !loaded.is_empty() { return loaded.clone() }
     match m {
         .WhisperTurbo { on: .Cpu } => "Will run on the CPU, in a helper Thalvi starts"
-        .WhisperTurbo { on: .Vulkan } => "Will run on a GPU through Vulkan, in a helper Thalvi starts; the device is named once it has loaded"
+        .WhisperTurbo { on: .Vulkan } => if m.on_slow_card(card) { "Will run through Vulkan, in a helper Thalvi starts, but no fast graphics card was found here" } else { "Will run on a GPU through Vulkan, in a helper Thalvi starts; the device is named once it has loaded" }
         _ => m.plan(card, data).line(false)
     }
 }

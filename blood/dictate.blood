@@ -302,6 +302,14 @@ priv fn tell_ignored(ignored: [IgnoredSetting]) needs { Control, StartSys, std.s
     Control.blame(notice, "")
 }
 
+/// Tells the user that the chosen model runs, but on a card that is slow for it.
+priv fn tell_slow(hears: Recognizer, card: str) needs { Control, StartSys, std.sys.Stdio } {
+    let .Some(l) = hears.local() else { return }
+    let notice = "${l.model.title()} runs on $card, which is slow for it. Your text may take longer to come than you spoke. Choose another model in the settings, under Recognition, if it takes too long."
+    std.sys.Stdio.eprintln(notice)
+    StartSys.start_notice("${l.model.title()} is slow on this computer", notice)
+}
+
 /// Tells the user that the chosen model is not downloaded, and what hears meanwhile.
 priv fn tell_missing(missing: Option<SpeechModel>, hears: Recognizer) needs { Control, StartSys, std.sys.Stdio } {
     let .Some(model) = missing else { return }
@@ -562,6 +570,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let awaits_tiny = read.awaits_tiny
     // Whether a model was downloaded that may be the one in use.
     let arrived = false
+    // What is still to be told of a dictation that the chosen model did not write.
+    let stood_in: Option<str> = .None
     let live = Live {}
     let looked: u64 = 0
     let calls = CallWatch.new(file.data)
@@ -602,6 +612,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                         std.sys.Stdio.eprintln(why)
                     }
                 }
+                .Slow(card) => tell_slow(settings.recognizer, card)
                 .Quit => return
             }
         }
@@ -661,7 +672,6 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
             // Only closing it turns the system's microphone sign off.
             if paused && uses_mic { Source.close(move source); source = Source.closed() }
         }
-        Control.tell(Facts { paused, locked: is_locked(), unloaded: freed && settings.recognizer.local() is .Some(_), fed_until: fed, ..settings.facts() })
         if TrayItem.Copy.clicked() && !last.is_empty() { let _ = copy_text(last) }
         if report {
             let text = error_report(Control.doings().trouble, std.sys.Clock.wall(), std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "", settings.recognizer.described(settings.entry), settings.microphone, strange)
@@ -712,6 +722,8 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         let has_report = Control.doings().trouble is .Some(_) || !strange.is_empty()
         if has_report && overlay.offers.report == .Nothing { overlay.offers.report = .Ready }
         overlay.rest_as(if paused { .Paused } else if source.is_closed() { .Error } else if detector is .None { .Keyboard } else { .Listening })
+        // After what the tray shows: both together tell other programs what goes on.
+        Control.tell(Facts { paused, locked: is_locked(), unloaded: freed && settings.recognizer.local() is .Some(_), fed_until: fed, ..settings.facts() })
         let lost = false
         let got = try { source.read(mut packet)? } catch { _ => { lost = true; 0u64 } }
         if lost && uses_mic {
@@ -724,10 +736,14 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         overlay.expire()
         keys.attend()
         // Not in place of what a dictation came to, and not behind the lock.
-        if !overlay.is_shown() && !is_locked() && keys.trouble() is .Some(why) {
-            overlay.show(.Failed(why.clone()), Transcript {})
-            Control.blame(why, "")
-            std.sys.Stdio.eprintln(why)
+        if !overlay.is_shown() && !is_locked() {
+            let news = stood_in.take()
+            if news is .None { news = keys.trouble() }
+            if news is .Some(why) {
+                overlay.show(.Failed(why.clone()), Transcript {})
+                Control.blame(why, "")
+                std.sys.Stdio.eprintln(why)
+            }
         }
         give_back(mut pasted)
         learned(settings, learning.tick(), mut last)
@@ -936,16 +952,17 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                         " ${model.title()} is lighter${if caution.is_empty() { "" } else { " and hears $caution" }}: choose it in the tray menu or the settings."
                     } else { " Pick a server recognizer in the settings." })
                 }
-                rescue(settings, start, what, reason, if slow { "cant_keep_up" } else { "recognizer" }, mut transcript, mut last, mut capture, mut overlay)
+                rescue(settings, file.clips, start, what, reason, if slow { "cant_keep_up" } else { "recognizer" }, mut transcript, mut last, mut capture, mut overlay)
             }
             ScreenLocked {} => stopped(true, settings, start, mut transcript, mut last, mut capture, mut overlay)?
             Abandoned {} => stopped(is_locked(), settings, start, mut transcript, mut last, mut capture, mut overlay)?
-            MicError { code } => rescue(settings, start, "The microphone failed.", "error $code", "audio", mut transcript, mut last, mut capture, mut overlay)
-            MicStalled {} => rescue(settings, start, "The microphone failed.", "it stopped delivering audio", "audio", mut transcript, mut last, mut capture, mut overlay)
+            MicError { code } => rescue(settings, file.clips, start, "The microphone failed.", "error $code", "audio", mut transcript, mut last, mut capture, mut overlay)
+            MicStalled {} => rescue(settings, file.clips, start, "The microphone failed.", "it stopped delivering audio", "audio", mut transcript, mut last, mut capture, mut overlay)
             _ => ?
         }
         tell_hearing(false)
         used = std.sys.Clock.now()
+        stood_in = if capture.stood_in is .Some(why) && settings.recognizer.local() is .Some(l) && l.model != .TinyAsr { .Some("${SpeechModel.TinyAsr.title()} wrote the last dictation, because $why.") } else { .None }
         Capture.save(move capture)
         // Nobody sees now how it went.
         if is_locked() && overlay.later is .None && (overlay.stage is .Done(_) || overlay.stage is .Failed(_)) { overlay.later = .Some(overlay.stage.clone()) }
@@ -1063,8 +1080,8 @@ priv fn withhold(settings: Settings, start: Start, text: str, mut last: str, mut
     overlay.later = .Some(.Failed(note))
 }
 
-/// Ends a dictation that broke off, and copies the words it had. `kind` names the failure in the metrics.
-priv fn rescue(settings: Settings, start: Start, what: str, why: str, kind: str, mut transcript: Transcript, mut last: str, mut capture: Capture, mut overlay: Overlay)
+/// Ends a dictation that broke off, and copies its recording when that holds more than the words it had, else those. `kind` names the failure in the metrics.
+priv fn rescue(settings: Settings, clips: str, start: Start, what: str, why: str, kind: str, mut transcript: Transcript, mut last: str, mut capture: Capture, mut overlay: Overlay)
     needs { DesktopSys, ScreenSys, OverlaySys, TraySys, Control, CueSys, Recording, LiveSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     if !Control.commit() {
         try { stopped(is_locked(), settings, start, mut transcript, mut last, mut capture, mut overlay)? } catch { _ => overlay.clear() }
@@ -1075,8 +1092,12 @@ priv fn rescue(settings: Settings, start: Start, what: str, why: str, kind: str,
     let text = settings.endings.corrected(transcript.text())
     settings.cues.play(.Error)
     capture.fail_as(kind, what)
-    let copied = !text.is_empty() && copy_text(text)
-    let note = capture.noted(if copied { "$what The words so far are copied." } else { "$what Nothing was pasted." })
+    // What came before the microphone failed has its words.
+    let kept = kind != "audio" && !capture.unheard.is_empty() && (try { DesktopSys.window_paste_file(0, save_clip(clips, capture.unheard)?) >= 0 } catch { _ => false })
+    let copied = !kept && !text.is_empty() && copy_text(text)
+    // The key that pastes again still has the words.
+    if kept && !text.is_empty() { last = text.clone() }
+    let note = capture.noted(if copied { "$what The words so far are copied." } else if kept { "$what Your recording is on the clipboard${if text.is_empty() { "" } else { ", not the words so far" }}: Ctrl+V in a folder or an app within 5 min keeps it." } else { "$what Nothing was pasted." })
     overlay.show_as(.Failed(note.clone()), transcript, Told { kind: if kind == "audio" { .Other } else { .Recognizer } })
     // The model on this computer says it in `what` already.
     let known = std.text.lower(what).contains(std.text.lower(why))
@@ -1345,6 +1366,7 @@ priv fn take(chosen: Settings, file: SettingsFile, speech: LocalSpeech, chat: Lo
     let look = file.watch_look()
     let session = Hearing.open(settings.recognizer, speech)?
     defer Hearing.close(move session)
+    errdefer if session.clip.spoke() || !transcript.text().is_empty() { capture.unheard = session.clip.pcm.clone() }
     if called { session.clip.follow_call() }
     if session.is_ready() { capture.ready() }
     let opened = since_ms(pressed)
@@ -1573,7 +1595,7 @@ priv fn take(chosen: Settings, file: SettingsFile, speech: LocalSpeech, chat: Lo
         let before = quiet.hear(packet[0..starts])
         quiet.skip(skipped)
         let after = quiet.hear(packet[ends_at..got])
-        if session.keeps() {
+        if session.records() {
             session.clip.listen(before)
             session.clip.skip(skipped)
             session.clip.listen(after)
@@ -1900,7 +1922,7 @@ priv fn catch_up(mut session: Hearing, mut framer: Framer, mut quiet: Quiet, mut
     framer.push(samples) { frame => for s in frame { pcm.push(s) } }
     session.send(pcm)?
     let heard = quiet.hear(samples)
-    if session.keeps() { session.clip.listen(heard) }
+    if session.records() { session.clip.listen(heard) }
 }
 
 /// Has the last words written of a dictation that ends in the middle. Behind the lock only those of one that is sent as a whole.
@@ -1918,7 +1940,7 @@ priv fn rest_of(answered: Option<u64>, mut session: Hearing, mut framer: Framer,
 priv fn finish(mut session: Hearing, mut framer: Framer, mut source: Source, mut packet: Vec<f32>, mut transcript: Transcript, mut capture: Capture, mut overlay: Overlay, screen: Unlocked, keys: Keys, released: u64) -> bool
     needs { MicSys, Network, ScreenSys, OverlaySys, TraySys, Control, Recording, std.sys.Fs } fails { SpeechError, ScreenLocked, Abandoned } {
     capture.flush()
-    let complete = if session.keeps() { upload_words(mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, keys)? } else { last_words(mut session, mut framer, mut transcript, mut capture, mut overlay, screen, keys, released)? }
+    let complete = if session.keeps() { upload_words(mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, keys)? } else { last_words(mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, screen, keys, released)? }
     capture.waited(released, complete, !transcript.text().is_empty())
     complete
 }
@@ -1930,7 +1952,7 @@ priv fn upload_words(mut session: Hearing, mut framer: Framer, mut source: Sourc
     framer.flush() { frame => for s in frame { pcm.push(s) } }
     session.send(pcm)?
     session.clip.listen_to_rest()
-    if !session.clip.spoke() {
+    if !session.clip.spoke() && transcript.text().is_empty() {
         metric(.RecognitionSkipped, "silence", .None, [])
         return true
     }
@@ -1944,6 +1966,7 @@ priv fn upload_words(mut session: Hearing, mut framer: Framer, mut source: Sourc
             overlay.tick(transcript)
             source.gather(mut packet)
         }
+        capture.stood_in = session.kept()
         session.clip.write()
         capture.read(mut transcript)
         return true
@@ -1963,8 +1986,8 @@ priv fn upload_words(mut session: Hearing, mut framer: Framer, mut source: Sourc
     true
 }
 
-priv fn last_words(mut session: Hearing, mut framer: Framer, mut transcript: Transcript, mut capture: Capture, mut overlay: Overlay, screen: Unlocked, keys: Keys, released: u64) -> bool
-    needs { Network, ScreenSys, OverlaySys, TraySys, Control, Recording, std.sys.Fs } fails { SpeechError, ScreenLocked, Abandoned } {
+priv fn last_words(mut session: Hearing, mut framer: Framer, mut source: Source, mut packet: Vec<f32>, mut transcript: Transcript, mut capture: Capture, mut overlay: Overlay, screen: Unlocked, keys: Keys, released: u64) -> bool
+    needs { MicSys, Network, ScreenSys, OverlaySys, TraySys, Control, Recording, std.sys.Fs } fails { SpeechError, ScreenLocked, Abandoned } {
     let pcm: Vec<i16> = []
     framer.flush() { frame => for s in frame { pcm.push(s) } }
     session.send(pcm)?
@@ -1982,6 +2005,8 @@ priv fn last_words(mut session: Hearing, mut framer: Framer, mut transcript: Tra
             last = std.sys.Clock.now()
             capture.read(mut transcript)
         }
+        // The model broke, or never started.
+        if session.keeps() { return upload_words(mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, keys)? }
         if session.is_ready() { capture.ready() }
         overlay.tick(transcript)
         if is_whole(session.is_done(), transcript, finals, since_ms(last), since_ms(sent)) { return true }

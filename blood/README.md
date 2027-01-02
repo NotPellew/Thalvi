@@ -79,10 +79,11 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   That is TinyASR, also for Parakeet, with a note that it hears only English and German; taking it counts as choosing it in Blood. Without
   AVX it is Parakeet for the Nemotron models. For TinyASR itself, Whisper and a folder of the user's own there is none.
 - **Nemotron Unified on a graphics card**, by Thalvi's rules: a card of its own, or AMD's Strix Halo, with 16-bit floats
-  (`devices.blood`; `onnx/vulkan.c` looks for one). `thalvi speech install` and the settings window then fetch Thalvi's files for it,
+  (`devices.blood`; `onnx/vulkan.c` looks for one, anew at each load, and keeps the drivers loaded from one look to the next). `thalvi speech install` and the settings window then fetch Thalvi's files for it,
   1.29 GB, and Microsoft's WebGPU plugin for the same ONNX Runtime (18 MB on Windows, 7 MB on Linux) from PyPI. If it does not start there, or
   would leave arithmetic to the processor, the model runs on the processor and the settings say why. A note beside the models then has the
-  next download bring the files for the processor too; each load still tries the card first.
+  next download bring the files for the processor too; each load still tries the card first. Once loaded, the model stays where it is, so after a full card
+  it comes back with a restart, another model in between or the unloading that the settings offer, which they say.
 - **Whisper Turbo**, on the processor or through Vulkan (`whisper.blood`), experimental as in Thalvi. It runs in Thalvi's own build of whisper.cpp's server,
   which Blood starts with Thalvi's arguments and time limits on a loopback port that Blood opens and keeps, so no other program can get a recording through it
   (`win/serve_win.c`, `linux/serve_linux.c`). Requests from web pages are refused. The helper ends when the model is switched or unloaded, and with Blood, also when that
@@ -91,7 +92,11 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   meanwhile. A cancel while it works restarts it. The model is 575 MB, the helper 1.2 MB (processor) or 15 MB (Vulkan) on Windows; each comes only when it is chosen.
   On an i7-10510U with UHD Graphics neither is usable: 2.1 s of speech took longer than the 22 s it may take. Nor is the processor of GitHub's
   4-core machines fast enough, so CI runs a small Whisper model in its place.
-  Whether the Vulkan one keeps up is not said, because nobody has measured it on a fast card.
+  With several cards the Vulkan helper sees only the fastest, by the check for Unified (`GGML_VK_VISIBLE_DEVICES`, unless the user set that).
+  It also runs on a slower one, as the user chose; the settings and a notice at the start then say that it is slow.
+- **When a speech model on this computer does not start or breaks**, such as on a full card, the dictation is kept until its end. TinyASR then writes it
+  where it is there, and a notice says so and why. Otherwise the recording goes to the clipboard for five minutes, also when a model falls behind or a server
+  that takes a dictation as a whole fails; words that came before are in the history and with the key that pastes again. The next dictation tries the chosen model again.
 - **Where a speech model runs** is in the settings window and in `thalvi models`, with Thalvi's warning before a switch to one that will likely be too slow.
 - **Speech servers that take uploads** (`open_ai`, OpenAI's interface or a chat model that hears): the dictation is kept until the key comes up, then sent
   as one WAV, and its words show as they arrive (`uploads.blood`, `Clip` in `hearing.blood`). After the wake word, the pause before "paste that" ends it, because

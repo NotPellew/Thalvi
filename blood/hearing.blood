@@ -183,6 +183,12 @@ pub fn Hearing.rate(h: Hearing) -> u32 { if h.local { LOCAL_RATE } else if h.upl
 /// Whether the words come only once all of it was sent.
 pub fn Hearing.keeps(h: Hearing) -> bool { h.uploads is .Some(_) || h.here.whole }
 
+/// Whether all of it is kept, for that or in case the model on this computer breaks.
+pub fn Hearing.records(h: Hearing) -> bool { h.keeps() || h.local }
+
+/// Why the chosen model does not write it, when something else does.
+pub fn Hearing.kept(h: Hearing) -> Option<str> { h.here.kept.clone() }
+
 /// Whether something was said that has no words yet, because they come only at the end.
 pub fn Hearing.spoke(h: Hearing) -> bool { h.keeps() && h.clip.spoke() }
 
@@ -192,7 +198,8 @@ priv fn Hearing.back(mut h: Hearing, move session: Session) needs { Network } {
 
 /// Sends mono samples.
 pub fn Hearing.send(mut h: Hearing, pcm: [i16]) needs { Network } fails { SpeechError } {
-    if h.keeps() { h.clip.keep(pcm); return }
+    if h.records() { h.clip.keep(pcm) }
+    if h.keeps() { return }
     if h.remote.take() is .Some(session) {
         let bad: Option<SpeechError> = try { session.send(pcm)?; .None } catch { e => .Some(e) }
         h.back(move session)

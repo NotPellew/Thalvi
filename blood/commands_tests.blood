@@ -189,6 +189,9 @@ test "a file is heard to its end unless someone cancels it" {
 
 test "the state tells what goes on and nothing that was said" {
     provide { std.sys.Clock.Test, std.sys.MemFs, Control.Live } {
+        // Nobody hears keys yet.
+        for request in [Request.State, .Status] { assert reply_to(request, 0) { => }.contains("\"state\":\"loading\"") }
+        assert reply_to(.State, 0) { => }.contains("\"status\":\"loading\"")
         Control.tell(Facts { entry: "Den", model: .Some("nemotron_160ms"), kind: "on_device", unloaded: true })
         // What is shown, the state, the overlay and the word for a status bar.
         let cases: [(Phase, Mood, bool, str, str, str); 7] = [

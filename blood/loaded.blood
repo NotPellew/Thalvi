@@ -51,7 +51,10 @@ pub fn LoadedModel.device(m: LoadedModel) -> Device {
     }
 }
 
-pub fn LoadedModel.close(move m: LoadedModel) needs { OnnxSys, TinySys, WhisperHelper } {
+/// Whether the card under it is too slow for it.
+pub fn LoadedModel.is_slow(m: LoadedModel) -> bool { if m is .Whisper(model) { model.slow } else { false } }
+
+pub fn LoadedModel.close(move m: LoadedModel) needs { OnnxSys, TinyEars, WhisperHelper } {
     match move m {
         .Nemo(model) => Transducer.close(move model)
         .Tiny(model) => TinyModel.close(move model)

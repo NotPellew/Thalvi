@@ -37,6 +37,8 @@ pub fn overhear(settings: LocalSettings, places: ModelPlaces, clip: audio.WavCli
         let first: Option<u64> = .None
         let begun = std.sys.Clock.now()
         while !session.is_ready() { let _ = session.hear(mut t, 20)? }
+        // This is about the chosen model alone.
+        if session.kept() is .Some(why) { fail SpeechError { reason: why } }
         let load_ms = since_ms(begun)
         let started = std.sys.Clock.now()
         let sent: u64 = 0
@@ -45,13 +47,15 @@ pub fn overhear(settings: LocalSettings, places: ModelPlaces, clip: audio.WavCli
             let due = std.num.min(over * LOCAL_RATE.to_u64() / 1_000, pcm.len())
             if due > sent {
                 session.send(pcm[sent..due])?
-                if session.keeps() { session.clip.listen(pcm[sent..due]) }
+                if session.records() { session.clip.listen(pcm[sent..due]) }
                 sent = due
                 if sent == pcm.len() {
                     if !session.keeps() { session.finish()? } else { session.clip.listen_to_rest(); if session.spoke() { session.write() } }
                 }
             }
-            if session.hear(mut t, 10)? && t.text() != shown {
+            let news = session.hear(mut t, 10)?
+            if session.kept() is .Some(why) { fail SpeechError { reason: why } }
+            if news && t.text() != shown {
                 shown = t.text()
                 if first is .None { first = .Some(since_ms(started)) }
                 told(since_ms(started), shown)

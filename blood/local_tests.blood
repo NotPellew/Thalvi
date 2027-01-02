@@ -182,22 +182,37 @@ test "words from before the quiet are owed until the model has heard past them" 
 }
 
 test "a session is told in plain words why there is no model" {
-    provide { WithHelper, Cards.Test(.None), std.sys.MemFs } {
-        let speech = LocalSpeech.new()
-        let settings = NEMOTRON_SETTINGS
-        let orders = speech.orders
-        let heard = speech.heard
-        let places = ModelPlaces { data: "/data", runtime: "/runtime", tiny: "/tinyasr" }
-        scope {
-            let worker = fork { recognize(orders, heard, places) }
-            let s = LocalSession.open(speech, settings)
-            let t = Transcript {}
-            let why = try { while !s.hear(mut t, 1_000)? {}; "" } catch { SpeechError { reason } => reason }
-            assert why.contains("missing or damaged")
-            LocalSession.close(move s)
-            std.sync.Channel.close(orders)
-            let _ = std.tasks.Task.join(move worker)
+    // With TinyASR here, that writes it instead. The user may have ended it before the failure is known.
+    for (tiny, ended) in [(false, false), (true, false), (true, true)] {
+        provide { std.sys.Host } {
+            let dir = std.r#test.TempDir.with_prefix("blood-local")?
+            defer std.r#test.TempDir.close(move dir)?
+            if tiny { hollow(SpeechModel.TinyAsr.files(), dir.path())? }
+            let places = ModelPlaces { data: dir.path(), runtime: "/runtime", tiny: std.path.join(dir.path(), "tinyasr") }
+            std.sys.Fs.write(places.tiny, [1u8])?
+            provide { WithTinyAndHelper, TinyEars.Test(true, true), Cards.Test(.None) } {
+                let speech = LocalSpeech.new()
+                defer LocalSpeech.release(move speech)
+                let settings = NEMOTRON_SETTINGS
+                let orders = speech.orders
+                let heard = speech.heard
+                scope {
+                    let worker = fork { recognize(orders, heard, places) }
+                    defer { std.sync.Channel.close(orders); std.tasks.Task.join_ok(move worker) }
+                    let s = LocalSession.open(speech, settings)
+                    defer LocalSession.close(move s)
+                    let t = Transcript {}
+                    let pcm: Vec<i16> = Vec.filled(16_000, 9i16)
+                    s.send(pcm)?
+                    if ended { s.end() }
+                    std.test.assert_eq("$tiny $ended", until(mut s, mut t) { s => s.whole }, "")
+                    assert (s.kept ?? "").contains("missing or damaged")
+                    s.write(pcm)
+                    let why = until(mut s, mut t) { s => s.is_done() }
+                    assert why.contains("missing or damaged") != tiny
+                    std.test.assert_eq("$tiny $ended", t.text(), if tiny { "en1 en-end" } else { "" })
+                }
+            }
         }
-        LocalSpeech.release(move speech)
     }
 }

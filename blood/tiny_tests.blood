@@ -4,11 +4,13 @@ namespace thalvi
 /// For every second it finishes a word that names its own language and the second.
 priv struct Hearsay { language: str = "", heard: u64 = 0, told: u64 = 0 }
 
-pub layer TinyEars.Test(avx: bool): TinyEars {
+/// `opens`: whether files that are there are a model.
+pub layer TinyEars.Test(avx: bool, opens: bool): TinyEars {
     let state: std.sync.Shared<std.sync.Mutex<Hearsay>> = std.sync.Shared.new_mutex(Hearsay {})
     fn fits() -> bool { avx }
     fn start(path: str) -> str { "" }
-    fn open(paths: [str], voice: [u8], languages: [u8]) -> Result<u64, str> { .Err("no model") }
+    fn close(handle: u64) { }
+    fn open(paths: [str], voice: [u8], languages: [u8]) -> Result<u64, str> { if opens { .Ok(0) } else { .Err("no model") } }
     fn begin(handle: u64, german: bool, words: str) -> str {
         state.with_mutex { mut s => s = Hearsay { language: if german { "de" } else { "en" } } }
         ""
@@ -74,7 +76,7 @@ test "a dictation is heard in the language it turns out to be in, from its start
         Spoken { frames: "E10 S10 G50", german_before: false, after: 50, shows: "en1 en-end de1 de2 de", settled: true, text: "en1 en-end de1 de2 de3 de4 de-end", stops: 20 },
     ]
     for c in cases {
-        provide { TinyEars.Test(true) } {
+        provide { TinyEars.Test(true, false) } {
             let model = TinyModel { handle: 1, words: "" }
             defer { let TinyModel { .. } = move model }
             let h = TinyHearing { german: c.german_before }
@@ -101,7 +103,7 @@ test "a dictation is heard in the language it turns out to be in, from its start
 
 test "TinyASR says in plain words why it cannot be used" {
     for (avx, says) in [(false, "TinyASR needs a processor with AVX"), (true, "TinyASR is missing or damaged")] {
-        provide { std.sys.MemFs, TinySys, TinyEars.Test(avx) } {
+        provide { std.sys.MemFs, TinySys, TinyEars.Test(avx, false) } {
             let why = try { TinyModel.close(TinyModel.load("/data", "/tinyasr", [])?); "" } catch { SpeechError { reason } => reason }
             assert why.contains(says)
         }
@@ -109,7 +111,7 @@ test "TinyASR says in plain words why it cannot be used" {
 }
 
 test "damaged files of TinyASR are named and go, so that they can be downloaded again" {
-    provide { std.sys.MemFs, TinySys, TinyEars.Test(true) } {
+    provide { std.sys.MemFs, TinySys, TinyEars.Test(true, false) } {
         std.sys.Fs.make_dir_all("/data/models")?
         std.sys.Fs.write("/tinyasr", [1u8])?
         let files = SpeechModel.TinyAsr.files()

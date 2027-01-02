@@ -6,6 +6,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -59,14 +60,22 @@ void thalvi_serve_stop(uint64_t handle) {
     free(h);
 }
 
-// Starts `program` with `args`, each of which ends with a zero. Returns 0, or the system's number for what went wrong.
-int32_t thalvi_serve_start(const char *program, size_t program_length, const char *args, size_t length, uint64_t *handle, uint32_t *port) {
+// Starts `program` with `args`, each of which ends with a zero, and unless `card` is negative with only that one of Vulkan's cards to see.
+// Returns 0, or the system's number for what went wrong.
+int32_t thalvi_serve_start(const char *program, size_t program_length, const char *args, size_t length, int32_t card, uint64_t *handle, uint32_t *port) {
     size_t count = 0;
     for (size_t i = 0; i < length; ++i) count += !args[i];
+    size_t known = 0;
+    while (environ[known]) ++known;
     Helper *h = calloc(1, sizeof *h);
+    char chosen[48], **around = calloc(known + 2, sizeof *around);
     char *path = strndup(program, program_length), **line = calloc(count + 5, sizeof *line);
     int life[2] = {-1, -1}, errors[2] = {-1, -1}, failed = 0;
-    if (!h || !path || !line) { free(h); free(path); free(line); return ENOMEM; }
+    if (!h || !path || !line || !around) { free(h); free(path); free(line); free(around); return ENOMEM; }
+    memcpy(around, environ, known * sizeof *around);
+    // Which of Vulkan's cards ggml sees, by their places in its list. Who set this by hand has chosen.
+    snprintf(chosen, sizeof chosen, "GGML_VK_VISIBLE_DEVICES=%d", (int)card);
+    if (card >= 0 && !getenv("GGML_VK_VISIBLE_DEVICES")) around[known] = chosen;
     *h = (Helper){.life = -1, .errors = -1};
     // The shell would say so only in words.
     if (access(path, X_OK)) failed = errno;
@@ -101,7 +110,7 @@ int32_t thalvi_serve_start(const char *program, size_t program_length, const cha
         posix_spawnattr_setpgroup(&how, 0);
         posix_spawnattr_setsigmask(&how, &none);
         posix_spawnattr_setsigdefault(&how, &usual);
-        failed = posix_spawn(&h->process, "/bin/sh", &files, &how, line, environ);
+        failed = posix_spawn(&h->process, "/bin/sh", &files, &how, line, around);
         if (failed) h->process = 0;
         posix_spawnattr_destroy(&how);
         posix_spawn_file_actions_destroy(&files);
@@ -110,6 +119,7 @@ int32_t thalvi_serve_start(const char *program, size_t program_length, const cha
     if (errors[1] >= 0) close(errors[1]);
     free(path);
     free(line);
+    free(around);
     if (!failed) { *handle = (uint64_t)h; return 0; }
     thalvi_serve_stop((uint64_t)h);
     return failed;
