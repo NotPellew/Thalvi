@@ -61,7 +61,7 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   A setting under `stt` that cannot be used has Blood run TinyASR meanwhile, but that is not noted as a choice.
 - **`thalvi speech FILE.wav`** prints what the speech model in the settings hears in a recording, played at its own speed
   (`overheard.blood`), and when each part came. It needs no keys, microphone or clipboard.
-- **Other speech models on this computer:** Nemotron Streaming, Nemotron Unified (on the processor) and Parakeet TDT v3, with Thalvi's
+- **Other speech models on this computer:** Nemotron Streaming, Nemotron Unified and Parakeet TDT v3, with Thalvi's
   words (`local.blood`, `hearing.blood`). `thalvi speech install` downloads the chosen one and Microsoft's ONNX Runtime 1.31.0. A
   folder with a model of the same kinds works too, as in Thalvi; for it the command gets only ONNX Runtime. It needs
   a fast processor. On Linux, a 9800X3D works 0.35 s (Nemotron) to 0.55 s (Unified) for each second of speech, and Blood uses
@@ -69,7 +69,18 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   little else runs. When the computer falls three seconds behind, the message and the tray offer a lighter model
   (`SpeechModel.lighter` in `models.blood`) until a dictation works; choosing it in the tray downloads it and changes the recognizer in use.
   That is TinyASR, also for Parakeet, with a note that it hears only English and German; taking it counts as choosing it in Blood. Without
-  AVX it is Parakeet for the Nemotron models. For TinyASR itself and a folder of the user's own there is none.
+  AVX it is Parakeet for the Nemotron models. For TinyASR itself, Whisper and a folder of the user's own there is none.
+- **Nemotron Unified on a graphics card**, by Thalvi's rules: a card of its own, or AMD's Strix Halo, with 16-bit floats
+  (`devices.blood`; `onnx/vulkan.c` looks for one). `thalvi speech install` and the settings window then fetch Thalvi's files for it,
+  1.29 GB, and Microsoft's WebGPU plugin for the same ONNX Runtime (18 MB on Windows, 7 MB on Linux) from PyPI. If it does not start there, or
+  would leave arithmetic to the processor, the model runs on the processor and the settings say why. A note beside the models then has the
+  next download bring the files for the processor too; each load still tries the card first.
+- **Whisper Turbo**, on the processor or through Vulkan (`whisper.blood`), experimental as in Thalvi. It runs in Thalvi's own build of whisper.cpp's server,
+  which Blood starts on the loopback address with Thalvi's arguments and time limits. The helper ends when the model is switched or unloaded, and with Blood, also when that
+  crashes. A dictation is kept until its end, as for the servers below, and without a voice in it nothing is transcribed. Only the Vulkan one shows words
+  meanwhile. A cancel while it works restarts it. The model is 575 MB, the helper 1.2 MB (processor) or 15 MB (Vulkan) on Windows; each comes only when it is chosen.
+  On an i7-10510U with UHD Graphics neither is usable: 2.1 s of speech took longer than the 22 s it may take.
+- **Where a speech model runs** is in the settings window and in `thalvi models`, with Thalvi's warning before a switch to one that will likely be too slow.
 - **Speech servers that take uploads** (`open_ai`, OpenAI's interface or a chat model that hears): the dictation is kept until the key comes up, then sent
   as one WAV, and its words show as they arrive (`uploads.blood`, `Clip` in `hearing.blood`). After the wake word, the pause before "paste that" ends it, because
   no words tell sooner; "submit" and tasks still count down after that. Who goes on talking then takes them back, and the next
@@ -231,7 +242,6 @@ to an `extern service` changes both C files, and a change that was tried on only
 - Transcripts of calls with the speech models on this computer.
 - Calls on Windows that play to its default *communications* device when that is not the default device: only the latter is recorded. And
   `thalvi quit`, which the installer uses, waits for a running recording and then says that Thalvi still runs; on Linux it leaves one alone.
-- Whisper Turbo, and the graphics card for speech models.
 - The language that an upload server says it heard: numbers and style follow only the one in its settings.
 - Words while a recording that will be pasted as a file is taken.
 - A proxy from `HTTPS_PROXY` and the like, for speech servers, chat servers and downloads.
@@ -325,6 +335,13 @@ cp package/out/tinyasr/release/tinyasr.dll .       # on Linux libtinyasr.so
 ```
 
 `tinyasr/Cargo.toml` and `Cargo.lock` pin its commit; `tinyasr/include` has the headers of the same one.
+
+### Whisper helpers
+
+`whisper.blood` downloads them from the release `whisper-helpers-v1` of this repository and pins their sizes and hashes. To make them anew, for
+example after a change of `.github/scripts/whisper-helper`, take the artifacts `whisper-helpers-linux` and `whisper-helpers-windows` of the workflow `blood.yml`, which
+packs them with `package/whisper-helpers.sh`, publish them under a new tag and change the pins. Each archive has whisper.cpp's MIT license in it; the WebGPU plugin's license and
+notices are unpacked beside it.
 
 ## Packages
 
