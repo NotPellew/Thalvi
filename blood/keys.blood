@@ -1,23 +1,65 @@
 /// The user's keys, from Thalvi's settings.
 namespace thalvi
 
-pub extern service KeySys {
-    /// Adds a key before `key_start`; the first is row 0. `scan` is its Windows scan code on both systems.
+/// As the system does it. Tests stand in for `KeySys` instead.
+pub extern service SystemKeys {
     fn key_add(modifiers: u32, scan: u32, hold: u32) = "thalvi_key_add"
-    /// Nonzero when this desktop gives out no keys.
     fn key_start() -> i32 = "thalvi_key_start"
-    /// Why a row does not work: 1 when another program has the key, 2 when this desktop cannot give it out.
     fn key_refused(row: u32) -> i32 = "thalvi_key_refused"
-    /// What happened next: a row's number from 1 on when its key went down, minus that when it came up, 0 for nothing.
-    /// The keys of the open list are 101 to 104.
     fn key_next() -> i32 = "thalvi_key_next"
-    /// Has Up, Down, Enter and Escape work the open list and not the app, or no longer. Nonzero when this desktop cannot do that.
     fn key_list(on: i32) -> i32 = "thalvi_key_list"
-    /// How many milliseconds ago the last event happened; negative when nobody knows.
     fn key_age() -> i32 = "thalvi_key_age"
-    /// How many milliseconds ago Enter was last pressed in `window`, with or without Shift; negative when nobody saw it.
     fn key_entered(window: u64) -> i32 = "thalvi_key_entered"
     fn key_stop() = "thalvi_key_stop"
+    fn key_ask(rows: [u8]) = "thalvi_key_ask"
+    fn key_grant(mut out: [u8], mut length: u64) -> i32 = "thalvi_key_grant"
+    fn key_notes(mut out: [u8]) -> u64 = "thalvi_key_notes"
+    fn key_clock() -> u64 = "thalvi_key_clock"
+}
+
+pub layer KeySys.Live: KeySys needs { SystemKeys } {
+    fn key_add(modifiers: u32, scan: u32, hold: u32) { SystemKeys.key_add(modifiers, scan, hold) }
+    fn key_start() -> i32 { SystemKeys.key_start() }
+    fn key_refused(row: u32) -> i32 { SystemKeys.key_refused(row) }
+    fn key_next() -> i32 { SystemKeys.key_next() }
+    fn key_list(on: i32) -> i32 { SystemKeys.key_list(on) }
+    fn key_age() -> i32 { SystemKeys.key_age() }
+    fn key_entered(window: u64) -> i32 { SystemKeys.key_entered(window) }
+    fn key_stop() { SystemKeys.key_stop() }
+    fn key_ask(rows: [u8]) { SystemKeys.key_ask(rows) }
+    fn key_grant(mut out: [u8], mut length: u64) -> i32 { SystemKeys.key_grant(mut out, mut length) }
+    fn key_notes(mut out: [u8]) -> u64 { SystemKeys.key_notes(mut out) }
+    fn key_clock() -> u64 { SystemKeys.key_clock() }
+}
+
+pub service KeySys {
+    /// Adds a key before `key_start`; the first is row 0. `scan` is its Windows scan code on both systems.
+    fn key_add(modifiers: u32, scan: u32, hold: u32);
+    /// Nonzero when this desktop gives out no keys.
+    fn key_start() -> i32;
+    /// Why a row does not work: 1 when another program has the key, 2 when this desktop cannot give it out.
+    fn key_refused(row: u32) -> i32;
+    /// What happened next: a row's number from 1 on when its key went down, minus that when it came up, 0 for nothing.
+    /// The keys of the open list are 101 to 104. After `key_ask`, a key that stays down goes down again and again, 1001 says that
+    /// `key_grant` changed, 1002 that `key_notes` did, and 1003 that a program ended which may have had one of the keys.
+    fn key_next() -> i32;
+    /// Has Up, Down, Enter and Escape work the open list and not the app, or no longer. Nonzero when this desktop cannot do that.
+    fn key_list(on: i32) -> i32;
+    /// How many milliseconds ago the last event happened; negative when nobody knows.
+    fn key_age() -> i32;
+    /// How many milliseconds ago Enter was last pressed in `window`, with or without Shift; negative when nobody saw it.
+    fn key_entered(window: u64) -> i32;
+    fn key_stop();
+    /// Where the desktop asks the user for the keys, has it do so for `rows`, in place of `key_add` and `key_start`: an id, what the
+    /// key does and the suggested key, with tabs between them, a line each. It asks only for rows that it does not know.
+    fn key_ask(rows: [u8]);
+    /// How that stands, as `PortalStand` in `gnome_keys.blood`, or 0 on a desktop that gives the keys without asking. `out` gets `length`
+    /// bytes: a line for each row with its id, a tab and what to press, or why there are none.
+    fn key_grant(mut out: [u8], mut length: u64) -> i32;
+    /// Writes what the desktop's settings say about keys, and returns the length.
+    fn key_notes(mut out: [u8]) -> u64;
+    /// When the last event happened on the desktop's own clock, in milliseconds.
+    fn key_clock() -> u64;
 }
 
 /// A key of the open list of recent dictations.
@@ -158,20 +200,33 @@ pub fn keys_from_settings(json: str, windows: bool) -> Vec<KeyBind> fails { std.
 }
 
 /// The keys while they are taken from every other program.
-pub linear struct Keys { priv binds: Vec<KeyBind> }
+pub linear struct Keys {
+    priv binds: Vec<KeyBind>
+    /// Whether the desktop asks the user for them, as GNOME does, and how that stands.
+    priv asks: bool
+    priv portal: std.sync.Mutex<PortalKeys>
+}
 
 /// The key that dictates when another program, such as Thalvi itself, has all of the user's.
 priv const SPARE: str = "F8"
 
-/// Takes the keys. The ones that do not work are named on the console.
-pub fn Keys.open(wanted: [KeyBind]) -> Keys needs { KeySys, DesktopSys, std.sys.Stdio } {
-    let k = Keys { binds: [] }
-    let dictates = false
-    for b in wanted { k.binds.push(b.clone()) }
+/// Takes the keys. The ones that do not work are named on the console. `data` is Thalvi's data folder.
+pub fn Keys.open(wanted: [KeyBind], data: str) -> Keys needs { KeySys, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let binds: Vec<KeyBind> = []
+    for b in wanted { binds.push(b.clone()) }
+    let detail = ""
+    let asks = !(portal_stand(mut detail) is .Free)
+    let k = Keys { binds: binds.clone(), asks, portal: std.sync.Mutex.new(PortalKeys.new(binds, data)) }
+    if asks { k.portal.with { mut p => p.ask(.Restore) } } else { k.take() }
+    k
+}
+
+priv fn Keys.take(mut k: Keys) needs { KeySys, std.sys.Stdio } {
     if !k.start() {
-        std.sys.Stdio.eprintln(Lack.Keys.reason() ?? "This desktop gives out no keys, so only the wake word starts a dictation.")
-        return k
+        std.sys.Stdio.eprintln("This desktop gives out no keys, so only the wake word starts a dictation.")
+        return
     }
+    let dictates = false
     for i in 0..k.binds.len() {
         let why = KeySys.key_refused(i.to_u32())
         let name = k.binds[i].name
@@ -179,7 +234,7 @@ pub fn Keys.open(wanted: [KeyBind]) -> Keys needs { KeySys, DesktopSys, std.sys.
         if why == 2 { std.sys.Stdio.eprintln("Hyprland can bind only F1 to F12 without a modifier, not $name.") }
         if why == 0 && k.binds[i].action == .Dictate { dictates = true }
     }
-    if dictates { return k }
+    if dictates { return }
     let spare: Option<KeyBind> = try { .Some(KeyBind.of(.Dictate, .Hold, SPARE)?) } catch { _ => .None }
     if spare.take() is .Some(f8) {
         KeySys.key_stop()
@@ -187,7 +242,6 @@ pub fn Keys.open(wanted: [KeyBind]) -> Keys needs { KeySys, DesktopSys, std.sys.
         let spared = k.start() && KeySys.key_refused((k.binds.len() - 1).to_u32()) == 0
         std.sys.Stdio.eprintln(if spared { "$SPARE dictates instead." } else { "$SPARE is taken too, so only the wake word starts a dictation." })
     }
-    k
 }
 
 priv fn Keys.start(k: Keys) -> bool needs { KeySys } {
@@ -195,9 +249,44 @@ priv fn Keys.start(k: Keys) -> bool needs { KeySys } {
     KeySys.key_start() == 0
 }
 
+/// Takes the keys of changed settings in place of these.
+pub fn Keys.change(mut k: Keys, wanted: [KeyBind]) needs { KeySys, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    k.binds = []
+    for b in wanted { k.binds.push(b.clone()) }
+    if k.asks {
+        let binds = k.binds.clone()
+        k.portal.with { mut p => p.binds = binds.clone(); p.ask(.Changed) }
+        return
+    }
+    KeySys.key_stop()
+    k.take()
+}
+
 pub fn Keys.close(move k: Keys) needs { KeySys } {
     KeySys.key_stop()
-    let Keys { binds: _ } = move k
+    let Keys { portal, .. } = move k
+    let _ = std.sync.Mutex.into_inner(move portal)
+}
+
+/// Has the desktop ask the user for the keys, where it does.
+pub fn Keys.set_up(k: Keys) needs { KeySys, std.sys.Fs, std.sys.Clock } { if k.asks { k.portal.with { mut p => p.ask(.SetUp) } } }
+
+/// Follows a desktop that asks the user for the keys. Called while nobody dictates.
+pub fn Keys.attend(k: Keys) needs { KeySys, Recording, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if k.asks && (k.portal.with { mut p => p.attend() }) { std.sys.Stdio.eprintln(k.hint()) }
+}
+
+/// How that stands, for the settings window.
+pub fn Keys.live(k: Keys) -> LiveKeys { k.portal.with { mut p => p.stand.clone() } }
+
+/// What the user has to hear about the keys, once.
+pub fn Keys.trouble(k: Keys) -> Option<str> { k.portal.with { mut p => p.trouble.take() } }
+
+/// Whether no key dictates, because the user gave none.
+pub fn Keys.keyless(k: Keys) -> bool {
+    if !k.asks { return false }
+    let rows = k.live().rows
+    !k.binds.any({ b => b.action == .Dictate && rows.any({ r => r.id == b.id() && !r.key.is_empty() }) })
 }
 
 /// A key that went down or came up.
@@ -210,6 +299,9 @@ pub struct KeyEvent {
     pub at: u64
     /// Whether `at` is when it happened, and not when the app asked.
     pub exact: bool
+    /// The desktop did not report that the key came up, and it was found out later: by its next press, which follows then, or by its
+    /// silence.
+    pub unseen: bool = false
 }
 
 /// How long after `start`, when an earlier event happened. The system's clock for keys is coarse, so of two close ones the later
@@ -250,6 +342,12 @@ pub fn Keys.next(k: Keys) -> Option<KeyEvent> needs { KeySys, TraySys, Control, 
         return .Some(KeyEvent { row: k.binds.len(), down: true, action: .Cancel, mode: .Stop, at: std.sys.Clock.now(), exact: true })
     }
     if k.pressed_elsewhere() is .Some(event) { return .Some(event) }
+    if k.asks {
+        let moved = k.portal.with { mut p => p.next() }
+        let .Some(m) = moved else { return .None }
+        if m.row >= k.binds.len() { return .None }
+        return .Some(KeyEvent { row: m.row, down: m.down, action: k.binds[m.row].action, mode: k.binds[m.row].mode, at: m.at, exact: true, unseen: m.lost })
+    }
     let event = KeySys.key_next()
     if event == 0 { return .None }
     let row = event.abs().to_u64() - 1
@@ -267,11 +365,17 @@ pub fn Keys.list(k: Keys, on: bool) -> bool needs { KeySys } { KeySys.key_list(i
 
 /// How to dictate, for the console.
 pub fn Keys.hint(k: Keys) -> str needs { KeySys } {
+    if k.asks {
+        let rows = k.live().rows
+        for b in k.binds { for r in rows { if r.id == b.id() && b.action == .Dictate && !r.key.is_empty() && b.mode != .Stop { return b.how(r.key) } } }
+        return "Say the wake word and speak."
+    }
     for i in 0..k.binds.len() {
         let b = k.binds[i]
         if b.action != .Dictate || KeySys.key_refused(i.to_u32()) != 0 { continue }
-        if b.mode == .Hold { return "Hold ${b.name} and speak, or tap it and speak." }
-        if b.mode != .Stop { return "Press ${b.name} and speak." }
+        if b.mode != .Stop { return b.how(b.name) }
     }
     "Say the wake word and speak."
 }
+
+priv fn KeyBind.how(b: KeyBind, key: str) -> str { if b.mode == .Hold { "Hold $key and speak, or tap it and speak." } else { "Press $key and speak." } }

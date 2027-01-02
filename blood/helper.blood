@@ -96,7 +96,7 @@ priv fn hear_lines(lines: std.sync.Channel<str>) needs { std.sys.Stdio } {
 }
 
 priv fn wish_named(name: str) -> Option<Wish> {
-    match name { "pause" => .Some(.Pause), "listen" => .Some(.Listen), "forget" => .Some(.Forget), "wake" => .Some(.Wake), _ => .None }
+    match name { "pause" => .Some(.Pause), "listen" => .Some(.Listen), "forget" => .Some(.Forget), "wake" => .Some(.Wake), "keys" => .Some(.SetUpKeys), _ => .None }
 }
 
 /// The window is gone when nothing can be written, and then the input closes too.

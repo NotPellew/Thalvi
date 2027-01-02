@@ -381,3 +381,19 @@ void thalvi_key_stop(void) {
     }
     ZeroMemory(&keys, sizeof keys);
 }
+
+// Windows gives a key without asking the user.
+
+void thalvi_key_ask(const char *, size_t) {}
+
+int32_t thalvi_key_grant(char *, size_t, uint64_t *) {
+    return 0;
+}
+
+uint64_t thalvi_key_notes(char *, size_t) {
+    return 0;
+}
+
+uint64_t thalvi_key_clock(void) {
+    return 0;
+}

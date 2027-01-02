@@ -586,3 +586,19 @@ void hyprland_key_stop(void) {
     memset(&keys, 0, sizeof keys);
     keys.socket = keys.events = keys.guard = -1;
 }
+
+// Hyprland gives a key without asking the user.
+
+void hyprland_key_ask(const char *, size_t) {}
+
+int32_t hyprland_key_grant(char *, size_t, uint64_t *) {
+    return 0;
+}
+
+uint64_t hyprland_key_notes(char *, size_t) {
+    return 0;
+}
+
+uint64_t hyprland_key_clock(void) {
+    return 0;
+}

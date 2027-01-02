@@ -62,7 +62,6 @@ pub service DesktopSys {
 pub enum Lack {
     /// All of it: Thalvi does not run there.
     Support
-    Keys
     /// The name of the app in front.
     AppNames
     /// The keys of the last paste or Enter.
@@ -72,7 +71,7 @@ pub enum Lack {
 /// Why this desktop lacks that, or `.None` when it does not.
 pub fn Lack.reason(l: Lack) -> Option<str> needs { DesktopSys } {
     let out: Vec<u8> = Vec.filled(512, 0u8)
-    let length = DesktopSys.app_lacks(match l { .Support => 0, .Keys => 1, .AppNames => 2, .Paste => 3 }, mut out)
+    let length = DesktopSys.app_lacks(match l { .Support => 0, .AppNames => 2, .Paste => 3 }, mut out)
     if length == 0 { .None } else { .Some(std.text.from_utf8_lossy(out[0..length])) }
 }
 
@@ -421,7 +420,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     if settings.recognizer.local() is .Some(l) { speech.warm(l) }
     let channel = UpdateChannel.from_settings(read.text)?
     updates.follow(channel)
-    let keys = Keys.open(settings.keys)
+    let keys = Keys.open(settings.keys, file.data)
     defer Keys.close(move keys)
     let overlay = Overlay.new()
     overlay.follow_system()
@@ -513,6 +512,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                     .Wake => if detector is .None { detector = load_wake(settings.wake, file.data, wanted) }
                     // The server ends; the next text that needs it starts another.
                     .FreeChat => { chat.follow(.None); chat.follow(settings.writer) }
+                    .SetUpKeys => keys.set_up()
                 }
             }
             live.show(LiveStatus {
@@ -523,6 +523,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 names: live_names(learning.suggestions)
                 limit: learning.limit.clone() ?? ""
                 unloaded: freed && settings.recognizer.local() is .Some(_)
+                keys: keys.live()
             })
         }
         if pause != paused {
@@ -589,6 +590,13 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
         }
         LiveSys.live_level(loudness(packet[0..got]))
         overlay.expire()
+        keys.attend()
+        // Not in place of what a dictation came to, and not behind the lock.
+        if !overlay.is_shown() && !is_locked() && keys.trouble() is .Some(why) {
+            overlay.show(.Failed(why.clone()), Transcript {})
+            Control.blame(why, "")
+            std.sys.Stdio.eprintln(why)
+        }
         give_back(mut pasted)
         learned(settings, learning.tick(), mut last)
         if since_ms(checked) >= SETTINGS_MS {
@@ -622,10 +630,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                     warned = locked && !asking
                     known = read.keys.clone()
                     if next.wake != settings.wake { detector = load_wake(next.wake, file.data, wanted) }
-                    if next.keys != settings.keys {
-                        Keys.close(move keys)
-                        keys = Keys.open(next.keys)
-                    }
+                    if next.keys != settings.keys { keys.change(next.keys) }
                     if next.microphone != settings.microphone && uses_mic && fed == 0 {
                         Source.close(move source)
                         source = Source.closed()
@@ -1214,7 +1219,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
     let ready: Option<Prepared> = .None
     let ready_at = pressed
     // Nobody can be told to press a key where there are none.
-    let keyless = Lack.Keys.reason() is .Some(_)
+    let keyless = keys.keyless()
     if hands_free { overlay.show(if keyless { .Listening } else { .HandsFree }, transcript) }
     while true {
         if screen.over() {
@@ -1222,12 +1227,13 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
             rest_of(answered, mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, screen, keys)?
             fail ScreenLocked {}
         }
-        let (released, tapped, ends) = (false, false, false)
+        let (released, tapped, ends, unseen) = (false, false, false, false)
         let let_go_at = pressed
         while keys.next() is .Some(event) {
             if event.action == .Cancel { return dropped(settings, start, endings.corrected(transcript.text()), transcript, mut capture, mut overlay)? }
             if !event.down && holds && event.row == row {
                 released = true
+                unseen = event.unseen
                 let_go_at = event.at
                 // Without its time, a key that came up while the server was connecting could have been down for all of that.
                 tapped = if first_look && !event.exact && !again { opened < UNSEEN_TAP_MS } else { event.since(down_at) < TAP_MS * 1_000_000 }
@@ -1238,6 +1244,11 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
                 again = true
                 down_at = event.at
                 overlay.show(.Listening, transcript)
+                continue
+            }
+            // Nobody knew that it was up, so what is said now still belongs to this dictation.
+            if event.down && !hands_free && released && unseen && event.row == row {
+                released = false
                 continue
             }
             if event.down && hands_free && event.action != .PasteLast && event.mode.ends() {

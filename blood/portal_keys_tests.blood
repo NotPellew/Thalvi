@@ -1,0 +1,237 @@
+namespace thalvi
+
+/// What the portal of a test has to say, and what it was asked.
+priv struct PortalScript {
+    events: Vec<(i32, u64)> = []
+    stand: i32 = 1
+    text: str = ""
+    notes: str = ""
+    clock: u64 = 0
+    asked: Vec<str> = []
+}
+
+pub service FakePortal {
+    /// The keys stand so from now on.
+    fn answer(stand: i32, text: str);
+    /// Reports an event, for a key with the time on GNOME's clock.
+    fn report(event: i32, clock: u64);
+    fn note(notes: str);
+    /// What was asked for since the last call; "stop" for giving up the keys.
+    fn asked() -> Vec<str>;
+}
+
+layer FakePortal.Script: KeySys, FakePortal {
+    let state: std.sync.Shared<std.sync.Mutex<PortalScript>> = std.sync.Shared.new_mutex(PortalScript {})
+    fn key_add(modifiers: u32, scan: u32, hold: u32) { }
+    fn key_start() -> i32 { 1 }
+    fn key_refused(row: u32) -> i32 { 2 }
+    fn key_next() -> i32 {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            if s.events.is_empty() { return 0 }
+            let (event, clock) = s.events[0]
+            s.events = s.events.view_of()[1..s.events.len()].to_vec()
+            s.clock = clock
+            event
+        }
+    }
+    fn key_list(on: i32) -> i32 { 1 }
+    fn key_age() -> i32 { 0 }
+    fn key_entered(window: u64) -> i32 { -1 }
+    fn key_stop() { std.sync.Shared.with_mutex(state) { mut s => s.stand = 1; s.asked.push("stop") } }
+    fn key_ask(rows: [u8]) { std.sync.Shared.with_mutex(state) { mut s => s.stand = 2; s.events = []; s.asked.push(std.text.from_utf8_lossy(rows)) } }
+    fn key_grant(mut out: [u8], mut length: u64) -> i32 {
+        std.sync.Shared.with_mutex(state) { mut s =>
+            length = s.text.len()
+            for i in 0..s.text.len() { out[i] = s.text.byte(i) }
+            s.stand
+        }
+    }
+    fn key_notes(mut out: [u8]) -> u64 {
+        std.sync.Shared.with_mutex(state) { mut s => for i in 0..s.notes.len() { out[i] = s.notes.byte(i) }; s.notes.len() }
+    }
+    fn key_clock() -> u64 { std.sync.Shared.with_mutex(state) { mut s => s.clock } }
+    fn answer(stand: i32, text: str) { std.sync.Shared.with_mutex(state) { mut s => s.stand = stand; s.text = text.clone(); s.events.push((1_001, 0)) } }
+    fn report(event: i32, clock: u64) { std.sync.Shared.with_mutex(state) { mut s => s.events.push((event, clock)) } }
+    fn note(notes: str) { std.sync.Shared.with_mutex(state) { mut s => s.notes = notes.clone(); s.events.push((1_002, 0)) } }
+    fn asked() -> Vec<str> { std.sync.Shared.with_mutex(state) { mut s => let out = s.asked.clone(); s.asked = []; out } }
+}
+
+priv const ROWS: str = r#"{"keys": [{"action": "dictate", "mode": "hold", "key": "F9"}, {"action": "write", "mode": "toggle", "key": "Ctrl+Win+F7"}, {"action": "paste_last", "mode": "start", "key": "F8"}]}"#
+priv const ASKS: str = "dictate-hold-F9\tDictate: Hold\tF9\nwrite-toggle-Ctrl+Win+F7\tWrite: Toggle\tCTRL+LOGO+F7\npaste_last-start-F8\tPaste last dictation: Start\tF8"
+priv const GRANTS: str = "dictate-hold-F9\tPress F9\nwrite-toggle-Ctrl+Win+F7\tPress <Control><Super>F7\npaste_last-start-F8\tPress F8\n"
+
+/// Takes in what the portal reported, and returns what the keys did.
+priv fn Keys.look(k: Keys) -> Vec<str> needs { KeySys, TraySys, Control, Recording, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let out: Vec<str> = []
+    while k.next() is .Some(e) { out.push("${e.action.name()} ${if e.down { "down" } else { "up" }}") }
+    k.attend()
+    out
+}
+
+test "the user is asked once, a start asks only for what was granted, and changed rows ask again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, TraySys, Control.Live, Recording.Off, FakePortal.Script } {
+        let rows = keys_from_settings(ROWS, false)?
+        let keys = Keys.open(rows, "/d")
+        defer Keys.close(move keys)
+        // Nobody asked for a dialog yet, neither by starting nor by changing a row.
+        keys.change(rows)
+        assert keys.live().stand == "not_set_up" && keys.keyless() && keys.trouble() is .None && FakePortal.asked() == ["stop", "stop"]
+        keys.set_up()
+        assert FakePortal.asked() == [ASKS] && keys.live().stand == "asking"
+        // The dialog stays open whatever this program does, so the change waits for the answer.
+        keys.change(rows[0..1])
+        assert FakePortal.asked() == []
+        FakePortal.answer(3, GRANTS)
+        let _ = keys.look()
+        assert FakePortal.asked() == ["dictate-hold-F9\tDictate: Hold\tF9"]
+        FakePortal.answer(3, "dictate-hold-F9\tPress F9\n")
+        let _ = keys.look()
+        assert keys.live() == LiveKeys { stand: "granted", rows: [LiveKey { id: "dictate-hold-F9", key: "F9" }] }
+        assert keys.hint() == "Hold F9 and speak, or tap it and speak." && !keys.keyless()
+        for (wanted, stand) in [(rows[0..1], "asking"), (rows[0..2], "not_set_up")] {
+            let next = Keys.open(wanted, "/d")
+            defer Keys.close(move next)
+            assert next.live().stand == stand
+        }
+    }
+}
+
+test "without keys the user hears why, in the settings after asking for them and on the overlay after a start" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, TraySys, Control.Live, Recording.Off, FakePortal.Script } {
+        std.sys.Fs.make_dir_all("/d")?
+        let rows = keys_from_settings("{}", false)?
+        // (what the portal says, the start of why, whether it is asked again by itself)
+        for (stand, why, again) in [(4i32, "GNOME gave Thalvi no keys, because its dialog was closed", false), (5, "This desktop's portal cannot give", false), (6, "The desktop's portal did not answer", true),
+            (7, "GNOME gives keys only to apps in its app menu", false), (8, "The desktop's portal stopped", true), (9, "GNOME stopped reporting", false), (10, "GNOME gave Thalvi no keys: no such thing", false)] {
+            for starts in [false, true] {
+                std.sys.Fs.write("/d/blood-gnome-keys", std.bytes.of_str(if starts { "dictate-hold-F9\naudio-hold-F10" } else { "" }))?
+                let keys = Keys.open(rows, "/d")
+                defer Keys.close(move keys)
+                if !starts { keys.set_up() }
+                FakePortal.answer(stand, if stand == 10 { "no such thing" } else { "" })
+                let _ = keys.look()
+                assert keys.live().stand == "failed" && keys.live().why.starts_with(why)
+                let told = keys.trouble() ?? ""
+                assert told.starts_with(why) == starts && told.contains("The wake word still works.") == starts
+                let _ = FakePortal.asked()
+                std.sys.Clock.TestControl.advance(std.time.seconds(2))
+                let _ = keys.look()
+                assert FakePortal.asked().len() == (if again && starts { 1u64 } else { 0 })
+                let next = Keys.open(rows, "/d")
+                defer Keys.close(move next)
+                assert next.live().stand == (if starts && stand != 4 { "asking" } else { "not_set_up" })
+            }
+        }
+    }
+}
+
+test "a dialog that nobody answers is told after ten minutes, and its answer counts all the same" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, TraySys, Control.Live, Recording.Off, FakePortal.Script } {
+        let keys = Keys.open(keys_from_settings(ROWS, false)?, "/d")
+        defer Keys.close(move keys)
+        keys.set_up()
+        std.sys.Clock.TestControl.advance(std.time.seconds(599))
+        let _ = keys.look()
+        assert keys.live().stand == "asking"
+        std.sys.Clock.TestControl.advance(std.time.seconds(2))
+        let _ = keys.look()
+        assert keys.live().stand == "failed" && keys.live().why.contains("not answered") && keys.trouble() is .None
+        FakePortal.answer(3, GRANTS)
+        let _ = keys.look()
+        assert keys.live().stand == "granted"
+    }
+}
+
+test "a portal that ends during a hold ends the hold, and gives the keys back once it runs again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, TraySys, Control.Live, Recording.Off, FakePortal.Script } {
+        let keys = Keys.open(keys_from_settings(ROWS, false)?, "/d")
+        defer Keys.close(move keys)
+        keys.set_up()
+        FakePortal.answer(3, GRANTS)
+        let _ = keys.look()
+        let _ = FakePortal.asked()
+        for (event, clock) in [(1i32, 100u64), (1, 600), (1, 630)] { FakePortal.report(event, clock) }
+        assert keys.look() == ["dictate down"]
+        FakePortal.answer(8, "")
+        assert keys.look() == ["dictate up"]
+        assert (keys.trouble() ?? "").starts_with("The desktop's portal stopped, and Thalvi's keys with it. It is asked again")
+        // Right after it ended it may not be ready, which then waits longer and is told once.
+        for seconds in [1i64, 2, 4] {
+            std.sys.Clock.TestControl.advance(std.time.seconds(seconds))
+            let _ = keys.look()
+            assert FakePortal.asked() == [ASKS]
+            FakePortal.answer(6, "")
+            let _ = keys.look()
+            assert keys.trouble() is .Some(_) == (seconds == 1)
+        }
+        std.sys.Clock.TestControl.advance(std.time.seconds(8))
+        let _ = keys.look()
+        FakePortal.answer(3, GRANTS)
+        for (event, clock) in [(-3i32, 0u64), (3, 9_000), (-3, 9_050)] { FakePortal.report(event, clock) }
+        assert keys.look() == ["paste_last down", "paste_last up"]
+        // A notice that had to wait until it was over is not given any more.
+        FakePortal.note("others 0")
+        let _ = keys.look()
+        FakePortal.answer(8, "")
+        let _ = keys.look()
+        std.sys.Clock.TestControl.advance(std.time.seconds(8))
+        let _ = keys.look()
+        FakePortal.answer(3, GRANTS)
+        let _ = keys.look()
+        assert keys.trouble() is .None
+    }
+}
+
+test "a key that the user changed in GNOME or that something else has is shown, and a dead one is told" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, TraySys, Control.Live, Recording.Off, FakePortal.Script } {
+        let keys = Keys.open(keys_from_settings("{}", false)?, "/d")
+        defer Keys.close(move keys)
+        keys.set_up()
+        FakePortal.answer(3, "dictate-hold-F9\tF9 drücken\naudio-hold-F10\t\n")
+        let _ = keys.look()
+        assert keys.live().rows[1].key.is_empty()
+        let blood = "app thalvi-blood [('dictate-hold-F9', {'shortcuts': <['KEY']>})]\n"
+        // (GNOME's settings, the key, what the row says, what the user is told)
+        for (notes, key, note, told) in [
+            ("others 0\n${blood.replace("KEY", "<Alt>F2")}org.gnome.desktop.wm.keybindings panel-run-dialog ['<Alt>F2']", "Alt+F2", "GNOME's own settings have this key", "GNOME's own settings have Alt+F2"),
+            ("others 0\n${blood.replace("KEY", "F9")}app thalvi [('dictate-hold-F9', {'shortcuts': <['F9']>})]", "F9", "Thalvi has this key in GNOME too", ""),
+            ("others 1\n${blood.replace("KEY", "F9")}app thalvi [('dictate-hold-F9', {'shortcuts': <['F9']>})]", "F9", "Thalvi has this key in GNOME too", "Thalvi has F9 in GNOME too"),
+        ] {
+            FakePortal.note(notes)
+            let _ = keys.look()
+            let row = keys.live().rows[0]
+            assert row.key == key && row.note.starts_with(note)
+            let heard = keys.trouble() ?? ""
+            assert heard.starts_with(told) && heard.is_empty() == told.is_empty()
+        }
+        // The other program is gone. Only who asks now gets its key.
+        let _ = FakePortal.asked()
+        FakePortal.report(1_003, 0)
+        let _ = keys.look()
+        std.sys.Clock.TestControl.advance(std.time.seconds(2))
+        let _ = keys.look()
+        assert FakePortal.asked().len() == 1
+        // It is this program's now, whatever the settings say.
+        FakePortal.answer(3, "dictate-hold-F9\tF9 drücken\n")
+        FakePortal.report(1, 100)
+        FakePortal.report(-1, 200)
+        FakePortal.report(1_002, 0)
+        let _ = keys.look()
+        assert keys.live().rows[0].note.is_empty() && keys.trouble() is .None
+        // That says nothing about another key that the user gives the row in GNOME.
+        FakePortal.answer(3, "dictate-hold-F9\tAlt+F2 drücken\n")
+        FakePortal.note("others 0\n${blood.replace("KEY", "<Alt>F2")}org.gnome.desktop.wm.keybindings panel-run-dialog ['<Alt>F2']")
+        let _ = keys.look()
+        assert !keys.live().rows[0].note.is_empty() && keys.trouble() is .Some(_)
+        // Taken away in GNOME's settings.
+        FakePortal.answer(3, "")
+        let _ = keys.look()
+        assert keys.keyless() && keys.live().rows[0].key.is_empty()
+    }
+}
+
+test "a suggested key is written as the portal reads it" {
+    for (name, written) in [("F9", "F9"), ("Alt+KeyZ", "ALT+z"), ("Ctrl+Shift+Digit1", "CTRL+SHIFT+1"), ("Win+Space", "LOGO+space"), ("AltRight", "")] {
+        std.test.assert_eq(name, keys_from_settings("{\"keys\": [{\"action\": \"dictate\", \"mode\": \"hold\", \"key\": \"$name\"}]}", false)?[0].trigger(), written)
+    }
+}

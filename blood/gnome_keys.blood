@@ -1,0 +1,213 @@
+/// The user's keys on GNOME, which hands them out itself after asking the user once (`linux/keys_gnome.c`). It says when a key goes
+/// down, says so again while the key repeats, and mostly when it comes up. This works out from that how long a key is held, and
+/// from GNOME's settings whether something else has the same key, which GNOME tells nobody.
+namespace thalvi
+
+/// How far from its time a repeat may come and still count as one.
+priv const REPEAT_JITTER_MS: u64 = 150
+/// How long a repeat is overdue before a key with a modifier counts as let go: GNOME does not report the release when the modifiers
+/// have changed since the press, or when its overview opened.
+priv const MODIFIED_QUIET_MS: u64 = 1_000
+/// The same for a key without one. Longer, because any other key that is pressed meanwhile stops the repeats too, and then this ends a
+/// hold whose key is still down.
+priv const PLAIN_QUIET_MS: u64 = 3_000
+
+priv const KEYBOARD_SETTING: str = "org.gnome.desktop.peripherals.keyboard "
+
+/// How GNOME repeats a key that is down, at first as its defaults are.
+@derive(Copy, Eq, Show)
+pub struct KeyRepeat {
+    /// From the press to the first repeat.
+    delay_ms: u64 = 500
+    /// Between repeats.
+    interval_ms: u64 = 30
+}
+
+/// What GNOME's settings say, in lines such as `org.gnome.desktop.peripherals.keyboard delay uint32 500`. Of several the first counts.
+/// `.None` when the user switched key repeat off.
+pub fn KeyRepeat.parse(notes: str) -> Option<KeyRepeat> {
+    if keyboard_value(notes, "repeat") == "false" { return .None }
+    let usual = KeyRepeat {}
+    .Some(KeyRepeat {
+        delay_ms: std.num.parse_u64(keyboard_value(notes, "delay")) ?? usual.delay_ms
+        interval_ms: std.num.parse_u64(keyboard_value(notes, "repeat-interval")) ?? usual.interval_ms
+    })
+}
+
+priv fn keyboard_value(notes: str, name: str) -> str {
+    for line in notes.lines() {
+        if !line.starts_with("$KEYBOARD_SETTING$name ") { continue }
+        let words = std.text.split_whitespace(line)
+        return words[words.len() - 1].clone()
+    }
+    ""
+}
+
+/// A key that went down or came up, as far as anybody can tell.
+@derive(Copy, Eq, Show)
+pub struct KeyMove {
+    row: u64
+    down: bool
+    /// On the clock.
+    at: u64
+    /// GNOME never said that the key came up. A key that had not even repeated was only tapped, so it came up at its press then.
+    lost: bool = false
+}
+
+/// A key that GNOME reported down and not up.
+@derive(Copy)
+priv struct DownKey {
+    row: u64
+    pressed: u64
+    /// When it was last reported down, on GNOME's clock in milliseconds and on ours.
+    clock: u64
+    last: u64
+    repeated: bool = false
+    /// The same for a report that came too late for a repeat. Either GNOME was held up, or the key was let go unseen and pressed
+    /// again: what follows, or that nothing does, tells.
+    late: Option<(u64, u64)> = .None
+}
+
+/// The keys that are down.
+pub struct DownKeys { priv keys: Vec<DownKey> = [] }
+
+pub fn DownKeys.is_empty(h: DownKeys) -> bool { h.keys.is_empty() }
+
+priv fn DownKeys.place(h: DownKeys, row: u64) -> Option<u64> { h.keys.find_index({ k => k.row == row }) }
+
+priv fn DownKey.lost(k: DownKey, now: u64) -> KeyMove { KeyMove { row: k.row, down: false, at: if k.repeated { now } else { k.pressed }, lost: true } }
+
+/// Forgets the press before a late report and counts that as a new one.
+priv fn DownKeys.press_again(mut h: DownKeys, i: u64, clock: u64, at: u64, mut out: Vec<KeyMove>) {
+    let row = h.keys[i].row
+    out.push(h.keys[i].lost(at))
+    h.keys[i] = DownKey { row, pressed: at, clock, last: at }
+    out.push(KeyMove { row, down: true, at })
+}
+
+/// Takes in that GNOME reported `row` down or up, `clock` on its clock and `at` on ours. GNOME's own time counts for the repeats, as the
+/// report may have been on its way for a while.
+pub fn DownKeys.hear(mut h: DownKeys, row: u64, down: bool, clock: u64, at: u64, repeat: Option<KeyRepeat>) -> Vec<KeyMove> {
+    let out: Vec<KeyMove> = []
+    let .Some(i) = h.place(row) else {
+        if down { h.keys.push(DownKey { row, pressed: at, clock, last: at }); out.push(KeyMove { row, down, at }) }
+        return out
+    }
+    let k = h.keys[i]
+    if k.late is .Some((since, seen)) {
+        let gap = clock - std.num.min(since, clock)
+        // A key that was down all the time repeats again at once, and a new press only after the delay.
+        let goes_on = if repeat is .Some(r) { if down { gap * 2 < r.delay_ms + r.interval_ms } else { gap <= 2 * r.interval_ms } } else { false }
+        if goes_on { h.keys[i] = DownKey { clock: since, last: seen, repeated: true, late: .None, ..k } } else { h.press_again(i, since, seen, mut out) }
+        k = h.keys[i]
+    }
+    if !down {
+        h.keys.retain({ other => other.row != row })
+        out.push(KeyMove { row, down, at })
+        return out
+    }
+    let gap = clock - std.num.min(k.clock, clock)
+    let .Some(r) = repeat else { h.press_again(i, clock, at, mut out); return out }
+    let first = !k.repeated && gap + REPEAT_JITTER_MS >= r.delay_ms && gap <= r.delay_ms + REPEAT_JITTER_MS
+    if first || gap <= r.interval_ms + REPEAT_JITTER_MS { h.keys[i] = DownKey { clock, last: at, repeated: true, ..k } }
+        else if k.repeated || gap > r.delay_ms { h.keys[i] = DownKey { last: at, late: .Some((clock, at)), ..k } }
+        else { h.press_again(i, clock, at, mut out) }
+    out
+}
+
+/// What the time that went by tells: a late report that nothing followed was a new press, and a key whose repeats stay away was let go.
+/// Without repeats nothing tells that. `modified` has the rows whose key has a modifier.
+pub fn DownKeys.pass(mut h: DownKeys, now: u64, repeat: Option<KeyRepeat>, modified: [bool]) -> Vec<KeyMove> {
+    let out: Vec<KeyMove> = []
+    let .Some(r) = repeat else { return out }
+    let i: u64 = 0
+    while i < h.keys.len() {
+        let k = h.keys[i]
+        if k.late is .Some((since, seen)) {
+            if (now - std.num.min(seen, now)) / 1_000_000 < r.delay_ms + REPEAT_JITTER_MS { i += 1; continue }
+            h.press_again(i, since, seen, mut out)
+            k = h.keys[i]
+        }
+        let quiet = if k.row < modified.len() && modified[k.row] { MODIFIED_QUIET_MS } else { PLAIN_QUIET_MS }
+        if (now - std.num.min(k.last, now)) / 1_000_000 < (if k.repeated { r.interval_ms } else { r.delay_ms }) + quiet { i += 1; continue }
+        h.keys.retain({ other => other.row != k.row })
+        out.push(k.lost(now))
+    }
+    out
+}
+
+/// Lets go of every key, because GNOME will report no more.
+pub fn DownKeys.let_go(mut h: DownKeys, now: u64) -> Vec<KeyMove> {
+    let out: Vec<KeyMove> = []
+    for k in h.keys { out.push(KeyMove { row: k.row, down: false, at: now, lost: true }) }
+    h.keys = []
+    out
+}
+
+/// A key as GNOME writes it, such as `<Control><Alt>d`, for people: "Ctrl+Alt+D". Two of them are the same key when they read the same.
+pub fn accel_label(accel: str) -> str {
+    let (ctrl, shift, alt, super) = (false, false, false, false)
+    let rest = accel.clone()
+    while rest.starts_with("<") {
+        let end = rest.find(">") ?? break
+        match std.text.lower(rest[1..end]) {
+            "control" | "ctrl" | "primary" => ctrl = true
+            "shift" => shift = true
+            "alt" | "mod1" => alt = true
+            _ => super = true
+        }
+        rest = rest[end + 1..rest.len()].clone()
+    }
+    let key = if rest.len() == 1 { std.text.upper(rest) } else if rest == "space" { "Space" } else { rest }
+    if key.is_empty() { return "" }
+    "${if ctrl { "Ctrl+" } else { "" }}${if shift { "Shift+" } else { "" }}${if alt { "Alt+" } else { "" }}${if super { "Super+" } else { "" }}$key"
+}
+
+/// The same from the words with which GNOME tells what to press, such as "Press <Control><Alt>d", in the user's language.
+pub fn trigger_label(words: str) -> str {
+    let from = words.find("<") ?? (if words.starts_with("Press ") { 6 } else { 0 })
+    let parts = std.text.split_whitespace(words[from..words.len()])
+    if parts.is_empty() { "" } else { accel_label(parts[0]) }
+}
+
+/// A key that GNOME's settings give to something.
+@derive(Eq, Show)
+pub struct GivenKey {
+    /// The app, as its menu entry is called; empty for GNOME itself and for the shortcuts that the user made in its settings.
+    app: str
+    /// The app's name for what the key does.
+    id: str
+    /// For people.
+    key: str
+}
+
+/// Reads the lines `app NAME VALUE`, with a value such as `[('id', {'shortcuts': <['<Alt>d']>, 'description': <'Dictate'>})]`, and those of
+/// GNOME's own keys, which end with a value such as `['<Alt>F2']`.
+pub fn given_keys(notes: str) -> Vec<GivenKey> {
+    let out: Vec<GivenKey> = []
+    for line in notes.lines() {
+        let app = if line.starts_with("app ") { line[4..line.find_from(" ", 4) ?? line.len()].clone() } else { "" }
+        if app.is_empty() && !(line.starts_with("custom ") || line.starts_with("org.gnome.") && !line.starts_with(KEYBOARD_SETTING)) { continue }
+        let (id, keys, at) = ("", app.is_empty(), 0u64)
+        while at < line.len() {
+            let quote = line.byte(at)
+            if quote == 93 && !app.is_empty() { keys = false }
+            if quote != 39 && quote != 34 { at += 1; continue }
+            let end = at + 1
+            while end < line.len() && line.byte(end) != quote { end += if line.byte(end) == 92 { 2 } else { 1 } }
+            if end >= line.len() { break }
+            let text = line[at + 1..end].clone()
+            if !app.is_empty() && at > 0 && line.byte(at - 1) == 40 { id = text }
+                else if !app.is_empty() && text == "shortcuts" && end + 1 < line.len() && line.byte(end + 1) == 58 { keys = true }
+                else if keys && !accel_label(text).is_empty() { out.push(GivenKey { app: app.clone(), id: id.clone(), key: accel_label(text) }) }
+            at = end + 1
+        }
+    }
+    out
+}
+
+/// How many other programs had a session of the desktop's portal when the notes were made: one of them may hold a key.
+pub fn others_running(notes: str) -> u64 {
+    for line in notes.lines() { if line.starts_with("others ") { return std.num.parse_u64(line[7..line.len()]) ?? 0 } }
+    0
+}

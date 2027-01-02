@@ -139,7 +139,7 @@ priv fn disturb(answers: std.sync.Atomic<bool>) -> Vec<str> needs { Control, std
 }
 
 test "while the last words are awaited, a cancel drops them and a refused press starts nothing" {
-    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, KeySys, OverlaySys, TraySys, SystemCues, CueSys.Live, TinyEars.Test(true), AppSys, LiveSys, TapeSys, ScreenSys, StartSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, SystemKeys, KeySys.Live, OverlaySys, TraySys, SystemCues, CueSys.Live, TinyEars.Test(true), AppSys, LiveSys, TapeSys, ScreenSys, StartSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("blood-loop")?
         defer std.r#test.TempDir.close(move dir)?
         let file = SettingsFile { path: std.path.join(dir.path(), "desktop.json"), data: dir.path(), clips: std.path.join(dir.path(), "clips") }
@@ -190,7 +190,7 @@ priv fn dictated_to(live: bool, submit: str, port: u16, move source: Source, dat
     let entry = "{\"kind\": \"${if live { "realtime" } else { "open_ai" }}\", \"active\": true, \"address\": \"${if live { "ws" } else { "http" }}://127.0.0.1:$port/v1\", \"model\": \"m\"}"
     let settings = Settings.parse("{\"stt\": {\"entries\": [$entry]}, \"cues\": {\"wake\": false, \"cancelled\": false, \"accepted\": false, \"error\": false}, \"ending_pause\": {\"submit\": $submit}}", data)?
     let file = SettingsFile { path: std.path.join(data, "desktop.json"), data: data.clone(), clips: data.clone() }
-    let keys = Keys.open([])
+    let keys = Keys.open([], data)
     defer Keys.close(move keys)
     let packet: Vec<f32> = Vec.filled(MAX_PACKET, 0.0f32)
     let (learning, last, overlay, transcript) = (Learning {}, "", Overlay.new(), Transcript {})
