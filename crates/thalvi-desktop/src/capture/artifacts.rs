@@ -28,15 +28,15 @@ pub(super) fn artifacts_to_end(chars: &[char], min: usize, max: usize) -> bool {
             .any(|len| artifacts_to_end(&rest[len..], min.saturating_sub(1), max - 1))
 }
 
-/// Every length of an artifact that `rest` starts with: `[noise]`, `(breathing)`, `<|nospeech|>`,
-/// and the filler sounds uh, um, hm, mh, ah and erm.
+/// The lengths, as far as they can matter to what follows, of the artifacts that `rest` starts
+/// with: `[noise]`, `(breathing)`, `<|nospeech|>`, and the filler sounds uh, um, hm, mh, ah and erm.
 fn artifact_lengths(rest: &[char]) -> Vec<usize> {
     let mut lengths = Vec::new();
     delimited(rest, "[", "]", ['[', ']'], &mut lengths);
     delimited(rest, "(", ")", ['(', ')'], &mut lengths);
     delimited(rest, "<|", "|>", ['<', '>'], &mut lengths);
     for filler in ["uh", "um", "hm", "mh", "ah", "erm"] {
-        filler_runs(rest, filler, 0, &mut lengths);
+        filler_runs(rest, filler, &mut lengths);
     }
     lengths
 }
@@ -62,16 +62,25 @@ fn delimited(rest: &[char], open: &str, close: &str, banned: [char; 2], out: &mu
 }
 
 /// Lengths of `rest`'s prefixes made of one or more repeats of each letter of `letters` in turn.
-fn filler_runs(rest: &[char], letters: &str, used: usize, out: &mut Vec<usize>) {
-    let Some(letter) = letters.chars().next() else {
-        out.push(used);
-        return;
-    };
-    let run = rest[used..]
-        .iter()
-        .take_while(|c| c.eq_ignore_ascii_case(&letter))
-        .count();
-    for take in 1..=run {
-        filler_runs(rest, &letters[1..], used + take, out);
+///
+/// The last letter's run counts once and whole, not at every length between: what a shorter cut
+/// leaves starts with the same letter, and a filler takes any number of it. Trying them all would
+/// take time with the square of the run.
+fn filler_runs(rest: &[char], letters: &str, out: &mut Vec<usize>) {
+    let mut used = 0;
+    let mut run = 0;
+    for letter in letters.chars() {
+        run = rest[used..]
+            .iter()
+            .take_while(|c| c.eq_ignore_ascii_case(&letter))
+            .count();
+        if run == 0 {
+            return;
+        }
+        used += run;
+    }
+    out.push(used);
+    if run > 1 {
+        out.push(used - run + 1);
     }
 }

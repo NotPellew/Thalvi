@@ -1559,6 +1559,25 @@ mod tests {
     }
 
     #[test]
+    fn a_drawn_out_filler_sound_is_no_word_and_an_endless_one_is_judged_at_once() {
+        let run = "h".repeat(1_000_000);
+        // Judging these took time with the square of the run, so this size never came back.
+        for filler in [
+            format!("u{run}"),
+            format!("u{run}m."),
+            format!("{run}m u{run}"),
+        ] {
+            assert!(!has_words(&filler), "{} letters", filler.len());
+        }
+        let endless = format!("u{run} x");
+        assert!(has_words(&endless));
+        assert_eq!(
+            session().on_final(&endless, Instant::now(), false),
+            Err(CaptureFullError)
+        );
+    }
+
+    #[test]
     fn an_artifact_final_does_not_revive_a_cancelled_ending_or_whole_text_task() {
         let base = Instant::now();
         let mut session = session();
