@@ -78,8 +78,11 @@ pub fn Cues.play(c: Cues, cue: Cue) needs { CueSys, Recording, std.sys.Clock } {
 priv const ECHO_MS: i64 = 320
 /// The same where its remains are only heard by a recognizer, which the first words after it are worth more to.
 priv const REST_MS: i64 = 60
-/// The longest a sound may take to start. A stuck output must not keep the microphone off.
+/// The longest a sound may take to start before nothing waits for it. A stuck output must not keep the microphone off.
 priv const LATEST_MS: i64 = 1_000
+
+/// What `cue_left` says of a sound that has not begun.
+priv const NOT_BEGUN: i32 = 2_147_483_647
 
 /// A sound that was just asked for, and how much of the microphone's audio was read since.
 @derive(Copy)
@@ -89,16 +92,21 @@ pub struct Mute {
     /// The samples from before it that were not read yet.
     before: u64
     priv read: u64 = 0
+    /// How many milliseconds after it was asked for it was first seen to play.
+    priv began: Option<u64> = .None
 }
 
 /// Which of the next `got` samples the sound may be in, and up to where it surely still plays. `left` is what `cue_left` says at
-/// `now`. `.None` once it is over.
+/// `now`. `.None` once it is over; one that is late to start is still skipped then.
 pub fn Mute.next(mut m: Mute, got: u64, rate: u32, now: u64, left: i32) -> Option<(u64, u64, u64)> {
     let from = m.read
     m.read += got
     // What was read before it begins cannot hold it.
-    if left == 2_147_483_647 { return if (now - m.asked) / 1_000_000 < LATEST_MS.to_u64() { .Some((0, 0, 0)) } else { .None } }
-    let ends = std.num.min((now - m.asked).to_i64() / 1_000_000 + left.to_i64(), m.cue.ms().to_i64() + LATEST_MS)
+    if left == NOT_BEGUN { return .Some((0, 0, 0)) }
+    let passed = (now - m.asked) / 1_000_000
+    let began = m.began ?? passed
+    m.began = .Some(began)
+    let ends = std.num.min(passed.to_i64() + left.to_i64(), m.cue.ms().to_i64() + std.num.max(began.to_i64(), LATEST_MS))
     let places: [u64; 3] = [0; 3]
     let bounds = [ends - m.cue.ms().to_i64(), ends + REST_MS, ends + ECHO_MS]
     for i in 0..3u64 {
@@ -109,6 +117,9 @@ pub fn Mute.next(mut m: Mute, got: u64, rate: u32, now: u64, left: i32) -> Optio
     }
     .Some((places[0], places[1], places[2]))
 }
+
+/// Whether to wait for it. After `LATEST_MS` nothing does until it begins.
+pub fn Mute.holds(m: Mute, now: u64) -> bool { m.began is .Some(_) || (now - m.asked) / 1_000_000 < LATEST_MS.to_u64() }
 
 /// Each note's frequency in Hz and length in seconds.
 priv fn Cue.notes(c: Cue) -> Vec<(f64, f64)> {

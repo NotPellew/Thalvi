@@ -91,16 +91,27 @@ pub fn Clip.follow_call(mut c: Clip) { c.called = CALL_TAIL }
 /// Keeps 16 kHz samples for the server.
 pub fn Clip.keep(mut c: Clip, pcm: [i16]) { for s in pcm { c.pcm.push(s) } }
 
+/// Judges the next `count` samples, whole parts of the voice detector, as one stretch.
+priv fn Clip.judge(mut c: Clip, count: u64) {
+    let speech = false
+    for i in 0..count / VOICE_PART { if c.voice.hears(c.ears[i * VOICE_PART..(i + 1) * VOICE_PART]) { speech = true } }
+    c.ears = c.ears.view_of()[count..c.ears.len()].to_vec()
+    c.judged += count
+    if c.called > 0 { c.called -= std.num.min(count, c.called); speech = false }
+    if speech { c.voiced += 1; c.silent = 0 } else { c.silent += count }
+}
+
+/// Looks for a voice at the end of the dictation too, where less than a stretch is left.
+pub fn Clip.listen_to_rest(mut c: Clip) {
+    let whole = c.ears.len() / VOICE_PART * VOICE_PART
+    if whole > 0 { c.judge(whole) }
+}
+
 /// Looks for a voice in samples that were kept.
 pub fn Clip.listen(mut c: Clip, pcm: [i16]) {
     for s in pcm { c.ears.push(s) }
     while c.ears.len() >= CLIP_STRETCH {
-        let speech = false
-        for i in 0..CLIP_STRETCH / VOICE_PART { if c.voice.hears(c.ears[i * VOICE_PART..(i + 1) * VOICE_PART]) { speech = true } }
-        c.ears = c.ears.view_of()[CLIP_STRETCH..c.ears.len()].to_vec()
-        c.judged += CLIP_STRETCH
-        if c.called > 0 { c.called -= std.num.min(CLIP_STRETCH, c.called); speech = false }
-        if speech { c.voiced += 1; c.silent = 0 } else { c.silent += CLIP_STRETCH }
+        c.judge(CLIP_STRETCH)
         if c.voiced == 0 && c.judged > CLIP_LEAD {
             c.pcm = c.pcm.view_of()[CLIP_STRETCH..c.pcm.len()].to_vec()
             c.judged -= CLIP_STRETCH

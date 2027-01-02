@@ -1255,7 +1255,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
             if ends {
                 let at = std.sys.Clock.now()
                 // Otherwise the rest holds a sound of Thalvi's.
-                if !deaf && mute is .None { catch_up(mut session, mut framer, mut quiet, mut capture, source.rest(mut packet, let_go_at)?)? }
+                if !deaf && !holds_up(mute) { catch_up(mut session, mut framer, mut quiet, mut capture, source.rest(mut packet, let_go_at)?)? }
                 if answered is .Some(_) && !session.clip.goes_on() { due = settings.due(transcript.text()); break }
                 ended = at
                 complete = finish(mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, screen, keys, ended)?
@@ -1305,7 +1305,7 @@ priv fn take(settings: Settings, file: SettingsFile, speech: LocalSpeech, chat: 
             // Words said after "submit" take it back, and a slow model has them late.
             let late = !action.is_empty() && session.owes(quiet.ms(), wait)
             // Somebody may be talking over the sound of the countdown, or have talked while a server wrote.
-            let unheard = !action.is_empty() && (!announced || mute is .Some(_) || source.waiting() > 0 || quiet.listened_ms() < ANNOUNCE_MS)
+            let unheard = !action.is_empty() && (!announced || holds_up(mute) || source.waiting() > 0 || quiet.listened_ms() < ANNOUNCE_MS)
             if !(due is .Nothing) && still >= wait && !late && !unheard {
                 // The words stood through the quiet, so there is nothing left to wait for.
                 ended = std.sys.Clock.now()
@@ -1706,6 +1706,9 @@ priv fn stop_forgotten(why: str, endings: Endings, capture: Capture, transcript:
     std.sys.Stdio.write_out("$note\n")?
 }
 
+/// Whether a sound of Thalvi's that is still to end holds up what comes next.
+priv fn holds_up(mute: Option<Mute>) -> bool needs { std.sys.Clock } { if mute is .Some(m) { m.holds(std.sys.Clock.now()) } else { false } }
+
 /// Takes in what was said before the end and not read yet: connecting can take longer than the whole dictation.
 priv fn catch_up(mut session: Hearing, mut framer: Framer, mut quiet: Quiet, mut capture: Capture, samples: [f32]) needs { Network } fails { SpeechError } {
     let pcm: Vec<i16> = []
@@ -1737,6 +1740,7 @@ priv fn upload_words(mut session: Hearing, mut framer: Framer, mut source: Sourc
     let pcm: Vec<i16> = []
     framer.flush() { frame => for s in frame { pcm.push(s) } }
     session.send(pcm)?
+    session.clip.listen_to_rest()
     let .Some(server) = session.uploads else { return true }
     if !session.clip.spoke() {
         metric(.RecognitionSkipped, "silence", .None, [])

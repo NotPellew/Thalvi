@@ -144,6 +144,18 @@ priv fn stretch(loud: bool) -> Vec<i16> {
     out
 }
 
+test "a short word that the dictation ends with counts to its end" {
+    // Parts of 20 ms after two stretches of 80 ms.
+    for (parts, sent) in [(0u64, false), (1, true), (2, true)] {
+        let c = Clip { voice: Voice.eager() }
+        for _ in 0..2u64 { c.listen(stretch(true)) }
+        c.listen(stretch(true).view_of()[0..parts * 320 + 100])
+        assert !c.spoke()
+        c.listen_to_rest()
+        assert c.spoke() == sent
+    }
+}
+
 test "the end of the wake word is no dictation yet" {
     let c = Clip { voice: Voice.eager() }
     c.follow_call()

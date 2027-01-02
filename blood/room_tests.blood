@@ -10,6 +10,8 @@ pub struct Scene {
     /// How loud and how late the sounds are in it.
     level: f32 = 0.3
     delay_ms: u64 = 60
+    /// How long the output takes to begin with one.
+    idle_ms: u64 = 0
     /// What the room itself sounds like, over and over.
     hum: Vec<f32> = [0.0]
 }
@@ -22,7 +24,8 @@ priv struct Echoes {
     sounds: Vec<(u64, Vec<f32>)> = []
     /// Up to where somebody talks over the first one.
     talks: u64 = 0
-    /// When the last one is over.
+    /// When the last one begins and is over.
+    begins: u64 = 0
     ends: u64 = 0
     /// From the last sound to Enter.
     waited_ms: u64 = 0
@@ -73,15 +76,16 @@ pub layer Room.Of(scene: Scene): MicSys, CueSys, DesktopSys, Room needs { std.sy
                 s.sounds.push((from, scene.later.clone()))
                 s.talks = from + scene.later.len()
             }
-            s.sounds.push((((now - s.begun) / 1_000_000 + scene.delay_ms) * 16, move heard))
-            s.ends = now + samples.len() * 1_000_000_000 / rate.to_u64()
+            s.sounds.push((((now - s.begun) / 1_000_000 + scene.idle_ms + scene.delay_ms) * 16, move heard))
+            s.begins = now + scene.idle_ms * 1_000_000
+            s.ends = s.begins + samples.len() * 1_000_000_000 / rate.to_u64()
             s.done.push("sound")
         }
         0
     }
     fn cue_left() -> i32 {
         let now = std.sys.Clock.now()
-        std.sync.Shared.with_mutex(state) { mut s => if s.ends == 0 { -2_147_483_648i32 } else { ((s.ends.to_i64() - now.to_i64()) / 1_000_000).to_i32() } }
+        std.sync.Shared.with_mutex(state) { mut s => if s.ends == 0 { -2_147_483_648i32 } else if now < s.begins { 2_147_483_647 } else { ((s.ends.to_i64() - now.to_i64()) / 1_000_000).to_i32() } }
     }
     fn window_front() -> u64 { 1 }
     fn window_paste(window: u64, text: [u8]) -> i32 {
@@ -227,6 +231,16 @@ test "neither its own sound nor a noisy room holds a countdown up with a live se
             let (done, asked) = in_a_room(true, "2.5", "Hello Anna. Submit.")
             std.test.assert_eq("at ${scene.level} after ${scene.delay_ms} ms", done, "sound, paste Hello Anna., enter")
             assert asked.len() == 1 && Room.waited_ms() < 4_500
+        }
+    }
+}
+
+test "a sound that begins late, as from speakers that were asleep, is no voice either" {
+    for live in [false, true] {
+        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, KeySys, OverlaySys, TraySys, AppSys, LiveSys, ScreenSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), std.tasks.PoolTasks, Room.Of(Scene { said: speech_of([(true, 14)]), idle_ms: 1_400, hum: hum_of(false, -55.0, 7_919) }) } {
+            let (done, asked) = in_a_room(live, "2.5", "Hello Anna. Submit.")
+            std.test.assert_eq("live $live", done, "sound, paste Hello Anna., enter")
+            assert asked.len() == 1
         }
     }
 }
