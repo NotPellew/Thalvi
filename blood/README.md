@@ -32,22 +32,25 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - **TinyASR on this computer:** Telegram's model for English and German (`tiny.blood`), the default where the settings choose no
   recognizer. `thalvi speech install` downloads it, 72 MB; it needs no ONNX Runtime. It hears one language at a time, and the
   settings have no language for a model on this computer, so each dictation starts in the language of the one before, and is
-  heard again from its start when TinyASR's language model says that it is the other. That takes 1 s of speech, or 3 s when the odds are
-  unclear; until then no text is final. A single word with doubtful odds stays in the language before. The word list goes to
-  its full pass over each sentence, which takes the 32 rarest words at most. Without AVX (older than 2011) it says so.
-  The library is built from a pinned commit (`tinyasr/`) and lies beside `thalvi`. On an i7-10510U, in three runs with a
-  synthetic voice, for 15.1 s of English:
+  heard again from its start when TinyASR's language model says that it is the other. That takes 1 s of speech. It can change again,
+  and no text is final, until there are 3 s of speech, or 5 s when the odds are unclear; pauses do not count. A single word with
+  doubtful odds stays in the language before. The time it takes to hear the start again does not count as being behind. The final
+  text comes from a full pass over each sentence, which favours the word list: of more than 32 words, those it finds rarest.
+  Such a pass takes a second or two on a fully busy laptop, where 3 of 20 dictations of 15 to 19 s ended with "can't keep up".
+  Without AVX (older than 2011) it says so. The library is built from a pinned commit (`tinyasr/`) and lies beside `thalvi`.
+  On an i7-10510U, in three runs or more with a synthetic voice, for 15.1 s of English:
 
   | | TinyASR | Nemotron Streaming |
   | --- | --- | --- |
-  | First text | 0.69 s | 0.76 s |
-  | From the end to the last words | 0.11–0.13 s | 1.0–2.0 s |
-  | Processor time, with loading | 4.5 s | 56–61 s |
+  | First text | 0.38–0.41 s | 0.76 s |
+  | From the end to the last words | 0.09–0.11 s | 1.0–2.0 s |
+  | Processor time, with loading | 8 s | 56–61 s |
   | Most memory | 140 MB | 754 MB |
 
-- **Where TinyASR is chosen:** in `blood.json`, never in `desktop.json` (`choices.blood`). The released Thalvi ignores everything
-  under `stt`, the speech servers too, when one model there is unknown to it, and its next save drops them. So it sees the model
-  it had before, and runs that. Another model chosen there later counts in Blood too. An entry without a model is for Nemotron in both.
+- **Where TinyASR is chosen:** once Blood uses TinyASR, as its default or by choice, it stays until another model is chosen in
+  Blood. A model chosen in the released Thalvi then counts only for that one; a speech server chosen there counts in both. Blood keeps
+  this in `blood.json` (`choices.blood`), because the released Thalvi ignores everything under `stt`, the speech servers too, when one
+  model there is unknown to it, and its next save drops them. An entry without a model is otherwise for Nemotron in both.
 - **`thalvi speech FILE.wav`** prints what the speech model in the settings hears in a recording, played at its own speed
   (`overheard.blood`), and when each part came. It needs no keys, microphone or clipboard.
 - **Other speech models on this computer:** Nemotron Streaming, Nemotron Unified (on the processor) and Parakeet TDT v3, with Thalvi's

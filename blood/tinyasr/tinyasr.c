@@ -111,8 +111,9 @@ int32_t thalvi_tiny_begin(uint64_t handle, int32_t german, const char *words, si
     if (length) memcpy(text, words, length);
     lib.tinyasr_session_free(t->session);
     t->said = nullptr;
-    // The last words are searched as thoroughly with `low_cpu`; it only looks at unfinished sentences less often.
-    t->session = lib.tinyasr_session_new(t->packs[german ? GERMAN : ENGLISH], german ? "de" : "en", thalvi_seconds, 0, 1, why, room);
+    // Beam 0 is the default, 4. With `low_cpu`, a sentence that goes straight on into the next would be final from a greedy
+    // search, which does not know the favoured words.
+    t->session = lib.tinyasr_session_new(t->packs[german ? GERMAN : ENGLISH], german ? "de" : "en", thalvi_seconds, 0, 0, why, room);
     lib.tinyasr_session_set_context(t->session, nullptr, text, nullptr, 0);
     free(text);
     return !t->session;
@@ -139,16 +140,20 @@ void thalvi_tiny_said(uint64_t handle, char *out, size_t room) {
     if (room) memcpy(out, ((Tiny *)handle)->said, room);
 }
 
-// How likely the speech in the samples is German and not English, and how many of them are speech.
-float thalvi_tiny_german(uint64_t handle, const float *samples, size_t count, uint64_t *speech) {
+// Copies what is speech in the samples, with 0.2 s around each stretch of it, to `out`, which has room for all, and returns
+// how many there are.
+uint64_t thalvi_tiny_speech(uint64_t handle, const float *samples, size_t count, float *out, size_t room) {
+    int64_t heard = room < count ? 0 : lib.tinylid_speech(((Tiny *)handle)->languages, samples, count, out);
+    return heard > 0 ? (uint64_t)heard : 0;
+}
+
+// How likely this speech is German and not English.
+float thalvi_tiny_german(uint64_t handle, const float *speech, size_t count) {
     Tiny *t = (Tiny *)handle;
     float likely[2] = {0.5f, 0.5f};
-    float *spoken = malloc(count * sizeof *spoken), *all = malloc(lib.tinylid_num_languages(t->languages) * sizeof *all);
-    int64_t heard = spoken && all ? lib.tinylid_speech(t->languages, samples, count, spoken) : 0;
-    *speech = heard > 0 ? (uint64_t)heard : 0;
-    if (heard > 0 && !lib.tinylid_predict(t->languages, spoken, (size_t)heard, 16000, 0, all))
+    float *all = malloc(lib.tinylid_num_languages(t->languages) * sizeof *all);
+    if (all && count && !lib.tinylid_predict(t->languages, speech, count, 16000, 0, all))
         for (int i = 0; i < 2; ++i) likely[i] = all[t->places[i]] + 1e-9f;
-    free(spoken);
     free(all);
     return likely[GERMAN] / (likely[GERMAN] + likely[ENGLISH]);
 }

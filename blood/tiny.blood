@@ -18,7 +18,8 @@ pub shareable extern service TinySys {
     fn tiny_hear(handle: u64, samples: [f32]) -> u64 = "thalvi_tiny_hear"
     fn tiny_end(handle: u64) -> u64 = "thalvi_tiny_end"
     fn tiny_said(handle: u64, mut out: [u8]) = "thalvi_tiny_said"
-    fn tiny_german(handle: u64, samples: [f32], mut speech: u64) -> f32 = "thalvi_tiny_german"
+    fn tiny_speech(handle: u64, samples: [f32], mut out: [f32]) -> u64 = "thalvi_tiny_speech"
+    fn tiny_german(handle: u64, speech: [f32]) -> f32 = "thalvi_tiny_german"
 }
 
 /// What TinyASR is asked, apart from loading it.
@@ -31,12 +32,11 @@ pub shareable service TinyEars {
     fn hear(handle: u64, samples: [f32]) -> str
     /// Returns the last of it. The next audio needs `begin` first.
     fn end(handle: u64) -> str
-    fn tell(handle: u64, samples: [f32]) -> Tongues
+    /// The speech in the samples, without the silence and the noise.
+    fn speech(handle: u64, samples: [f32]) -> Vec<f32>
+    /// How likely speech is German and not English.
+    fn german(handle: u64, speech: [f32]) -> f32
 }
-
-/// How likely speech is German and not English, and how many of the samples were speech.
-@derive(Copy)
-pub struct Tongues { pub german: f32, pub speech: u64 }
 
 pub layer TinyEars.Live: TinyEars needs { TinySys } {
     fn fits() -> bool { TinySys.tiny_fits() != 0 }
@@ -46,11 +46,12 @@ pub layer TinyEars.Live: TinyEars needs { TinySys } {
     }
     fn hear(handle: u64, samples: [f32]) -> str { tiny_events(handle, TinySys.tiny_hear(handle, samples)) }
     fn end(handle: u64) -> str { tiny_events(handle, TinySys.tiny_end(handle)) }
-    fn tell(handle: u64, samples: [f32]) -> Tongues {
-        let speech: u64 = 0
-        let german = TinySys.tiny_german(handle, samples, mut speech)
-        Tongues { german, speech }
+    fn speech(handle: u64, samples: [f32]) -> Vec<f32> {
+        let out: Vec<f32> = Vec.filled(samples.len(), 0.0f32)
+        let count = TinySys.tiny_speech(handle, samples, mut out)
+        out.view_of()[0..count].to_vec()
     }
+    fn german(handle: u64, speech: [f32]) -> f32 { TinySys.tiny_german(handle, speech) }
 }
 
 priv fn tiny_events(handle: u64, length: u64) -> str needs { TinySys } {
@@ -99,16 +100,18 @@ pub fn TinyModel.favour(mut t: TinyModel, phrases: [str]) { t.words = std.text.j
 
 /// Samples from one look at the language to the next.
 priv const LOOK: u64 = 12_800
-/// Speech that is enough to tell the language when the odds are clear, and when they are not. A lone "Nein" passes for English.
+/// Speech with which clear odds change the language, and with which they settle it. A lone "Nein" passes for English.
 priv const LITTLE_SPEECH: u64 = 16_000
 priv const ENOUGH_SPEECH: u64 = 48_000
+/// Speech with which any odds settle it.
+priv const MOST_SPEECH: u64 = 80_000
 priv const CLEAR_ODDS: f32 = 0.95
-/// The odds at which less speech than that still tells another language than the dictation before had.
+/// The odds at which, at the end, less speech than that still tells another language than the dictation before had.
 priv const SURE_ODDS: f32 = 0.98
-/// Audio after which the language is settled in any case: hearing more of it again would take too long.
-priv const LONGEST_LOOK: u64 = 96_000
-/// Audio kept from before the first speech.
-priv const LEAD: u64 = 16_000
+/// Audio that is kept before the silence in it goes, so that little has to be heard again, and how much of its end stays as
+/// it is, because a word may have just begun.
+priv const KEPT: u64 = 96_000
+priv const LATEST: u64 = 16_000
 
 @derive(std.Json)
 priv struct TinyWord { text: str, join: bool = false }
@@ -120,11 +123,11 @@ priv struct TinyEvent { type: str, words: Vec<TinyWord> = [], open: Vec<TinyWord
 pub struct TinyHearing {
     /// The language it is taken for, at first that of the dictation before.
     pub german: bool
-    /// Whether the language is certain. Until then no text is final.
+    /// Whether there was enough speech to be certain of it. Until then no text is final.
     priv settled: bool = false
     /// Whether TinyASR listens: not before the first audio nor after an end.
     priv listens: bool = false
-    /// The audio so far while the language is open, and how much of it came since the last look.
+    /// The audio so far while the language is open, without long silences, and how much came since the last look.
     priv audio: Vec<f32> = []
     priv fresh: u64 = 0
     /// The finished words that were not told as final yet, and the unfinished ones.
@@ -161,25 +164,32 @@ priv fn TinyHearing.begin(mut h: TinyHearing, model: TinyModel) needs { TinyEars
     h.open = ""
 }
 
-/// Looks which language it is, and hears everything again when it is not the one so far. At the end it has to decide.
-priv fn TinyHearing.look(mut h: TinyHearing, model: TinyModel, ends: bool) needs { TinyEars } fails { SpeechError } {
+/// Looks which language it is, and hears everything again when it is not the one so far: then it calls `again` with true
+/// before and with false after that.
+priv fn TinyHearing.look(mut h: TinyHearing, model: TinyModel, ends: bool, again: |bool|) needs { TinyEars } fails { SpeechError } {
     h.fresh = 0
-    let found = TinyEars.tell(model.handle, h.audio)
-    if found.speech == 0 {
-        if h.audio.len() > LEAD { h.audio = h.audio.view_of()[h.audio.len() - LEAD..h.audio.len()].to_vec() }
-        return
+    if h.audio.len() > KEPT {
+        let cut = h.audio.len() - LATEST
+        let kept = TinyEars.speech(model.handle, h.audio.view_of()[0..cut])
+        for s in h.audio.view_of()[cut..h.audio.len()] { kept.push(s) }
+        h.audio = move kept
     }
-    let german = found.german >= 0.5
-    let odds = if german { found.german } else { 1.0 - found.german }
-    let clear = odds >= CLEAR_ODDS && found.speech >= LITTLE_SPEECH
-    if !ends && !clear && found.speech < ENOUGH_SPEECH && h.audio.len() < LONGEST_LOOK { return }
-    h.settled = true
-    if german != h.german && (found.speech >= LITTLE_SPEECH || odds >= SURE_ODDS) {
+    let speech = TinyEars.speech(model.handle, h.audio)
+    if speech.is_empty() { return }
+    let odds = TinyEars.german(model.handle, speech)
+    let german = odds >= 0.5
+    if !german { odds = 1.0 - odds }
+    let clear = odds >= CLEAR_ODDS
+    h.settled = speech.len() >= MOST_SPEECH || (clear && speech.len() >= ENOUGH_SPEECH)
+    let changes = h.settled || (speech.len() >= LITTLE_SPEECH && (clear || ends)) || (ends && odds >= SURE_ODDS)
+    if german != h.german && changes {
         h.german = german
+        again(true)
         h.begin(model)?
         h.note(TinyEars.hear(model.handle, h.audio))?
+        again(false)
     }
-    h.audio.clear()
+    if h.settled { h.audio.clear() }
 }
 
 /// What became of the text since the last call.
@@ -197,27 +207,29 @@ priv fn TinyHearing.news(mut h: TinyHearing, ends: bool) -> Vec<SpeechEvent> {
     out
 }
 
-/// Hears more 16 kHz audio.
-pub fn TinyHearing.hear(mut h: TinyHearing, model: TinyModel, pcm: [i16]) -> Vec<SpeechEvent> needs { TinyEars } fails { SpeechError } {
+/// Hears more 16 kHz audio. `again` is told when earlier audio is heard again, as in `look`.
+pub fn TinyHearing.hear(mut h: TinyHearing, model: TinyModel, pcm: [i16], again: |bool|) -> Vec<SpeechEvent> needs { TinyEars } fails { SpeechError } {
     let samples = to_samples(pcm)
     if !h.listens { h.begin(model)? }
     h.note(TinyEars.hear(model.handle, samples))?
     if !h.settled {
         for s in samples { h.audio.push(s) }
         h.fresh += samples.len()
-        if h.fresh >= LOOK { h.look(model, false)? }
+        if h.fresh >= LOOK { h.look(model, false, again)? }
     }
     h.news(false)
 }
 
-/// Hears the last of the audio and returns the last final text. More may follow, which begins a new sentence.
-pub fn TinyHearing.finish(mut h: TinyHearing, model: TinyModel, pcm: [i16]) -> Vec<SpeechEvent> needs { TinyEars } fails { SpeechError } {
-    let out: Vec<SpeechEvent> = if pcm.is_empty() { [] } else { h.hear(model, pcm)? }
+/// Hears the last of the audio and returns the last final text. More may follow, which begins a new sentence and may still turn
+/// out to be in the other language.
+pub fn TinyHearing.finish(mut h: TinyHearing, model: TinyModel, pcm: [i16], again: |bool|) -> Vec<SpeechEvent> needs { TinyEars } fails { SpeechError } {
+    let out: Vec<SpeechEvent> = if pcm.is_empty() { [] } else { h.hear(model, pcm, again)? }
     if !h.listens { return out }
-    if !h.settled { h.look(model, true)? }
+    if !h.settled { h.look(model, true, again)? }
     h.open = ""
     h.note(TinyEars.end(model.handle))?
     h.listens = false
+    h.audio.clear()
     for event in h.news(true) { out.push(event.clone()) }
     out
 }

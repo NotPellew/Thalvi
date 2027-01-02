@@ -107,6 +107,34 @@ test "a session fails once the model is three seconds behind, not while it loads
     }
 }
 
+test "the time it takes to hear earlier audio again is no lag" {
+    provide { std.sys.Clock.Test } {
+        let speech = LocalSpeech.new()
+        defer LocalSpeech.release(move speech)
+        let settings = LocalSettings { model: .TinyAsr, phrases: [] }
+        let s = LocalSession.open(speech, settings)
+        defer LocalSession.close(move s)
+        let _ = speech.heard.try_send(Heard { id: 1, news: .Ready(0) })
+        s.send(Vec.filled(1_280, 1i16))?
+        let _ = speech.heard.try_send(Heard { id: 1, news: .HearsAgain(std.sys.Clock.now()) })
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        assert trouble(mut s) == ""
+        s.send(Vec.filled(1_280, 1i16))?
+        let _ = speech.heard.try_send(Heard { id: 1, news: .HeardAgain(std.sys.Clock.now()) })
+        // What came meanwhile has as much more time to be caught up with, but not for ever.
+        std.sys.Clock.Test.advance(std.time.millis(2_900))
+        assert trouble(mut s) == ""
+        std.sys.Clock.Test.advance(std.time.millis(200))
+        assert trouble(mut s).contains("keep up with TinyASR")
+        // Once it has caught up, the limit is the usual one.
+        let _ = speech.heard.try_send(Heard { id: 1, news: .Heard { frames: 2, events: [] } })
+        assert trouble(mut s) == ""
+        s.send(Vec.filled(1_280, 1i16))?
+        std.sys.Clock.Test.advance(std.time.millis(3_100))
+        assert trouble(mut s).contains("keep up with TinyASR")
+    }
+}
+
 test "words from before the quiet are owed until the model has heard past them" {
     // How far the model is behind the microphone, the pause before a "submit" counts, and when after the last word it does.
     let cases: Vec<(u64, u64, u64)> = [(0, 3_000, 3_000), (400, 3_000, 3_000), (1_600, 3_000, 3_600), (0, 800, 800), (400, 800, 1_200)]

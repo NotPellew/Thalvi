@@ -74,6 +74,9 @@ pub enum SessionEnd {
 pub enum News {
     /// The model is loaded and hears from now on, a time of the clock.
     Ready(u64)
+    /// Since this time earlier audio is being heard again, and it was until this time.
+    HearsAgain(u64)
+    HeardAgain(u64)
     /// So many frames were heard, with what became of the text.
     Heard { frames: u64, events: Vec<SpeechEvent> }
     /// The same for the end of the audio.
@@ -230,7 +233,10 @@ priv fn Desk.hold(mut d: Desk, places: ModelPlaces, settings: LocalSettings, fir
                 if recognition.take() is .Some(going) {
                     let begun = std.sys.Clock.now()
                     try {
-                        let events = model.hear(mut going, pcm, ends)?
+                        let events = model.hear(mut going, pcm, ends) { on =>
+                            let now = std.sys.Clock.now()
+                            d.tell(session, if on { .HearsAgain(now) } else { .HeardAgain(now) })
+                        }?
                         german = going.german()
                         tally.add(frames, begun, if events.is_empty() { .None } else { .Some(sent) })
                         d.tell(session, if ends { .Ended { frames, events } } else { .Heard { frames, events } })
@@ -300,6 +306,10 @@ pub linear struct LocalSession {
     priv sent: std.VecDeque<u64>
     /// When the model was ready.
     priv ready: Option<u64>
+    /// Since when earlier audio is being heard again, and how many nanoseconds that took without being caught up yet. It is
+    /// the same work on any computer, so it does not count as lag.
+    priv again: Option<u64> = .None
+    priv pardoned: u64 = 0
     /// Ends of the audio whose words are still to come.
     priv ends: u64
     /// The model's name for the user.
@@ -327,6 +337,7 @@ pub fn LocalSession.is_loading(s: LocalSession) -> bool { s.ready is .None }
 
 priv fn LocalSession.take(mut s: LocalSession, frames: u64, events: [SpeechEvent]) {
     for _ in 0..frames { let _ = s.sent.pop_front() }
+    if s.sent.is_empty() { s.pardoned = 0 }
     for e in events { s.events.push(e.clone()) }
 }
 
@@ -335,6 +346,8 @@ priv fn LocalSession.note(mut s: LocalSession, heard: Heard) {
     if heard.id != s.id { return }
     match heard.news {
         .Ready(at) => s.ready = .Some(at)
+        .HearsAgain(at) => s.again = .Some(at)
+        .HeardAgain(at) => if s.again.take() is .Some(since) { s.pardoned += at - since }
         .Heard { frames, events } => s.take(frames, events)
         .Ended { frames, events } => { s.ends -= 1; s.take(frames, events) }
         .Failed(why) => s.failure = .Some(why.clone())
@@ -349,12 +362,13 @@ priv fn LocalSession.catch_up(mut s: LocalSession) fails { SpeechError } {
 
 /// How many nanoseconds the model is behind, when that is too far to go on listening.
 priv fn LocalSession.lag(s: LocalSession) -> Option<u64> needs { std.sys.Clock } {
+    if s.again is .Some(_) { return .None }
     if s.ready is .Some(ready) && s.sent.front() is .Some(oldest) {
         // Audio from while the model loaded counts from when it was ready.
         let since: u64 = ready
         if oldest > since { since = oldest }
         let now = std.sys.Clock.now()
-        if now > since + KEEP_UP_MS * 1_000_000 { return .Some(now - since) }
+        if now > since + KEEP_UP_MS * 1_000_000 + s.pardoned { return .Some(now - since) }
     }
     .None
 }

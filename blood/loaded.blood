@@ -60,9 +60,9 @@ pub fn LoadedModel.begin(m: LoadedModel, german: bool) -> Dictation {
     }
 }
 
-/// Hears whole frames of 80 ms, the last ones when `ends`, and returns what became of the text. After a failure the dictation
-/// cannot go on.
-pub fn LoadedModel.hear(m: LoadedModel, mut d: Dictation, pcm: [i16], ends: bool) -> Vec<SpeechEvent> needs { OnnxSys, TinyEars } fails { SpeechError } {
+/// Hears whole frames of 80 ms, the last ones when `ends`, and returns what became of the text. `again` is told
+/// true before earlier audio is heard again, and false after it. After a failure the dictation cannot go on.
+pub fn LoadedModel.hear(m: LoadedModel, mut d: Dictation, pcm: [i16], ends: bool, again: |bool|) -> Vec<SpeechEvent> needs { OnnxSys, TinyEars } fails { SpeechError } {
     let events: Vec<SpeechEvent> = []
     match m {
         .Nemo(model) => if d.nemo.take() is .Some(going) {
@@ -70,7 +70,7 @@ pub fn LoadedModel.hear(m: LoadedModel, mut d: Dictation, pcm: [i16], ends: bool
             d.nemo = .Some(move going)
         }
         .Tiny(model) => if d.tiny.take() is .Some(going) {
-            events = if ends { going.finish(model, pcm)? } else { going.hear(model, pcm)? }
+            events = if ends { going.finish(model, pcm, again)? } else { going.hear(model, pcm, again)? }
             d.tiny = .Some(move going)
         }
     }
