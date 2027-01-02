@@ -18,8 +18,8 @@ priv const HELPERS: str = "https://github.com/NotPellew/Thalvi/releases/download
 priv fn helper_runtime(b: WhisperBackend, data: str) -> Runtime {
     let windows = std.os.target() is .Windows
     let (size, sha256): (u64, str) = match b {
-        .Cpu => if windows { (1_206_427, "3262a202f4c9121c5d082a06b11728a549d732f160d4201d70604d736c3f09af") } else { (1_587_461, "8358f72eaa89c0205e04f813fad481591bcb64523dfa80aced63a4c3b73c4ff8") }
-        .Vulkan => if windows { (15_178_222, "6f151908b3ffdcf06b714d3b963e11fa4a452a23eabdb34a61e96239798582a5") } else { (15_440_990, "2ce41f685b4dbb6d46b7c60d0c4332829af3dbc518ab92ef7b4ed214a6d086cf") }
+        .Cpu => if windows { (1_204_872, "2785e97c5168e4d213abef5997d31c7ebf709acabcbe664bf1fc1d39fe071266") } else { (1_388_123, "d5823743b7b6323695fdbfe67a933e5a3bbb25f631af118009cf1b4fd4af6bd8") }
+        .Vulkan => if windows { (15_175_694, "336ce2b9bc414217f7e69f01e01b0eb9eb9ffab5a0b50cdf9d0a51e88c8ae853") } else { (15_646_982, "fa4b1017b8e15cb54abf6ada93e3cf1a41d4dad08b060ffcb9dd87a94d47d2c6") }
     }
     let name = "whisper-helper-${if windows { "windows" } else { "linux" }}-x64-${b.key()}.tar.gz"
     Runtime {
@@ -34,8 +34,8 @@ priv fn helper_runtime(b: WhisperBackend, data: str) -> Runtime {
 priv fn program_hash(b: WhisperBackend) -> str {
     let windows = std.os.target() is .Windows
     match b {
-        .Cpu => if windows { "" } else { "" }
-        .Vulkan => if windows { "" } else { "" }
+        .Cpu => if windows { "7afa04f44f90ffbbb747c0b8f1706a5ff24acd9caa647afe54644767d436614a" } else { "85ac2fb107512358aae0e1f1c7cd99edbb516c928a4f9ed8620a20c9db0f5272" }
+        .Vulkan => if windows { "4c53ab3c53359390b7a7e311d4e5ab57cce2e711d094ea62a0fffd696103147f" } else { "b94b10bb0fc1a287f4c08dd5e170e6b375f67fa8d1c05bef9afca4001e29b95a" }
     }
 }
 

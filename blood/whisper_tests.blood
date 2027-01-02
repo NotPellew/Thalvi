@@ -193,8 +193,7 @@ test "a dictation is read while it lasts and as a whole, and nothing waits for a
                     s.preview(second.view_of()[0..15_999])
                     assert FakeWhisper.now().asked.len() == 1
                     s.preview(second)
-                    std.test.assert_eq("preview", until(mut s, mut t) { s => s.language is .Some(_) }, "")
-                    let _ = s.hear(mut t, 0)?
+                    std.test.assert_eq("preview", until(mut s, mut t) { s => s.language is .Some(_) && !s.reading }, "")
                     assert t.text() == "Guten Morgen" && t.is_open() && s.language == .Some("de")
                     // A reading that finds nothing leaves the words as they are.
                     s.preview(Vec.filled(32_000, 9i16))
