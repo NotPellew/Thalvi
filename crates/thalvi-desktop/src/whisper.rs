@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle as Thread;
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::{Notify, OnceCell, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -27,7 +27,7 @@ use crate::recognizer::{
     FINAL_MARGIN, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession,
     TranscriptionFailure,
 };
-use crate::secondary::Language;
+use crate::secondary::{Language, answer};
 use crate::sync::locked;
 use crate::whole_clip;
 
@@ -490,24 +490,16 @@ async fn infer(
         if !status.is_success() {
             return Err(Failure::Status(status.as_u16()));
         }
-        response
-            .json::<Value>()
-            .await
-            .map_err(|_| Failure::BadReply)
+        answer::read(response).await.ok_or(Failure::BadReply)
     };
-    let answer = tokio::time::timeout(timeout, answer)
+    let body = tokio::time::timeout(timeout, answer)
         .await
         .map_err(|_| Failure::Timeout)??;
-    let text = answer
-        .get("text")
-        .and_then(Value::as_str)
-        .ok_or(Failure::BadReply)?;
-    let language = answer
-        .get("language")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|language| !language.is_empty() && !language.eq_ignore_ascii_case("auto"))
-        .map(str::to_owned);
+    let answer = answer::parse(&body).ok_or(Failure::BadReply)?;
+    let text = answer::string(answer.text).ok_or(Failure::BadReply)?;
+    let language = answer::string(answer.language)
+        .map(|language| language.trim().to_owned())
+        .filter(|language| !language.is_empty() && !language.eq_ignore_ascii_case("auto"));
     Ok(Transcript {
         text: text.split_whitespace().collect::<Vec<_>>().join(" "),
         language,

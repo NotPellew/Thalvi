@@ -1,0 +1,4 @@
+data: {"choices":[{"delta":{"content":"Hi"}}]}
+
+data: {"choices":[{"delta":{},"finish_reason":"length"}]}
+

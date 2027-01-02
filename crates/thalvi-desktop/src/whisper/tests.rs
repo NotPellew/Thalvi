@@ -303,6 +303,8 @@ enum Reply {
     WithLanguage(&'static str, &'static str),
     Status(u16),
     Garbage,
+    /// A readable answer, but of more than the 4 MiB that are read.
+    Oversized,
     /// The connection breaks before any answer.
     Dropped,
     /// Answers once the test says so, unless its helper was killed: a dead process answers nothing.
@@ -368,6 +370,11 @@ async fn inference(State(server): State<Arc<Server>>, body: Bytes) -> axum::resp
         | Reply::HeldWithLanguage(text, _) => ok(json!({"text": text})),
         Reply::Status(code) => (StatusCode::from_u16(code).unwrap(), String::new()).into_response(),
         Reply::Garbage => (StatusCode::OK, "not json".to_owned()).into_response(),
+        Reply::Oversized => {
+            let mut body = r#"{"text": "hello"}"#.to_owned();
+            body.push_str(&" ".repeat(4 << 20));
+            (StatusCode::OK, body).into_response()
+        }
         Reply::Dropped => axum::body::Body::from_stream(futures_util::stream::once(async {
             Err::<Bytes, _>(std::io::Error::other("connection reset"))
         }))
@@ -890,6 +897,7 @@ async fn a_failed_vulkan_warm_up_explains_why_the_helper_cannot_start() {
     for (reply, reason) in [
         (Reply::Status(503), "it answered HTTP 503"),
         (Reply::Garbage, "its answer was unreadable"),
+        (Reply::Oversized, "its answer was unreadable"),
     ] {
         let scratch = Scratch::with_files("warm-up-failed");
         let fake = Fake::new([Plan {

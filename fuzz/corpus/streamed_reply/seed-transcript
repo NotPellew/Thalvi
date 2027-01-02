@@ -1,0 +1,6 @@
+data: {"type":"transcript.text.delta","delta":"Hel"}
+
+data: {"type":"transcript.text.delta","delta":"lo"}
+
+data: {"type":"transcript.text.done","text":"Hello, world.","language":"german","lengthStop":true}
+
