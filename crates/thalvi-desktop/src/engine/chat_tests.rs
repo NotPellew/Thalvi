@@ -2,9 +2,9 @@
 
 use super::*;
 use crate::capture::CaptureRequest;
-use crate::chat::{Build, Chat, Files, Launch, Line, Process, Spawn, fakes::FakeLaunch};
+use crate::chat::{Build, Chat, Launch, Line, Process, Spawn, fakes::FakeLaunch};
 use crate::engine::fakes::{FakeCuePlayer, FakeWake};
-use crate::models::{Asset, ModelKind, ModelStore};
+use crate::models::ModelStore;
 use crate::recognizer::FakeRecognizer;
 use crate::writing::{self, WritingError};
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::get, routing::post};
@@ -47,20 +47,7 @@ async fn endpoint() -> (u16, Requests, tokio::task::JoinHandle<()>) {
 /// An installed model on this computer, in its own folder, whose server `launch` starts.
 fn installed(test: &str, launch: Box<dyn Launch>) -> (PathBuf, Chat) {
     let dir = std::env::temp_dir().join(format!("thalvi-engine-{test}-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("runtime")).unwrap();
-    std::fs::write(dir.join("runtime/llama-server"), "fake").unwrap();
-    std::fs::write(dir.join("model.gguf"), "gguf").unwrap();
-    let files = Files {
-        runtime: Build::Cpu.files().runtime,
-        folder: "runtime",
-        model: Asset {
-            kind: ModelKind::ChatModel,
-            file_name: "model.gguf",
-            url: "http://127.0.0.1:9/unused",
-            size: 4,
-            sha256: "unused",
-        },
-    };
+    let files = crate::chat::fakes::install(&dir).unwrap();
     let chat = Chat::new(ModelStore::in_dir(dir.clone()), Build::Cpu, files, launch);
     (dir, chat)
 }

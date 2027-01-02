@@ -2315,42 +2315,24 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
     struct Scripted<F> {
-        windows: Option<Arc<Mutex<Vec<usize>>>>,
-        decode: Arc<Mutex<F>>,
-    }
-
-    impl<F> Clone for Scripted<F> {
-        fn clone(&self) -> Self {
-            Self {
-                windows: self.windows.clone(),
-                decode: Arc::clone(&self.decode),
-            }
-        }
+        windows: Arc<Mutex<Vec<usize>>>,
+        decode: F,
     }
 
     impl<F> Scripted<F>
     where
-        F: FnMut(&mut Decoding, std::ops::Range<usize>) -> Vec<Vec<usize>> + Send + 'static,
+        F: FnMut(&mut Decoding, std::ops::Range<usize>) -> Vec<Vec<usize>> + Clone + Send + 'static,
     {
-        fn new(decode: F) -> Self {
-            Self {
-                windows: None,
-                decode: Arc::new(Mutex::new(decode)),
-            }
-        }
-
-        fn recording(decode: F, windows: Arc<Mutex<Vec<usize>>>) -> Self {
-            Self {
-                windows: Some(windows),
-                decode: Arc::new(Mutex::new(decode)),
-            }
+        fn new(windows: Arc<Mutex<Vec<usize>>>, decode: F) -> Self {
+            Self { windows, decode }
         }
     }
 
     impl<F> Backend for Scripted<F>
     where
-        F: FnMut(&mut Decoding, std::ops::Range<usize>) -> Vec<Vec<usize>> + Send + 'static,
+        F: FnMut(&mut Decoding, std::ops::Range<usize>) -> Vec<Vec<usize>> + Clone + Send + 'static,
     {
         fn encode(
             &mut self,
@@ -2358,9 +2340,7 @@ mod tests {
             valid: usize,
         ) -> Result<Encoding, RecognizerError> {
             let count = valid / 8;
-            if let Some(windows) = &self.windows {
-                windows.lock().unwrap().push(count);
-            }
+            self.windows.lock().unwrap().push(count);
             Ok(Encoding {
                 values: Vec::new(),
                 stride: count,
@@ -2375,7 +2355,7 @@ mod tests {
             range: std::ops::Range<usize>,
             carried: &mut Decoding,
         ) -> Result<Vec<Vec<usize>>, RecognizerError> {
-            Ok((*self.decode.lock().unwrap())(carried, range))
+            Ok((self.decode)(carried, range))
         }
     }
 
@@ -2383,21 +2363,18 @@ mod tests {
     fn replayed_windows_keep_each_frame_once_and_the_final_commits_what_was_tentative() {
         let windows = Arc::new(Mutex::new(Vec::new()));
         let decoded = Arc::new(Mutex::new(0));
-        let backend = Scripted::recording(
-            {
-                let decoded = Arc::clone(&decoded);
-                move |carried: &mut Decoding, range: std::ops::Range<usize>| -> Vec<Vec<usize>> {
-                    *decoded.lock().unwrap() += range.len();
-                    let at = carried.predictor.as_ref().map_or(0, |p| p.output.len());
-                    carried.predictor = Some(Predictor {
-                        output: vec![0.0; at + range.len()],
-                        ..Predictor::default()
-                    });
-                    (at..at + range.len()).map(|token| vec![token]).collect()
-                }
-            },
-            Arc::clone(&windows),
-        );
+        let backend = Scripted::new(Arc::clone(&windows), {
+            let decoded = Arc::clone(&decoded);
+            move |carried: &mut Decoding, range: std::ops::Range<usize>| -> Vec<Vec<usize>> {
+                *decoded.lock().unwrap() += range.len();
+                let at = carried.predictor.as_ref().map_or(0, |p| p.output.len());
+                carried.predictor = Some(Predictor {
+                    output: vec![0.0; at + range.len()],
+                    ..Predictor::default()
+                });
+                (at..at + range.len()).map(|token| vec![token]).collect()
+            }
+        });
         let mut stream = Replayed::new(backend, Arc::new(Vec::new()));
         for count in [8, 16, 24, 32, 40, 48, 56, 64] {
             let frames = stream.snapshot(&sound(count * 1280, 0), false).unwrap();
@@ -2568,7 +2545,8 @@ mod tests {
         for (case, shown, tail, heard, expected) in cases {
             let windows = Arc::new(Mutex::new(Vec::new()));
             let tail = frames(tail, OFFSET);
-            let backend = Scripted::recording(
+            let backend = Scripted::new(
+                Arc::clone(&windows),
                 move |_: &mut Decoding, range: std::ops::Range<usize>| -> Vec<Vec<usize>> {
                     let mut frames: Vec<_> = tail
                         .iter()
@@ -2579,7 +2557,6 @@ mod tests {
                     frames.resize_with(range.len(), Vec::new);
                     frames
                 },
-                Arc::clone(&windows),
             );
             let mut stream = Replayed::new(backend, Arc::clone(&pieces));
             stream.shown = frames(shown, 0);
@@ -2608,14 +2585,14 @@ mod tests {
             ("the final", false, 72),
         ] {
             let encoded = Arc::new(Mutex::new(Vec::new()));
-            let backend = Scripted::recording(
+            let backend = Scripted::new(
+                Arc::clone(&encoded),
                 |_: &mut Decoding, range: std::ops::Range<usize>| -> Vec<Vec<usize>> {
                     let whole = range.start == 0;
                     range
                         .map(|frame| if whole { vec![frame] } else { Vec::new() })
                         .collect()
                 },
-                Arc::clone(&encoded),
             );
             let mut stream = Replayed::new(backend, Arc::new(Vec::new()));
             for count in [8, 16, 24, 32, 40, 48, 56, 64] {
@@ -2650,6 +2627,7 @@ mod tests {
         ] {
             let mut stream = Replayed::new(
                 Scripted::new(
+                    Arc::default(),
                     move |_: &mut Decoding, range: std::ops::Range<usize>| -> Vec<Vec<usize>> {
                         let hears = |frame: usize| match (range.start, range.len()) {
                             (0, ..24) => true,

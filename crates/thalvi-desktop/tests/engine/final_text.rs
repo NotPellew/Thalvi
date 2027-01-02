@@ -816,23 +816,10 @@ fn fake_local_chat(
     thalvi_desktop::chat::fakes::LaunchControl,
 ) {
     use thalvi_desktop::chat::fakes::FakeLaunch;
-    use thalvi_desktop::chat::{Build, Chat, Files};
-    use thalvi_desktop::models::{Asset, ModelKind, ModelStore};
+    use thalvi_desktop::chat::{Build, Chat};
+    use thalvi_desktop::models::ModelStore;
 
-    std::fs::create_dir_all(dir.join("runtime")).unwrap();
-    std::fs::write(dir.join("runtime/llama-server"), "fake").unwrap();
-    std::fs::write(dir.join("model.gguf"), "gguf").unwrap();
-    let files = Files {
-        runtime: Build::Cpu.files().runtime,
-        folder: "runtime",
-        model: Asset {
-            kind: ModelKind::ChatModel,
-            file_name: "model.gguf",
-            url: "http://127.0.0.1:9/unused",
-            size: 4,
-            sha256: "unused",
-        },
-    };
+    let files = thalvi_desktop::chat::fakes::install(dir).unwrap();
     let (launch, child) = FakeLaunch::new();
     let chat = Chat::new(
         ModelStore::in_dir(dir.to_owned()),
