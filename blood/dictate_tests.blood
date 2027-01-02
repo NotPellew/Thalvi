@@ -341,15 +341,29 @@ test "a key that the desktop has not given is told on the overlay" {
     }
 }
 
-test "a hold whose release GNOME did not report goes on with the next press, and ends by itself when key repeat is off" {
-    // (when the key goes down again, and when GNOME's settings say that no key repeats)
-    let cases: [(Vec<u64>, u64); 2] = [
-        ([], 0),
+/// A speech model that has the last words of a dictation only once it is asked for them.
+priv fn owe_the_last(orders: std.sync.Channel<Order>, heard: std.sync.Channel<Heard>, over: std.sync.Atomic<bool>) {
+    while !over.load(.Acquire) {
+        if orders.recv_timeout(5_000_000) is .Ok(.End) { let _ = heard.try_send(Heard { id: 1, news: .Ended { frames: 0, events: [.Final("And Bob.")] } }) }
+    }
+}
+
+test "only what may go on without anybody ends by itself, and then with its last words: hands-free, and a hold on GNOME without key repeat" {
+    let held: Vec<u64> = []
+    let at: u64 = 500
+    while at < 15_000 { held.push(at); at += 30 }
+    // (whether GNOME gives the key, when it goes down again, when GNOME's settings say that no key repeats, when it comes up, and whether
+    // the limit ends it)
+    let cases: Vec<(str, bool, Vec<u64>, Option<u64>, Option<u64>, bool)> = [
+        ("without key repeat", true, [], .Some(0), .None, true)
         // It repeats, comes up unseen and is held again. So the words that follow belong to the same dictation.
-        ([500, 530, 2_000], 2_700),
+        ("held again after a lost release", true, [500, 530, 2_000], .Some(2_700), .None, true)
+        ("held on GNOME", true, held, .None, .Some(15_000), false)
+        ("held elsewhere", false, [], .None, .Some(15_000), false)
+        ("tapped elsewhere", false, [], .None, .Some(100), true)
     ]
-    for (again, off) in cases {
-        provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.os.Libc, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, http.LiteralLookup, tls.Disabled, FakePortal.Script, OverlaySys, TraySys, ScreenSys, AppSys, LiveSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), Room.Of(Scene { said: [] }) } {
+    for (name, gnome, again, off, up, stops) in cases {
+        provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.os.Libc, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, http.LiteralLookup, tls.Disabled, FakePortal.Script, std.tasks.PoolTasks, OverlaySys, TraySys, ScreenSys, AppSys, LiveSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), Room.Of(Scene { said: [] }) } {
             std.sys.Fs.make_dir_all("/d")?
             let settings = Settings.parse("{$STT, $QUIET, \"capture_limits\": {\"idle\": 10, \"max\": 60}}", "/d")?
             let file = SettingsFile { path: "/d/desktop.json", data: "/d", clips: "/d" }
@@ -357,14 +371,15 @@ test "a hold whose release GNOME did not report goes on with the next press, and
             defer LocalChat.release(move chat)
             let speech = LocalSpeech.new()
             defer LocalSpeech.release(move speech)
+            if !gnome { FakePortal.answer(0, "") }
             let keys = Keys.open(keys_from_settings("{}", false)?, "/d")
             defer Keys.close(move keys)
-            keys.set_up()
-            FakePortal.answer(3, "dictate-hold-F9\tPress F9\n")
+            if gnome { keys.set_up(); FakePortal.answer(3, "dictate-hold-F9\tPress F9\n") } else { let _ = keys.next() }
             FakePortal.report(1, 0)
             let .Some(key) = keys.next() else { assert false; return }
             for ms in again { FakePortal.report_in(ms, 1, ms) }
-            FakePortal.note_in(off, "org.gnome.desktop.peripherals.keyboard repeat false")
+            if off is .Some(ms) { FakePortal.note_in(ms, "org.gnome.desktop.peripherals.keyboard repeat false") }
+            if up is .Some(ms) { FakePortal.report_in(ms, -1, ms) }
             let begun = std.sys.Clock.now()
             // A model that is loaded only after all of this is not too slow yet.
             let _ = speech.heard.try_send(Heard { id: 1, news: .Ready(begun + 60_000_000_000) })
@@ -376,9 +391,18 @@ test "a hold whose release GNOME did not report goes on with the next press, and
             let source = Source.microphone("")?
             defer Source.close(move source)
             let start = Start { window: 1, name: "", title: "", key: .Some(key), pasted: .None }
-            let _ = take(settings, file, speech, chat, start, keys, mut capture, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)?
-            std.test.assert_eq("off after $off ms", Control.doings().failure, "Stopped after 10 seconds without words. The text is copied.")
-            assert Room.done() == ["copy Hello Anna."] && since_ms(begun) < 11_000
+            let over: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+            defer { let _ = std.sync.Atomic.into_inner(move over) }
+            let orders = speech.orders
+            let heard = speech.heard
+            scope {
+                let model = fork { owe_the_last(orders, heard, over) }
+                defer { over.store(true, .Release); std.tasks.Task.join_ok(move model) }
+                let _ = take(settings, file, speech, chat, start, keys, mut capture, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)?
+            }
+            std.test.assert_eq(name, Control.doings().failure, if stops { "Stopped after 10 seconds without words. The text is copied." } else { "" })
+            std.test.assert_eq(name, Room.done(), [if stops { "copy Hello Anna. And Bob." } else { "paste Hello Anna. And Bob." }])
+            assert since_ms(begun) < (up ?? 0) + 11_000
         }
     }
 }

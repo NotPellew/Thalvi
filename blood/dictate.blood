@@ -1519,14 +1519,17 @@ priv fn take(chosen: Settings, file: SettingsFile, speech: LocalSpeech, chat: Lo
         }
         // These go on without anybody, and would for ever.
         if hands_free || keys.may_hang(row) {
-            let limit = if !session.keeps() && since_ms(last_words) >= endings.idle_ms { "${endings.idle_ms / 1_000} seconds without words" }
+            let silent = !session.keeps() && since_ms(last_words) >= endings.idle_ms
+            let limit = if silent { "${endings.idle_ms / 1_000} seconds without words" }
                 else if since_ms(pressed) >= endings.max_ms { "${endings.max_ms / 1_000} seconds" }
                 else { "" }
             if !limit.is_empty() {
+                // As when a key ends it.
+                if !deaf && !holds_up(mute) { catch_up(mut session, mut framer, mut quiet, mut capture, source.rest(mut packet, std.sys.Clock.now())?)? }
                 settings.cues.play(.Cancelled)
                 rest_of(answered, mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, screen, keys)?
                 capture.read_rest(transcript)
-                let kind = if session.keeps() || since_ms(last_words) < endings.idle_ms { "too_long" } else if called || words.is_empty() { "no_ending" } else { "held_silence" }
+                let kind = if !silent { "too_long" } else if called || transcript.text().is_empty() { "no_ending" } else { "held_silence" }
                 capture.fail_as(kind, "Stopped after $limit.")
                 stop_forgotten("Stopped after $limit.", endings, capture, transcript, mut overlay)?
                 keep(settings.history, capture, endings.corrected(transcript.text()), start.name, .Cancelled)
@@ -1899,10 +1902,10 @@ priv fn catch_up(mut session: Hearing, mut framer: Framer, mut quiet: Quiet, mut
     if session.keeps() { session.clip.listen(heard) }
 }
 
-/// Has the words written of a dictation that ends in the middle, if its server gets it only as a whole and has not had it yet.
+/// Has the last words written of a dictation that ends in the middle. Behind the lock only those of one that is sent as a whole.
 priv fn rest_of(answered: Option<u64>, mut session: Hearing, mut framer: Framer, mut source: Source, mut packet: Vec<f32>, mut transcript: Transcript, mut capture: Capture, mut overlay: Overlay, screen: Unlocked, keys: Keys)
     needs { MicSys, Network, ScreenSys, OverlaySys, TraySys, Control, Recording, std.sys.Fs } fails { SpeechError, ScreenLocked, Abandoned } {
-    if session.keeps() && answered is .None { let _ = finish(mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, screen, keys, std.sys.Clock.now())? }
+    if answered is .None && (session.keeps() || !screen.over()) { let _ = finish(mut session, mut framer, mut source, mut packet, mut transcript, mut capture, mut overlay, screen, keys, std.sys.Clock.now())? }
 }
 
 /// Waits for the text of everything said before `released`; false when the server never finished it.
