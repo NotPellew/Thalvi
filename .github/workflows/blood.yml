@@ -19,7 +19,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { system: linux, runs-on: ubuntu-latest }
+          # Not the newest: what is built here needs at least its C library.
+          - { system: linux, runs-on: ubuntu-24.04 }
           - { system: windows, runs-on: windows-2025-vs2026 }
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 45
@@ -30,14 +31,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The keys of ci.yml, so that both use the same builds.
       - if: matrix.system == 'linux'
         id: linux
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: crates/thalvi-app/helpers/whisper
-          key: whisper-helpers-${{ runner.os }}-${{ hashFiles('.github/scripts/whisper-helper', '.github/scripts/whisper-helper.patch') }}
+          # Not the key of ci.yml, which builds on a newer system.
+          key: whisper-helpers-ubuntu-24.04-${{ hashFiles('.github/scripts/whisper-helper', '.github/scripts/whisper-helper.patch') }}
       - if: matrix.system == 'windows'
+        # With the key of ci.yml, so that both use the same build.
         id: windows
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -116,13 +118,17 @@ jobs:
         working-directory: blood
         run: |
           export XDG_CONFIG_HOME=$RUNNER_TEMP/whisper-config XDG_DATA_HOME=$RUNNER_TEMP/data
-          sed -i 's/"ggml-large-v3-turbo-q5_0.bin", .*),$/"ggml-tiny-q5_1.bin", 32_152_673, "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"),/' models.blood
-          grep -q ggml-tiny-q5_1.bin models.blood
-          blood build thalvi.main --release -o thalvi
           helper=$XDG_DATA_HOME/thalvi/models/whisper-helpers-v1/cpu
           mkdir -p "$XDG_CONFIG_HOME/thalvi" "$helper"
           tar -xzf "$RUNNER_TEMP/packed/whisper-helper-linux-x64-cpu.tar.gz" -C "$helper" --strip-components=1
           echo '{"stt": {"entries": [{"kind": "on_device", "id": "d", "name": "Here", "active": true, "model": "whisper_turbo_cpu"}]}}' > "$XDG_CONFIG_HOME/thalvi/desktop.json"
+          sed -i 's/"ggml-large-v3-turbo-q5_0.bin", .*),$/"ggml-tiny-q5_1.bin", 32_152_673, "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"),/' models.blood
+          grep -q ggml-tiny-q5_1.bin models.blood
+          # A new build of the same helper may differ from the pinned one.
+          hash=$(sha256sum "$helper/whisper-server" | cut -d' ' -f1)
+          sed -i -E '/^ *\.Cpu => if windows \{ "[0-9a-f]*" \}/s/else \{ "[0-9a-f]*"/else { "'"$hash"'"/' whisper.blood
+          grep -q "$hash" whisper.blood
+          blood build thalvi.main --release -o thalvi
           ./thalvi speech install 2> >(tail -n 1)
           /usr/bin/time -v ./thalvi speech ../.github/scripts/e2e/fixtures/dictation-feed.wav | tee whispered.txt
           grep -i "blue umbrella" whispered.txt
