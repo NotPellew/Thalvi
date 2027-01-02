@@ -202,7 +202,8 @@ pub layer Control.Live: Control needs { std.sys.Clock } {
             true
         }
     }
-    fn dropped() { held.with { mut s => s.now.drops += 1 } }
+    // In one step: who is told of it may start the next dictation at once.
+    fn dropped() { held.with { mut s => { s.now.drops += 1; s.now.phase = .Done } } }
     fn blame(said: str, cause: str) { held.with { mut s => s.now.trouble = .Some(Trouble { said: said.clone(), cause: cause.clone() }) } }
     fn copied(worked: bool) { held.with { mut s => if worked { s.now.copies += 1 } else { s.now.refusals += 1 } } }
     fn fetching(what: Option<(str, u64)>) { held.with { mut s => s.now.fetching = what.clone() } }
