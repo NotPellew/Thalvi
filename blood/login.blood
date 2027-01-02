@@ -58,7 +58,15 @@ pub struct BloodChoices {
 pub fn choices_path(config: str) -> str { std.path.join(config, "blood.json") }
 
 /// A damaged or missing file counts as no choice.
-pub fn read_choices(path: str) -> BloodChoices needs { std.sys.Fs } { try { std.json.decode<BloodChoices>(std.sys.Fs.read_text(path)?)? } catch { _ => BloodChoices {} } }
+pub fn read_choices(path: str) -> BloodChoices needs { std.sys.Fs } { stored_choices(path) ?? BloodChoices {} }
+
+/// `.None` for a file that is there but cannot be read, which only the user's own change may replace.
+pub fn stored_choices(path: str) -> Option<BloodChoices> needs { std.sys.Fs } {
+    try { .Some(std.json.decode<BloodChoices>(std.sys.Fs.read_text(path)?)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .Some(BloodChoices {})
+        _ => .None
+    }
+}
 
 pub fn save_choices(path: str, choices: BloodChoices) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?

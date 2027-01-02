@@ -134,16 +134,7 @@ pub fn Store.apply(mut s: Store, edits: Vec<Edit>) needs { std.sys.Fs, Secrets }
         for i in s.ignored { if i.key == found.key { known = true } }
         if !known { fail Refused { reason: found.reason.clone() } }
     }
-    if own.encode() != s.own.encode() {
-        let text = own.encode()
-        try {
-            std.sys.Fs.make_dir_all(std.path.parent(s.path) ?? "")?
-            std.sys.Fs.write_atomic(own_path(s.path), std.bytes.of_str(text))?
-        } catch { std.sys.IoError { kind, .. } => fail Refused { reason: "The choice could not be saved to ${own_path(s.path)} ($kind)." } }
-        s.own_text = move text
-        s.settle()
-    }
-    if root.encode() == s.root.encode() { return }
+    if root.encode() == s.root.encode() { return s.keep_own(own)? }
     let (kept, undo) = stored_keys(root, s.root)?
     root = move kept
     let text = std.json.format_pretty(root.encode()) ?? ""
@@ -165,4 +156,19 @@ pub fn Store.apply(mut s: Store, edits: Vec<Edit>) needs { std.sys.Fs, Secrets }
     s.root = move root
     s.text = move text
     s.settle()
+    // Last, because a running Blood that found no entries and no note of TinyASR would note it again.
+    s.keep_own(own)?
+}
+
+/// Saves Blood's own choices when they changed.
+priv fn Store.keep_own(mut s: Store, own: std.json.Value) needs { std.sys.Fs } fails { Refused } {
+    if own.encode() != s.own.encode() {
+        let text = own.encode()
+        try {
+            std.sys.Fs.make_dir_all(std.path.parent(s.path) ?? "")?
+            std.sys.Fs.write_atomic(own_path(s.path), std.bytes.of_str(text))?
+        } catch { std.sys.IoError { kind, .. } => fail Refused { reason: "The choice could not be saved to ${own_path(s.path)} ($kind)." } }
+        s.own_text = move text
+        s.settle()
+    }
 }

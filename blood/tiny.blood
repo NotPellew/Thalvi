@@ -22,10 +22,14 @@ pub shareable extern service TinySys {
     fn tiny_german(handle: u64, speech: [f32]) -> f32 = "thalvi_tiny_german"
 }
 
-/// What TinyASR is asked, apart from loading it.
+/// What TinyASR is asked.
 pub shareable service TinyEars {
     /// Whether the processor can run it.
     fn fits() -> bool
+    /// Loads the library at `path`; again is free. Returns why it cannot, or nothing.
+    fn start(path: str) -> str
+    /// Loads the model from `paths`, in the order of its files, with the contents of the last two. Returns its handle, or why not.
+    fn open(paths: [str], voice: [u8], languages: [u8]) -> Result<u64, str>
     /// Begins to hear German or English, favouring `words`, one to a line. Returns why it cannot, or nothing.
     fn begin(handle: u64, german: bool, words: str) -> str
     /// Hears more and returns what became of the text, as TinyASR's JSON.
@@ -40,6 +44,15 @@ pub shareable service TinyEars {
 
 pub layer TinyEars.Live: TinyEars needs { TinySys } {
     fn fits() -> bool { TinySys.tiny_fits() != 0 }
+    fn start(path: str) -> str {
+        let why: [u8; 512] = [0; 512]
+        if TinySys.tiny_start(path, mut why) == 0 { "" } else { reason_in(why) }
+    }
+    fn open(paths: [str], voice: [u8], languages: [u8]) -> Result<u64, str> {
+        let why: [u8; 512] = [0; 512]
+        let handle: u64 = 0
+        if TinySys.tiny_open(paths[0], paths[1], paths[2], voice, languages, mut handle, mut why) == 0 { .Ok(handle) } else { .Err(reason_in(why)) }
+    }
     fn begin(handle: u64, german: bool, words: str) -> str {
         let why: [u8; 512] = [0; 512]
         if TinySys.tiny_begin(handle, if german { 1 } else { 0 }, words, mut why) == 0 { "" } else { reason_in(why) }
@@ -72,23 +85,26 @@ pub fn tiny_library(program: str) -> str {
 }
 
 /// Loads it from Thalvi's data folder, with the library at `library`. Takes half a second and about 200 MB of memory.
-pub fn TinyModel.load(data: str, library: str, phrases: [str]) -> TinyModel needs { TinySys, TinyEars, std.sys.Fs } fails { SpeechError } {
+pub fn TinyModel.load(data: str, library: str, phrases: [str]) -> TinyModel needs { TinyEars, std.sys.Fs } fails { SpeechError } {
     let title = SpeechModel.TinyAsr.title()
     if !TinyEars.fits() { fail SpeechError { reason: "$title needs a processor with AVX, which this computer does not have. Choose another speech model or a speech server in the settings" } }
     let files = SpeechModel.TinyAsr.files()
     if !models_ready(files, data) { fail missing_model(title) }
-    let why: [u8; 512] = [0; 512]
     if !(std.sys.Fs.exists(library) ?? false) { fail SpeechError { reason: "$title is not part of this copy of Thalvi: $library is missing. Install Thalvi in Blood again" } }
-    if TinySys.tiny_start(library, mut why) != 0 { fail SpeechError { reason: "$title at $library could not be used: ${reason_in(why)}" } }
+    let unusable = TinyEars.start(library)
+    if !unusable.is_empty() { fail SpeechError { reason: "$title at $library could not be used: $unusable" } }
     let voice = try { std.sys.Fs.read(files[2].path(data))? } catch { _ => fail missing_model(title) }
     let languages = try { std.sys.Fs.read(files[3].path(data))? } catch { _ => fail missing_model(title) }
-    let handle: u64 = 0
-    if TinySys.tiny_open(files[0].path(data), files[1].path(data), files[2].path(data), voice, languages, mut handle, mut why) != 0 {
-        let damaged = remove_damaged(files, data)
-        fail SpeechError { reason: if damaged.is_empty() { "the speech model $title could not be loaded: ${reason_in(why)}" }
-            else { "the speech model $title was damaged, so ${std.text.join(damaged, " and ")} was removed. Download it again in the settings" } }
+    let paths: Vec<str> = []
+    for f in files { paths.push(f.path(data)) }
+    match TinyEars.open(paths, voice, languages) {
+        .Ok(handle) => TinyModel { handle, words: std.text.join(phrases.to_vec(), "\n") }
+        .Err(why) => {
+            let damaged = remove_damaged(files, data)
+            fail SpeechError { reason: if damaged.is_empty() { "the speech model $title could not be loaded: $why" }
+                else { "the speech model $title was damaged, so ${std.text.join(damaged, " and ")} was removed. Download it again in the settings" } }
+        }
     }
-    TinyModel { handle, words: std.text.join(phrases.to_vec(), "\n") }
 }
 
 pub fn TinyModel.close(move t: TinyModel) needs { TinySys } {

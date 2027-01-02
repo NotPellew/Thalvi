@@ -26,7 +26,7 @@ pub fn with_tiny(json: str, chosen: [str]) -> str {
 /// The same with the choices at `path`. Who dictates without having chosen a recognizer uses TinyASR, and that is noted as a
 /// choice: Thalvi may write its own default into the settings later. A note that cannot be saved stops no dictation.
 pub fn with_own_choices(json: str, path: str) -> str needs { std.sys.Fs } {
-    let choices = read_choices(path)
+    let .Some(choices) = stored_choices(path) else { return json.clone() }
     if !has_entries(json) && !choices.tinyasr.any({ c => c == FIRST_ENTRY }) {
         choices.tinyasr.push(FIRST_ENTRY.clone())
         try { save_choices(path, choices)? } catch { _ => () }

@@ -7,6 +7,8 @@ priv struct Hearsay { language: str = "", heard: u64 = 0, told: u64 = 0 }
 priv layer TinyEars.Test(avx: bool): TinyEars {
     let state: std.sync.Shared<std.sync.Mutex<Hearsay>> = std.sync.Shared.new_mutex(Hearsay {})
     fn fits() -> bool { avx }
+    fn start(path: str) -> str { "" }
+    fn open(paths: [str], voice: [u8], languages: [u8]) -> Result<u64, str> { .Err("no model") }
     fn begin(handle: u64, german: bool, words: str) -> str {
         state.with_mutex { mut s => s = Hearsay { language: if german { "de" } else { "en" } } }
         ""
@@ -106,6 +108,18 @@ test "TinyASR says in plain words why it cannot be used" {
     }
 }
 
+test "damaged files of TinyASR are named and go, so that they can be downloaded again" {
+    provide { std.sys.MemFs, TinySys, TinyEars.Test(true) } {
+        std.sys.Fs.make_dir_all("/data/models")?
+        std.sys.Fs.write("/tinyasr", [1u8])?
+        let files = SpeechModel.TinyAsr.files()
+        // Of the right size, with other contents.
+        for f in files { if f.unpacked is .Some(c) { std.sys.Fs.write(f.path("/data"), Vec.filled(c.size, 0u8))? } }
+        let why = try { TinyModel.close(TinyModel.load("/data", "/tinyasr", [])?); "" } catch { SpeechError { reason } => reason }
+        for f in files { assert why.contains(f.name) && !std.sys.Fs.exists(f.path("/data"))? }
+    }
+}
+
 test "only Blood runs TinyASR in the entries chosen for it, whatever model Thalvi has there" {
     for model in ["", r#","model":"nemotron_160ms""#, r#","model":"parakeet_tdt_v3""#] {
         let file = "{\"stt\":{\"entries\":[{\"kind\":\"on_device\",\"id\":\"d\",\"active\":true$model}]}}"
@@ -113,6 +127,16 @@ test "only Blood runs TinyASR in the entries chosen for it, whatever model Thalv
         assert chosen is .Some(c) && c.model == .TinyAsr
         // Another entry's choice changes nothing.
         assert with_tiny(file, ["e"]) == std.json.Value.parse(file)?.encode()
+    }
+}
+
+test "a file of Blood's choices that cannot be read stays as it is" {
+    provide { std.sys.MemFs } {
+        let text = r#"{"start_at_login":true,"#
+        std.sys.Fs.make_dir_all("/c")?
+        std.sys.Fs.write("/c/blood.json", std.bytes.of_str(text))?
+        assert with_own_choices("{}", "/c/blood.json") == "{}"
+        assert std.sys.Fs.read_text("/c/blood.json")? == text
     }
 }
 
