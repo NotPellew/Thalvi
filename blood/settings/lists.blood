@@ -288,18 +288,19 @@ priv fn record_button(s: App, mut v: ui.View<Msg>, f: Frame, id: str, words: str
     }
 }
 
-priv fn key_row(s: App, mut v: ui.View<Msg>, f: Frame, i: u64, w: f32) {
+priv fn key_row(s: App, mut v: ui.View<Msg>, f: Frame, i: u64, w: f32, gnome: bool) {
     let id = "keys.$i"
     let bind = lookup(s.store.used, at(id)) ?? .Null
     let action = text_at(bind, ["action"], "dictate")
     let mode = text_at(bind, ["mode"], "hold")
     let fixed = action == "audio" || action == "paste_last"
     let how = if fixed { "·" } else { "· ${named(key_modes(), mode)} ·" }
+    let (key, given) = if gnome { s.live.gnome_key(bind) } else { (key_label(text_at(bind, ["key"], "")), "") }
     let key_st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 2.0), radius: 6.0, border_w: 1.0, bg: .Some(f.p.field), border: .Some(f.p.field_edge) })
     v.row("summary", ui.Box { w: .Hug, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
         v.row("bind", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
-            v.row("key", ui.Box { w: .Hug, h: .Hug, style: key_st }) { mut v => label(mut v, "name", key_label(text_at(bind, ["key"], "")), f.p.text, font(13.0, ui.FACE_SEMIBOLD)) }
-            label(mut v, "meaning", "$how ${named(key_actions(), action)}", f.p.muted, font(13.0, ui.FACE_REGULAR))
+            v.row("key", ui.Box { w: .Hug, h: .Hug, style: key_st }) { mut v => label(mut v, "name", key, f.p.text, font(13.0, ui.FACE_SEMIBOLD)) }
+            label(mut v, "meaning", "$how ${named(key_actions(), action)}${if given.is_empty() { "" } else { " · $given" }}", f.p.muted, font(13.0, ui.FACE_REGULAR))
         }
         button(mut v, f, "edit", "Edit", .Soft, true, .Fold { id: id.clone() })
     }

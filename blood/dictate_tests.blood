@@ -138,9 +138,16 @@ priv fn disturb(answers: std.sync.Atomic<bool>) -> Vec<str> needs { Control, std
     told
 }
 
+/// What the user is shown that went wrong.
+priv fn shown_trouble() -> Vec<str> needs { Control, std.sys.Clock } {
+    let _ = comes({ d => d.failures > 0 })
+    Control.want(.Quit)
+    [Control.doings().failure.clone()]
+}
+
 /// What plays beside the loop.
 @derive(Copy)
-priv enum Beside { Disturb, TinyComes }
+priv enum Beside { Disturb, TinyComes, KeyChanged }
 
 /// What was told beside the loop that dictates with the settings `desktop` and Blood's own `own`, in a folder of its own.
 priv fn beside_the_loop(desktop: str, own: str, beside: Beside) -> Vec<str>
@@ -150,6 +157,7 @@ priv fn beside_the_loop(desktop: str, own: str, beside: Beside) -> Vec<str>
     let file = SettingsFile { path: std.path.join(dir.path(), "desktop.json"), data: dir.path(), clips: std.path.join(dir.path(), "clips") }
     std.sys.Fs.write(file.path, std.bytes.of_str(desktop))?
     if !own.is_empty() { std.sys.Fs.write(choices_path(dir.path()), std.bytes.of_str(own))? }
+    if beside is .KeyChanged { std.sys.Fs.write(std.path.join(dir.path(), "blood-gnome-keys"), std.bytes.of_str("dictate-toggle-F7"))? }
     let chat = LocalChat.new(file.data)
     defer LocalChat.release(move chat)
     let speech = LocalSpeech.new()
@@ -176,7 +184,7 @@ priv fn beside_the_loop(desktop: str, own: str, beside: Beside) -> Vec<str>
     scope {
         let model = fork { if beside is .Disturb { hear_nothing(orders, heard, answers, over) } }
         defer { over.store(true, .Release); std.tasks.Task.join_ok(move model) }
-        let other = fork { match beside { .Disturb => disturb(answers), .TinyComes => bring_tiny(orders, downloads, data) } }
+        let other = fork { match beside { .Disturb => disturb(answers), .TinyComes => bring_tiny(orders, downloads, data), .KeyChanged => shown_trouble() } }
         let ran = try { listen(file, .Some(silence), speech, chat, updates, false, wanted, news, unlocked, downloads)?; true } catch { _ => false }
         told = std.tasks.Task.join(move other)?
         assert ran
@@ -185,7 +193,7 @@ priv fn beside_the_loop(desktop: str, own: str, beside: Beside) -> Vec<str>
 }
 
 test "while the last words are awaited, a cancel drops them and a refused press starts nothing" {
-    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, KeySys, OverlaySys, TraySys, SystemCues, CueSys.Live, TinyEars.Test(true), Cards.Test(.None), AppSys, LiveSys, TapeSys, ScreenSys, StartSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, SystemKeys, KeySys.Live, OverlaySys, TraySys, SystemCues, CueSys.Live, TinyEars.Test(true), Cards.Test(.None), AppSys, LiveSys, TapeSys, ScreenSys, StartSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
         let told = beside_the_loop("{$STT, $QUIET}", "", .Disturb)?
         let busy = missed("A capture is already running.", "transcribing")
         std.test.assert_eq("the replies", told, [
@@ -242,7 +250,7 @@ test "TinyASR is fetched only for who chose no recognizer, and used as soon as i
         ("{${STT.replace("nemotron_160ms", "whisper_turbo_cpu")}, $QUIET}", "", ["load whisper_turbo_cpu", "load tinyasr", "0 begun, noted: 0, failed: false"]),
     ]
     for (desktop, own, expected) in cases {
-        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, KeySys, OverlaySys, TraySys, SystemCues, CueSys.Live, TinyEars.Test(true), Cards.Test(.None), AppSys, LiveSys, TapeSys, ScreenSys, StartSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
+        provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, SystemKeys, KeySys.Live, OverlaySys, TraySys, SystemCues, CueSys.Live, TinyEars.Test(true), Cards.Test(.None), AppSys, LiveSys, TapeSys, ScreenSys, StartSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
             std.test.assert_eq(desktop, beside_the_loop(desktop, own, .TinyComes)?, expected)
         }
     }
@@ -280,7 +288,7 @@ test "a failed download of TinyASR is tried again when that may help, and later 
 
 test "a text that is only copied does not start with the space that would have joined it to the one before" {
     for (pastes, done) in [(0i32, "paste  Hello."), (1, "paste  Hello., copy Hello."), (COPIES_ONLY, "paste  Hello., copy Hello.")] {
-        provide { std.sys.Host, std.os.Libc, KeySys, ScreenSys, AppSys, Recording.Off, FakeApps.Script(Shown { fields: [] }), Room.Of(Scene { said: [], pastes }) } {
+        provide { std.sys.Host, std.os.Libc, SystemKeys, KeySys.Live, ScreenSys, AppSys, Recording.Off, FakeApps.Script(Shown { fields: [] }), Room.Of(Scene { said: [], pastes }) } {
             let settings = Settings.parse("{}", "/d")?
             let learning = Learning {}
             let start = Start { window: 7, name: "", title: "", key: .None, pasted: .Some(std.sys.Clock.now()) }
@@ -297,7 +305,7 @@ priv fn dictated_to(live: bool, submit: str, port: u16, move source: Source, dat
     let entry = "{\"kind\": \"${if live { "realtime" } else { "open_ai" }}\", \"active\": true, \"address\": \"${if live { "ws" } else { "http" }}://127.0.0.1:$port/v1\", \"model\": \"m\"}"
     let settings = Settings.parse("{\"stt\": {\"entries\": [$entry]}, \"cues\": {\"wake\": false, \"cancelled\": false, \"accepted\": false, \"error\": false}, \"ending_pause\": {\"submit\": $submit}}", data)?
     let file = SettingsFile { path: std.path.join(data, "desktop.json"), data: data.clone(), clips: data.clone() }
-    let keys = Keys.open([])
+    let keys = Keys.open([], data)
     defer Keys.close(move keys)
     let packet: Vec<f32> = Vec.filled(MAX_PACKET, 0.0f32)
     let (learning, last, overlay, transcript) = (Learning {}, "", Overlay.new(), Transcript {})
@@ -322,6 +330,80 @@ test "a cancel drops the words, but a screen lock before it keeps them" {
             std.test.assert_eq("the last dictation", last, if locked { "Hello Anna." } else { "before" })
             assert Control.doings().drops == (if locked { 0u64 } else { 1 }) && !is_busy(Control.doings().phase)
             assert overlay.later is .Some(.Failed(_)) == locked
+        }
+    }
+}
+
+test "a key that the desktop has not given is told on the overlay" {
+    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, FakePortal.Script, OverlaySys, TraySys, SystemCues, CueSys.Live, TinyEars.Test(true), Cards.Test(.None), AppSys, LiveSys, TapeSys, ScreenSys, StartSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
+        let told = beside_the_loop("{$STT, $QUIET}", "", .KeyChanged)?
+        assert told[0].starts_with("GNOME has not given Thalvi Ctrl+Alt+F11 yet.")
+    }
+}
+
+test "a hold whose release GNOME did not report goes on with the next press, and ends by itself when key repeat is off" {
+    // (when the key goes down again, and when GNOME's settings say that no key repeats)
+    let cases: [(Vec<u64>, u64); 2] = [
+        ([], 0),
+        // It repeats, comes up unseen and is held again. So the words that follow belong to the same dictation.
+        ([500, 530, 2_000], 2_700),
+    ]
+    for (again, off) in cases {
+        provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.os.Libc, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, http.LiteralLookup, tls.Disabled, FakePortal.Script, OverlaySys, TraySys, ScreenSys, AppSys, LiveSys, Control.Live, Recording.Off, FakeApps.Script(Shown { fields: [] }), Room.Of(Scene { said: [] }) } {
+            std.sys.Fs.make_dir_all("/d")?
+            let settings = Settings.parse("{$STT, $QUIET, \"capture_limits\": {\"idle\": 10, \"max\": 60}}", "/d")?
+            let file = SettingsFile { path: "/d/desktop.json", data: "/d", clips: "/d" }
+            let chat = LocalChat.new("/d")
+            defer LocalChat.release(move chat)
+            let speech = LocalSpeech.new()
+            defer LocalSpeech.release(move speech)
+            let keys = Keys.open(keys_from_settings("{}", false)?, "/d")
+            defer Keys.close(move keys)
+            keys.set_up()
+            FakePortal.answer(3, "dictate-hold-F9\tPress F9\n")
+            FakePortal.report(1, 0)
+            let .Some(key) = keys.next() else { assert false; return }
+            for ms in again { FakePortal.report_in(ms, 1, ms) }
+            FakePortal.note_in(off, "org.gnome.desktop.peripherals.keyboard repeat false")
+            let begun = std.sys.Clock.now()
+            // A model that is loaded only after all of this is not too slow yet.
+            let _ = speech.heard.try_send(Heard { id: 1, news: .Ready(begun + 60_000_000_000) })
+            let _ = speech.heard.try_send(Heard { id: 1, news: .Heard { frames: 1, events: [.Final("Hello Anna.")] } })
+            let (packet, learning, last, overlay, transcript) = (Vec.filled(MAX_PACKET, 0.0f32), Learning {}, "", Overlay.new(), Transcript {})
+            let pasted: Option<u64> = .None
+            let capture = Capture.start(.None, "file", "", 16_000)
+            defer Capture.save(move capture)
+            let source = Source.microphone("")?
+            defer Source.close(move source)
+            let start = Start { window: 1, name: "", title: "", key: .Some(key), pasted: .None }
+            let _ = take(settings, file, speech, chat, start, keys, mut capture, mut learning, mut last, mut transcript, mut source, mut packet, mut overlay, mut pasted)?
+            std.test.assert_eq("off after $off ms", Control.doings().failure, "Stopped after 10 seconds without words. The text is copied.")
+            assert Room.done() == ["copy Hello Anna."] && since_ms(begun) < 11_000
+        }
+    }
+}
+
+test "a recording that the desktop only copies is no failed paste" {
+    for (files, note) in [(0i32, "Paste requested"), (1, "Not pasted"), (COPIES_ONLY, "Audio copied")] {
+        provide { std.sys.Host, std.os.Libc, FakePortal.Script, OverlaySys, TraySys, ScreenSys, LiveSys, Control.Live, Recording.Off, Room.Of(Scene { said: [], files }) } {
+            let dir = std.r#test.TempDir.with_prefix("blood-clips")?
+            defer { std.r#test.TempDir.close(move dir) ?? () }
+            let settings = Settings.parse("{$QUIET}", "/d")?
+            let file = SettingsFile { path: std.path.join(dir.path(), "desktop.json"), data: dir.path(), clips: dir.path() }
+            let keys = Keys.open(keys_from_settings("{}", false)?, dir.path())
+            defer Keys.close(move keys)
+            keys.set_up()
+            FakePortal.answer(3, "audio-hold-F10\tPress F10\n")
+            FakePortal.report(2, 0)
+            let .Some(key) = keys.next() else { assert false; return }
+            FakePortal.report_in(400, -2, 400)
+            let (packet, overlay) = (Vec.filled(MAX_PACKET, 0.0f32), Overlay.new())
+            let source = Source.microphone("")?
+            defer Source.close(move source)
+            let start = Start { window: 1, name: "", title: "", key: .Some(key.clone()), pasted: .None }
+            let _ = record_clip(settings, start, key.clone(), file, keys, mut source, mut packet, mut overlay)?
+            let d = Control.doings()
+            assert "${d.result}${d.failure}".starts_with(note)
         }
     }
 }

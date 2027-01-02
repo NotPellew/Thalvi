@@ -18,3 +18,7 @@ bool x11_works(void);
 
 // Handles what has come for the overlay's window.
 void gnome_overlay_catch_up(void);
+
+// What `desktop_gnome.c` holds open to paste: ends it when it was not used for a while, or now.
+void gnome_paste_rest(void);
+void gnome_paste_leave(void);

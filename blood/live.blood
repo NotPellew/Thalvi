@@ -31,9 +31,11 @@ pub enum Wish {
     Wake
     /// End the chat model's server, whose files are to go.
     FreeChat
+    /// Have the desktop ask the user for the keys.
+    SetUpKeys
 }
 
-priv fn Wish.bit(w: Wish) -> u32 { match w { .Pause => 1, .Listen => 2, .Forget => 4, .Wake => 8, .FreeChat => 16 } }
+priv fn Wish.bit(w: Wish) -> u32 { match w { .Pause => 1, .Listen => 2, .Forget => 4, .Wake => 8, .FreeChat => 16, .SetUpKeys => 32 } }
 
 /// The wish that this one takes back.
 priv fn Wish.opposite(w: Wish) -> u32 { match w { .Pause => Wish.Listen.bit(), .Listen => Wish.Pause.bit(), _ => 0 } }
@@ -59,6 +61,8 @@ pub struct LiveStatus {
     /// The speech model that is loaded, and where it runs; both empty when none is.
     loaded: str = ""
     runs_on: str = ""
+    /// How the keys stand where the desktop asks the user for them.
+    keys: LiveKeys = LiveKeys {}
     /// The model that the running program downloads, as `KIND NAME`, and how much of it is here in percent.
     fetching: str = ""
     percent: u64 = 0
@@ -160,6 +164,6 @@ pub fn wishes() -> Vec<Wish> needs { LiveSys } {
     let bits = LiveSys.live_wishes()
     let out: Vec<Wish> = []
     if bits == 0 { return out }
-    for w in [Wish.Pause, Wish.Listen, Wish.Forget, Wish.Wake, Wish.FreeChat] { if bits & w.bit() != 0 { out.push(w) } }
+    for w in [Wish.Pause, Wish.Listen, Wish.Forget, Wish.Wake, Wish.FreeChat, Wish.SetUpKeys] { if bits & w.bit() != 0 { out.push(w) } }
     out
 }

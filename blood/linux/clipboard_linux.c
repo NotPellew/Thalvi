@@ -9,6 +9,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
@@ -338,6 +339,17 @@ bool clipboard_receive(int fd, void *data, size_t length) {
         length -= (size_t)got;
     }
     return true;
+}
+
+size_t file_uri(const char *path, size_t length, char out[FILE_URI]) {
+    static const char PLAIN[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~/";
+    if (length == 0 || length >= PATH_MAX || path[0] != '/') return 0;
+    size_t used = (size_t)sprintf(out, "file://");
+    for (size_t i = 0; i < length; i++) {
+        if (path[i] && strchr(PLAIN, path[i])) out[used++] = path[i];
+        else used += (size_t)sprintf(out + used, "%%%02X", (unsigned char)path[i]);
+    }
+    return used + (size_t)sprintf(out + used, "\r\n");
 }
 
 // --- The app's side.

@@ -26,6 +26,10 @@
     CALL(int32_t, key_list, (int32_t on), (on)) \
     CALL(int32_t, key_entered, (uint64_t window), (window)) \
     CALL(void, key_stop, (void), ()) \
+    CALL(void, key_ask, (const char *rows, size_t length), (rows, length)) \
+    CALL(int32_t, key_grant, (char *out, size_t room, uint64_t *length), (out, room, length)) \
+    CALL(uint64_t, key_notes, (char *out, size_t room), (out, room)) \
+    CALL(uint64_t, key_clock, (void), ()) \
     CALL(uint32_t, overlay_place, (void), ()) \
     CALL(int32_t, overlay_show, (uint32_t w, uint32_t h, const uint8_t *rgba, size_t length), (w, h, rgba, length)) \
     CALL(void, overlay_hide, (void), ()) \
@@ -42,7 +46,7 @@
     CALL(int32_t, menu_pick, (uint64_t window), (window))
 
 // What a desktop may lack. The same numbers as in `dictate.blood`.
-enum { LACKS_SUPPORT = 0, LACKS_KEYS = 1, LACKS_APP_NAMES = 2, LACKS_PASTE = 3 };
+enum { LACKS_SUPPORT = 0, LACKS_APP_NAMES = 2, LACKS_PASTE = 3 };
 
 typedef struct {
 #define MEMBER(result, name, parameters, arguments) result (*name) parameters;

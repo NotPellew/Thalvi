@@ -268,12 +268,17 @@ priv fn draw_control(s: App, mut v: ui.View<Msg>, f: Frame, row: Row, w: f32, ri
         .Level => { meter(mut v, f, "meter", if flag_at(s.live.news, at("status.open"), false) { s.live.level } else { 0.0 }); v.describe(0u8, "Level") }
         .ChatModel => chat_model(s, mut v, f, w)
         .LastDictation => last_dictation(s, mut v, f, w)
-        .Key { at: i } => key_row(s, mut v, f, i, w)
+        .Key { at: i, gnome } => key_row(s, mut v, f, i, w, gnome)
         .NoKeys => {}
         .NewKey => {
             record_button(s, mut v, f, "keys.new", "+ Add keybind")
             button(mut v, f, "restore", "Restore defaults", .Danger, true, .Act { act: .RestoreKeys })
             note(s, mut v, f, "keys.new", true)
+        }
+        .GnomeKeys => {
+            let stand = text_at(s.live.news, at("status.keys.stand"), "")
+            if stand == "asking" { badge(mut v, f, "asking", "GNOME is asking", false) }
+                else if stand != "granted" || !text_at(s.live.news, at("status.keys.why"), "").is_empty() { button(mut v, f, "set up", "Set up keys in GNOME…", .Soft, s.live.running, .Act { act: .SetUpKeys }) }
         }
         .ControlKey => {
             if s.recording != id { label(mut v, "name", key_label(text_at(used, at(id), default_control_key())), f.p.text, font(13.0, ui.FACE_MONO)) }

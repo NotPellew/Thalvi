@@ -296,6 +296,9 @@ pub fn Overlay.clear(mut o: Overlay) needs { OverlaySys, TraySys, Control } {
     o.tell("", .Other)
 }
 
+/// Whether the user sees anything there now.
+pub fn Overlay.is_shown(o: Overlay) -> bool { o.visible }
+
 pub fn Overlay.hide(mut o: Overlay) needs { OverlaySys, TraySys } {
     OverlaySys.overlay_hide()
     o.visible = false

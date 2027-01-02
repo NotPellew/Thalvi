@@ -10,7 +10,8 @@
 #include <unistd.h>
 #include <xcb/xcbext.h>
 
-enum { X11_MS = 100 };
+// `SHELL_MS`: how long GNOME Shell may take to read a new text.
+enum { X11_MS = 100, SHELL_MS = 100 };
 
 const xcb_screen_t *x11_screen(xcb_connection_t *x, int number) {
     if (xcb_connection_has_error(x)) return nullptr;
@@ -55,24 +56,32 @@ static xcb_connection_t *x;
 static xcb_window_t window;
 static xcb_atom_t clipboard, targets, timestamp;
 static xcb_atom_t formats[3];  // All are the same UTF-8.
+static xcb_atom_t files;       // For files: the list of their addresses.
+static bool has_files;
 static char *served;
 static size_t served_length;
 static bool owned;
+static bool read_since;  // Somebody has read the text since it was taken.
 static xcb_timestamp_t owned_since;
 
 static void answer(const xcb_selection_request_event_t *asked) {
-    const xcb_atom_t offered[] = {targets, timestamp, formats[0], formats[1], formats[2]};
+    const xcb_atom_t texts[] = {targets, timestamp, formats[0], formats[1], formats[2]}, lists[] = {targets, timestamp, files};
+    const xcb_atom_t *offered = has_files ? lists : texts;
+    uint32_t count = has_files ? sizeof lists / sizeof *lists : sizeof texts / sizeof *texts;
+    bool served_as = false;
+    for (uint32_t i = 2; i < count; i++) served_as |= asked->target == offered[i];
     // An old program leaves the property out.
     xcb_atom_t property = asked->property ? asked->property : asked->target, result = XCB_ATOM_NONE;
     if (owned && asked->target == targets) {
-        xcb_change_property(x, XCB_PROP_MODE_REPLACE, asked->requestor, property, XCB_ATOM_ATOM, 32, sizeof offered / sizeof *offered, offered);
+        xcb_change_property(x, XCB_PROP_MODE_REPLACE, asked->requestor, property, XCB_ATOM_ATOM, 32, count, offered);
         result = property;
     } else if (owned && asked->target == timestamp) {
         xcb_change_property(x, XCB_PROP_MODE_REPLACE, asked->requestor, property, XCB_ATOM_INTEGER, 32, 1, &owned_since);
         result = property;
-    } else if (owned && (asked->target == formats[0] || asked->target == formats[1] || asked->target == formats[2])) {
+    } else if (owned && served_as) {
         xcb_change_property(x, XCB_PROP_MODE_REPLACE, asked->requestor, property, asked->target, 8, (uint32_t)served_length, served);
         result = property;
+        read_since = true;
     }
     const union {
         xcb_selection_notify_event_t event;
@@ -111,10 +120,21 @@ static xcb_timestamp_t server_time(void) {
     return time;
 }
 
-// Takes ownership of `text`.
-static bool take(char *text, size_t length) {
+// Waits until GNOME Shell has the new text, which it reads as soon as it offers it to Wayland apps. A paste pressed before that gives
+// an app the text before. A shell that does not read it costs only the wait.
+static void await_shell(void) {
+    for (int left = SHELL_MS; owned && !read_since && left > 0; left--) {
+        struct pollfd ready = {.fd = xcb_get_file_descriptor(x), .events = POLLIN};
+        poll(&ready, 1, 1);
+        take_events();
+    }
+}
+
+// Takes ownership of `text`, or of the addresses of files.
+static bool take(char *text, size_t length, bool is_files) {
     free(served);
     served = text;
+    has_files = is_files;
     served_length = length;
     // One property holds all of it, and one request can carry that much.
     if (length + 64 > (size_t)xcb_get_maximum_request_length(x) * 4) return false;
@@ -123,6 +143,8 @@ static bool take(char *text, size_t length) {
     xcb_get_selection_owner_reply_t *owner = x11_reply(x, xcb_get_selection_owner(x, clipboard).sequence);
     owned = owner && owner->owner == window;
     free(owner);
+    read_since = false;
+    if (!is_files) await_shell();
     return owned;
 }
 
@@ -134,8 +156,7 @@ static bool obey(void) {
     if (command.op == TAKE || command.op == TAKE_FILE) {
         char *data = malloc(command.length + 1);
         if (!data || !clipboard_receive(STDIN_FILENO, data, command.length)) return false;
-        answer.ok = command.op == TAKE && take(data, command.length);
-        if (command.op == TAKE_FILE) free(data);
+        answer.ok = take(data, command.length, command.op == TAKE_FILE);
     }
     // Nothing is put back here, so there is no difference between a text that is kept and one that is not.
     if (command.op != KEEP) send(STDIN_FILENO, &answer, sizeof answer, MSG_NOSIGNAL);
@@ -157,6 +178,7 @@ void gnome_clipboard_serve(void) {
     formats[0] = x11_atom(x, "UTF8_STRING");
     formats[1] = x11_atom(x, "text/plain;charset=utf-8");
     formats[2] = x11_atom(x, "text/plain");
+    files = x11_atom(x, "text/uri-list");
     bool app = true;
     for (;;) {
         take_events();
