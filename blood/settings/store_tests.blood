@@ -133,20 +133,23 @@ test "choosing TinyASR leaves the released Thalvi the file it can read" {
     let mine = r#"{"start_at_login":true}"#
     let (after, own, shown) = models_after(parakeet, mine, [pick(TINY)])?
     assert after == parakeet && shown == TINY
-    assert own == r#"{"start_at_login":true,"tinyasr":[{"entry":"d","beside":"parakeet_tdt_v3"}]}"#
+    assert own == r#"{"start_at_login":true,"tinyasr":["d"]}"#
     // The model the file names anyway is a choice too.
     let (again, left, now) = models_after(parakeet, own, [pick("parakeet_tdt_v3")])?
     assert again == parakeet && left == mine && now == "parakeet_tdt_v3"
-    // Another setting keeps it, and one that Thalvi chose in the meantime wins.
+    // Another setting keeps it, and so does a model that Thalvi chose in the meantime.
     let (other, kept, same) = models_after(parakeet, own, [set_to(at("stt.entries.0.name"), text_value("Desk"))])?
     assert other.contains("Desk") && !other.contains(TINY) && kept == own && same == TINY
-    let (_, _, later) = models_after(nemotron, own, [set_to(at("look"), text_value("neon"))])?
-    assert later == "nemotron_160ms"
+    let (theirs, _, later) = models_after(nemotron, own, [set_to(at("look"), text_value("neon"))])?
+    assert theirs.contains("nemotron_160ms") && later == TINY
+    // Without entries there is only the note that Blood's default was used.
+    let (_, noted, _) = models_after("{}", r#"{"tinyasr":["on-device"]}"#, [set_to(at("look"), text_value("neon"))])?
+    assert noted == r#"{"tinyasr":["on-device"]}"#
 }
 
 test "a new settings file gets TinyASR without naming it" {
     let (after, own, shown) = models_after("{}", "", [set_to(at("stt.entries.0.name"), text_value("Desk"))])?
-    assert shown == TINY && own == r#"{"tinyasr":[{"entry":"on-device","beside":""}]}"#
+    assert shown == TINY && own == r#"{"tinyasr":["on-device"]}"#
     let entry = lookup(std.json.Value.parse(after)?, at("stt.entries.0")) ?? .Null
     assert text_at(entry, ["name"], "") == "Desk" && lookup(entry, ["model"]) is .None
 }

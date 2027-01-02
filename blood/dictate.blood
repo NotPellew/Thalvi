@@ -273,11 +273,11 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
     let words_path = words_path_for(file.path)
     let words_stamp = modified(words_path)
     let own_path = choices_path(std.path.parent(file.path) ?? "")
-    let own_stamp = modified(own_path)
     let desktop = std.sys.Fs.read_text(file.path)?
     let loaded = ensure_words(file.path, desktop)
     if !loaded.problem.is_empty() { std.sys.Stdio.eprintln(loaded.problem) }
-    let json = with_tiny(effective(desktop, loaded.text), read_choices(own_path).tinyasr)
+    let json = with_own_choices(effective(desktop, loaded.text), own_path)
+    let own_stamp = modified(own_path)
     // The user is asked to unlock the store beside this, so that the keys and the wake word work meanwhile.
     let keyed = with_keys(json, [], false)
     let asking = true
@@ -418,7 +418,7 @@ priv fn listen(file: SettingsFile, clip: Option<audio.WavClip>, speech: LocalSpe
                 try {
                     let desktop = std.sys.Fs.read_text(file.path)?
                     let loaded = ensure_words(file.path, desktop)
-                    let keyed = with_keys(with_tiny(effective(desktop, loaded.text), read_choices(own_path).tinyasr), known, false)
+                    let keyed = with_keys(with_own_choices(effective(desktop, loaded.text), own_path), known, false)
                     let next = Settings.parse(keyed.text, file.data)?
                     overlay.apply(desktop)?
                     locked = keyed.unread

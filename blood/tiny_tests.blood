@@ -96,20 +96,25 @@ test "TinyASR says in plain words why it cannot be used" {
     }
 }
 
-test "only Blood runs TinyASR in the entries chosen for it, until another model is chosen there" {
-    // The model in the file, the one it stood for when TinyASR was chosen, and whether TinyASR still counts.
-    let cases: Vec<(str, str, bool)> = [
-        (r#","model":"nemotron_160ms""#, "nemotron_160ms", true), (r#","model":"unified_160ms""#, "unified_160ms", true),
-        // Thalvi writes its default into an entry that had none.
-        ("", "", true), (r#","model":"nemotron_160ms""#, "", true),
-        (r#","model":"parakeet_tdt_v3""#, "nemotron_160ms", false), (r#","model":"parakeet_tdt_v3""#, "", false),
-    ]
-    for (model, beside, tiny) in cases {
+test "only Blood runs TinyASR in the entries chosen for it, whatever model Thalvi has there" {
+    for model in ["", r#","model":"nemotron_160ms""#, r#","model":"parakeet_tdt_v3""#] {
         let file = "{\"stt\":{\"entries\":[{\"kind\":\"on_device\",\"id\":\"d\",\"active\":true$model}]}}"
-        let chosen = LocalSettings.from_settings(with_tiny(file, [TinyChoice { entry: "d", beside: beside.clone() }]))?
-        assert chosen is .Some(c) && (c.model == .TinyAsr) == tiny
+        let chosen = LocalSettings.from_settings(with_tiny(file, ["d"]))?
+        assert chosen is .Some(c) && c.model == .TinyAsr
         // Another entry's choice changes nothing.
-        assert with_tiny(file, [TinyChoice { entry: "e", beside: beside.clone() }]) == std.json.Value.parse(file)?.encode()
+        assert with_tiny(file, ["e"]) == std.json.Value.parse(file)?.encode()
     }
-    assert with_tiny("{}", [TinyChoice { entry: "d" }]) == "{}"
+}
+
+test "who dictated with the default stays with it when Thalvi writes its own" {
+    let written = r#"{"stt":{"entries":[{"kind":"on_device","id":"on-device","active":true,"model":"nemotron_160ms"}]}}"#
+    for (first, model) in [("{}", SpeechModel.TinyAsr), (r#"{"stt":{"phrases":["Thalvi"]}}"#, SpeechModel.TinyAsr), (written.clone(), SpeechModel.Nemotron)] {
+        provide { std.sys.MemFs } {
+            save_choices("/c/blood.json", BloodChoices { transcript_server: "asr.lan" })?
+            let _ = with_own_choices(first, "/c/blood.json")
+            let later = LocalSettings.from_settings(with_own_choices(written, "/c/blood.json"))?
+            assert later is .Some(l) && l.model == model
+            assert read_choices("/c/blood.json").transcript_server == "asr.lan"
+        }
+    }
 }
