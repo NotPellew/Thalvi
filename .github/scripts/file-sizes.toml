@@ -15,7 +15,7 @@
 "crates/thalvi-desktop/src/capture.rs" = 2059
 "crates/thalvi-desktop/src/config.rs" = 2407
 "crates/thalvi-desktop/src/cues.rs" = 1101
-"crates/thalvi-desktop/src/delivery.rs" = 1652
+"crates/thalvi-desktop/src/delivery.rs" = 1668
 "crates/thalvi-desktop/src/hold.rs" = 2235
 "crates/thalvi-desktop/src/host/gnome.rs" = 1392
 "crates/thalvi-desktop/src/host/hyprland.rs" = 1985
