@@ -16,7 +16,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 - **Keys:** the rows from Thalvi's settings, with Hold, Toggle, Start and Stop, and the key that pastes the last dictation again;
   without any, Alt+Z on Windows and F9 on Linux (`keys.blood`). On Windows a keyboard hook keeps them from the app in front.
   Quit Thalvi first: on Windows both would start, and on Linux F8 dictates while Thalvi has the keys. On Hyprland a bind of the
-  user's own on the same key works beside Blood's and is never removed; Thalvi itself refuses such a key since #1227.
+  user's own on the same key works beside Blood's and is never removed; Thalvi itself refuses such a key since #1227. On GNOME the
+  user lets Blood have them once: see [GNOME](#gnome).
 - **Hands-free:** a tap on a Hold key, or any other key, starts a dictation that goes on without the key. It ends with another press, or with an ending
   phrase from Thalvi's settings ("paste that") once 0.7 s of quiet follow it. "Never mind" drops everything and "scratch that"
   the sentence before it. Until something was said, holding the tapped key again dictates as usual, so a slip costs nothing.
@@ -186,7 +187,7 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
 
 It runs on Windows 11 and on Linux with Hyprland or, with less, GNOME on Wayland; `thalvi record` needs no particular desktop. C covers what Blood has no
 package for, once per system with the same functions: the microphone (`win/mic_win.c`, `linux/mic_linux.c`), the keys
-(`win/keys_win.c`, `linux/keys_linux.c`), clipboard, paste and app switching (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), the overlay's window
+(`win/keys_win.c`; `linux/keys_linux.c` and `linux/keys_gnome.c`), clipboard, paste and app switching (`win/desktop_win.c`; `linux/desktop_linux.c` and `linux/clipboard_linux.c`), the overlay's window
 (`win/overlay_win.c`, `linux/overlay_linux.c`), sound output (`win/cue_win.c`, `linux/cue_linux.c`), the login entry
 (`win/login_win.c`, `linux/login_linux.c`), starting without a terminal and quitting (`win/start_win.c`,
 `linux/start_linux.c`), the memory the settings window's helper reads (`win/live_win.c`, `linux/live_linux.c`), the screen lock (`win/screen_win.c`,
@@ -196,10 +197,28 @@ itself (`linux/pulse.h`), so neither building nor dictating needs it.
 
 `linux/host_linux.c` chooses the desktop when `thalvi` starts and passes every call to its functions, all listed in
 `linux/desktop.h`: `hyprland_*` in the files above, `gnome_*` in `linux/*_gnome.c`. As in Thalvi itself, GNOME gives an app no
-keys and no name of the window in front. So the wake word starts a dictation, the text is copied, and corrections, pull requests,
+name of the window in front. So the text is copied, and corrections, pull requests,
 app styles, replacements for one app and switching apps do not work. With `"gnome_paste": true` in the settings, GNOME asks once whether Thalvi may
 press keys, and the text is then pasted into whatever has the focus. Overlay and clipboard go through XWayland, because a
 Wayland window would take the focus. Any other desktop gets a message, and `thalvi` ends.
+
+### GNOME
+
+The keys come from GNOME's global shortcuts portal (GNOME 48 or later; tried on 50), for which Blood needs the menu entry that its `install` makes.
+"Set up keys in GNOME…" in the settings opens GNOME's dialog, and a start asks only for what was given before
+(`blood-gnome-keys` beside the history), so it shows none unless the user removed the keys in GNOME. Changed rows ask again. `portal_keys.blood` keeps track of that, and
+`gnome_keys.blood` makes presses and releases of what GNOME reports:
+
+- GNOME repeats a held key and may not report its release, for example when another modifier is down by then. A key then
+  counts as released once no repeat has come for 3 s, or for 1 s with a modifier. Another key pressed during a hold stops the repeats, too. With key
+  repeat switched off in GNOME, such a release is never noticed: press the key again. A late repeat does not end a hold, unlike in Thalvi.
+- GNOME gives two programs the same key without a word, and only the one that started first hears it. Blood and the released Thalvi
+  are two apps to GNOME, each with keys of its own. Blood says which of its keys something else has, and asks for them again when the other
+  program quits. Thalvi, started second, gets its keys after a restart.
+- When the portal stops, a hold ends, and Blood asks again by itself until it has its keys back.
+- Only the user can close GNOME's dialog, so it stays when Blood quits. Choosing Add there still counts.
+- To change a key, use GNOME's Settings: Apps → Thalvi in Blood → Global Shortcuts. The key that pastes the last dictation has no list, because the arrow keys
+  stay with the app in front. A recording is copied, not pasted.
 
 The tray and the desktop's dark or light setting come over D-Bus, through `libsystemd` (sd-bus, `linux/bus_linux.c`). `libdbus` loads that library itself on the usual desktops, so nothing
 weighs less, and GIO would bring in all of GLib.
@@ -236,7 +255,7 @@ to an `extern service` changes both C files, and a change that was tried on only
 - Words while a recording that will be pasted as a file is taken.
 - A proxy from `HTTPS_PROXY` and the like, for speech servers, chat servers and downloads.
 - The settings `desktop_control` and `control_key`: Blood has no Control key, and refuses `control-toggle`.
-- Hold keys on GNOME.
+- On GNOME: the list of recent dictations, and a button that opens the keys in GNOME's own Settings.
 - What a screen reader says about a dictation.
 - `thalvi watch`, the live view in a terminal.
 - In the recordings: the device's part of a sound's delay and the stage at which a microphone failed (both `null`); and the metrics `desktop_interrupted_wait`, `desktop_word_list` and `desktop_update`,
