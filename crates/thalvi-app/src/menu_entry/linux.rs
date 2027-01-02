@@ -156,11 +156,7 @@ mod tests {
     fn only_an_appimage_gets_an_entry_and_a_packaged_install_says_who_adds_it() {
         let packaged = System {
             appimage: None,
-            data_home: Some(
-                crate::test_scratch::Scratch::new("menu-packaged")
-                    .path()
-                    .to_path_buf(),
-            ),
+            data_home: None,
         };
         assert_eq!(
             packaged.unavailable().map(|unavailable| unavailable.reason),
