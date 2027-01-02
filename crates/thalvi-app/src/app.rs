@@ -1020,6 +1020,7 @@ fn start_overlay(app: &AppHandle, state: &AppState) {
         Err(error) => {
             println!("{error} The status overlay stays off.");
             state.overlay_shown.store(false, Ordering::SeqCst);
+            state.overlay.stay_off();
             return;
         }
     };
