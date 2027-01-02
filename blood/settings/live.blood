@@ -236,7 +236,8 @@ priv fn App.hear_removal(mut s: App, what: str, line: str) needs { Helper } {
     Helper.end("remove $what")
     if line == "done" {
         let left: Vec<str> = []
-        for ready in texts_at(s.live.news, ["ready"]) { if ready != what && !(what.starts_with("chat ") && ready.starts_with("chat ")) { left.push(ready.clone()) } }
+        for ready in texts_at(s.live.news, ["ready"]) { let shared = ["chat ", "speech whisper_turbo_"].any({ kind => what.starts_with(kind) && ready.starts_with(kind) })
+            if ready != what && !shared { left.push(ready.clone()) } }
         s.live.news = edited(s.live.news, set_to(["ready"], texts_value(left)))
     } else { s.say(what, false, if line.starts_with("failed ") { line[7..line.len()].clone() } else { "It could not be removed." }) }
 }

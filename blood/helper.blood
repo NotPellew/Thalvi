@@ -36,6 +36,8 @@ pub struct ModelNews {
     /// Whether that is a graphics card, and whether it will likely be too slow there.
     on_gpu: bool
     slow: bool
+    /// Whether anybody has measured that. Whisper takes any card that Vulkan finds, and nobody knows how fast.
+    judged: bool
 }
 
 /// The same for all of them. `loaded` and `line` are what the running program says of the one it has loaded.
@@ -46,7 +48,7 @@ pub fn model_news(card: Option<Card>, loaded: str, line: str, data: str) -> Vec<
         let here = if loaded == name { line.clone() } else { "" }
         // A model that fell back to the processor is judged by that.
         let plan = if here.starts_with("Runs on the CPU") { Device.Cpu(.CpuModel) } else { model.plan(card, data) }
-        out.push(ModelNews { name: name.clone(), size: size_of(model.wanted(card, data)), runs_on: model.runs_on(card, here, data), on_gpu: plan is .Gpu { .. }, slow: model.slow_on(plan) })
+        out.push(ModelNews { name: name.clone(), size: size_of(model.wanted(card, data)), runs_on: model.runs_on(card, here, data), on_gpu: plan is .Gpu { .. }, slow: model.slow_on(plan), judged: !(model is .WhisperTurbo { on: .Vulkan }) })
     }
     out
 }

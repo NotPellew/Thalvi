@@ -75,7 +75,8 @@ priv fn chip(s: App, id: str) -> str { if flag_at(told_of(s, id), ["on_gpu"], fa
 pub fn runs_on(s: App, mut v: ui.View<Msg>, f: Frame, id: str) {
     let line = text_at(told_of(s, id), ["runs_on"], "")
     if line.is_empty() { return }
-    paragraph(mut v, "runs on", "$line · ${if is_slow(s, id) { "Likely too slow" } else { "Keeps up" }} on this ${chip(s, id)}", f.p.muted, font(f.small, ui.FACE_REGULAR))
+    let verdict = if !flag_at(told_of(s, id), ["judged"], false) { "" } else { " · ${if is_slow(s, id) { "Likely too slow" } else { "Keeps up" }} on this ${chip(s, id)}" }
+    paragraph(mut v, "runs on", "$line$verdict", f.p.muted, font(f.small, ui.FACE_REGULAR))
 }
 
 /// Asks before a switch to a model that will likely be too slow.

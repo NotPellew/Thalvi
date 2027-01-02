@@ -436,7 +436,9 @@ priv fn recognizers(s: App, mut v: ui.View<Msg>, f: Frame, w: f32) {
     for i in shown {
         if !flag_at(entries[i], ["active"], false) { continue }
         let kind = text_at(entries[i], ["kind"], "")
-        let how = if kind == "on_device" { model_title(text_at(entries[i], ["model"], "nemotron_160ms")) } else { arrives(kind) }
+        let model = text_at(entries[i], ["model"], "nemotron_160ms")
+        let how = if kind == "on_device" { model_title(model) } else { arrives(kind) }
+        if kind == "on_device" && model.starts_with("whisper_turbo_") && s.live.stand("speech $model") is .Missing | .Fetching { .. } { how.push(" · TinyASR until it is downloaded") }
         let st = v.style(ui.Style { radius: 6.0, bg: .Some(f.p.info) })
         v.col("next", ui.Box { h: .Hug, style: st, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
             v.row("line", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
@@ -490,6 +492,12 @@ priv fn recognizer(s: App, mut v: ui.View<Msg>, f: Frame, i: u64, entry: std.jso
     if !last { line(mut v, f, "line $i") }
 }
 
+/// Both Whisper entries use the same model.
+priv fn removal_question(model: str) -> str {
+    if model.starts_with("whisper_turbo_") { "Delete the downloaded Whisper Turbo from this computer? Its CPU and Vulkan entries share it, so neither works without it." }
+    else { "Delete the downloaded ${model_title(model)} from this computer?" }
+}
+
 /// Which model a recognizer on this computer runs.
 priv fn on_device(s: App, mut v: ui.View<Msg>, f: Frame, id: str, name: str, model: str, w: f32) {
     let options: Vec<(str, str)> = []
@@ -523,7 +531,7 @@ priv fn on_device(s: App, mut v: ui.View<Msg>, f: Frame, id: str, name: str, mod
             let what = "speech $model"
             if s.live.stand(what) is .Ready { v.row("remove", ui.Box { h: .Hug }) { mut v =>
                 if s.live.removing.contains(what) { button(mut v, f, "removing", "Removing…", .Danger, false, .Done) }
-                else { confirmed(s, mut v, f, "remove $what", "Remove download", "Delete the downloaded ${model_title(model)} from this computer?", "Yes, delete model", "Keep model", .RemoveFiles { what: what.clone() }) }
+                else { confirmed(s, mut v, f, "remove $what", "Remove download", removal_question(model), "Yes, delete model", "Keep model", .RemoveFiles { what: what.clone() }) }
             } }
         }
     }
