@@ -204,7 +204,7 @@ impl EngineLink {
                         return;
                     }
                 };
-                let http = match thalvi_desktop::secondary::provider_client() {
+                let http = match thalvi_desktop::secondary::client::ProviderClient::new() {
                     Ok(http) => http,
                     Err(error) => {
                         let _ = ready_tx.send(Err(format!("Thalvi could not start: {error}")));

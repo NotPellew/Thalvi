@@ -15,6 +15,7 @@ use thalvi_desktop::hold::{HoldInput, Presses, Refusal};
 use thalvi_desktop::metrics::Recorder;
 use thalvi_desktop::models::{CatalogSpeech, ListedSpeech};
 use thalvi_desktop::recognizer::RecognizerEvent;
+use thalvi_desktop::secondary::client::ProviderClient;
 use thalvi_desktop::wake::WakeEvent;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::LocalSet;
@@ -81,7 +82,7 @@ async fn a_refused_press_reaches_the_status_without_another_capture() {
         let (mut engine, _) = Engine::new(Parts {
             chat: None,
             recognizer, wake, cues, gate, hold,
-            http: reqwest::Client::new(),
+            http: ProviderClient::new().unwrap(),
             notice: publisher.notice_sink(),
             status: publisher.status_sink(),
         }, &DesktopConfig::from_json_str("{}").unwrap(), Recorder::disabled());
@@ -411,7 +412,7 @@ async fn a_press_refused_after_a_rebuild_does_not_dictate_later_but_a_fresh_pres
                     cues,
                     gate,
                     hold,
-                    http: reqwest::Client::new(),
+                    http: ProviderClient::new().unwrap(),
                     notice: publisher.notice_sink(),
                     status: publisher.status_sink(),
                 },

@@ -24,6 +24,7 @@ use crate::recognizer::{
     Observation, Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, SpeechSource,
 };
 use crate::secondary::Language;
+use crate::secondary::client::ProviderClient;
 use crate::transducer::{SpeechChoice, TransducerSource};
 use crate::whisper::{Launcher, ProcessLauncher, WhisperRecognizer, WhisperSession};
 
@@ -130,7 +131,7 @@ impl Chosen {
     pub async fn new(
         config: &DesktopConfig,
         store: ModelStore,
-        http: reqwest::Client,
+        http: ProviderClient,
         metrics: Metrics,
         adapters: Adapters,
         helpers: &Path,

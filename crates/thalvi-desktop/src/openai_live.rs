@@ -6,6 +6,7 @@ use std::{
 };
 use tokio::sync::{Notify, mpsc, watch};
 
+use crate::secondary::client::ProviderClient;
 use crate::sync::locked;
 use crate::{
     frame::Frame,
@@ -54,7 +55,7 @@ pub struct OpenAiRecognizer {
     speech: SpeechSource,
     live: OpenAiLive,
     words: WordList,
-    client: reqwest::Client,
+    client: ProviderClient,
     metrics: Metrics,
 }
 
@@ -63,7 +64,7 @@ impl OpenAiRecognizer {
     pub fn new(
         name: &str,
         live: OpenAiLive,
-        client: reqwest::Client,
+        client: ProviderClient,
         metrics: Metrics,
         words: &WordList,
     ) -> Self {
@@ -135,7 +136,7 @@ pub struct OpenAiSession {
     words: WordList,
     frames: Vec<Frame>,
     finished: bool,
-    client: reqwest::Client,
+    client: ProviderClient,
     preview: watch::Receiver<String>,
     /// The final or the failure, once.
     answer: mpsc::Receiver<Result<RecognizerEvent, RecognizerError>>,

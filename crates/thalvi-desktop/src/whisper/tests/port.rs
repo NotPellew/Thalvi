@@ -2,13 +2,16 @@
 
 use super::*;
 
-/// Binds `port` the way a program that wants to share it or take it over would.
-pub(super) fn rival(port: u16) -> io::Result<()> {
+/// Binds the port `running` holds the way a program that wants to share it or take it over would.
+pub(super) fn rival<P: Process>(running: &Running<P>) -> io::Result<()> {
+    let Running {
+        _listener: held, ..
+    } = running;
     let rival = tokio::net::TcpSocket::new_v4()?;
     rival.set_reuseaddr(true)?;
     #[cfg(unix)]
     rival.set_reuseport(true)?;
-    rival.bind((Ipv4Addr::LOCALHOST, port).into())
+    rival.bind(held.local_addr()?)
 }
 
 #[tokio::test]
@@ -17,15 +20,14 @@ async fn no_other_program_gets_the_capture_of_a_helper_that_ends_during_it() {
     let fake = Fake::new([Plan::default()]);
     let recognizer = recognizer(&fake, WhisperBackend::Cpu, &scratch);
     let mut session = within(recognizer.connect()).await.unwrap();
-    let port = session.running.port;
     session.send_frame(&frame(1)).await.unwrap();
-    assert!(rival(port).is_err(), "the port can be shared");
+    assert!(rival(&session.running).is_err(), "the port can be shared");
 
     // A helper gives up its port a moment before its end can be seen.
     let server = locked(&session.running.process.server).take().unwrap();
     server.abort();
     let _ = server.await;
-    assert!(rival(port).is_err(), "the port can be taken");
+    assert!(rival(&session.running).is_err(), "the port can be taken");
 
     session.finish_audio().await.unwrap();
     let Running {

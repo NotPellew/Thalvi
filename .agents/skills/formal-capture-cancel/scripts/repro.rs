@@ -4,6 +4,7 @@ use std::future::Future;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use thalvi_desktop::secondary::client::ProviderClient;
 use thalvi_desktop::audio::InputGate;
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
@@ -320,7 +321,7 @@ async fn closing_capture_local(cancel: bool) {
             wake,
             cues: ImmediateCues,
             gate,
-            http: reqwest::Client::new(),
+            http: ProviderClient::new().unwrap(),
             chat: None,
             hold,
             notice: Box::new(|_| {}),

@@ -19,6 +19,7 @@ use thalvi_desktop::models::{CatalogSpeech, ModelFiles, ModelStore};
 use thalvi_desktop::recognizer::{
     RELEASE_LIMIT, Recognizer, RecognizerEvent, RecognizerSession, UPSAMPLED_SAMPLES,
 };
+use thalvi_desktop::secondary::client::ProviderClient;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
@@ -31,7 +32,7 @@ async fn chosen(entry: &Value) -> Chosen {
     Chosen::new(
         &config,
         ModelStore::in_dir(env!("CARGO_TARGET_TMPDIR")),
-        reqwest::Client::new(),
+        ProviderClient::new().unwrap(),
         Recorder::disabled().metrics(),
         Adapters::default(),
         std::path::Path::new("unused"),
@@ -309,7 +310,7 @@ async fn retuning_the_engine_warms_a_preview_for_a_cached_catalog_model() {
     let recognizer = Chosen::new(
         &config,
         ModelStore::in_dir(&models),
-        reqwest::Client::new(),
+        ProviderClient::new().unwrap(),
         recorder.metrics(),
         Adapters::default(),
         std::path::Path::new("unused"),
@@ -325,7 +326,7 @@ async fn retuning_the_engine_warms_a_preview_for_a_cached_catalog_model() {
             wake,
             cues,
             gate,
-            http: reqwest::Client::new(),
+            http: ProviderClient::new().unwrap(),
             chat: None,
             hold,
             notice: Box::new(|_| {}),

@@ -11,6 +11,7 @@ use thalvi_desktop::engine::{AudioHoldOutcome, Engine, EngineState, Parts, WakeT
 use thalvi_desktop::frame::FRAME_SAMPLES;
 use thalvi_desktop::hold::{Action, HoldInput};
 use thalvi_desktop::metrics::Recorder;
+use thalvi_desktop::secondary::client::ProviderClient;
 
 use super::{WAIT, fails_on_the_third_frame, gate, rig};
 
@@ -35,7 +36,7 @@ async fn losing_the_preview_never_delays_release_or_loses_audio() {
                 cues: FakeCuePlayer::new().0,
                 gate,
                 chat: None,
-                http: reqwest::Client::new(),
+                http: ProviderClient::new().unwrap(),
                 hold,
                 notice: Box::new(|_| {}),
                 status: Box::new(|_| {}),

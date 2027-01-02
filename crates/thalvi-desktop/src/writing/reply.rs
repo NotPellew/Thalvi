@@ -7,35 +7,52 @@ use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 
 use super::Endpoint;
+use crate::keyring::ApiKey;
 use crate::report::UserError;
 use crate::secondary::answer::{fields, first, string};
+use crate::secondary::client::{HelperClient, ProviderClient};
 use crate::secondary::events::{Events, LineTooLong, MAX_STREAMED};
 
-impl Endpoint {
+/// Who writes, with the only client that may reach it.
+#[derive(Debug)]
+pub enum WritingServer<'a> {
+    /// A server named in Settings.
+    Provider(&'a Endpoint, ProviderClient),
+    /// The one on this computer.
+    Helper {
+        model: &'static str,
+        key: ApiKey,
+        client: HelperClient,
+    },
+}
+
+impl WritingServer<'_> {
     /// Streams writing under the selected prompt.
     ///
     /// # Errors
     /// The connection, status or response failure.
-    pub async fn ask(
-        &self,
-        client: &reqwest::Client,
-        system: &str,
-        user: &str,
-    ) -> Result<Reply, WritingError> {
+    pub async fn ask(&self, system: &str, user: &str) -> Result<Reply, WritingError> {
+        let (model, key, request) = match self {
+            Self::Provider(endpoint, client) => (
+                endpoint.model.as_str(),
+                &endpoint.key,
+                client.post(&format!("{}/chat/completions", endpoint.url)),
+            ),
+            Self::Helper { model, key, client } => {
+                (*model, key, client.post("/v1/chat/completions"))
+            }
+        };
         let body = json!({
-            "model": self.model,
+            "model": model,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ],
             "stream": true,
         });
-        let mut request = client
-            .post(format!("{}/chat/completions", self.url))
-            .header("Accept", "text/event-stream")
-            .json(&body);
-        if !self.key.value().is_empty() {
-            request = request.bearer_auth(self.key.value());
+        let mut request = request.header("Accept", "text/event-stream").json(&body);
+        if !key.value().is_empty() {
+            request = request.bearer_auth(key.value());
         }
         let response = request.send().await.map_err(|error| {
             crate::report::CertificateProblem::from_error(&error)
@@ -45,12 +62,9 @@ impl Endpoint {
         if !status.is_success() {
             return Err(WritingError::Status(status.as_u16()));
         }
+        let chunks = response.bytes_stream();
         Ok(Reply {
-            chunks: Box::pin(
-                response
-                    .bytes_stream()
-                    .map(|chunk| chunk.map(|bytes| bytes.to_vec())),
-            ),
+            chunks: Box::pin(chunks.map(|chunk| chunk.map(|bytes| bytes.to_vec()))),
             pieces: Pieces::default(),
         })
     }

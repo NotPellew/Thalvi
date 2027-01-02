@@ -4,14 +4,13 @@ use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
 
+use crate::secondary::client::HelperClient;
+
 /// The address of one server. Dropping it removes the folder that was made for it.
 pub struct Line {
     /// The server's `--host` and `--port` arguments.
     pub(super) listen: Vec<OsString>,
-    /// The URL before any path.
-    pub(super) origin: String,
-    /// Ignores any proxy a user set.
-    pub(super) client: reqwest::Client,
+    pub(super) client: HelperClient,
     pub(super) folder: Option<PathBuf>,
 }
 
@@ -25,11 +24,7 @@ impl Line {
             listen: ["--host", "127.0.0.1", "--port", &port.to_string()]
                 .map(OsString::from)
                 .into(),
-            origin: format!("http://127.0.0.1:{port}"),
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .build()
-                .map_err(io::Error::other)?,
+            client: HelperClient::at_port(port)?,
             folder: None,
         })
     }

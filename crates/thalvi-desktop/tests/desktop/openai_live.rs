@@ -19,8 +19,9 @@ use thalvi_desktop::phrases::WordList;
 use thalvi_desktop::recognizer::{
     Recognizer, RecognizerError, RecognizerEvent, RecognizerSession, TranscriptionFailure,
 };
-use thalvi_desktop::secondary::{Language, LiveRequest, OpenAiLive, SecondaryStt, provider_client};
-use thalvi_desktop::writing::{Endpoint, WritingError};
+use thalvi_desktop::secondary::client::ProviderClient;
+use thalvi_desktop::secondary::{Language, LiveRequest, OpenAiLive, SecondaryStt};
+use thalvi_desktop::writing::{Endpoint, WritingError, WritingServer};
 use tokio::net::TcpListener;
 
 /// What the fake server answers.
@@ -156,7 +157,7 @@ async fn listening(reply: Reply, recorder: &Recorder) -> OpenAiSession {
     let recognizer = OpenAiRecognizer::new(
         "Cloud",
         live(&address, LiveRequest::Transcriptions, "", ""),
-        reqwest::Client::new(),
+        ProviderClient::new().unwrap(),
         recorder.metrics(),
         &WordList::new(Vec::new()).expect("list"),
     );
@@ -197,7 +198,7 @@ async fn dictate(
     let recognizer = OpenAiRecognizer::new(
         "Cloud",
         entry,
-        provider_client().expect("client"),
+        ProviderClient::new().expect("client"),
         recorder.metrics(),
         &words,
     );
@@ -879,9 +880,12 @@ async fn a_redirect_takes_the_capture_and_the_words_to_no_other_server() {
             model: "m".to_owned(),
             key: "sk-secret".to_owned().into(),
         };
-        let client = provider_client().expect("client");
+        let client = ProviderClient::new().expect("client");
         assert_eq!(
-            writing.ask(&client, "system", "words").await.err(),
+            WritingServer::Provider(&writing, client)
+                .ask("system", "words")
+                .await
+                .err(),
             Some(WritingError::Status(status))
         );
         assert!(
