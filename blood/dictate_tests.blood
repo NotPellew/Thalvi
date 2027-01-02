@@ -435,3 +435,24 @@ test "a recording that the desktop only copies is no failed paste" {
         }
     }
 }
+
+test "a wake word that is chosen while a broken download waits for its next try is fetched at once" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty().with_default_reply(.Err { kind: .Timeout { phase: .Header } })) } {
+        let wanted: std.sync.Channel<WakeSettings> = std.sync.Channel.new(0)
+        defer std.sync.Channel.release(move wanted)
+        let news: std.sync.Channel<Supply> = std.sync.Channel.new(0)
+        defer std.sync.Channel.release(move news)
+        scope {
+            let supplier = fork { supply(wanted, news, "/d") }
+            defer {
+                std.sync.Channel.close(wanted)
+                std.tasks.Task.cancel(move supplier)
+            }
+            for head in ["hey_mycroft_v0.1.onnx", "hey_jarvis_v0.1.onnx"] {
+                let _ = wanted.try_send(WakeSettings { head: head.clone(), threshold: 0.5, enabled: true })
+                let told = news.recv_timeout(10_000_000_000) is .Ok(.Missing(_))
+                std.test.assert_eq(head, told, true)
+            }
+        }
+    }
+}

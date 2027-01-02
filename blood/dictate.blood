@@ -338,12 +338,13 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
         let .Some(settings) = next.take() else { return }
         let told = false
         let broken: u64 = 0
+        let wait_s: u64 = 0
         while true {
-            // Changed settings make the download before them pointless.
-            match wanted.try_recv() {
-                .Ok(newer) => { settings = newer.clone(); told = false }
+            // Changed settings make the download before them pointless, and the wait for its next try.
+            match wanted.recv_timeout(wait_s * 1_000_000_000) {
+                .Ok(newer) => { settings = newer.clone(); told = false; broken = 0 }
                 .Err(.Closed) => return
-                .Err(.Empty) => ()
+                .Err(.Timeout) => ()
             }
             let files = settings.files()
             if models_ready(files, data) { break }
@@ -361,7 +362,7 @@ priv fn supply(wanted: std.sync.Channel<WakeSettings>, news: std.sync.Channel<Su
                 let retry = e.retry()
                 if retry == .Never { break }
                 if retry == .Later { broken += 1 }
-                std.sys.Clock.sleep(std.time.seconds(retry.wait_s(broken).to_i64()))
+                wait_s = retry.wait_s(broken)
             } }
         }
     }
