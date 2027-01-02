@@ -91,7 +91,7 @@ async fn a_rebuild_shows_loading_until_it_is_applied_unless_paused() {
                 let (replace_release, replace_release_rx) = oneshot::channel();
                 let lab = SwitchLab::new(
                     (0..3).map(|_| thalvi_desktop::recognizer::FakeRecognizer::new().0),
-                    Some((load_entered_tx, load_release_rx)),
+                    (load_entered_tx, load_release_rx),
                 )
                 .with_replace((replace_entered_tx, replace_release_rx));
                 let (link, mut status, running) =
@@ -195,7 +195,7 @@ async fn quitting_while_a_rebuild_builds_leaves_its_chosen_microphone_unopened()
             let (load_release, load_release_rx) = oneshot::channel::<()>();
             let lab = SwitchLab::new(
                 (0..2).map(|_| thalvi_desktop::recognizer::FakeRecognizer::new().0),
-                Some((load_entered_tx, load_release_rx)),
+                (load_entered_tx, load_release_rx),
             );
             let (link, mut status, running) =
                 start_runner(feed_config(), false, lab, "unused-quit-rebuild-history");
@@ -284,11 +284,11 @@ struct SwitchLab {
 impl SwitchLab {
     fn new(
         recognizers: impl IntoIterator<Item = thalvi_desktop::recognizer::FakeRecognizer>,
-        load_gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+        load_gate: (oneshot::Sender<()>, oneshot::Receiver<()>),
     ) -> Self {
         Self {
             recognizers: RefCell::new(recognizers.into_iter().collect()),
-            load_gate: RefCell::new(load_gate),
+            load_gate: RefCell::new(Some(load_gate)),
             open_gate: RefCell::new(None),
             replace_gate: RefCell::new(None),
             loads: Cell::new(0),
@@ -438,7 +438,7 @@ async fn switching_the_live_recognizer_shows_loading_until_a_hold_reaches_it() {
                 let (open_release, open_release_rx) = oneshot::channel();
                 let lab = SwitchLab::new(
                     [first_rec, second_rec],
-                    Some((load_entered_tx, load_release_rx)),
+                    (load_entered_tx, load_release_rx),
                 )
                 .with_open((open_entered_tx, open_release_rx));
                 let (link, mut status, running) =
@@ -620,7 +620,7 @@ async fn settings_saved_while_the_engine_rebuilds_end_at_listening_or_paused() {
                 let (load_release, load_release_rx) = oneshot::channel();
                 let lab = SwitchLab::new(
                     (0..3).map(|_| thalvi_desktop::recognizer::FakeRecognizer::new().0),
-                    Some((load_entered_tx, load_release_rx)),
+                    (load_entered_tx, load_release_rx),
                 );
                 let (link, mut status, running) = start_runner(
                     feed_config(),
