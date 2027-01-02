@@ -38,14 +38,20 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   text comes from a full pass over each sentence, which favours the word list: of more than 32 words, those it finds rarest.
   Such a pass takes a second or two on a fully busy laptop, where 3 of 20 dictations of 15 to 19 s ended with "can't keep up".
   Without AVX (older than 2011) it says so. The library is built from a pinned commit (`tinyasr/`) and lies beside `thalvi`.
-  On an i7-10510U, in three runs or more with a synthetic voice, for 15.1 s of English:
+  On an i7-10510U, in three runs or more with a synthetic voice, for 15.1 s of English in sentences
+  with pauses:
 
   | | TinyASR | Nemotron Streaming |
   | --- | --- | --- |
   | First text | 0.38–0.41 s | 0.76 s |
-  | From the end to the last words | 0.09–0.11 s | 1.0–2.0 s |
+  | From the end to the last words | 0.1–0.3 s; 0.8–2.1 s for 16 s without pauses | 1.0–2.0 s |
   | Processor time, with loading | 8 s | 56–61 s |
   | Most memory | 140 MB | 754 MB |
+
+  The last pass covers everything since the last pause, so TinyASR's last words come soon after a short last sentence and later
+  after long speech without pauses. For 18.7 s of German in sentences they took 0.4–1.2 s.
+  Known limit: a short first word before a pause sometimes comes out twice ("Also Also."). That is the library's doing, where it
+  ends a sentence.
 
 - **Where TinyASR is chosen:** once Blood uses TinyASR, as its default or by choice, it stays until another model is chosen in
   Blood. A model chosen in the released Thalvi then counts only for that one; a speech server chosen there counts in both. Blood keeps
