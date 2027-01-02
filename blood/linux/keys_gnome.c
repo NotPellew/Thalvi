@@ -130,7 +130,9 @@ static void look(bool all) {
         return;
     }
     int ends[2];
-    if (pipe2(ends, O_CLOEXEC | O_NONBLOCK) != 0) return;
+    if (pipe2(ends, O_CLOEXEC) != 0) return;
+    // Only this end: `gsettings` loses what it writes into a full pipe that does not block.
+    fcntl(ends[0], F_SETFL, O_NONBLOCK);
     char *whole[] = {"sh", "-c", (char *)ALL, nullptr}, *keyboard[] = {"gsettings", "list-recursively", KEYBOARD, nullptr};
     posix_spawn_file_actions_t files;
     posix_spawnattr_t how;
@@ -437,12 +439,12 @@ static void *run(void *) {
         }
         uint64_t due = UINT64_MAX;
         sd_bus_get_timeout(ours.bus, &due);
-        int64_t left = due == UINT64_MAX ? -1 : (int64_t)(due / 1000) + 1 - now_ms();
-        if (ours.deadline && (due == UINT64_MAX || ours.deadline - now_ms() < left)) left = ours.deadline - now_ms();
-        else if (due != UINT64_MAX && left < 0) left = 0;
+        int64_t until = due == UINT64_MAX ? INT64_MAX : (int64_t)(due / 1000) + 1, now = now_ms();
+        if (ours.deadline && ours.deadline < until) until = ours.deadline;
+        int left = until == INT64_MAX ? -1 : until > now ? (int)(until - now) : 0;
         struct pollfd ready[] = {{.fd = wake, .events = POLLIN}, {.fd = sd_bus_get_fd(ours.bus), .events = (short)sd_bus_get_events(ours.bus)},
             {.fd = ours.child ? ours.child_out : -1, .events = POLLIN}};
-        poll(ready, 3, (int)left);
+        poll(ready, 3, left);
         if (ready[2].revents) read_child();
     }
     end_child();
