@@ -195,6 +195,12 @@ impl Overlay {
         }
     }
 
+    /// Gives the overlay up where the desktop has no place for it. What it is told is then dropped:
+    /// no thread would ever read it.
+    pub fn stay_off(&self) {
+        locked(&self.waiting).take();
+    }
+
     /// The latest overlay failure, for the tray and Settings.
     #[must_use]
     pub fn failure(&self) -> Option<Failure> {
@@ -929,33 +935,6 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn what_the_overlay_is_told_before_its_thread_starts_waits_for_it_in_order() {
-        let overlay = Overlay::default();
-        overlay.show_draft(false);
-        overlay.set_style(Arc::new(Style::of(Look::Neon)));
-        overlay.set_dark(false);
-        overlay.show(&capturing());
-        overlay.apply(Visibility::Hide);
-        overlay.level(0.25);
-        let waiting = overlay.waiting.lock().unwrap().take().unwrap();
-        let start = Instant::now();
-        let mut thread = Overlaying::new(false, start);
-        let mut taken = 0;
-        for message in waiting.try_iter() {
-            thread.take(message, start);
-            taken += 1;
-        }
-        assert_eq!(taken, 5);
-        assert!(!thread.view.show_draft);
-        assert_eq!(*thread.style, Style::of(Look::Neon));
-        assert!(!thread.dark);
-        assert!(matches!(thread.view.status, Status::Capturing { .. }));
-        assert_eq!(thread.wanted, Wanted::Hidden, "the later hide wins");
-        assert!(
-            (f32::from_bits(overlay.level.load(Ordering::Relaxed)) - 0.25).abs() < f32::EPSILON
-        );
-    }
 
     #[test]
     fn the_countdown_counts_down_on_the_overlay_threads_own_clock() {
@@ -1349,3 +1328,5 @@ mod tests {
 mod goldens;
 #[cfg(test)]
 mod motion_tests;
+#[cfg(test)]
+mod queue_tests;

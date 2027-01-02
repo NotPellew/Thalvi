@@ -8,7 +8,11 @@ use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 
-use crate::{frame::Frame, keyring::ApiKey, recognizer::Upsampler};
+use crate::{frame::Frame, keyring::ApiKey, openai_live::Previews, recognizer::Upsampler};
+
+pub(crate) mod lines;
+
+use lines::{LineTooLong, Lines, MAX_STREAMED};
 
 /// What a request is given besides one second per second of audio.
 const BASE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -340,6 +344,14 @@ pub enum SecondaryError {
     ServerError,
     #[error("The transcription server returned an unexpected answer.")]
     BadResponse,
+    #[error("The transcription server sent more text than a dictation can have.")]
+    TooLong,
+}
+
+impl From<LineTooLong> for SecondaryError {
+    fn from(_: LineTooLong) -> Self {
+        Self::TooLong
+    }
 }
 
 impl SecondaryError {
@@ -382,8 +394,8 @@ fn length_stop_flag(answer: &Value, warned: &mut bool) -> bool {
     }
 }
 
-/// Sends the capture as the entry's request kind. A transcriptions request streams: it emits
-/// cumulative text as SSE arrives. A chat request emits nothing before its one answer.
+/// Sends the capture as the entry's request kind. A transcriptions request streams: it shows
+/// the text so far as SSE arrives. A chat request shows nothing before its one answer.
 ///
 /// # Errors
 ///
@@ -394,10 +406,12 @@ pub(crate) async fn request_audio(
     entry: &OpenAiLive,
     frames: &[Frame],
     prompt: &str,
-    emit: impl FnMut(crate::recognizer::RecognizerEvent),
+    previews: &mut Previews,
 ) -> Result<Transcript, SecondaryError> {
     match entry.request {
-        LiveRequest::Transcriptions => transcribe_stream(client, entry, frames, prompt, emit).await,
+        LiveRequest::Transcriptions => {
+            transcribe_stream(client, entry, frames, prompt, previews).await
+        }
         LiveRequest::Chat => transcribe_chat(client, entry, frames, prompt).await,
     }
 }
@@ -407,7 +421,7 @@ async fn transcribe_stream(
     entry: &OpenAiLive,
     frames: &[Frame],
     prompt: &str,
-    emit: impl FnMut(crate::recognizer::RecognizerEvent),
+    previews: &mut Previews,
 ) -> Result<Transcript, SecondaryError> {
     let settings = &entry.settings;
     let language = entry.language.map_or_else(String::new, |language| {
@@ -443,11 +457,19 @@ async fn transcribe_stream(
         if !response.status().is_success() {
             return Err(SecondaryError::Status(response.status().as_u16()));
         }
-        read_transcription(response, emit).await
+        read_transcription(response, previews).await
     };
     tokio::time::timeout(request_timeout(frames.len()), upload)
         .await
         .map_err(|_| SecondaryError::Timeout)?
+}
+
+fn append(transcript: &mut String, text: &str) -> Result<(), SecondaryError> {
+    if transcript.len() + text.len() > MAX_STREAMED {
+        return Err(SecondaryError::TooLong);
+    }
+    transcript.push_str(text);
+    Ok(())
 }
 
 /// The fields of a JSON answer that are used, still unparsed. Parsing a whole answer into a
@@ -541,7 +563,7 @@ async fn read_answer(
 
 async fn read_transcription(
     response: reqwest::Response,
-    mut emit: impl FnMut(crate::recognizer::RecognizerEvent),
+    previews: &mut Previews,
 ) -> Result<Transcript, SecondaryError> {
     if !response
         .headers()
@@ -552,25 +574,20 @@ async fn read_transcription(
         return read_answer(response, |answer| string(answer.text)).await;
     }
     let mut stream = response.bytes_stream();
-    let mut pending = Vec::new();
+    let mut lines = Lines::default();
     let mut transcript = String::new();
     let mut language = None;
     let mut length_stop = false;
     let mut length_stop_warned = false;
-    while let Some(chunk) = stream.next().await {
-        pending.extend_from_slice(&chunk.map_err(|error| SecondaryError::connection(&error))?);
-        while let Some(newline) = pending.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<_> = pending.drain(..=newline).collect();
-            let line = String::from_utf8_lossy(&line);
+    'reply: while let Some(chunk) = stream.next().await {
+        lines.push(&chunk.map_err(|error| SecondaryError::connection(&error))?);
+        while let Some(line) = lines.take()? {
+            let line = String::from_utf8_lossy(line);
             if let Some(data) = line.trim().strip_prefix("data:").map(str::trim_start)
                 && !data.is_empty()
             {
                 if data == "[DONE]" {
-                    return Ok(Transcript {
-                        text: transcript,
-                        language,
-                        length_stop,
-                    });
+                    break 'reply;
                 }
                 let value: Value =
                     serde_json::from_str(data).map_err(|_| SecondaryError::BadResponse)?;
@@ -586,16 +603,16 @@ async fn read_transcription(
                 match value.get("type").and_then(Value::as_str) {
                     Some("transcript.text.delta") => {
                         if let Some(delta) = value.get("delta").and_then(Value::as_str) {
-                            transcript.push_str(delta);
-                            emit(crate::recognizer::RecognizerEvent::Partial(
-                                transcript.clone(),
-                            ));
+                            append(&mut transcript, delta)?;
+                            previews.add(delta);
                         }
                     }
                     Some("transcript.text.done") => {
                         if let Some(text) = value.get("text").and_then(Value::as_str) {
+                            transcript.clear();
+                            append(&mut transcript, text)?;
                             return Ok(Transcript {
-                                text: text.to_owned(),
+                                text: transcript,
                                 language,
                                 length_stop,
                             });
@@ -603,16 +620,15 @@ async fn read_transcription(
                     }
                     None => {
                         if let Some(text) = value.get("text").and_then(Value::as_str) {
+                            let before = transcript.len();
                             if !transcript.is_empty()
                                 && !transcript.chars().last().is_some_and(char::is_whitespace)
                                 && !text.chars().next().is_some_and(char::is_whitespace)
                             {
-                                transcript.push(' ');
+                                append(&mut transcript, " ")?;
                             }
-                            transcript.push_str(text);
-                            emit(crate::recognizer::RecognizerEvent::Partial(
-                                transcript.clone(),
-                            ));
+                            append(&mut transcript, text)?;
+                            previews.add(&transcript[before..]);
                         }
                     }
                     _ => {}
