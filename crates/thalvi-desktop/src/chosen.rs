@@ -15,7 +15,7 @@ use crate::config::DesktopConfig;
 use crate::device::{Adapters, Device, Step};
 use crate::entries::LiveKind;
 use crate::frame::Frame;
-use crate::local::{LocalRecognizer, LocalSession, ModelSource};
+use crate::local::{LocalRecognizer, LocalSession};
 use crate::metrics::Metrics;
 use crate::models::ModelStore;
 use crate::openai_live::{OpenAiRecognizer, OpenAiSession};
@@ -93,32 +93,6 @@ impl<P: Preload + ?Sized> Preload for Arc<P> {
 
     fn unload(&self) -> bool {
         (**self).unload()
-    }
-}
-
-impl<S: ModelSource> Preload for LocalRecognizer<S> {
-    fn name(&self) -> &str {
-        Self::name(self)
-    }
-
-    fn steps(&self) -> watch::Receiver<Step> {
-        Self::steps(self)
-    }
-
-    fn device(&self) -> Option<Device> {
-        Self::device(self)
-    }
-
-    fn load(&self) -> Pin<Box<dyn Future<Output = Result<(), RecognizerError>> + Send + '_>> {
-        Box::pin(Self::load(self))
-    }
-
-    fn unloaded(&self) -> Option<Unloaded> {
-        Self::unloaded(self)
-    }
-
-    fn unload(&self) -> bool {
-        Self::unload(self)
     }
 }
 

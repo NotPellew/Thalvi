@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use regex::Regex;
 use serde::Deserialize;
 
-use crate::play::{Record, Run, TranscriptEvent};
+use crate::play::{Run, TranscriptEvent};
 use crate::replay::{Commit, quiet_timer, timeline};
 use thalvi_desktop::recognizer::prefix::{keeps, words};
 
@@ -159,21 +159,6 @@ fn spread(values: &[f64]) -> String {
     )
 }
 
-/// The original benchmark discarded normalized duplicates before replay. New
-/// recordings keep every step, including progress and segment boundaries.
-fn observations(run: &Run) -> impl Iterator<Item = &Record> {
-    let mut previous = Vec::new();
-    run.partials.iter().filter(move |record| match record {
-        Record::Partial(_, text) => {
-            let heard = words(text);
-            let changed = heard != previous;
-            previous = heard;
-            changed
-        }
-        Record::Step { .. } => true,
-    })
-}
-
 /// A Markdown report of one recognizer's runs; `quiet` overrides the timer the heuristic derives.
 ///
 /// # Errors
@@ -186,16 +171,10 @@ pub fn report(
     let gaps: Vec<f64> = runs
         .iter()
         .flat_map(|run| {
-            observations(run)
-                .filter_map(|record| match record {
-                    Record::Partial(at, _)
-                    | Record::Step {
-                        at,
-                        event: TranscriptEvent::Partial(_),
-                        ..
-                    } => Some(*at),
-                    Record::Step { .. } => None,
-                })
+            run.partials
+                .iter()
+                .filter(|record| matches!(record.event, TranscriptEvent::Partial(_)))
+                .map(|record| record.at)
                 .collect::<Vec<_>>()
                 .windows(2)
                 .map(|pair| pair[1] - pair[0])
@@ -214,7 +193,7 @@ pub fn report(
             .get(&run.phrase)
             .ok_or_else(|| format!("unknown phrase {}", run.phrase))?;
         let final_words = words(&run.final_text);
-        let timeline = timeline(quiet, observations(run), run.final_at, &run.final_text)?;
+        let timeline = timeline(quiet, &run.partials, run.final_at, &run.final_text)?;
         revised += usize::from(timeline.iter().any(|c| c.revised));
         deaf += usize::from(final_words.is_empty());
         first.add(&phrase.milestones[0], &timeline, &final_words, run);
@@ -271,6 +250,7 @@ pub fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::play::Record;
 
     fn run(phrase: &str, partials: &[(f64, &str)], final_text: &str) -> Run {
         Run {
@@ -282,7 +262,11 @@ mod tests {
             final_at: 2.5,
             partials: partials
                 .iter()
-                .map(|(at, text)| Record::Partial(*at, (*text).into()))
+                .map(|(at, text)| Record {
+                    at: *at,
+                    decoded: None,
+                    event: TranscriptEvent::Partial((*text).into()),
+                })
                 .collect(),
             final_text: final_text.into(),
         }
@@ -347,16 +331,6 @@ mod tests {
             run("edge", &[(1.0, "open"), (1.2, "open")], "open"),
             run("edge", &[(1.0, "open"), (1.2, "open edge"), (1.3, "")], ""),
         ];
-        let punctuation = run(
-            "edge",
-            &[(1.0, "open edge"), (1.1, "Open Edge.")],
-            "open edge",
-        );
-        let unchanged = report(&[&punctuation], &phrases, Some(0.3)).expect("legacy trace");
-        assert!(
-            unchanged.contains("| first actionable | 1 | 1 | 0 |"),
-            "{unchanged}"
-        );
         let report = report(&runs.iter().collect::<Vec<_>>(), &phrases, Some(0.3))
             .unwrap_or_else(|error| panic!("{error}"));
         assert!(
@@ -383,7 +357,7 @@ mod tests {
                 (2.4, 560, TranscriptEvent::Final("open edge".into())),
             ]
             .into_iter()
-            .map(|(at, ms, event)| Record::Step {
+            .map(|(at, ms, event)| Record {
                 at,
                 decoded: Some(Duration::from_millis(ms)),
                 event,

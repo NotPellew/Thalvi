@@ -20,7 +20,7 @@ use crate::chosen::{Preload, Unloaded};
 use crate::device::{self, Device, Download, Export, Fallback, Gpu, Step};
 use crate::frame::Frame;
 use crate::host::{memory_held, spawn_helper};
-use crate::metrics::{Event, Metrics};
+use crate::metrics::{Event, Metrics, wav};
 use crate::models::{ModelStore, WHISPER_TURBO, WhisperAssets};
 use crate::phrases::WordList;
 use crate::recognizer::{
@@ -236,7 +236,7 @@ fn device_of(backend: WhisperBackend, output: &[String]) -> Result<Device, Helpe
     }))
 }
 
-/// A running helper, as far as the recognizer can see it.
+/// A running helper, as far as the recognizer can see it. Dropping it ends it.
 pub trait Process: Send + Sync + 'static {
     /// What the helper has written to its error output so far, oldest first.
     fn output(&self) -> Vec<String>;
@@ -384,12 +384,6 @@ impl<P: Process> Running<P> {
     }
 }
 
-impl<P: Process> Drop for Running<P> {
-    fn drop(&mut self) {
-        self.process.kill();
-    }
-}
-
 /// How a request to the helper failed.
 enum Failure {
     Timeout,
@@ -425,26 +419,6 @@ impl Failure {
             ),
         }
     }
-}
-
-/// 16 kHz mono 16-bit WAV of `samples`.
-fn wav(samples: &[i16]) -> Vec<u8> {
-    let length = u32::try_from(samples.len() * 2).unwrap_or(u32::MAX);
-    let mut out = Vec::with_capacity(44 + samples.len() * 2);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&length.saturating_add(36).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16_u32.to_le_bytes());
-    out.extend_from_slice(&1_u16.to_le_bytes());
-    out.extend_from_slice(&1_u16.to_le_bytes());
-    out.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    out.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
-    out.extend_from_slice(&2_u16.to_le_bytes());
-    out.extend_from_slice(&16_u16.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&length.to_le_bytes());
-    out.extend(samples.iter().copied().flat_map(i16::to_le_bytes));
-    out
 }
 
 /// The multipart body of an inference request: the form `fields`, then the audio as `file`.
@@ -806,7 +780,7 @@ impl<L: Launcher> Shared<L> {
         // The Vulkan helper compiles its pipelines on its first request, which would otherwise be the
         // user's; on the CPU the same request only costs a 30 s window's encoding.
         if launch.backend == WhisperBackend::Vulkan {
-            let silence = wav(&vec![0; SAMPLE_RATE as usize]);
+            let silence = wav(SAMPLE_RATE, &vec![0; SAMPLE_RATE as usize]);
             let fields = [
                 ("response_format", "json"),
                 ("language", "auto"),
@@ -1033,7 +1007,7 @@ impl<L: Launcher> WhisperSession<L> {
                     language: None,
                 })
             } else {
-                let audio = wav(frames.as_flattened());
+                let audio = wav(SAMPLE_RATE, frames.as_flattened());
                 let mut fields = match &known_language {
                     Some(language) => vec![("response_format", "json"), ("language", language)],
                     // Only `verbose_json` names the detected language. Its token timestamps would

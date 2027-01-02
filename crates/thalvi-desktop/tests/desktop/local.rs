@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use serde_json::Value;
+use thalvi_desktop::chosen::Preload;
 use thalvi_desktop::device::{
     Adapter, Adapters, Device, Download, Export, Fallback, Gpu, Nodes, Placement, Provider, Step,
 };
@@ -183,31 +184,24 @@ impl SpeechModel for Fake {
 }
 
 impl SpeechStream for FakeStream {
-    fn accept(&mut self, _frame: &Frame) -> Reply {
-        if let Some(batches) = &self.batches {
-            locked(batches).push(1);
-        }
-        let n = self.seen.fetch_add(1, Ordering::SeqCst);
-        if n == 0
-            && let Some(gate) = self.gate.take()
-        {
-            let _ = gate.started.send(());
-            let _ = gate.release.recv_timeout(WAIT);
-        }
-        (self.script)(n)
-    }
-
-    fn accept_batch(&mut self, frames: &[Frame]) -> Reply {
+    fn accept(&mut self, frames: &[Frame]) -> Reply {
         if let Some(batches) = &self.batches {
             locked(batches).push(frames.len());
         }
-        if let Some(gate) = self.batch_gate.take() {
+        let first = self.seen.fetch_add(frames.len(), Ordering::SeqCst);
+        let gate = if first == 0 {
+            self.gate.take()
+        } else if frames.len() > 1 {
+            self.batch_gate.take()
+        } else {
+            None
+        };
+        if let Some(gate) = gate {
             let _ = gate.started.send(());
             let _ = gate.release.recv_timeout(WAIT);
         }
         let mut events = Vec::new();
-        for _ in frames {
-            let n = self.seen.fetch_add(1, Ordering::SeqCst);
+        for n in first..first + frames.len() {
             events.extend((self.script)(n)?);
         }
         Ok(events)
@@ -507,7 +501,7 @@ async fn a_batching_stream_drains_queued_frames_together_before_ending_the_input
     assert_eq!(
         *locked(&batches),
         [1, 4],
-        "queued frames behind the first one are handed to accept_batch together"
+        "queued frames behind the first one are handed to the stream together"
     );
     session.close().await;
     let metric = rig.metric().await;
@@ -596,7 +590,7 @@ async fn an_audio_preview_loads_a_model_that_was_unloaded_to_free_memory_for_the
     let rig = rig("idle-preview", dictation, None, 0);
     rig.then_provide(dictation);
     rig.recognizer.load().await.unwrap();
-    assert!(rig.recognizer.unload());
+    assert!(Preload::unload(&rig.recognizer));
     assert_eq!(rig.recognizer.device(), None);
     let before = rig.recognizer.source().started.load(Ordering::SeqCst);
 
@@ -1265,7 +1259,7 @@ impl SpeechModel for FusedModel {
 }
 
 impl SpeechStream for FusedStream {
-    fn accept(&mut self, _frame: &Frame) -> Reply {
+    fn accept(&mut self, _frames: &[Frame]) -> Reply {
         if let Some(gate) = self.gate.take() {
             let _ = gate.started.send(());
             let _ = gate.release.recv_timeout(WAIT);

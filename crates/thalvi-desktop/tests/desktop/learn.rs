@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use thalvi_desktop::learn::{
-    Field, FieldEnd, FieldLimit, FieldProbe, Learned, Spans, Suggestion, suggestions, watch,
+    Field, FieldEnd, FieldLimit, Learned, Spans, Suggestion, suggestions, watch,
 };
 use thalvi_desktop::metrics::{Event, RecordKinds, Recorder};
 use thalvi_desktop::sync::locked;
@@ -33,6 +33,14 @@ struct FakeField {
     shared: Arc<Mutex<Shared>>,
 }
 
+impl FakeField {
+    fn new(shared: &Arc<Mutex<Shared>>) -> Self {
+        Self {
+            shared: Arc::clone(shared),
+        }
+    }
+}
+
 impl Field for FakeField {
     fn text(&mut self) -> Result<String, FieldEnd> {
         let mut shared = locked(&self.shared);
@@ -44,33 +52,6 @@ impl Field for FakeField {
             None => Ok(String::new()),
         }
     }
-}
-
-struct FakeProbe {
-    shared: Arc<Mutex<Shared>>,
-    result: Option<FieldLimit>,
-}
-
-impl FieldProbe for FakeProbe {
-    fn field(self: Box<Self>, _pasted: &str) -> Result<Box<dyn Field>, FieldLimit> {
-        match self.result {
-            Some(limit) => Err(limit),
-            None => Ok(Box::new(FakeField {
-                shared: self.shared,
-            })),
-        }
-    }
-}
-
-fn resolved(
-    shared: Arc<Mutex<Shared>>,
-    limit: Option<FieldLimit>,
-) -> Result<Box<dyn Field>, FieldLimit> {
-    Box::new(FakeProbe {
-        shared,
-        result: limit,
-    })
-    .field("cyber x2")
 }
 
 fn reads(shared: &Arc<Mutex<Shared>>) -> usize {
@@ -443,7 +424,7 @@ async fn the_watch_stops_on_each_field_end_and_keeps_the_latest_version() {
         )
         .expect("the recorder starts");
         let learned = watch(
-            resolved(Arc::clone(&shared), None),
+            Box::new(FakeField::new(&shared)),
             "cyber x2",
             &[],
             enabled_rx,
@@ -498,7 +479,7 @@ async fn a_newer_delivery_or_the_switch_going_off_stops_the_watch() {
         let task_shared = Arc::clone(&shared);
         let task = tokio::spawn(async move {
             watch(
-                resolved(task_shared, None),
+                Box::new(FakeField::new(&task_shared)),
                 "cyber x2",
                 &[],
                 enabled_rx,
@@ -530,7 +511,7 @@ async fn a_watch_ends_at_five_minutes() {
     let (_enabled, enabled_rx) = tokio_watch::channel(true);
     let (_cancel, cancel_rx) = oneshot::channel();
     let learned = watch(
-        resolved(Arc::clone(&shared), None),
+        Box::new(FakeField::new(&shared)),
         "cyber x2",
         &[],
         enabled_rx,
@@ -545,22 +526,8 @@ async fn a_watch_ends_at_five_minutes() {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_field_limit_ends_the_watch_without_reading() {
-    let shared = Arc::new(Mutex::new(Shared::default()));
-    let (_enabled, enabled_rx) = tokio_watch::channel(true);
-    let (_cancel, cancel_rx) = oneshot::channel();
-    let learned = watch(
-        resolved(Arc::clone(&shared), Some(FieldLimit::NoAccessibility)),
-        "cyber x2",
-        &[],
-        enabled_rx,
-        cancel_rx,
-        &Recorder::disabled().metrics(),
-    )
-    .await;
-    assert_eq!(learned, Learned::default());
-    assert_eq!(reads(&shared), 0);
+#[test]
+fn an_app_that_shares_no_text_is_named_with_what_to_do_about_it() {
     assert_eq!(
         FieldLimit::NotShared {
             app: "T3 Code".to_owned(),
@@ -595,7 +562,7 @@ async fn text_typed_after_the_field_was_emptied_is_not_learned() {
         let (_enabled, enabled_rx) = tokio_watch::channel(true);
         let (_cancel, cancel_rx) = oneshot::channel();
         let learned = watch(
-            resolved(Arc::clone(&shared), None),
+            Box::new(FakeField::new(&shared)),
             "cyber x2",
             &[],
             enabled_rx,

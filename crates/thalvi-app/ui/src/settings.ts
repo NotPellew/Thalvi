@@ -417,7 +417,10 @@ export function mountSettings(root: HTMLElement, backend: Backend): void {
     }
     const field = fieldsIn(row, card)[typing.index];
     if (!field) return;
-    if (typing.typed !== null) field.value = typing.typed;
+    if (typing.typed !== null) {
+      field.value = typing.typed;
+      field.dispatchEvent(new Event("input"));
+    }
     const fold = field.closest<HTMLDetailsElement>("details");
     if (fold !== null) fold.open = true;
     field.focus();

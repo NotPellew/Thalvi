@@ -148,7 +148,9 @@ fn word_errors_and_compute_time_on_the_takes() {
         let mut cost = Vec::new();
         for (index, frame) in frames.iter().enumerate() {
             let started = Instant::now();
-            let events = stream.accept(frame).expect("frame is recognized");
+            let events = stream
+                .accept(std::slice::from_ref(frame))
+                .expect("frame is recognized");
             let seconds = started.elapsed().as_secs_f64();
             cost.push(seconds * 1000.0);
             let received = f64::from(u32::try_from(index + 1).expect("short take")) * 0.08;

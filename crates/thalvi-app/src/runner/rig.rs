@@ -173,7 +173,7 @@ impl Rig for DesktopRig {
         Ok(Loaded {
             recognizer,
             wake,
-            cues: CpalCuePlayer::new(config.cues, gate.clone()),
+            cues: CpalCuePlayer::new(gate.clone()),
             recorder,
             http: self.http.clone(),
             chat,

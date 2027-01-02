@@ -296,22 +296,29 @@ async fn a_paste_keys_failure_that_is_not_unsupported_is_logged_and_an_unsupport
 
 #[tokio::test]
 async fn a_field_limit_is_kept_for_the_switch() {
-    let dir = crate::test_scratch::Scratch::new("learning-limit");
-    let host = TestHost::limit(thalvi_desktop::learn::FieldLimit::NoAccessibility);
-    let (_, _, _, learning, _enabled, _cancel) = settle_watching(
-        host.clone(),
-        r#"{"stt":{"learn_from_corrections":true}}"#,
-        &request(CaptureRoute::Paste, "cyber x2"),
-        &dir,
-    )
-    .await;
-    let view = learning.view();
-    assert_eq!(
-        view.limit.as_deref(),
-        Some("Thalvi can't reach this desktop's accessibility service."),
-        "{view:?}"
-    );
-    assert_eq!(view.suggestions, Vec::new());
+    for later in [false, true] {
+        let dir = crate::test_scratch::Scratch::new("learning-limit");
+        let host = TestHost::limit(thalvi_desktop::learn::FieldLimit::NoAccessibility, later);
+        let (_, _, _, learning, _enabled, _cancel) = settle_watching(
+            host.clone(),
+            r#"{"stt":{"learn_from_corrections":true}}"#,
+            &request(CaptureRoute::Paste, "cyber x2"),
+            &dir,
+        )
+        .await;
+        let mut changes = learning.changed();
+        tokio::time::timeout(WAIT, changes.wait_for(|_| learning.view().limit.is_some()))
+            .await
+            .expect("the limit is kept in time")
+            .unwrap();
+        let view = learning.view();
+        assert_eq!(
+            view.limit.as_deref(),
+            Some("Thalvi can't reach this desktop's accessibility service."),
+            "later={later}: {view:?}"
+        );
+        assert_eq!(view.suggestions, Vec::new());
+    }
 }
 
 /// A learning watch held at a gate, with the runner and stores its effects are read from.

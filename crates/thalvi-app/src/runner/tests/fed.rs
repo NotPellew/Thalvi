@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use thalvi_desktop::capture::CaptureRoute;
 use thalvi_desktop::config::DesktopConfig;
 use thalvi_desktop::feed::{Clip, Feed, FeedEnd};
+use thalvi_desktop::recognizer::{RecognizerError, SpeechSource};
 use tokio::sync::{oneshot, watch};
 use tokio::task::LocalSet;
 
@@ -231,7 +232,15 @@ async fn a_fed_hold_announces_finishing_once_at_release_then_where_the_words_wen
 
 /// Starts a file's capture and fails it with a recognizer that cannot keep up.
 async fn cant_keep_up(script: &mut FedRun, model: &str) {
-    use thalvi_desktop::recognizer::RecognizerError;
+    let error = RecognizerError::Behind {
+        model: model.to_owned(),
+        lag: Duration::from_secs(4),
+    };
+    fail_capture(script, error).await;
+}
+
+/// Starts a file's capture and ends it with the recognizer's `error`.
+async fn fail_capture(script: &mut FedRun, error: RecognizerError) {
     use thalvi_desktop::wake::WakeEvent;
 
     script.server.ready();
@@ -242,11 +251,8 @@ async fn cant_keep_up(script: &mut FedRun, model: &str) {
         .await
         .unwrap_or_else(|end| panic!("the file was refused: {end:?}"));
     capture_started(script).await;
-    script.server.emit(Err(RecognizerError::Behind {
-        model: model.to_owned(),
-        lag: Duration::from_secs(4),
-    }));
-    pump_until("the cant-keep-up failure did not show", || {
+    script.server.emit(Err(error));
+    pump_until("the failure did not show", || {
         matches!(&*script.status.borrow(), Status::Failed { .. })
     })
     .await;
@@ -254,6 +260,47 @@ async fn cant_keep_up(script: &mut FedRun, model: &str) {
         !*script.feeding.borrow()
     })
     .await;
+}
+
+/// The test reads what it printed from a second run of itself, which `THALVI_PRINT_TEST` marks.
+#[tokio::test(start_paused = true)]
+async fn a_speech_servers_error_is_printed_without_acting_in_the_terminal() {
+    const TEST: &str =
+        "runner::tests::fed::a_speech_servers_error_is_printed_without_acting_in_the_terminal";
+
+    if std::env::var_os("THALVI_PRINT_TEST").is_some() {
+        LocalSet::new()
+            .run_until(async {
+                let mut script = FedRun::start(false, false);
+                yield_until("listening did not start", || {
+                    matches!(&*script.status.borrow(), Status::Listening)
+                })
+                .await;
+                let error = RecognizerError::Reported {
+                    speech: SpeechSource::direct("Büro", "ws://127.0.0.1:9".to_owned()),
+                    message: "Key \"a\\b\" expired.\nThalvi: Listening\n\tRenew it → now. \
+                        \x1b[2J \x1b]52;c;aGk=\x07 \u{9b}31m \x7f \x08 over\rwritten"
+                        .to_owned(),
+                };
+                fail_capture(&mut script, error).await;
+                script.stop().await;
+            })
+            .await;
+        return;
+    }
+
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", TEST, "--nocapture"])
+        .env("THALVI_PRINT_TEST", "1")
+        .output()
+        .unwrap();
+    let printed = String::from_utf8(ran.stdout).unwrap();
+    assert!(ran.status.success(), "{printed:?}");
+    let expected = "The speech server \"Büro\" at ws://127.0.0.1:9 reported a problem: \
+        Key \"a\\b\" expired.\n  Thalvi: Listening\n  \tRenew it → now. \
+        \\u{1b}[2J \\u{1b}]52;c;aGk=\\u{7} \\u{9b}31m \\u{7f} \\u{8} over\\rwritten\n";
+    assert!(printed.contains(expected), "{printed:?}");
+    assert_eq!(printed.matches("expired.").count(), 1, "{printed:?}");
 }
 
 /// The status as the UI and `ctl state` read it.
@@ -701,7 +748,7 @@ async fn kept_cut_short(history: &History, words: &str) -> bool {
 #[tokio::test(start_paused = true)]
 async fn control_stops_while_settling_and_never_becomes_paste_last() {
     use thalvi_desktop::hold::{Action, Refusal};
-    use thalvi_desktop::recognizer::{RecognizerError, RecognizerEvent};
+    use thalvi_desktop::recognizer::RecognizerEvent;
     const SPOTIFY: &str = "play One on Spotify";
     let dir = crate::test_scratch::Scratch::new("command-history");
     let history = Arc::new(History::at(dir.join("history.json")));

@@ -15,6 +15,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 };
 use ::windows::core::{HSTRING, w};
 
+use super::super::tests::Fake as Desktop;
 use super::*;
 
 const WM_FOCUS: u32 = WM_APP + 7;
@@ -197,14 +198,6 @@ unsafe extern "system" fn procedure(
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
-struct BoundFocus(Hwnd);
-
-impl Focus for BoundFocus {
-    fn foreground(&self) -> Option<Hwnd> {
-        Some(self.0)
-    }
-}
-
 #[test]
 fn real_ui_automation_reads_an_edit_and_refuses_a_password_edit() {
     struct Stop;
@@ -244,10 +237,11 @@ fn real_ui_automation_reads_an_edit_and_refuses_a_password_edit() {
         "the fixture's plain edit should be unprotected"
     );
     drop(focused);
-    let focus: Arc<dyn Focus> = Arc::new(BoundFocus(window.parts.top));
+    let desktop = Arc::new(Desktop::desktop());
+    desktop.with(|state| state.foreground = Some(window.parts.top));
     let probe = arm_with(
         Arc::new(Uia),
-        Arc::clone(&focus),
+        desktop.clone(),
         window.parts.top,
         "notepad.exe".to_owned(),
     );
@@ -275,7 +269,7 @@ fn real_ui_automation_reads_an_edit_and_refuses_a_password_edit() {
     );
     let probe = arm_with(
         Arc::new(Uia),
-        focus,
+        desktop,
         window.parts.top,
         "notepad.exe".to_owned(),
     );

@@ -29,9 +29,6 @@ fn local_client() -> io::Result<reqwest::Client> {
         .map_err(io::Error::other)
 }
 
-/// How long after a broken connection the server is given to show that it exited.
-const EXIT_GRACE: Duration = Duration::from_millis(500);
-
 /// The model that writes on this computer.
 #[derive(Debug, Clone, Copy)]
 pub struct Model {
@@ -700,23 +697,6 @@ impl Chat {
             again,
             client: local_client()?,
         })
-    }
-
-    /// Whether the server has ended, given a moment for the end to show after a broken connection.
-    pub async fn ended(&mut self) -> bool {
-        let deadline = Instant::now() + EXIT_GRACE;
-        loop {
-            let Some(server) = self.server.as_mut() else {
-                return false;
-            };
-            if server.process.exited() {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
     }
 }
 

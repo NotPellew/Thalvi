@@ -31,7 +31,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
     SWP_SHOWWINDOW, SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow,
     WM_APP, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use ::windows::core::{HSTRING, w};
 
@@ -79,12 +79,7 @@ impl OverlayPlan {
     ///
     /// # Errors
     /// Why Windows gave no window; the overlay then stays off.
-    pub fn open(
-        self,
-        width: f32,
-        height: f32,
-        takes_clicks: bool,
-    ) -> Result<OverlaySurface, HostError> {
+    pub fn open(self, width: f32, height: f32) -> Result<OverlaySurface, HostError> {
         // SAFETY: changes only this thread's awareness, so its window gets real pixels.
         unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         // SAFETY: the handle of this program's own module.
@@ -99,14 +94,10 @@ impl OverlayPlan {
         // SAFETY: `description` outlives the call and names a static class name. A second
         // registration fails harmlessly and the first stays.
         unsafe { RegisterClassW(&raw const description) };
-        let mut style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        if !takes_clicks {
-            style |= WS_EX_TRANSPARENT;
-        }
         // SAFETY: a popup of the class registered above, owned by this thread.
         let window = unsafe {
             CreateWindowExW(
-                style,
+                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 class,
                 &HSTRING::from(OVERLAY_TITLE),
                 WS_POPUP,
@@ -480,7 +471,7 @@ mod tests {
 
     #[test]
     fn showing_reasserts_topmost_without_activating_after_demotion() {
-        let mut surface = OverlayPlan.open(10.0, 10.0, true).expect("overlay opens");
+        let mut surface = OverlayPlan.open(10.0, 10.0).expect("overlay opens");
         surface
             .place()
             .expect("the overlay finds the cursor's monitor");

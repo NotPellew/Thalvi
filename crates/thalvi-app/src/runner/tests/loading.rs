@@ -51,7 +51,7 @@ struct NoStream;
 impl thalvi_desktop::local::SpeechStream for NoStream {
     fn accept(
         &mut self,
-        _frame: &thalvi_desktop::frame::Frame,
+        _frames: &[thalvi_desktop::frame::Frame],
     ) -> Result<
         Vec<thalvi_desktop::recognizer::RecognizerEvent>,
         thalvi_desktop::recognizer::RecognizerError,

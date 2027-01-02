@@ -554,12 +554,7 @@ impl OverlayPlan {
     ///
     /// # Errors
     /// Why the desktop gave no surface; the overlay then stays off.
-    pub fn open(
-        self,
-        width: f32,
-        height: f32,
-        takes_clicks: bool,
-    ) -> Result<OverlaySurface, HostError> {
+    pub fn open(self, width: f32, height: f32) -> Result<OverlaySurface, HostError> {
         let (sender, events) = mpsc::channel();
         let backing = match self {
             Self::Layer => {
@@ -568,7 +563,6 @@ impl OverlayPlan {
             Self::Xwayland { top } => Backing::Xwayland(xwayland::Window::open(
                 (width, height),
                 top,
-                takes_clicks,
                 sender.clone(),
             )?),
         };

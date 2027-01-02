@@ -1515,6 +1515,30 @@ function serverWhere(entry: RealtimeEntry | OpenAiEntry): string {
   return parts.filter((part) => part !== "").join(" · ");
 }
 
+/** Hosts that look like this computer, a private network or a tailnet, as `URL.hostname` writes them; the route is not known. */
+const PRIVATE_HOST = new RegExp([
+  String.raw`^[^.:]+\.?$`,
+  String.raw`\.(?:localhost|local|lan|home|internal|home\.arpa|ts\.net)\.?$`,
+  String.raw`^(?:0|10|127)(?:\.\d+){3}$`,
+  String.raw`^(?:192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))(?:\.\d+){2}$`,
+  String.raw`^\[(?:::1\]|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:)`,
+].join("|"));
+
+/** What is wrong with a server address, also a half-typed one, that sends over the internet without encryption; empty when nothing is. */
+function unencrypted(address: string): string {
+  if (!URL.canParse(address.trim())) return "";
+  const url = new URL(address.trim());
+  if (!["http:", "ws:"].includes(url.protocol) || PRIVATE_HOST.test(url.hostname)) return "";
+  const secure = url.protocol === "ws:" ? "wss://" : "https://";
+  return `This connection is not encrypted: others on the way can read what Thalvi sends, including any API key. Use ${secure} instead, unless a VPN protects the connection.`;
+}
+
+/** Shows what is wrong with `address` while it is typed; an unchanged warning is not announced again. */
+function warnUnencrypted(target: HTMLElement, address: string): void {
+  const warning = unencrypted(address);
+  if (target.textContent !== warning) say(target, warning);
+}
+
 /** A catalog model as the model drop-down lists it: what it is, its size, and `state`. */
 function modelLabel(info: SpeechModelInfo, state: string): string {
   const languages = info.languages.length === 1 ? info.languages.join("") : `${String(info.languages.length)} languages`;
@@ -1934,7 +1958,7 @@ function speech(context: PageContext): SpeechRows {
     const timing = el("small", { class: "supporting" });
     const name = el("strong", { class: "phrase" });
     const where = el("small", { class: "supporting" });
-    const keyWarning = banner("warning");
+    const warning = banner("warning");
     const edit = button("Edit", () => {
       const entry = entries().find((known) => known.id === id);
       if (entry) openEditor(edit, entry);
@@ -1942,7 +1966,7 @@ function speech(context: PageContext): SpeechRows {
     base.node.append(base.radio, base.name, el("span", { class: "detail" }, timing), base.notes);
     return {
       choice: base.node,
-      provider: el("div", { class: "trow server" }, name, el("span", { class: "tail" }, edit), where, keyWarning),
+      provider: el("div", { class: "trow server" }, name, el("span", { class: "tail" }, edit), where, warning),
       edit,
       option,
       update: (entry) => {
@@ -1951,7 +1975,7 @@ function speech(context: PageContext): SpeechRows {
         name.textContent = entry.name;
         option.textContent = entry.name;
         where.textContent = serverWhere(entry);
-        say(keyWarning, entry.key_warning ?? "");
+        say(warning, [unencrypted(entry.address), entry.key_warning ?? ""].filter((part) => part !== "").join(" "));
         edit.setAttribute("aria-label", `Edit ${entry.name}`);
         edit.setAttribute("aria-expanded", String(editingId === id));
       },
@@ -2335,10 +2359,17 @@ function speech(context: PageContext): SpeechRows {
         working.name = value;
       })),
     );
-    const address = (hint: string, placeholder: string): HTMLElement =>
-      sized(row("Address", hint, controls.draftText("address" in working ? working.address : "", (value) => {
+    const address = (hint: string, placeholder: string): HTMLElement => {
+      const saved = "address" in working ? working.address : "";
+      // Saving sends the key to an active server at once, so the warning shows before that.
+      const warning = banner("warning");
+      warnUnencrypted(warning, saved);
+      const field = controls.draftText(saved, (value) => {
         if ("address" in working) working.address = value;
-      }, { placeholder })), "half");
+        warnUnencrypted(warning, value);
+      }, { placeholder });
+      return sized(row("Address", hint, { node: el("div", { class: "stack wide" }, field.node, warning), field: field.field }), "half");
+    };
     const modelRow = (size: "half" | "third", hint = "The model named in each request."): HTMLElement =>
       sized(row("Model", hint, controls.draftText("model" in working ? (working.model ?? "") : "", (value) => {
         if (working.kind === "realtime" || working.kind === "open_ai") working.model = value;
@@ -2561,6 +2592,12 @@ function speech(context: PageContext): SpeechRows {
     sourceNote.hidden = !serverDraft;
   }
   const writingUrl = controls.text(writing?.url ?? "", () => applyWriting(), { placeholder: "http://127.0.0.1:8000/v1" });
+  const writingUrlWarning = banner("warning");
+  warnUnencrypted(writingUrlWarning, writing?.url ?? "");
+  writingUrl.field.addEventListener("input", () => {
+    warnUnencrypted(writingUrlWarning, writingUrl.field.value);
+  });
+  const writingUrlField = { node: el("div", { class: "stack" }, writingUrl.node, writingUrlWarning), field: writingUrl.field };
   const writingModel = controls.text(writing?.model ?? "", () => applyWriting());
   const writingKey = controls.text("", () => applyWriting(true), { type: "password", placeholder: writing?.has_key === true ? "A key is saved" : "" });
   const defaultPrompt = settings.writing_default_prompt;
@@ -2627,6 +2664,7 @@ function speech(context: PageContext): SpeechRows {
       writingUrl.acknowledge(settings.writing?.url ?? "");
       writingModel.acknowledge(settings.writing?.model ?? "");
       say(writingKeyWarning, settings.writing?.key_warning ?? "");
+      writingDetails.firstElementChild?.replaceChildren(writingSummary());
       if (settings.writing?.url) serverDraft = false;
       syncCleanup();
       syncChatSource();
@@ -2839,12 +2877,16 @@ function speech(context: PageContext): SpeechRows {
   checkWordList();
 
   const writingUnset = (writing?.url ?? "").trim() === "" || (writing?.model ?? "").trim() === "";
-  const writingWhere = [writing?.url ?? "", writing?.model ?? ""].filter((part) => part !== "").join(" · ");
+  const writingSummary = (): string => {
+    const { url = "", model = "", has_key = false } = settings.writing ?? {};
+    return ["Server address, model & key", url, model, has_key ? "key set" : "", unencrypted(url) === "" ? "" : "not encrypted"]
+      .filter((part) => part !== "").join(" · ");
+  };
   const writingDetails = details(
     "chat/writing/endpoint",
-    `Server address, model & key${writingWhere === "" ? "" : ` · ${writingWhere}`}${writing?.has_key === true ? " · key set" : ""}`,
+    writingSummary(),
     [
-      row("Writing endpoint address", "Send writing requests to this server address.", writingUrl),
+      row("Writing endpoint address", "Send writing requests to this server address.", writingUrlField),
       row("Model on this server", "Choose which writing model the server uses.", writingModel),
       row("Writing API key", ["The API key the writing server requires.", "Blank keeps the saved key."], writingKeyField),
     ],

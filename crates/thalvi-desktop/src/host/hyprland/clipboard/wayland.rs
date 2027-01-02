@@ -11,8 +11,10 @@ use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe, pipe_with};
 use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
-use wayland_client::protocol::wl_seat::{self, WlSeat};
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, event_created_child};
+use wayland_client::protocol::wl_seat::WlSeat;
+use wayland_client::{
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop, event_created_child,
+};
 use wayland_protocols::ext::data_control::v1::client::ext_data_control_device_v1::{
     self, ExtDataControlDeviceV1,
 };
@@ -759,29 +761,9 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
     }
 }
 
-impl Dispatch<WlSeat, ()> for State {
-    fn event(
-        _state: &mut Self,
-        _seat: &WlSeat,
-        _event: wl_seat::Event,
-        (): &(),
-        _conn: &Connection,
-        _handle: &QueueHandle<Self>,
-    ) {
-    }
-}
-
-impl Dispatch<ExtDataControlManagerV1, ()> for State {
-    fn event(
-        _state: &mut Self,
-        _manager: &ExtDataControlManagerV1,
-        _event: <ExtDataControlManagerV1 as Proxy>::Event,
-        (): &(),
-        _conn: &Connection,
-        _handle: &QueueHandle<Self>,
-    ) {
-    }
-}
+delegate_noop!(State: ignore WlSeat);
+delegate_noop!(State: ignore ExtDataControlManagerV1);
+delegate_noop!(State: ignore ZwlrDataControlManagerV1);
 
 impl Dispatch<ExtDataControlDeviceV1, Role> for State {
     fn event(
@@ -846,18 +828,6 @@ impl Dispatch<ExtDataControlSourceV1, Served> for State {
             }
             _ => {}
         }
-    }
-}
-
-impl Dispatch<ZwlrDataControlManagerV1, ()> for State {
-    fn event(
-        _state: &mut Self,
-        _manager: &ZwlrDataControlManagerV1,
-        _event: <ZwlrDataControlManagerV1 as Proxy>::Event,
-        (): &(),
-        _conn: &Connection,
-        _handle: &QueueHandle<Self>,
-    ) {
     }
 }
 
