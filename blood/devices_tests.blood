@@ -1,0 +1,53 @@
+namespace thalvi
+
+priv fn card_of(kind: u32, vendor: u32, model: u32, half: bool) -> Card { Card { kind, vendor, model, half, name: "card" } }
+
+test "Unified goes to a card that is faster than the processor" {
+    // The cards, and which of them it is.
+    let cases: Vec<(str, Option<Vec<Card>>, Option<u32>)> = [
+        ("no Vulkan", .None, .None), ("no card", .Some([]), .None)
+        ("Intel UHD", .Some([card_of(1, 0x8086, 0x9b41, true)]), .None)
+        ("a card of its own after it", .Some([card_of(1, 0x8086, 0x9b41, true), card_of(2, 0x10de, 0x2c05, true)]), .Some(0x2c05))
+        ("one without 16-bit floats", .Some([card_of(2, 0x10de, 0x1b80, false)]), .None)
+        ("Strix Halo", .Some([card_of(1, 0x1002, 0x1586, true)]), .Some(0x1586))
+        ("other AMD graphics in a processor", .Some([card_of(1, 0x1002, 0x15bf, true)]), .None)
+        ("software", .Some([card_of(4, 0x10005, 0, true)]), .None)
+    ]
+    for (name, cards, expected) in cases {
+        provide { Cards.Test(cards.clone()) } {
+            let found: Option<u32> = if fast_card() is .Some(c) { .Some(c.model) } else { .None }
+            std.test.assert_eq(name, found ?? 0, expected ?? 0)
+        }
+    }
+}
+
+test "a network runs on a card only when no arithmetic is left to the processor" {
+    let sizes: Vec<str> = Vec.filled(32, "Gather")
+    let cases: Vec<(str, u64, Vec<str>, bool)> = [
+        ("all", 1_923, [], true), ("sizes", 1_923, sizes.clone(), true), ("too much", 1_000, sizes, false)
+        ("one product", 1_923, ["MatMul"], false), ("whole numbers", 1_923, ["ConvInteger"], false), ("made small", 1_923, ["DynamicQuantizeLinear"], false),
+    ]
+    for (name, nodes, left, expected) in cases { std.test.assert_eq(name, runs_fully(nodes, left), expected) }
+}
+
+/// The names of what is downloaded, without what comes before the last dot.
+priv fn names_of(files: [ModelFile]) -> str {
+    let out: Vec<str> = []
+    for f in files { out.push(f.name.clone()) }
+    std.text.join(out, " ")
+}
+
+test "after a card failed, Unified's files for the processor are wanted too" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/data/models")?
+        let card: Option<Card> = .Some(card_of(2, 0x10de, 0x2c05, true))
+        let model = SpeechModel.Unified
+        assert !names_of(model.wanted(.None, "/data")).contains("gpu/")
+        assert names_of(model.wanted(card, "/data")) == names_of(SpeechModel.UnifiedGpu.files())
+        note_gpu_trouble("/data", "no device")
+        let both = names_of(model.wanted(card, "/data"))
+        assert both.contains("encoder.fp16.onnx") && both.contains("unified_160ms.encoder.int8.onnx") && std.text.split(both, "tokens.txt").len() == 2
+        forget_gpu_trouble("/data")
+        assert !names_of(model.wanted(card, "/data")).contains("int8")
+    }
+}

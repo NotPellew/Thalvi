@@ -42,6 +42,10 @@ test "the active entry of the settings chooses the model" {
     assert unnamed is .Some(u) && u.model == .Nemotron
     let server = LocalSettings.from_settings(r#"{"stt": {"entries": [{"kind": "realtime", "active": true}, {"kind": "on_device", "active": false}]}}"#)?
     assert server is .None
+    for (name, on) in [("whisper_turbo_cpu", WhisperBackend.Cpu), ("whisper_turbo_vulkan", .Vulkan)] {
+        let whisper = LocalSettings.from_settings("{\"stt\": {\"entries\": [{\"kind\": \"on_device\", \"active\": true, \"model\": \"$name\"}]}}")?
+        assert whisper is .Some(w) && w.model == SpeechModel.WhisperTurbo { on }
+    }
     for path in ["/my/model", "D:\\models\\mine"] {
         let folder = LocalSettings.from_settings("{\"stt\": {\"entries\": [{\"kind\": \"on_device\", \"active\": true, \"model\": ${std.json.encode(path)}}]}}")?
         assert folder is .Some(f) && f.model == SpeechModel.Folder { path: path.clone() }
@@ -178,7 +182,7 @@ test "words from before the quiet are owed until the model has heard past them" 
 }
 
 test "a session is told in plain words why there is no model" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, OnnxSys, TinySys, TinyEars.Live, Control.Off, Recording.Off } {
+    provide { WithHelper, Cards.Test(.None), std.sys.MemFs } {
         let speech = LocalSpeech.new()
         let settings = NEMOTRON_SETTINGS
         let orders = speech.orders

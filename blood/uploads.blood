@@ -184,8 +184,13 @@ priv fn Uploads.send(u: Uploads, wav: Vec<u8>) -> str needs { http.Client } fail
 }
 
 priv fn Uploads.form(u: Uploads, wav: Vec<u8>) -> Vec<u8> {
+    sound_form([("model", u.model.clone()), ("stream", "true"), ("language", u.language.clone()), ("prompt", std.text.join(u.words, ", "))], wav)
+}
+
+/// A form with the `fields` that are not empty, and the sound as a file.
+pub fn sound_form(fields: [(str, str)], wav: [u8]) -> Vec<u8> {
     let body = std.bytes.Bytes.with_capacity(wav.len() + 1_024)
-    for (name, value) in [("model", u.model.clone()), ("stream", "true"), ("language", u.language.clone()), ("prompt", std.text.join(u.words, ", "))] {
+    for (name, value) in fields {
         if !value.is_empty() { body.push_str("--$BOUNDARY\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n") }
     }
     body.push_str("--$BOUNDARY\r\nContent-Disposition: form-data; name=\"file\"; filename=\"capture.wav\"\r\nContent-Type: audio/wav\r\n\r\n")

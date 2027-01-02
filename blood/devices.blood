@@ -1,0 +1,194 @@
+/// Where a speech model runs, a graphics card or the processor, and which files it needs for that. The rules are those of Thalvi's
+/// `device.rs`: Nemotron Unified goes to a card that is fast enough, and to the processor with a reason when that does not work.
+namespace thalvi
+
+pub shareable extern service GpuSys {
+    /// The facts about card `index`: its kind in Vulkan's numbers, its maker, its model and whether it computes with 16-bit floats.
+    /// 0 when there is one, 1 when there are no more, 2 without Vulkan.
+    fn gpu_look(index: u32, mut kind: u32, mut vendor: u32, mut model: u32, mut half: u32, mut name: [u8]) -> i32 = "thalvi_gpu_look"
+}
+
+/// A graphics card.
+@derive(Eq)
+pub struct Card {
+    /// 1 for one that is part of the processor, 2 for one of its own.
+    kind: u32
+    vendor: u32
+    model: u32
+    /// Whether it computes with 16-bit floats, as Unified's files for it do.
+    half: bool
+    name: str
+}
+
+/// The graphics cards of this computer. Tests stand in for them here.
+pub shareable service Cards {
+    /// `.None` where no driver brings Vulkan.
+    fn all() -> Option<Vec<Card>>
+}
+
+pub layer Cards.Live: Cards needs { GpuSys } {
+    fn all() -> Option<Vec<Card>> {
+        let out: Vec<Card> = []
+        loop {
+            let (kind, vendor, model, half): (u32, u32, u32, u32) = (0, 0, 0, 0)
+            let name: [u8; 256] = [0; 256]
+            match GpuSys.gpu_look(out.len().to_u32(), mut kind, mut vendor, mut model, mut half, mut name) {
+                0 => out.push(Card { kind, vendor, model, half: half != 0, name: reason_in(name) })
+                1 => break
+                _ => return .None
+            }
+        }
+        .Some(out)
+    }
+}
+
+pub layer Cards.Test(cards: Option<Vec<Card>>): Cards { fn all() -> Option<Vec<Card>> { cards.clone() } }
+
+priv const AMD: u32 = 0x1002
+/// The graphics of AMD's Strix Halo, which are part of the processor and still faster than it.
+priv const STRIX_HALO: u32 = 0x1586
+
+/// Whether Unified is faster on it than on the processor. Other graphics that are part of a processor are slower.
+priv fn Card.suits(c: Card) -> bool { c.half && (c.kind == 2 || c.kind == 1 && c.vendor == AMD && c.model == STRIX_HALO) }
+
+/// The card that speech models run on here, if one is fast enough.
+pub fn fast_card() -> Option<Card> needs { Cards } {
+    for c in Cards.all() ?? [] { if c.suits() { return .Some(c.clone()) } }
+    .None
+}
+
+/// Why a model runs on the processor.
+@derive(Copy, Eq, Show)
+pub enum Fallback {
+    NoUsableGpu
+    /// The card was found, but the model did not start on it.
+    DriverFailed
+    /// It started and left work to the processor that would hold it up.
+    CannotRunFully
+    GpuFilesMissing
+    /// The model is no faster on a card.
+    CpuModel
+    /// The user chose the entry for the processor.
+    CpuChoice
+}
+
+/// As Thalvi's metrics name it.
+priv fn Fallback.key(f: Fallback) -> str {
+    match f {
+        .NoUsableGpu => "no_usable_gpu"
+        .DriverFailed => "driver_failed"
+        .CannotRunFully => "cannot_run_fully"
+        .GpuFilesMissing => "gpu_files_missing"
+        .CpuModel => "cpu_model"
+        .CpuChoice => "cpu_choice"
+    }
+}
+
+/// For the user, after a colon; empty when there is nothing to explain.
+pub fn Fallback.reason(f: Fallback) -> str {
+    match f {
+        .NoUsableGpu => "no usable GPU"
+        .DriverFailed => "the GPU driver failed to start"
+        .CannotRunFully => "the model can't run fully on the GPU"
+        .GpuFilesMissing => "the GPU model isn't downloaded"
+        .CpuModel => ""
+        .CpuChoice => "you chose the CPU entry"
+    }
+}
+
+/// Where a model runs or will run.
+@derive(Eq)
+pub enum Device {
+    /// A card, and through what it is used.
+    Gpu { name: str, api: str }
+    Cpu(Fallback)
+}
+
+/// What ONNX Runtime uses a card through.
+pub fn Card.device(c: Card) -> Device { .Gpu { name: c.name.clone(), api: if std.os.target() is .Windows { "D3D12" } else { "Vulkan" } } }
+
+/// The line about it in the settings. `loaded` says that the model runs there now.
+pub fn Device.line(d: Device, loaded: bool) -> str {
+    let verb = if loaded { "Runs" } else { "Will run" }
+    match d {
+        .Gpu { name, api } => "$verb on the GPU ($name, $api)"
+        .Cpu(why) => if why.reason().is_empty() { "$verb on the CPU" } else { "$verb on the CPU: ${why.reason()}" }
+    }
+}
+
+/// What the metrics tell about it.
+pub fn Device.details(d: Device) -> Vec<(str, Detail)> {
+    match d {
+        .Gpu { name, api } => [("device", .Word("gpu")), ("gpu", .Word(name.clone())), ("gpu_api", .Word(api.clone()))]
+        .Cpu(why) => [("device", .Word("cpu")), ("fallback", .Word(why.key()))]
+    }
+}
+
+/// Seconds of work on a processor for each second of speech, as Thalvi measured it, from which on a model is likely too slow.
+priv const TOO_SLOW_FACTOR: f64 = 0.5
+
+/// Whether the model will likely not keep up there, or keep the user waiting.
+pub fn SpeechModel.slow_on(m: SpeechModel, d: Device) -> bool {
+    if d is .Gpu { .. } { return false }
+    let factor = match m { .Unified | .UnifiedGpu | .WhisperTurbo { .. } => 1.0, .Nemotron => 0.22, .Parakeet | .TinyAsr | .Folder { .. } => 0.15 }
+    factor >= TOO_SLOW_FACTOR
+}
+
+/// The file that says why the last start on a graphics card failed. It is gone again once one works.
+priv fn trouble_file(data: str) -> str { std.path.join(models_folder(data), "$PLUGIN_NAME.failed") }
+
+pub fn note_gpu_trouble(data: str, why: str) needs { std.sys.Fs } { std.sys.Fs.write(trouble_file(data), std.bytes.of_str(why)) ?? () }
+
+pub fn forget_gpu_trouble(data: str) needs { std.sys.Fs } { std.sys.Fs.remove(trouble_file(data)) ?? () }
+
+/// What is downloaded for the model on a computer whose fast graphics card is `card`. After a start on it failed, that includes what the
+/// processor needs.
+pub fn SpeechModel.wanted(m: SpeechModel, card: Option<Card>, data: str) -> Vec<ModelFile> needs { std.sys.Fs } {
+    if m != .Unified || card is .None { return m.files() }
+    let out = SpeechModel.UnifiedGpu.files()
+    if std.sys.Fs.exists(trouble_file(data)) ?? false { for f in m.files() { if !out.any({ have => have.name == f.name }) { out.push(f.clone()) } } }
+    out
+}
+
+/// Everything of it that may be on disk.
+pub fn SpeechModel.all_files(m: SpeechModel) -> Vec<ModelFile> {
+    let out = m.files()
+    if m == .Unified { for f in SpeechModel.UnifiedGpu.files() { if !out.any({ have => have.name == f.name }) { out.push(f.clone()) } } }
+    out
+}
+
+/// Where the model will run when it is loaded now.
+pub fn SpeechModel.plan(m: SpeechModel, card: Option<Card>, data: str) -> Device needs { std.sys.Fs } {
+    match m {
+        .WhisperTurbo { on } => if on == .Vulkan { .Gpu { name: "", api: "Vulkan" } } else { .Cpu(.CpuChoice) }
+        .Unified => {
+            let .Some(c) = card else { return .Cpu(.NoUsableGpu) }
+            if !models_ready(SpeechModel.UnifiedGpu.files(), data) && models_ready(m.files(), data) { .Cpu(.GpuFilesMissing) } else { c.device() }
+        }
+        _ => .Cpu(.CpuModel)
+    }
+}
+
+/// What the settings say about where the model runs. `loaded` is what the running program says of it, when it has it loaded.
+pub fn SpeechModel.runs_on(m: SpeechModel, card: Option<Card>, loaded: str, data: str) -> str needs { std.sys.Fs } {
+    if loaded == Device.Cpu(.GpuFilesMissing).line(true) && models_ready(SpeechModel.UnifiedGpu.files(), data) {
+        return "Runs on the CPU. The GPU model is downloaded now and is used the next time the speech model loads."
+    }
+    if !loaded.is_empty() { return loaded.clone() }
+    match m {
+        .WhisperTurbo { on: .Cpu } => "Will run on the CPU, in a helper Thalvi starts"
+        .WhisperTurbo { on: .Vulkan } => "Will run on a GPU through Vulkan, in a helper Thalvi starts; the device is named once it has loaded"
+        _ => m.plan(card, data).line(false)
+    }
+}
+
+/// Operators that do a model's arithmetic. None of them may be left to the processor.
+priv const COMPUTES: [str; 6] = ["MatMul", "Gemm", "Conv", "LSTM", "LayerNormalization", "Softmax"]
+/// The least of an encoder's nodes, in percent, that a card must run. ONNX Runtime always keeps some arithmetic on sizes for the processor.
+priv const MOST_ON_GPU: u64 = 98
+
+/// Whether a card runs all that matters of a network with `nodes` nodes, of which the processor runs those with the operators `left`.
+pub fn runs_fully(nodes: u64, left: [str]) -> bool {
+    for name in left { if COMPUTES.any({ compute => compute == name }) || name.ends_with("Integer") || name.starts_with("DynamicQuantize") { return false } }
+    (nodes - std.num.min(left.len(), nodes)) * 100 >= nodes * MOST_ON_GPU
+}

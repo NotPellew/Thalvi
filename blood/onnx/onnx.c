@@ -105,8 +105,40 @@ static int32_t name_values(Network *n, char *why, size_t room) {
     return 0;
 }
 
-// Reads the network at `path` for `threads` threads.
-int32_t thalvi_onnx_open(const char *path, size_t length, uint32_t threads, uint64_t *handle, uint64_t *inputs, char *why, size_t room) {
+// A graphics card, and the library with which ONNX Runtime uses it.
+typedef struct {
+    const char *plugin;
+    size_t length;
+    uint32_t vendor, device;
+} Card;
+
+// Has `options` run what it can on `card`.
+static int32_t use_card(OrtSessionOptions *options, const Card *card, char *why, size_t room) {
+    static bool registered;
+    if (!registered) {
+        ORTCHAR_T *file = thalvi_onnx_path(card->plugin, card->length);
+        int32_t failed = !file ? refuse("its path cannot be used", why, room) : check(api->RegisterExecutionProviderLibrary(env, "webgpu", file), why, room);
+        free(file);
+        if (failed) return 1;
+        registered = true;
+    }
+    const OrtEpDevice *const *devices;
+    size_t count;
+    if (check(api->GetEpDevices(env, &devices, &count), why, room)) return 1;
+    for (size_t i = 0; i < count; ++i) {
+        const OrtHardwareDevice *hardware = api->EpDevice_Device(devices[i]);
+        if (strcmp(api->EpDevice_EpName(devices[i]), "WebGpuExecutionProvider") || api->HardwareDevice_Type(hardware) != OrtHardwareDeviceType_GPU ||
+            api->HardwareDevice_VendorId(hardware) != card->vendor || api->HardwareDevice_DeviceId(hardware) != card->device)
+            continue;
+        // Otherwise a laptop with two may run it on the slow one.
+        const char *const keys[] = {"powerPreference"}, *const values[] = {"high-performance"};
+        return check(api->SessionOptionsAppendExecutionProvider_V2(options, env, &devices[i], 1, keys, values, 1), why, room) ||
+               check(api->AddSessionConfigEntry(options, "session.record_ep_graph_assignment_info", "1"), why, room);
+    }
+    return refuse("ONNX Runtime does not find the graphics card", why, room);
+}
+
+static int32_t open_network(const char *path, size_t length, uint32_t threads, const Card *card, uint64_t *handle, uint64_t *inputs, char *why, size_t room) {
     Network *n = calloc(1, sizeof *n);
     ORTCHAR_T *file = thalvi_onnx_path(path, length);
     OrtSessionOptions *options = nullptr;
@@ -115,6 +147,7 @@ int32_t thalvi_onnx_open(const char *path, size_t length, uint32_t threads, uint
     // Microsoft's build keeps idle threads spinning between two steps, unlike the one in Thalvi. That uses several times the
     // processor time, and takes longer when other programs are running.
     failed = failed || check(api->AddSessionConfigEntry(options, "session.intra_op.allow_spinning", "0"), why, room);
+    failed = failed || (card && use_card(options, card, why, room));
     if (!failed) {
         lock();
         loading = options;
@@ -137,6 +170,45 @@ int32_t thalvi_onnx_open(const char *path, size_t length, uint32_t threads, uint
     *handle = (uint64_t)n;
     *inputs = n->inputs;
     return 0;
+}
+
+// Reads the network at `path` for `threads` threads.
+int32_t thalvi_onnx_open(const char *path, size_t length, uint32_t threads, uint64_t *handle, uint64_t *inputs, char *why, size_t room) {
+    return open_network(path, length, threads, nullptr, handle, inputs, why, room);
+}
+
+// Reads it for the graphics card with these numbers, which ONNX Runtime uses through the library at `plugin`.
+int32_t thalvi_onnx_open_gpu(const char *path, size_t length, const char *plugin, size_t plugin_length, uint32_t vendor, uint32_t device, uint64_t *handle,
+                             uint64_t *inputs, char *why, size_t room) {
+    return open_network(path, length, 1, &(Card){plugin, plugin_length, vendor, device}, handle, inputs, why, room);
+}
+
+// Writes the operators that the processor runs of a network opened for a graphics card, a line each, and returns their length. `nodes` is
+// how many the network has in all. Negative when that is not known.
+int64_t thalvi_onnx_left(uint64_t handle, uint64_t *nodes, char *out, size_t room) {
+    Network *n = (Network *)handle;
+    const OrtEpAssignedSubgraph *const *parts;
+    size_t count, used = 0;
+    char why[8];
+    *nodes = 0;
+    if (check(api->Session_GetEpGraphAssignmentInfo(n->session, &parts, &count), why, sizeof why)) return -1;
+    for (size_t i = 0; i < count; ++i) {
+        const char *provider, *operator;
+        const OrtEpAssignedNode *const *inside;
+        size_t length;
+        if (check(api->EpAssignedSubgraph_GetEpName(parts[i], &provider), why, sizeof why) ||
+            check(api->EpAssignedSubgraph_GetNodes(parts[i], &inside, &length), why, sizeof why) || !provider)
+            return -1;
+        *nodes += length;
+        if (strcmp(provider, "CPUExecutionProvider")) continue;
+        for (size_t k = 0; k < length; ++k) {
+            if (check(api->EpAssignedNode_GetOperatorType(inside[k], &operator), why, sizeof why) || !operator) return -1;
+            int wrote = snprintf(out + used, room - used, "%s\n", operator);
+            if (wrote < 0 || (size_t)wrote >= room - used) return -1;
+            used += (size_t)wrote;
+        }
+    }
+    return (int64_t)used;
 }
 
 // Ends the loading of a network that is under way, and refuses every later one. For any thread.

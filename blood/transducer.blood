@@ -34,6 +34,8 @@ pub linear struct Transducer {
     priv pieces: Vec<str>
     priv tree: PhraseTree
     priv tables: MelTables
+    /// Where the encoder runs; the small rest is faster on the processor.
+    pub device: Device
 }
 
 /// As many threads as Thalvi gives the encoder on a processor with `logical` hardware threads: all but two.
@@ -57,7 +59,7 @@ pub fn SpeechModel.key(m: SpeechModel) -> str {
         .Nemotron => "nemotron_160ms"
         .Unified | .UnifiedGpu => "unified_160ms"
         .Parakeet => "parakeet_tdt_v3"
-        .WhisperTurbo => "whisper_turbo"
+        .WhisperTurbo { on } => "whisper_turbo_${on.key()}"
         .Folder { path } => path.clone()
     }
 }
@@ -69,7 +71,7 @@ pub fn SpeechModel.title(m: SpeechModel) -> str {
         .Nemotron => "Nemotron Streaming"
         .Unified | .UnifiedGpu => "Nemotron Unified"
         .Parakeet => "Parakeet TDT v3"
-        .WhisperTurbo => "Whisper Turbo"
+        .WhisperTurbo { on } => "Whisper Turbo · ${if on == .Cpu { "CPU" } else { "Vulkan GPU" }}"
         .Folder { path } => path.clone()
     }
 }
@@ -100,7 +102,7 @@ priv fn folder_model(path: str) -> Vec<str> needs { std.sys.Fs } fails { SpeechE
 /// The paths of the model's encoder, decoder, joiner and tokens, all of which are there.
 priv fn SpeechModel.parts(m: SpeechModel, data: str) -> Vec<str> needs { std.sys.Fs } fails { SpeechError } {
     if m is .Folder { path } { return folder_model(path)? }
-    if m != .Nemotron && m != .Unified && m != .Parakeet { fail SpeechError { reason: "the speech model ${m.title()} does not run in Blood" } }
+    if m != .Nemotron && m != .Unified && m != .UnifiedGpu && m != .Parakeet { fail SpeechError { reason: "the speech model ${m.title()} does not run in Blood" } }
     let files = m.files()
     if !models_ready(files, data) { fail missing_model(m.title()) }
     let paths: Vec<str> = []
@@ -109,13 +111,41 @@ priv fn SpeechModel.parts(m: SpeechModel, data: str) -> Vec<str> needs { std.sys
 }
 
 /// Loads a model from Thalvi's data folder, or the user's own, and ONNX Runtime from the folder `runtime`. Takes seconds and most of a gigabyte
-/// of memory.
-pub fn Transducer.load(model: SpeechModel, data: str, runtime: str, phrases: [str]) -> Transducer
+/// of memory. Unified goes to `card`, and to the processor when that does not work.
+pub fn Transducer.load(model: SpeechModel, card: Option<Card>, data: str, runtime: str, phrases: [str]) -> Transducer
     needs { OnnxSys, std.sys.Fs, std.tasks.Tasks } fails { SpeechError } {
-    let paths = model.parts(data)?
+    let plan = model.plan(card, data)
+    if plan is .Gpu { .. } && card is .Some(c) {
+        // Not a failure of the card: nothing is there.
+        if !models_ready(SpeechModel.UnifiedGpu.files(), data) { fail missing_model(model.title()) }
+        let failed: Option<GpuFailure> = .None
+        try {
+            let loaded = Transducer.open(SpeechModel.UnifiedGpu.parts(data)?, .Some(c.clone()), plan.clone(), data, runtime, phrases)?
+            forget_gpu_trouble(data)
+            return loaded
+        } catch {
+            GpuFailure { fallback, why } => failed = .Some(GpuFailure { fallback, why })
+            SpeechError { reason } => failed = .Some(GpuFailure { fallback: .DriverFailed, why: reason })
+        }
+        let .Some(f) = failed else { fail missing_model(model.title()) }
+        note_gpu_trouble(data, f.why)
+        plan = .Cpu(f.fallback)
+        if !models_ready(model.files(), data) {
+            fail SpeechError { reason: "${f.fallback.reason()}, and the files of ${model.title()} for the processor are not downloaded. Download the model again in the settings, which brings them" }
+        }
+    }
+    try { Transducer.open(model.parts(data)?, .None, plan, data, runtime, phrases)? } catch { GpuFailure { why, .. } => fail SpeechError { reason: why }, e => fail e }
+}
+
+/// Why a network does not run on a graphics card, for the user and in ONNX Runtime's words.
+pub struct GpuFailure { fallback: Fallback, why: str }
+
+/// Loads the files `paths`, with the encoder on `card` if there is one.
+priv fn Transducer.open(paths: [str], card: Option<Card>, move device: Device, data: str, runtime: str, phrases: [str]) -> Transducer
+    needs { OnnxSys, std.sys.Fs, std.tasks.Tasks } fails { SpeechError, GpuFailure } {
     start_runtime(runtime)?
     let text = try { std.sys.Fs.read_text(paths[3])? } catch { _ => fail SpeechError { reason: "the speech model's tokens cannot be read" } }
-    let encoder = Graph.open(paths[0], encoder_threads(std.tasks.Tasks.width()))?
+    let encoder = if card is .Some(c) { Graph.open_on(c, paths[0], data)? } else { Graph.open(paths[0], encoder_threads(std.tasks.Tasks.width()))? }
     errdefer Graph.close(move encoder)
     let decoder = Graph.open(paths[1], 1)?
     errdefer Graph.close(move decoder)
@@ -136,7 +166,7 @@ pub fn Transducer.load(model: SpeechModel, data: str, runtime: str, phrases: [st
         else if encoder.inputs == 2 && sizes.subsampling == 8 { Layout.Whole }
         else { fail SpeechError { reason: "the speech model is no NeMo transducer" } }
     let tree = PhraseTree.new(phrases, pieces.view_of()[0..sizes.blank])
-    Transducer { encoder, decoder, joiner, sizes, layout, pieces, tree, tables: MelTables.new() }
+    Transducer { encoder, decoder, joiner, sizes, layout, pieces, tree, tables: MelTables.new(), device }
 }
 
 pub fn Transducer.close(move t: Transducer) needs { OnnxSys } {

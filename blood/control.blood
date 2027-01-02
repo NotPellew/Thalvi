@@ -80,6 +80,9 @@ pub struct Doings {
     drops: u64 = 0
     kind: FailureKind = .Other
     model: ModelState = .Ready
+    /// The speech model that is loaded, and the line about where it runs.
+    loaded: str = ""
+    runs_on: str = ""
     /// How often the error report was copied, and how often it could not be.
     copies: u64 = 0
     refusals: u64 = 0
@@ -127,6 +130,8 @@ pub shareable service Control {
     /// Only what the tray shows while nothing goes on.
     fn rest(mood: Mood, overlay: bool);
     fn model(state: ModelState);
+    /// Which speech model is loaded, by its name in the settings, and the line that says where it runs; both empty when none is.
+    fn runs(model: str, line: str);
     /// Asks for the end of what goes on now; false when nothing does that can still be cancelled.
     fn cancel() -> bool;
     /// Whether that was asked of what goes on now, since the last call.
@@ -181,6 +186,7 @@ pub layer Control.Live: Control needs { std.sys.Clock } {
     }
     fn rest(mood: Mood, overlay: bool) { held.with { mut s => s.now.rest = mood; s.now.overlay = overlay } }
     fn model(state: ModelState) { held.with { mut s => s.now.model = state } }
+    fn runs(model: str, line: str) { held.with { mut s => s.now.loaded = model.clone(); s.now.runs_on = line.clone() } }
     fn cancel() -> bool {
         held.with { mut s =>
             if !is_busy(s.now.phase) { return false }
@@ -226,6 +232,7 @@ pub layer Control.Off: Control {
     fn show(phase: Phase, rest: Mood, overlay: bool, text: str, kind: FailureKind) { let _ = (phase, rest, overlay, text.clone(), kind) }
     fn rest(mood: Mood, overlay: bool) { let _ = (mood, overlay) }
     fn model(state: ModelState) { let _ = state }
+    fn runs(model: str, line: str) { let _ = model.len() + line.len() }
     fn cancel() -> bool { false }
     fn cancelled() -> bool { false }
     fn commit() -> bool { true }

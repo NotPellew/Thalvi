@@ -139,7 +139,7 @@ priv fn disturb(answers: std.sync.Atomic<bool>) -> Vec<str> needs { Control, std
 }
 
 test "while the last words are awaited, a cancel drops them and a refused press starts nothing" {
-    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, KeySys, OverlaySys, TraySys, SystemCues, CueSys.Live, TinyEars.Test(true), AppSys, LiveSys, TapeSys, ScreenSys, StartSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, http.LiteralLookup, tls.Disabled, SystemMic, MicSys.Live, SystemDesktop, DesktopSys.Live, KeySys, OverlaySys, TraySys, SystemCues, CueSys.Live, TinyEars.Test(true), Cards.Test(.None), AppSys, LiveSys, TapeSys, ScreenSys, StartSys, Control.Live, Secrets.Test, Recording.Off, FakeApps.Script(Shown { fields: [] }), Installer.Live, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("blood-loop")?
         defer std.r#test.TempDir.close(move dir)?
         let file = SettingsFile { path: std.path.join(dir.path(), "desktop.json"), data: dir.path(), clips: std.path.join(dir.path(), "clips") }

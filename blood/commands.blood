@@ -501,7 +501,7 @@ pub struct ErrandPlaces { settings: str, data: str, tar: str }
 
 /// Does what takes long, one after the other, until the queue closes. `over` says that the program ends.
 pub fn run_errands(errands: std.sync.Channel<Errand>, chat: LocalChat, places: ErrandPlaces, over: std.sync.Atomic<bool>)
-    needs { PortSys, Control, ChatRuntime, Recording, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    needs { Cards, PortSys, Control, ChatRuntime, Recording, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     while true {
         let next: Option<Errand> = try { .Some(errands.recv()?) } catch { _ => .None }
         let .Some(errand) = next.take() else { return }
@@ -526,7 +526,7 @@ pub fn run_errands(errands: std.sync.Channel<Errand>, chat: LocalChat, places: E
 
 /// Has the settings name `lighter` in place of `slow`, once it is here.
 priv fn switch_model(chat: LocalChat, slow: SpeechModel, lighter: SpeechModel, places: ErrandPlaces, over: std.sync.Atomic<bool>)
-    needs { Control, ChatRuntime, Recording, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refusal } {
+    needs { Cards, Control, ChatRuntime, Recording, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refusal } {
     download(chat, "speech", lighter.key(), places)?
     let form = w_lookup(settled_reply(ask_settings("{\"command\": \"settings-get\"}", false, over))?, "settings") ?? .Null
     if switch_line(form, slow, lighter) is .Some(line) { let _ = settled_reply(ask_settings(line, false, over))? }
@@ -610,12 +610,14 @@ priv fn settings_program() -> Option<str> needs { std.sys.Process, std.sys.Fs } 
 
 priv fn wake_title(name: str) -> str { match name { "hey_thalvi" => "Hey Thalvi", "hey_mycroft" => "Hey Mycroft", _ => "Hey Jarvis" } }
 
-priv fn models_reply(chat: LocalChat, places: ErrandPlaces) -> str needs { Control, std.sys.Fs } {
-    let ready = downloaded(chat, places.data)
-    let fetching = Control.doings().fetching
+priv fn models_reply(chat: LocalChat, places: ErrandPlaces) -> str needs { Cards, Control, std.sys.Fs } {
+    let card = fast_card()
+    let ready = downloaded(chat, card, places.data)
+    let doings = Control.doings()
+    let fetching = doings.fetching.clone()
     let rows = std.buf.new<std.json.Value>()
     for name in WAKE_NAMES { rows.push(model_row(fetching, "wake", name, wake_title(name), size_of(files_named("wake", name) ?? []), ready.contains("wake $name"), "")) }
-    for name in SPEECH_NAMES { rows.push(model_row(fetching, "speech", name, if speech_named(name) is .Some(model) { model.title() } else { name }, size_of(files_named("speech", name) ?? []), ready.contains("speech $name"), "Runs on the CPU")) }
+    for m in model_news(card, doings.loaded, doings.runs_on, places.data) { rows.push(model_row(fetching, "speech", m.name, if speech_named(m.name) is .Some(model) { model.title() } else { m.name.clone() }, m.size, ready.contains("speech ${m.name}"), m.runs_on)) }
     let build = chosen_build(places)
     let files = if build == .Cpu { chat.cpu.clone() } else { chat.vulkan.clone() }
     rows.push(model_row(fetching, "chat", "chat", "Qwen3 4B · Q4_K_M", files.model.size + files.runtime.size, ready.contains("chat ${build.key()}"), if build == .Cpu { "CPU" } else { "Vulkan" }))
@@ -648,7 +650,7 @@ priv fn chosen_build(places: ErrandPlaces) -> ChatBuild needs { std.sys.Fs } {
 
 /// Downloads a model as the settings window does.
 priv fn download(chat: LocalChat, kind: str, name: str, places: ErrandPlaces)
-    needs { Control, ChatRuntime, Recording, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refusal } {
+    needs { Cards, Control, ChatRuntime, Recording, http.Client, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refusal } {
     let what = "$kind $name"
     defer Control.fetching(.None)
     try {
@@ -656,7 +658,7 @@ priv fn download(chat: LocalChat, kind: str, name: str, places: ErrandPlaces)
             if name != "chat" { fail Refusal { reason: "The local chat model is named chat." } }
             chat.install(.Some(chosen_build(places))) { percent => Control.fetching(.Some((what.clone(), percent))) }?
         } else if kind == "speech" {
-            let .Some(model) = speech_named(name) else { fail Refusal { reason: if name.starts_with("whisper") { "$name does not run in Thalvi in Blood yet." } else { "$name is not a speech model Thalvi can download." } } }
+            let .Some(model) = speech_named(name) else { fail Refusal { reason: "$name is not a speech model Thalvi can download." } }
             install_speech(model, places.data, places.tar) { percent => Control.fetching(.Some((what.clone(), percent))) }?
         } else {
             let .Some(files) = files_named(kind, name) else { fail Refusal { reason: "$name is not a wake model Thalvi can download." } }

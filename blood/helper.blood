@@ -23,6 +23,32 @@ priv struct WindowNews {
     /// What is downloaded, as `KIND NAME`.
     ready: Vec<str>
     names: Vec<LiveName>
+    models: Vec<ModelNews>
+}
+
+/// What the window shows of a speech model besides its name.
+@derive(std.Json, Eq)
+pub struct ModelNews {
+    name: str
+    /// How much is downloaded for it on this computer.
+    size: u64
+    runs_on: str
+    /// Whether that is a graphics card, and whether it will likely be too slow there.
+    on_gpu: bool
+    slow: bool
+}
+
+/// The same for all of them. `loaded` and `line` are what the running program says of the one it has loaded.
+pub fn model_news(card: Option<Card>, loaded: str, line: str, data: str) -> Vec<ModelNews> needs { std.sys.Fs } {
+    let out: Vec<ModelNews> = []
+    for name in SPEECH_NAMES {
+        let .Some(model) = speech_named(name) else { continue }
+        let here = if loaded == name { line.clone() } else { "" }
+        // A model that fell back to the processor is judged by that.
+        let plan = if here.starts_with("Runs on the CPU") { Device.Cpu(.CpuModel) } else { model.plan(card, data) }
+        out.push(ModelNews { name: name.clone(), size: size_of(model.wanted(card, data)), runs_on: model.runs_on(card, here, data), on_gpu: plan is .Gpu { .. }, slow: model.slow_on(plan) })
+    }
+    out
 }
 
 priv const LOOK_LIVE_MS: u64 = 60
@@ -31,34 +57,29 @@ priv const LOOK_DISK_MS: u64 = 500
 priv const REMOVE_MS: u64 = 5_000
 
 priv const WAKE_NAMES: [str; 3] = ["hey_thalvi", "hey_mycroft", "hey_jarvis"]
-priv const SPEECH_NAMES: [str; 4] = [TINY_NAME, "nemotron_160ms", "unified_160ms", "parakeet_tdt_v3"]
+priv const SPEECH_NAMES: [str; 6] = [TINY_NAME, "nemotron_160ms", "unified_160ms", "parakeet_tdt_v3", "whisper_turbo_cpu", "whisper_turbo_vulkan"]
 
-/// The files of a wake word or speech model by its name in the settings.
+/// The files of a wake word or speech model by its name in the settings, all that may be there of it.
 priv fn files_named(kind: str, name: str) -> Option<Vec<ModelFile>> {
     if kind == "wake" && (name == "hey_thalvi" || name == "hey_mycroft" || name == "hey_jarvis") {
         let settings = WakeSettings.from_settings("{\"wake\": {\"capture\": {\"model\": \"$name\"}}}") ?? return .None
         return .Some(settings.files())
     }
-    if kind == "speech" && speech_named(name) is .Some(model) { .Some(model.files()) } else { .None }
+    if kind == "speech" && speech_named(name) is .Some(model) { .Some(model.all_files()) } else { .None }
 }
 
-/// Whisper Turbo is not among them: it does not run in Blood yet.
 priv fn speech_named(name: str) -> Option<SpeechModel> {
-    for model in [SpeechModel.TinyAsr, .Nemotron, .Unified, .Parakeet] { if model.key() == name { return .Some(model.clone()) } }
+    for model in [SpeechModel.TinyAsr, .Nemotron, .Unified, .Parakeet, .WhisperTurbo { on: .Cpu }, .WhisperTurbo { on: .Vulkan }] { if model.key() == name { return .Some(model.clone()) } }
     .None
 }
 
 priv fn build_named(name: str) -> Option<ChatBuild> { match name { "vulkan" => .Some(.Vulkan), "cpu" => .Some(.Cpu), _ => .None } }
 
-priv fn has(kind: str, name: str, data: str) -> bool needs { std.sys.Fs } {
-    if files_named(kind, name) is .Some(files) { models_ready(files, data) && (kind != "speech" || name == TINY_NAME || has_runtime(data)) } else { false }
-}
-
 /// Everything that is downloaded, as `KIND NAME`. `chat model` is the model without a llama.cpp.
-priv fn downloaded(chat: LocalChat, data: str) -> Vec<str> needs { std.sys.Fs } {
+priv fn downloaded(chat: LocalChat, card: Option<Card>, data: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
-    for name in WAKE_NAMES { if has("wake", name, data) { out.push("wake $name") } }
-    for name in SPEECH_NAMES { if has("speech", name, data) { out.push("speech $name") } }
+    for name in WAKE_NAMES { if files_named("wake", name) is .Some(files) { if models_ready(files, data) { out.push("wake $name") } } }
+    for name in SPEECH_NAMES { if speech_named(name) is .Some(model) { if model.is_there(card, data) { out.push("speech $name") } } }
     if models_ready([chat.vulkan.model.clone()], data) {
         out.push("chat model")
         if chat.vulkan.server(data) is .Some(_) { out.push("chat vulkan") }
@@ -102,13 +123,15 @@ priv fn wish_named(name: str) -> Option<Wish> {
 /// The window is gone when nothing can be written, and then the input closes too.
 priv fn say_line(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
 
-priv fn watch_for_window(chat: LocalChat, data: str, settings: str, lines: std.sync.Channel<str>) needs { LiveSys, DesktopSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn watch_for_window(chat: LocalChat, data: str, settings: str, lines: std.sync.Channel<str>) needs { Cards, LiveSys, DesktopSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let card = fast_card()
     let history = std.path.join(data, "history.json")
     let told = ""
     let level: f32 = -1.0
     let (stamps, disk): ((i64, i64, i64), u64) = ((-1, -1, -1), 0)
     let ready: Vec<str> = []
     let names: Vec<LiveName> = []
+    let models: Vec<ModelNews> = []
     let (front, app, title): (u64, str, str) = (0, "", "")
     loop {
         match lines.recv_timeout(LOOK_LIVE_MS * 1_000_000) {
@@ -119,7 +142,8 @@ priv fn watch_for_window(chat: LocalChat, data: str, settings: str, lines: std.s
         let running = Running.look(data)
         if disk == 0 || since_ms(disk) >= LOOK_DISK_MS {
             disk = std.sys.Clock.now()
-            ready = downloaded(chat, data)
+            ready = downloaded(chat, card, data)
+            models = if running is .Some(r) { model_news(card, r.status.loaded, r.status.runs_on, data) } else { model_news(card, "", "", data) }
             let now = (modified(history), modified(settings), modified(words_path_for(settings)))
             if now != stamps {
                 stamps = now
@@ -142,6 +166,7 @@ priv fn watch_for_window(chat: LocalChat, data: str, settings: str, lines: std.s
         let news = std.json.encode(WindowNews {
             running: running is .Some(_), version: VERSION.clone(), status, last, ready: ready.clone(), names: names.clone()
             app: if app.is_empty() { target } else { app.clone() }, title: title.clone()
+            models: models.clone()
         })
         if news != told { told = news; say_line(told) }
     }
@@ -150,7 +175,7 @@ priv fn watch_for_window(chat: LocalChat, data: str, settings: str, lines: std.s
 /// Why something was not done, on one line.
 priv fn failed_line(why: str) -> str { "failed ${why.replace("\r", "").replace("\n", " ")}" }
 
-priv fn fetch_for_window(chat: LocalChat, kind: str, name: str, data: str, tar: str) needs { http.Client, ChatRuntime, Recording, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+priv fn fetch_for_window(chat: LocalChat, kind: str, name: str, data: str, tar: str) needs { Cards, http.Client, ChatRuntime, Recording, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     try {
         if kind == "chat" { chat.install(build_named(name)) { percent => say_line("percent $percent") }? }
         else if kind == "speech" && speech_named(name) is .Some(model) { install_speech(model, data, tar) { percent => say_line("percent $percent") }? }
@@ -187,7 +212,7 @@ priv fn remove_for_window(chat: LocalChat, kind: str, name: str, data: str) need
 
 /// Runs one of the commands above. `data` is Thalvi's data folder and `settings` its settings file.
 pub fn help_window(args: [str], data: str, settings: str) -> u8
-    needs { LiveSys, DesktopSys, ChatRuntime, Recording, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    needs { Cards, LiveSys, DesktopSys, ChatRuntime, Recording, http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let known = args.len() == 3 && (files_named(args[1], args[2]) is .Some(_) || (args[1] == "chat" && build_named(args[2]) is .Some(_)))
     let watches = args.len() == 1 && args[0] == "watch"
     if !watches && !(known && (args[0] == "fetch" || (args[0] == "remove" && args[1] != "wake"))) { return 2 }

@@ -166,7 +166,7 @@ pub fn Hearing.open(r: Recognizer, speech: LocalSpeech) -> Hearing from { speech
 pub fn Hearing.rate(h: Hearing) -> u32 { if h.local { LOCAL_RATE } else if h.uploads is .Some(_) { SAMPLE_RATE } else { SPEECH_RATE } }
 
 /// Whether the words come only once all of it was sent.
-pub fn Hearing.keeps(h: Hearing) -> bool { h.uploads is .Some(_) }
+pub fn Hearing.keeps(h: Hearing) -> bool { h.uploads is .Some(_) || h.here.whole }
 
 /// Whether something was said that has no words yet, because they come only at the end.
 pub fn Hearing.spoke(h: Hearing) -> bool { h.keeps() && h.clip.spoke() }
@@ -189,7 +189,9 @@ pub fn Hearing.send(mut h: Hearing, pcm: [i16]) needs { Network } fails { Speech
 
 /// Applies every event that arrives within `wait_ms` to `t`; returns whether there was one.
 pub fn Hearing.hear(mut h: Hearing, mut t: Transcript, wait_ms: u64) -> bool needs { Network } fails { SpeechError } {
-    if h.keeps() { return false }
+    if h.uploads is .Some(_) { return false }
+    // Words to show meanwhile, unless the words of all of it are there and nobody spoke since.
+    if h.here.whole && h.clip.goes_on() { h.here.preview(h.clip.pcm.clone()) }
     if h.remote.take() is .Some(session) {
         let any = false
         let bad: Option<SpeechError> = try { any = session.hear(mut t, wait_ms)?; .None } catch { e => .Some(e) }
@@ -211,6 +213,12 @@ pub fn Hearing.accept(mut h: Hearing) { h.here.ending = .Accepted }
 pub fn Hearing.end(mut h: Hearing) needs { Network } fails { SpeechError } {
     if h.local { h.here.end() } else { h.send(Vec.filled(SERVER_SILENCE, 0i16))? }
 }
+
+/// Has a model on this computer that takes a dictation only as a whole write it; `is_done` tells when the words are there.
+pub fn Hearing.write(mut h: Hearing) { h.here.write(h.clip.pcm.clone()) }
+
+/// The language that was spoken, if the model told.
+pub fn Hearing.language(h: Hearing) -> Option<str> { h.here.language.clone() }
 
 /// Whether words from before the last `quiet_ms` may still come, as `LocalSession.owes`. A server does not say how far it is.
 pub fn Hearing.owes(h: Hearing, quiet_ms: u64, settles_ms: u64) -> bool needs { std.sys.Clock } { h.local && h.here.owes(quiet_ms, settles_ms) }

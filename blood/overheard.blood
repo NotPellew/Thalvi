@@ -15,7 +15,7 @@ pub struct Overheard {
 
 /// Hears `clip` and tells each new state of the text, with how many milliseconds of the recording were over.
 pub fn overhear(settings: LocalSettings, places: ModelPlaces, clip: audio.WavClip, told: |u64, str|) -> Overheard
-    needs { OnnxSys, TinySys, TinyEars, Control, Recording, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { SpeechError } {
+    needs { ModelHosts, Control, Recording } fails { SpeechError } {
     let speech = LocalSpeech.new()
     defer LocalSpeech.release(move speech)
     let orders = speech.orders
@@ -26,9 +26,9 @@ pub fn overhear(settings: LocalSettings, places: ModelPlaces, clip: audio.WavCli
             speech.stop()
             std.tasks.Task.join_ok(move recognizing)
         }
-        let session = LocalSession.open(speech, settings)
-        defer LocalSession.close(move session)
-        session.ending = .Accepted
+        let session = Hearing.open(.Local(settings.clone()), speech)?
+        defer Hearing.close(move session)
+        session.accept()
         let pcm: Vec<i16> = []
         let framer = Framer.new(clip.sample_rate, LOCAL_RATE)
         framer.push(clip.samples) { frame => for s in frame { pcm.push(s) } }
@@ -36,17 +36,20 @@ pub fn overhear(settings: LocalSettings, places: ModelPlaces, clip: audio.WavCli
         let shown = ""
         let first: Option<u64> = .None
         let begun = std.sys.Clock.now()
-        while session.is_loading() { let _ = session.hear(mut t, 20)? }
+        while !session.is_ready() { let _ = session.hear(mut t, 20)? }
         let load_ms = since_ms(begun)
         let started = std.sys.Clock.now()
         let sent: u64 = 0
-        while sent < pcm.len() || !session.is_done() {
+        while sent < pcm.len() || !(session.is_done() ?? true) {
             let over = since_ms(started)
             let due = std.num.min(over * LOCAL_RATE.to_u64() / 1_000, pcm.len())
             if due > sent {
                 session.send(pcm[sent..due])?
+                if session.keeps() { session.clip.listen(pcm[sent..due]) }
                 sent = due
-                if sent == pcm.len() { session.end() }
+                if sent == pcm.len() {
+                    if !session.keeps() { session.end()? } else { session.clip.listen_to_rest(); if session.spoke() { session.write() } }
+                }
             }
             if session.hear(mut t, 10)? && t.text() != shown {
                 shown = t.text()

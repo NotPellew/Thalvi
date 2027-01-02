@@ -14,6 +14,8 @@ void *thalvi_onnx_symbol(const char *file, const char *name) {
     return library ? dlsym(library, name) : nullptr;
 }
 
+void *thalvi_vulkan_symbol(const char *name) { return thalvi_onnx_symbol("libvulkan.so.1", name); }
+
 void thalvi_onnx_trim(void) { malloc_trim(0); }
 
 double thalvi_seconds(void) {

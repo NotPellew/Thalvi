@@ -108,6 +108,9 @@ pub fn Transcript.replace(mut t: Transcript, text: str) {
     t.apply(.Final(text.clone()))
 }
 
+/// Takes back the finished text of everything said so far, which is about to be heard again.
+pub fn Transcript.take_back(mut t: Transcript) { t.done = "" }
+
 pub fn Transcript.apply(mut t: Transcript, event: SpeechEvent) {
     match event {
         .Started => t.open = true
