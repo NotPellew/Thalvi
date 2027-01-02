@@ -82,19 +82,12 @@ fn continued(text: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::{CaptureRequest, CaptureRoute};
+    use crate::capture::CaptureRoute;
     use crate::config::DesktopConfig;
     use crate::delivery::fakes::{FakeHost, FakeWindow};
     use crate::delivery::lock::Lock;
-    use crate::engine::CaptureOutcome;
+    use crate::engine::fakes::accepted;
     use crate::metrics::Recorder;
-
-    fn accepted(route: CaptureRoute, text: &str) -> CaptureOutcome {
-        CaptureOutcome::Accepted(CaptureRequest {
-            route,
-            text: text.to_owned(),
-        })
-    }
 
     #[tokio::test(start_paused = true)]
     async fn a_dictation_that_continues_one_in_the_same_window_starts_with_a_space() {

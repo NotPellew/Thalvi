@@ -103,16 +103,18 @@ impl CaptureFlow {
     /// Records how the capture ended.
     pub(super) fn end(self, metrics: &Metrics, outcome: &CaptureOutcome) {
         let (flow, mut fields) = match outcome {
-            CaptureOutcome::Accepted(_) => ("ok", json!({"source": self.source})),
+            CaptureOutcome::Accepted(_) | CaptureOutcome::Submitted(_) => {
+                ("ok", json!({"source": self.source}))
+            }
             CaptureOutcome::Cancelled { .. } => ("cancelled", json!({"source": self.source})),
             CaptureOutcome::Failed { error, .. } => (
                 "failed",
                 json!({"reason": error.kind(), "source": self.source}),
             ),
         };
-        let route = match outcome {
-            CaptureOutcome::Accepted(request) => Some(request.route),
-            _ => self.held.as_ref().map(|held| held.route),
+        let route = match outcome.accepted() {
+            Some((route, _)) => Some(route),
+            None => self.held.as_ref().map(|held| held.route),
         };
         if let Some(route) = route {
             fields["route"] = json!(route.name());
@@ -149,9 +151,9 @@ impl CaptureFlow {
 /// Why a capture ended with nothing to deliver; `None` when something was.
 fn nothing_delivered(outcome: &CaptureOutcome) -> Option<&'static str> {
     match outcome {
-        CaptureOutcome::Accepted(request) => {
-            (request.text.is_empty() && request.route != CaptureRoute::Submit).then_some("empty")
-        }
+        CaptureOutcome::Accepted(request) => request.text.is_empty().then_some("empty"),
+        // An empty submit still presses Enter.
+        CaptureOutcome::Submitted(_) => None,
         CaptureOutcome::Cancelled { .. } => Some("cancelled"),
         CaptureOutcome::Failed { error, .. } => Some(error.kind()),
     }
@@ -225,6 +227,9 @@ where
         self.key = keys;
         match settled.outcome {
             CaptureOutcome::Accepted(request) => CommandCapture::Settled(request.text),
+            CaptureOutcome::Submitted(confirmed) => {
+                CommandCapture::Settled(confirmed.text().to_owned())
+            }
             CaptureOutcome::Cancelled { dictated } => CommandCapture::Cancelled(dictated),
             CaptureOutcome::Failed {
                 error,

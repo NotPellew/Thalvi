@@ -54,7 +54,7 @@ pub use finish::{Captured, Cleanup, FinishCancel, Finishing, Settled};
 use live::{Live, Started, Woke};
 pub use outcome::{CaptureError, CaptureOutcome, ListenError};
 pub use screen::{Screen, UntilLocked};
-pub use submit_preview::{PreviewError, SubmitPreview};
+pub use submit_preview::{ConfirmedSubmit, PreviewError, SubmitPreview};
 
 /// How long the wake cue and a recognizer that is not loading a model have to be ready before the capture is abandoned.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(8);
@@ -730,7 +730,12 @@ where
         self.set_state(&match live.text.pending() {
             Some(pending) => EngineState::PendingEnding {
                 route: pending.route,
-                text: pending.text.clone(),
+                // What a submit shows is what its preview confirms.
+                text: live
+                    .submit_preview
+                    .as_ref()
+                    .map_or(pending.text.as_str(), |live| live.preview.text())
+                    .to_owned(),
                 waiting_for_quiet: pending.window == QuietWindow::WaitingForQuiet,
                 preview: live
                     .submit_preview

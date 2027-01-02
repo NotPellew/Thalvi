@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 
-use super::{Launch, Process};
+use super::{Launch, Line, Process};
 
 /// How a started process behaves until a test says otherwise.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,7 +35,6 @@ struct Flags {
 pub struct Spawned {
     pub program: PathBuf,
     pub args: Vec<String>,
-    pub port: u16,
 }
 
 impl Spawned {
@@ -110,14 +109,16 @@ impl Drop for FakeProcess {
 }
 
 impl Launch for FakeLaunch {
-    fn port(&self) -> io::Result<u16> {
+    fn line(&self) -> io::Result<Line> {
         let shared = self.0.borrow();
-        Ok(shared
-            .port
-            .unwrap_or_else(|| 40_000 + u16::try_from(shared.spawned.len()).unwrap_or_default()))
+        Line::at_port(
+            shared.port.unwrap_or_else(|| {
+                40_000 + u16::try_from(shared.spawned.len()).unwrap_or_default()
+            }),
+        )
     }
 
-    fn launch(&self, program: &Path, args: &[OsString], port: u16) -> io::Result<Box<dyn Process>> {
+    fn launch(&self, program: &Path, args: &[OsString], _: &Line) -> io::Result<Box<dyn Process>> {
         let mut shared = self.0.borrow_mut();
         if shared.refuse {
             return Err(io::Error::other("scripted failure"));
@@ -133,7 +134,6 @@ impl Launch for FakeLaunch {
                 .iter()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect(),
-            port,
         });
         Ok(Box::new(FakeProcess(flags)))
     }

@@ -116,6 +116,14 @@ where
                     CaptureOutcome::Accepted(request)
                 }
             }
+            Done::Submitted(confirmed) => {
+                self.gate.set_enabled(false);
+                if self.end_with(Cue::Accepted, decided, session, true).await {
+                    CaptureOutcome::Submitted(confirmed)
+                } else {
+                    CaptureOutcome::cancelled_with(confirmed.text().to_owned())
+                }
+            }
             // A submit is prepared inside the capture, before its confirmation.
             Done::Prepare(_) => {
                 CaptureOutcome::cancelled_with(recoverable_text.unwrap_or_default())
@@ -215,6 +223,7 @@ where
         match outcome {
             CaptureOutcome::Cancelled { .. } => Some(Done::Stopped),
             CaptureOutcome::Failed { error, .. } => Some(Done::Failed(error)),
+            CaptureOutcome::Submitted(confirmed) => Some(Done::Submitted(confirmed)),
             CaptureOutcome::Accepted(cleaned) => {
                 if let Some(error) = frames.failure().filter(interrupts_capture) {
                     return Some(self.interrupt(frames, live, error, Vec::new(), None).await);

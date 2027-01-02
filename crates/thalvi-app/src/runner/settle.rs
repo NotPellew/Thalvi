@@ -149,10 +149,7 @@ impl<S: Rig> Runner<S> {
                             ..
                         }
                     );
-                    let route = match &outcome {
-                        CaptureOutcome::Accepted(request) => Some(request.route),
-                        _ => None,
-                    };
+                    let route = outcome.accepted().map(|(route, _)| route);
                     if let (false, Some(route)) = (requests.ended, route) {
                         publisher.mode(Mode::Delivering(route));
                     }
@@ -419,10 +416,9 @@ impl<H: Host + 'static> Settling<'_, H> {
         let (cancel, cancel_rx) = oneshot::channel();
         stop_watch(self.watch_cancel);
         *self.watch_cancel = Some(cancel);
-        let pasted = match outcome {
-            CaptureOutcome::Accepted(request) => request.text.clone(),
-            _ => String::new(),
-        };
+        let pasted = outcome
+            .accepted()
+            .map_or_else(String::new, |(_, text)| text.to_owned());
         let known = self.config.stt.phrases.phrases().to_vec();
         let enabled = self.watch_enabled.subscribe();
         let (history, drafts, learning) = (
@@ -475,10 +471,10 @@ impl<H: Host + 'static> Settling<'_, H> {
         bound: &Bound<H::Target>,
     ) -> (Option<oneshot::Receiver<Option<u64>>>, Option<u64>) {
         let cancelled;
-        let kept = match outcome {
-            CaptureOutcome::Accepted(request) if ended => {
+        let kept = match outcome.accepted() {
+            Some((_, text)) if ended => {
                 cancelled = CaptureOutcome::Cancelled {
-                    dictated: Some(request.text.clone()),
+                    dictated: Some(text.to_owned()),
                 };
                 &cancelled
             }
@@ -486,8 +482,8 @@ impl<H: Host + 'static> Settling<'_, H> {
         };
         // A task's text is a command: the window it began in and a draft to resend mean nothing.
         let task = matches!(
-            outcome,
-            CaptureOutcome::Accepted(request) if matches!(request.route, CaptureRoute::Task | CaptureRoute::Control)
+            outcome.accepted(),
+            Some((CaptureRoute::Task | CaptureRoute::Control, _))
         );
         let window = (!task).then(|| bound.window()).flatten();
         let draft = if !task

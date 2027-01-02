@@ -21,14 +21,6 @@ pub mod fakes;
 /// How often a starting server is asked whether it is ready.
 const POLL: Duration = Duration::from_millis(100);
 
-/// A client that reaches this computer's own server directly, ignoring any proxy a user set.
-fn local_client() -> io::Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .map_err(io::Error::other)
-}
-
 /// The model that writes on this computer.
 #[derive(Debug, Clone, Copy)]
 pub struct Model {
@@ -358,22 +350,21 @@ fn check_members(members: &[&str]) -> Result<(), String> {
     }
 }
 
+mod line;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "windows")]
 mod windows;
+pub use line::Line;
 #[cfg(target_os = "linux")]
-use linux::{CPU_ARCHIVE, VULKAN_ARCHIVE, no_window};
+use linux::{CPU_ARCHIVE, VULKAN_ARCHIVE, line, no_window};
 #[cfg(target_os = "windows")]
-use windows::{CPU_ARCHIVE, VULKAN_ARCHIVE, no_window};
+use windows::{CPU_ARCHIVE, VULKAN_ARCHIVE, line, no_window};
 
-/// The arguments of `llama-server`: loopback only, behind `key`, with thinking off.
-fn arguments(model: &Path, port: u16, key: &str, build: Build) -> Vec<OsString> {
-    vec![
-        "--host".into(),
-        "127.0.0.1".into(),
-        "--port".into(),
-        port.to_string().into(),
+/// The arguments of `llama-server`: only on `line`, behind `key`, with thinking off.
+fn arguments(model: &Path, line: &Line, key: &str, build: Build) -> Vec<OsString> {
+    let mut arguments = line.listen.clone();
+    arguments.extend([
         "--api-key".into(),
         key.into(),
         "--reasoning-budget".into(),
@@ -400,7 +391,8 @@ fn arguments(model: &Path, port: u16, key: &str, build: Build) -> Vec<OsString> 
         .into(),
         "-m".into(),
         model.into(),
-    ]
+    ]);
+    arguments
 }
 
 /// A running server process. Dropping it kills the process and waits for it.
@@ -417,17 +409,22 @@ pub trait Process {
 
 /// How server processes are started.
 pub trait Launch {
-    /// A port nothing listens on.
+    /// An address for one server.
     ///
     /// # Errors
-    /// Why no port could be found.
-    fn port(&self) -> io::Result<u16>;
+    /// Why none could be made.
+    fn line(&self) -> io::Result<Line>;
 
-    /// Starts `program` with `args`, a server that will listen on `port`.
+    /// Starts `program` with `args`, a server that will listen on `line`.
     ///
     /// # Errors
     /// Why the process could not be started.
-    fn launch(&self, program: &Path, args: &[OsString], port: u16) -> io::Result<Box<dyn Process>>;
+    fn launch(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        line: &Line,
+    ) -> io::Result<Box<dyn Process>>;
 }
 
 /// Starts the real `llama-server`.
@@ -435,24 +432,26 @@ pub trait Launch {
 pub struct Spawn;
 
 impl Launch for Spawn {
-    fn port(&self) -> io::Result<u16> {
-        Ok(std::net::TcpListener::bind(("127.0.0.1", 0))?
-            .local_addr()?
-            .port())
+    fn line(&self) -> io::Result<Line> {
+        line()
     }
 
-    fn launch(&self, program: &Path, args: &[OsString], port: u16) -> io::Result<Box<dyn Process>> {
+    fn launch(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        line: &Line,
+    ) -> io::Result<Box<dyn Process>> {
         let mut command = Command::new(program);
         command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let client = local_client()?;
         Ok(Box::new(Child {
             process: spawn_helper(&mut command)?,
-            health: format!("http://127.0.0.1:{port}/health"),
-            client,
+            health: format!("{}/health", line.origin),
+            client: line.client.clone(),
         }))
     }
 }
@@ -492,15 +491,14 @@ impl Drop for Child {
 }
 
 struct Server {
+    /// Before `line`, so the process has ended when its folder is removed.
     process: Box<dyn Process>,
-    port: u16,
+    line: Line,
     key: String,
     spawned: Instant,
     ready: bool,
     /// A server was started before this one.
     again: bool,
-    /// The client that reaches this server, ignoring any proxy.
-    client: reqwest::Client,
 }
 
 /// A server that answers, and what starting it took.
@@ -650,7 +648,7 @@ impl Chat {
             return fail(WritingError::StartFailed, None);
         };
         let endpoint = Endpoint {
-            url: format!("http://127.0.0.1:{}/v1", server.port),
+            url: format!("{}/v1", server.line.origin),
             model: self.files.model.file_name.to_owned(),
             key: server.key.clone().into(),
         };
@@ -658,7 +656,7 @@ impl Chat {
             return Ok(Ready {
                 endpoint,
                 started: None,
-                client: server.client.clone(),
+                client: server.line.client.clone(),
             });
         }
         starting(server.again);
@@ -668,7 +666,7 @@ impl Chat {
                 return Ok(Ready {
                     endpoint,
                     started: Some(server.spawned.elapsed()),
-                    client: server.client.clone(),
+                    client: server.line.client.clone(),
                 });
             }
             if server.process.exited() || server.spawned.elapsed() >= Duration::from_secs(60) {
@@ -681,21 +679,20 @@ impl Chat {
     }
 
     fn spawn(&self, program: &Path, model: &Path, again: bool) -> io::Result<Server> {
-        let port = self.launch.port()?;
+        let line = self.launch.line()?;
         let mut bytes = [0_u8; 32];
         getrandom::fill(&mut bytes).map_err(io::Error::other)?;
         let key = crate::models::hex(&bytes);
         let process =
             self.launch
-                .launch(program, &arguments(model, port, &key, self.build), port)?;
+                .launch(program, &arguments(model, &line, &key, self.build), &line)?;
         Ok(Server {
             process,
-            port,
+            line,
             key,
             spawned: Instant::now(),
             ready: false,
             again,
-            client: local_client()?,
         })
     }
 }
