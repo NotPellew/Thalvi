@@ -111,10 +111,14 @@ jobs:
         with:
           name: whisper-helpers-linux
           path: ${{ runner.temp }}/packed
-      - name: Recognize it with Whisper Turbo, whose helper ends with the program
+      # Turbo takes longer on this machine than a dictation may, so a small model of the same kind takes its place.
+      - name: Recognize it with a small Whisper model, whose helper ends with the program
         working-directory: blood
         run: |
           export XDG_CONFIG_HOME=$RUNNER_TEMP/whisper-config XDG_DATA_HOME=$RUNNER_TEMP/data
+          sed -i 's/"ggml-large-v3-turbo-q5_0.bin", .*),$/"ggml-tiny-q5_1.bin", 32_152_673, "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"),/' models.blood
+          grep -q ggml-tiny-q5_1.bin models.blood
+          blood build thalvi.main --release -o thalvi
           helper=$XDG_DATA_HOME/thalvi/models/whisper-helpers-v1/cpu
           mkdir -p "$XDG_CONFIG_HOME/thalvi" "$helper"
           tar -xzf "$RUNNER_TEMP/packed/whisper-helper-linux-x64-cpu.tar.gz" -C "$helper" --strip-components=1

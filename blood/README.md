@@ -79,7 +79,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   which Blood starts on the loopback address with Thalvi's arguments and time limits. The helper ends when the model is switched or unloaded, and with Blood, also when that
   crashes. A dictation is kept until its end, as for the servers below, and without a voice in it nothing is transcribed. Only the Vulkan one shows words
   meanwhile. A cancel while it works restarts it. The model is 575 MB, the helper 1.2 MB (processor) or 15 MB (Vulkan) on Windows; each comes only when it is chosen.
-  On an i7-10510U with UHD Graphics neither is usable: 2.1 s of speech took longer than the 22 s it may take.
+  On an i7-10510U with UHD Graphics neither is usable: 2.1 s of speech took longer than the 22 s it may take. Nor is the processor of GitHub's
+  4-core machines fast enough, so CI runs a small Whisper model in its place.
 - **Where a speech model runs** is in the settings window and in `thalvi models`, with Thalvi's warning before a switch to one that will likely be too slow.
 - **Speech servers that take uploads** (`open_ai`, OpenAI's interface or a chat model that hears): the dictation is kept until the key comes up, then sent
   as one WAV, and its words show as they arrive (`uploads.blood`, `Clip` in `hearing.blood`). After the wake word, the pause before "paste that" ends it, because
