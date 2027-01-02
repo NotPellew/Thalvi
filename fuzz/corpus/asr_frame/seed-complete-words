@@ -1,0 +1,1 @@
+{"type":"speechComplete","turnId":"1","transcript":"hello there.","words":[{"word":"hello","confidence":0.9},{"word":"there.","confidence":0.4}]}

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use futures_util::{SinkExt, StreamExt};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -15,17 +15,35 @@ use crate::realtime::{RealtimeRecognizer, RealtimeSession};
 use crate::recognizer::{Recognizer, RecognizerEvent};
 use crate::whisper::ProcessLauncher;
 
-use super::{Adapter, Counters, EndsWithTest, Hold, Opened, Plan, Says, Voice, Wrap};
+use super::{Adapter, Counters, EndsWithTest, Hold, Opened, Plan, Says, Scores, Voice, Wrap};
 
 pub(super) struct Realtime;
 
-fn message(event: RecognizerEvent) -> Option<Message> {
+fn message(event: RecognizerEvent, scores: Option<Scores>) -> Option<Message> {
     let (kind, text) = match event {
         RecognizerEvent::Partial(text) => ("transcript", text),
-        RecognizerEvent::Final(text) => ("speechComplete", text),
+        RecognizerEvent::Final(text) => ("speechComplete", text.text().to_owned()),
         RecognizerEvent::Ended => return None,
     };
-    let body = json!({"type": kind, "turnId": "turn-0", "transcript": text, "lengthStop": true});
+    let mut body =
+        json!({"type": kind, "turnId": "turn-0", "transcript": text.as_str(), "lengthStop": true});
+    if kind == "speechComplete"
+        && let Some(scores) = scores
+    {
+        let words: Vec<Value> = text
+            .split_whitespace()
+            .enumerate()
+            .map(|(index, word)| {
+                let (word, confidence) = match scores {
+                    Scores::Valid => (word.to_owned(), [0.9, 0.8, 0.7][index % 3]),
+                    Scores::Mismatch => (format!("{word}?"), 0.5),
+                    Scores::OutOfRange => (word.to_owned(), 1.5),
+                };
+                json!({"word": word, "confidence": confidence})
+            })
+            .collect();
+        body["words"] = json!(words);
+    }
     Some(Message::Text(body.to_string().into()))
 }
 
@@ -64,7 +82,7 @@ async fn serve(listener: TcpListener, plan: Plan, counters: Arc<Counters>) {
                         counters.holding.store(true, Ordering::SeqCst);
                         counters.gate.wait().await;
                     }
-                    if let Some(message) = message(event)
+                    if let Some(message) = message(event, plan.scores)
                         && socket.send(message).await.is_err()
                     {
                         break;
@@ -90,6 +108,10 @@ impl Adapter for Realtime {
     }
 
     fn detected_length_stop() -> bool {
+        true
+    }
+
+    fn scripted_scores() -> bool {
         true
     }
 

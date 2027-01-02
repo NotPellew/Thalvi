@@ -214,7 +214,7 @@ async fn dictate(
     let outcome = loop {
         match tokio::time::timeout_at(until, session.next_event()).await {
             Ok(Ok(RecognizerEvent::Partial(text))) => partials.push(text),
-            Ok(Ok(RecognizerEvent::Final(text))) => break Ok(text),
+            Ok(Ok(RecognizerEvent::Final(text))) => break Ok(text.text().to_owned()),
             Ok(Ok(RecognizerEvent::Ended)) => {}
             Ok(Err(error)) => break Err(error),
             Err(_) => {
@@ -609,7 +609,7 @@ async fn a_burst_shows_its_newest_text_and_a_slow_capture_still_gets_the_final()
     }
     assert_eq!(
         answer,
-        Ok(RecognizerEvent::Final(all)),
+        Ok(RecognizerEvent::Final(all.into())),
         "at most the newest preview comes before the final"
     );
 }

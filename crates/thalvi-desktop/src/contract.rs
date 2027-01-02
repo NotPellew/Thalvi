@@ -18,7 +18,7 @@ use tokio::sync::watch;
 
 use crate::chosen::ChosenSession;
 use crate::frame::{FRAME_SAMPLES, Frame};
-use crate::recognizer::{RecognizerError, RecognizerEvent, RecognizerSession};
+use crate::recognizer::{FinalTranscript, RecognizerError, RecognizerEvent, RecognizerSession};
 use crate::sync::locked;
 use crate::whisper::Launcher;
 
@@ -52,7 +52,7 @@ fn partial(text: &str) -> RecognizerEvent {
 }
 
 fn the_final(text: &str) -> RecognizerEvent {
-    RecognizerEvent::Final(text.to_owned())
+    RecognizerEvent::Final(text.into())
 }
 
 /// What a scripted backend does with its answer.
@@ -71,12 +71,22 @@ enum Says {
     Fails,
 }
 
+/// The word confidence scores a scripted realtime backend sends with a final.
+#[derive(Clone, Copy)]
+enum Scores {
+    Valid,
+    Mismatch,
+    OutOfRange,
+}
+
 #[derive(Clone, Copy)]
 struct Plan {
     says: Says,
     hold: Hold,
     /// A buffered backend that can show text before the end does so.
     preview: bool,
+    /// `None` sends no list; only a backend with `scripted_scores` reads it.
+    scores: Option<Scores>,
 }
 
 impl Plan {
@@ -84,6 +94,7 @@ impl Plan {
         says: Says::Words,
         hold: Hold::No,
         preview: false,
+        scores: None,
     };
     const HELD: Self = Self {
         hold: Hold::Answer,
@@ -230,7 +241,7 @@ impl Voice {
         }
         let text = self.stretch.join(" ");
         self.stretch.clear();
-        vec![RecognizerEvent::Final(text)]
+        vec![RecognizerEvent::Final(text.into())]
     }
 }
 
@@ -312,6 +323,11 @@ trait Adapter {
     fn detected_length_stop() -> bool {
         false
     }
+
+    /// Whether its scripted backend sends word confidence scores with a realtime final.
+    fn scripted_scores() -> bool {
+        false
+    }
 }
 
 /// An adapter whose session `ChosenSession` can wrap.
@@ -335,6 +351,10 @@ impl<A: Wrap> Adapter for Chosen<A> {
 
     fn words(&self) -> Words {
         self.0.words()
+    }
+
+    fn scripted_scores() -> bool {
+        A::scripted_scores()
     }
 
     async fn open(&self, plan: Plan) -> Opened<Self::Session> {
@@ -514,7 +534,15 @@ struct Dictation {
 /// A streaming capture released by the user, or a buffered one ended, with the backend holding its
 /// answer for a while.
 async fn dictate<A: Adapter>(adapter: &A, said: Said) -> Result<Dictation, String> {
-    let mut opened = adapter.open(Plan::HELD).await;
+    dictate_with(adapter, said, Plan::HELD).await
+}
+
+async fn dictate_with<A: Adapter>(
+    adapter: &A,
+    said: Said,
+    plan: Plan,
+) -> Result<Dictation, String> {
+    let mut opened = adapter.open(plan).await;
     let session = &mut opened.session;
     let mut answers = vec![("opened", Answers::of(session))];
     let heard = if said == Said::Words { "SSS" } else { "" };
@@ -788,6 +816,46 @@ async fn the_session_reports_when_its_final_was_cut_short<A: Adapter>(adapter: &
     Ok(())
 }
 
+fn final_text(events: &[RecognizerEvent]) -> Result<&FinalTranscript, String> {
+    events
+        .iter()
+        .find_map(|event| match event {
+            RecognizerEvent::Final(text) => Some(text),
+            _ => None,
+        })
+        .ok_or_else(|| format!("no final came in {events:?}"))
+}
+
+async fn a_final_carries_word_scores_only_from_a_valid_list<A: Adapter>(adapter: &A) -> Check {
+    let words = adapter.words().one_stretch;
+    let expected = final_text(&words)?.text();
+    let valid = A::scripted_scores().then_some(&[0.9, 0.8, 0.7][..]);
+    for (case, sent, scores) in [
+        ("a valid list", Some(Scores::Valid), valid),
+        ("no list", None, None),
+        ("words that differ", Some(Scores::Mismatch), None),
+        ("a score outside 0 to 1", Some(Scores::OutOfRange), None),
+    ] {
+        let plan = Plan {
+            scores: sent,
+            ..Plan::HELD
+        };
+        let dictation = dictate_with(adapter, Said::Words, plan).await?;
+        let text = final_text(&dictation.events)?;
+        ensure!(
+            text.text() == expected,
+            "{case}: the final text was {:?}, expected {expected:?}",
+            text.text()
+        );
+        ensure!(
+            text.scores() == scores,
+            "{case}: the final carried scores {:?}, expected {scores:?}",
+            text.scores()
+        );
+    }
+    Ok(())
+}
+
 async fn a_release_finishes_what_was_said<A: Adapter>(adapter: &A) -> Check {
     for (said, case, mut expected) in [
         (Said::Words, "words", adapter.words().one_stretch),
@@ -932,6 +1000,12 @@ async fn rows<A: Adapter>(adapter: &A) -> Report {
         .row(
             "the session reports a cut-short final",
             the_session_reports_when_its_final_was_cut_short(adapter),
+        )
+        .await;
+    report
+        .row(
+            "a final carries word scores only from a valid list",
+            a_final_carries_word_scores_only_from_a_valid_list(adapter),
         )
         .await;
     if A::BUFFERED {

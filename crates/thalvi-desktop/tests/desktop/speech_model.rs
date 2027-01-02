@@ -62,7 +62,7 @@ async fn the_clip_is_recognized_in_full_as_partials_that_grow_and_a_final() {
     let finals: Vec<&str> = events
         .iter()
         .filter_map(|event| match event {
-            RecognizerEvent::Final(text) => Some(text.as_str()),
+            RecognizerEvent::Final(text) => Some(text.text()),
             RecognizerEvent::Partial(_) | RecognizerEvent::Ended => None,
         })
         .collect();
@@ -95,7 +95,8 @@ fn spoken(frames: &[Frame]) -> Vec<String> {
         {
             if let RecognizerEvent::Final(text) = event {
                 finals.push(
-                    text.to_lowercase()
+                    text.text()
+                        .to_lowercase()
                         .chars()
                         .filter(|c| c.is_alphanumeric() || c.is_whitespace())
                         .collect::<String>()
