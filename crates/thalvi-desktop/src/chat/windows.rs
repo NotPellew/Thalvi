@@ -11,6 +11,10 @@ pub(super) fn no_window(command: &mut Command) {
 }
 
 /// A port that was free a moment ago.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "platform: llama-server takes a port number and no open socket"
+)]
 pub(super) fn line() -> io::Result<Line> {
     Line::at_port(
         std::net::TcpListener::bind(("127.0.0.1", 0))?

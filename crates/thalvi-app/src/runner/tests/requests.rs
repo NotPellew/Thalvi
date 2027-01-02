@@ -655,6 +655,7 @@ async fn a_cancel_or_a_lock_while_the_words_are_written_reaches_the_writing_and_
         .run_until(async {
             for locks in [false, true] {
                 // Connections wait in its queue, so the writing model never answers.
+                #[expect(clippy::disallowed_methods, reason = "the test keeps it open")]
                 let model = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
                 let config = serde_json::json!({
                     "ending_pause": {"paste": 0},

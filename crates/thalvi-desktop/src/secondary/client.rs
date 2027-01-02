@@ -21,6 +21,7 @@ pub struct ProviderClient(reqwest::Client);
 impl ProviderClient {
     /// # Errors
     /// The system's TLS or resolver setup could not be loaded.
+    #[expect(clippy::disallowed_methods, reason = "this is the client to use")]
     pub fn new() -> reqwest::Result<Self> {
         let policy = Policy::custom(|attempt| {
             let stays = attempt
@@ -66,6 +67,7 @@ impl HelperClient {
     ///
     /// # Errors
     /// Why no client could be made.
+    #[expect(clippy::disallowed_methods, reason = "this is the client to use")]
     pub(crate) fn new(
         origin: String,
         connect: impl FnOnce(ClientBuilder) -> ClientBuilder,

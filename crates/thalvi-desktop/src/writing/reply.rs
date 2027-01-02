@@ -62,6 +62,10 @@ impl WritingServer<'_> {
         if !status.is_success() {
             return Err(WritingError::Status(status.as_u16()));
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Pieces stops at 1 MiB of text or in one line"
+        )]
         let chunks = response.bytes_stream();
         Ok(Reply {
             chunks: Box::pin(chunks.map(|chunk| chunk.map(|bytes| bytes.to_vec()))),
@@ -337,6 +341,7 @@ mod tests {
             (vec![text("Héllo"), text(" there")], Ok(()))
         );
 
+        #[expect(clippy::disallowed_methods, reason = "it only makes an error")]
         let cut = reqwest::Client::new()
             .get("no url")
             .build()

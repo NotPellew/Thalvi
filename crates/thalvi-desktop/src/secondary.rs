@@ -425,6 +425,10 @@ async fn read_transcription(
     {
         return answer::transcription(&read_answer(response).await?);
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Transcription stops at 1 MiB of text or in one line"
+    )]
     let mut stream = response.bytes_stream();
     let mut transcription = Transcription::default();
     loop {

@@ -794,6 +794,7 @@ async fn a_failed_upload_tells_the_user_what_to_check_and_every_call_records_its
     let (closed, _) = serve(Reply::Silence).await;
     // Bound but not listening: connections are refused, and no other listener can take the port.
     let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    #[expect(clippy::disallowed_methods, reason = "the test keeps it open")]
     reserved
         .bind("127.0.0.1:0".parse().expect("address"))
         .expect("bind");

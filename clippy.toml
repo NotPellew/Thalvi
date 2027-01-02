@@ -1,3 +1,20 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+
+# Production code goes through one place for each of these. Another use needs an `#[expect]` with its reason.
+# `tokio::net::TcpListener::bind` is not listed: only tests use it.
+disallowed-methods = [
+    { path = "reqwest::Client::new", reason = "use ProviderClient for a server named in Settings, HelperClient for a helper on this computer" },
+    { path = "reqwest::Client::builder", reason = "use ProviderClient for a server named in Settings, HelperClient for a helper on this computer" },
+    { path = "reqwest::ClientBuilder::new", reason = "use ProviderClient for a server named in Settings, HelperClient for a helper on this computer" },
+    { path = "reqwest::get", reason = "use ProviderClient for a server named in Settings, HelperClient for a helper on this computer" },
+    { path = "reqwest::Response::json", reason = "it reads without a limit: use secondary::answer::read" },
+    { path = "reqwest::Response::text", reason = "it reads without a limit: use secondary::answer::read" },
+    { path = "reqwest::Response::bytes", reason = "it reads without a limit: use secondary::answer::read" },
+    { path = "reqwest::Response::chunk", reason = "the caller must limit it: use secondary::answer::read, or say what stops it" },
+    { path = "reqwest::Response::bytes_stream", reason = "the caller must limit it: say what stops it" },
+    { path = "tokio_tungstenite::connect_async", reason = "it takes messages up to 64 MiB: use connect_async_with_config" },
+    { path = "std::net::TcpListener::bind", reason = "use host::hold_port, whose caller keeps the port" },
+    { path = "tokio::net::TcpSocket::bind", reason = "use host::hold_port, whose caller keeps the port" },
+]

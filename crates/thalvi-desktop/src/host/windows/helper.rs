@@ -42,6 +42,7 @@ pub(crate) fn spawn_helper(command: &mut Command) -> io::Result<Child> {
 
 /// Opens a free loopback port, which no other program can take or share until every copy of it is closed.
 /// Needs a Tokio runtime.
+#[expect(clippy::disallowed_methods, reason = "the caller keeps the port")]
 pub(crate) fn hold_port() -> io::Result<TcpListener> {
     let socket = tokio::net::TcpSocket::new_v4()?;
     // SAFETY: `socket` is open through the call, which reads the four bytes of a Win32 BOOL.

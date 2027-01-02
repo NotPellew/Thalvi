@@ -3,6 +3,7 @@
 use super::*;
 
 /// Binds the port `running` holds the way a program that wants to share it or take it over would.
+#[expect(clippy::disallowed_methods, reason = "it is the other program")]
 pub(super) fn rival<P: Process>(running: &Running<P>) -> io::Result<()> {
     let Running {
         _listener: held, ..
