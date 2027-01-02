@@ -59,3 +59,34 @@ test "a model's parts are its encoder, decoder, joiner and tokens" {
         for (i, name) in [(0u64, "encoder."), (1, "decoder."), (2, "joiner."), (3, "tokens.txt")] { assert parts[i].contains(name) && !parts[i].ends_with(".data") }
     }
 }
+
+/// Something in place of what runs models.
+priv fn stub(r: Runtime) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(r.folder)?
+    std.sys.Fs.write(std.path.join(r.folder, r.main), [1u8])?
+}
+
+test "a card model without what runs it counts as not downloaded, not as a failure of the card" {
+    let card = card_of(2, 0x10de, 0x2c05, true)
+    let missing = missing_model("Nemotron Unified").reason
+    // Whether the runtime, the plugin and the processor's files are there, where the model is to run, and why it does not load.
+    let cases: Vec<(str, bool, bool, bool, Device, str)> = [
+        ("no plugin", true, false, false, card.device(), missing.clone()), ("no runtime", false, true, false, card.device(), missing.clone())
+        ("neither", false, false, true, card.device(), missing), ("no plugin, but the processor's files", true, false, true, .Cpu(.GpuFilesMissing), "is damaged or another version"),
+    ]
+    for (name, runtime, plugin, slow_files, device, reason) in cases {
+        provide { std.sys.Host, OnnxSys, std.tasks.PoolTasks } {
+            let dir = std.r#test.TempDir.with_prefix("blood-card")?
+            defer std.r#test.TempDir.close(move dir)?
+            let data = dir.path().clone()
+            hollow(SpeechModel.UnifiedGpu.files(), data)?
+            if slow_files { hollow(SpeechModel.Unified.files(), data)? }
+            if runtime { stub(onnx_runtime(data))? }
+            if plugin { stub(onnx_plugin(data))? }
+            assert SpeechModel.Unified.plan(.Some(card.clone()), data) == device && !SpeechModel.Unified.is_there(.Some(card.clone()), data)
+            let why = try { Transducer.close(Transducer.load(.Unified, .Some(card.clone()), data, speech_runtime(data), [])?); "" } catch { SpeechError { reason } => reason }
+            if !why.contains(reason) { std.test.assert_eq(name, why, reason) }
+            assert !std.sys.Fs.exists(trouble_file(data))?
+        }
+    }
+}

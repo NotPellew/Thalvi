@@ -157,13 +157,18 @@ pub fn SpeechModel.all_files(m: SpeechModel) -> Vec<ModelFile> {
     out
 }
 
+/// Whether all is there with which Unified runs on a card. The released Thalvi brings the model too, but has what runs it built in.
+pub fn gpu_ready(data: str) -> bool needs { std.sys.Fs } {
+    models_ready(SpeechModel.UnifiedGpu.files(), data) && onnx_runtime(data).is_there() && onnx_plugin(data).is_there()
+}
+
 /// Where the model will run when it is loaded now.
 pub fn SpeechModel.plan(m: SpeechModel, card: Option<Card>, data: str) -> Device needs { std.sys.Fs } {
     match m {
         .WhisperTurbo { on } => if on == .Vulkan { .Gpu { name: "", api: "Vulkan" } } else { .Cpu(.CpuChoice) }
         .Unified => {
             let .Some(c) = card else { return .Cpu(.NoUsableGpu) }
-            if !models_ready(SpeechModel.UnifiedGpu.files(), data) && models_ready(m.files(), data) { .Cpu(.GpuFilesMissing) } else { c.device() }
+            if !gpu_ready(data) && models_ready(m.files(), data) && onnx_runtime(data).is_there() { .Cpu(.GpuFilesMissing) } else { c.device() }
         }
         _ => .Cpu(.CpuModel)
     }
@@ -171,7 +176,7 @@ pub fn SpeechModel.plan(m: SpeechModel, card: Option<Card>, data: str) -> Device
 
 /// What the settings say about where the model runs. `loaded` is what the running program says of it, when it has it loaded.
 pub fn SpeechModel.runs_on(m: SpeechModel, card: Option<Card>, loaded: str, data: str) -> str needs { std.sys.Fs } {
-    if loaded == Device.Cpu(.GpuFilesMissing).line(true) && models_ready(SpeechModel.UnifiedGpu.files(), data) {
+    if loaded == Device.Cpu(.GpuFilesMissing).line(true) && gpu_ready(data) {
         return "Runs on the CPU. The GPU model is downloaded now and is used the next time the speech model loads."
     }
     if !loaded.is_empty() { return loaded.clone() }

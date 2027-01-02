@@ -122,7 +122,8 @@ pub fn Transducer.load(model: SpeechModel, card: Option<Card>, data: str, runtim
     let plan = model.plan(card, data)
     if plan is .Gpu { .. } && card is .Some(c) {
         // Not a failure of the card: nothing is there.
-        if !models_ready(SpeechModel.UnifiedGpu.files(), data) { fail missing_model(model.title()) }
+        if !gpu_ready(data) { fail missing_model(model.title()) }
+        start_runtime(runtime)?
         let failed: Option<GpuFailure> = .None
         try {
             let loaded = Transducer.open(SpeechModel.UnifiedGpu.parts(data)?, .Some(c.clone()), plan.clone(), data, runtime, phrases)?
@@ -133,7 +134,7 @@ pub fn Transducer.load(model: SpeechModel, card: Option<Card>, data: str, runtim
             SpeechError { reason } => failed = .Some(GpuFailure { fallback: .DriverFailed, why: reason })
         }
         let .Some(f) = failed else { fail missing_model(model.title()) }
-        note_gpu_trouble(data, f.why)
+        if f.fallback != .GpuFilesMissing { note_gpu_trouble(data, f.why) }
         plan = .Cpu(f.fallback)
         if !models_ready(model.files(), data) {
             fail SpeechError { reason: "${f.fallback.reason()}, and the files of ${model.title()} for the processor are not downloaded. Download the model again in the settings, which brings them" }

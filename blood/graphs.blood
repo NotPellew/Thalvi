@@ -81,7 +81,11 @@ pub fn Graph.open_on(card: Card, path: str, data: str) -> Graph needs { OnnxSys,
     let plugin = plugin_files()
     for file in plugin {
         let whole = try { hex(std.crypto.sha256(std.sys.Fs.read(std.path.join(plugin_folder(data), file.name))?)) == file.sha256 } catch { _ => false }
-        if !whole { fail GpuFailure { fallback: .GpuFilesMissing, why: "${file.name}, which ONNX Runtime needs for the graphics card, is missing or damaged" } }
+        if !whole {
+            // Then it counts as not downloaded, and the next download brings it.
+            std.sys.Fs.remove_tree(plugin_folder(data)) ?? ()
+            fail GpuFailure { fallback: .GpuFilesMissing, why: "${file.name}, which ONNX Runtime needs for the graphics card, is missing or damaged" }
+        }
     }
     let (handle, inputs): (u64, u64) = (0, 0)
     let why: [u8; 512] = [0; 512]
