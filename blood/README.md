@@ -38,8 +38,8 @@ An experiment on the long-lived `feat/blood` branch: parts of Thalvi rebuilt in
   (`SpeechModel.lighter` in `models.blood`) until a dictation works; choosing it in the tray downloads it and changes the recognizer in use.
 - **Speech servers that take uploads** (`open_ai`, OpenAI's interface or a chat model that hears): the dictation is kept until the key comes up, then sent
   as one WAV, and its words show as they arrive (`uploads.blood`, `Clip` in `hearing.blood`). After the wake word, the pause before "paste that" ends it, because
-  no words tell sooner; "submit" and tasks still count down after that. Without 240 ms of a voice nothing is sent. Cancel works
-  while the server writes. Where Thalvi drops a dictation that got too long, this one is sent and the text copied, and one that the
+  no words tell sooner; "submit" and tasks still count down after that. Who goes on talking then takes them back, and the next
+  pause has all of it written again. Without 240 ms of a voice nothing is sent. Cancel works while the server writes. Where Thalvi drops a dictation that got too long, this one is sent and the text copied, and one that the
   screen lock ends is kept for after the unlock.
 - **Chat model on this computer:** `thalvi chat install` downloads Thalvi's llama.cpp and Qwen3 4B. When the settings choose it, it
   starts with the first use and ends with Blood (`local_chat.blood`).
